@@ -75,6 +75,8 @@ export interface McpServerItem {
     lastError?: string
     serverInfo?: { name: string; version: string; title?: string }
     protocolVersion?: string
+    /** 配置的协议选择（pi-mcp 1.8.0；缺省 auto）：编辑表单回填用。 */
+    protocol?: 'auto' | '2026-07-28'
     /** 服务器自述使用说明（InitializeResult.instructions）。 */
     instructions?: string
     /** 服务器能力位投影。 */
@@ -132,6 +134,9 @@ export interface McpServerForm {
     skipIssuerValidation: boolean
     agentsAll: boolean
     agents: string[]
+    /** 协议选择（pi-mcp 1.8.0）：auto = 先 initialize、被拒后自动无状态发现；
+     *  2026-07-28 = 只讲无状态修订（无握手无会话）。两种传输通用。 */
+    protocol: 'auto' | '2026-07-28'
     extraTransport: Record<string, unknown>
 }
 
@@ -268,6 +273,7 @@ export function emptyForm(): McpServerForm {
         skipIssuerValidation: false,
         agentsAll: true,
         agents: [],
+        protocol: 'auto',
         extraTransport: {},
     }
 }
@@ -280,6 +286,7 @@ export function formFromItem(item: McpServerItem): McpServerForm {
         enabled: item.enabled,
         agentsAll: item.agents === '*',
         agents: item.agents === '*' ? [] : [...item.agents],
+        protocol: item.protocol ?? 'auto',
     }
     if (item.transport.type === 'stdio') {
         const extra: Record<string, unknown> = {}
@@ -394,6 +401,9 @@ export function formToPayload(form: McpServerForm): Record<string, unknown> {
         id: form.id.trim(),
         displayName: form.displayName.trim(),
         enabled: form.enabled,
+        // protocol 始终显式下发：auto 也发，否则已存的 2026-07-28 切回 auto 不生效
+        //（服务端对未携带字段有编辑保留语义）
+        protocol: form.protocol,
         transport: { ...form.extraTransport, ...transport },
         agents: form.agentsAll ? '*' : [...form.agents],
     }

@@ -1016,6 +1016,24 @@ onUnmounted(() => {
                         </div>
                     </div>
 
+                    <!-- 协议选择（pi-mcp 1.8.0）：两种传输通用；缺省 auto，仅讲
+                         无状态协议（MCP 2026-07-28）的 stdio 服务器需要显式指定 -->
+                    <div class="form-control w-full">
+                        <label class="label"><span class="label-text">{{ t('mcp.form.protocol') }}<span class="opacity-50">
+                                （{{ t('common.optional') }}）</span></span></label>
+                        <div class="join w-full">
+                            <input class="join-item btn flex-1" type="radio" name="mcp-protocol"
+                                :aria-label="t('mcp.form.protocolAuto')"
+                                :checked="form.protocol === 'auto'" @click="form.protocol = 'auto'" />
+                            <input class="join-item btn flex-1" type="radio" name="mcp-protocol"
+                                :aria-label="t('mcp.form.protocolStateless')"
+                                :checked="form.protocol === '2026-07-28'"
+                                @click="form.protocol = '2026-07-28'" />
+                        </div>
+                        <label class="label"><span class="label-text-alt opacity-50">{{
+                            t('mcp.form.protocolHint') }}</span></label>
+                    </div>
+
                     <template v-if="form.transportKind === 'stdio'">
                         <div class="form-control w-full">
                             <label class="label">

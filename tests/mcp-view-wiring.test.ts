@@ -298,8 +298,20 @@ test('日志级别选择器用 RFC 5424 八级枚举', () => {
     assert.match(utils, /MCP_LOG_LEVELS: readonly string\[\]/)
 })
 
+test('protocol 字段表单存在（radio 两档取值与类型面/回填/下发一致）', () => {
+    // UI：radio 双档（auto / 2026-07-28），radio 不走 v-model（:checked + @click）
+    assert.match(view, /:checked="form\.protocol === 'auto'" @click="form\.protocol = 'auto'"/)
+    assert.match(view, /:checked="form\.protocol === '2026-07-28'"/)
+    // 类型面：表单模型含 protocol 联合类型，空表单缺省 auto，回填缺字段回落 auto
+    assert.match(utils, /protocol: 'auto' \| '2026-07-28'/)
+    assert.match(utils, /protocol: 'auto',/)
+    assert.match(utils, /protocol: item\.protocol \?\? 'auto'/)
+    // 下发：始终显式（auto 也发，否则已存 2026-07-28 切不回来）
+    assert.match(utils, /protocol: form\.protocol,/)
+})
+
 test('i18n：新键 zh/en 双语齐备', () => {
-    for (const key of ['resourceMetadataUrl:', 'skipIssuerValidation:', 'resourceMetadataUrlInvalid:', 'logsLevel:', 'pingOk:', 'invalidate:', 'confirmInvalidate:']) {
+    for (const key of ['resourceMetadataUrl:', 'skipIssuerValidation:', 'resourceMetadataUrlInvalid:', 'logsLevel:', 'pingOk:', 'invalidate:', 'confirmInvalidate:', 'protocol:', 'protocolAuto:', 'protocolStateless:', 'protocolHint:']) {
         assert.ok(zh.includes(`            ${key.trim()}`) || zh.includes(key), `zh missing ${key}`)
         assert.ok(en.includes(key), `en missing ${key}`)
     }

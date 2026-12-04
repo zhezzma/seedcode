@@ -84,6 +84,30 @@ test('formToPayload: stdio 表单 → wire 格式（args 切分、agentsAll → 
     assert.deepEqual(payload.transport, { type: 'stdio', command: 'npx', args: ['-y', 'server-fs', '/my ws'] })
 })
 
+// pi-mcp 1.8.0：protocol 字段（"auto" | "2026-07-28"）始终显式下发——服务端对
+// 未携带字段有编辑保留语义，不显式发 auto 则已存的无状态配置切不回来
+test('formToPayload: protocol 始终显式下发（缺省 auto、显式 2026-07-28）', () => {
+    const auto = formToPayload({ ...emptyForm(), id: 'a', command: 'npx' }) as any
+    assert.equal(auto.protocol, 'auto')
+    const stateless = formToPayload({ ...emptyForm(), id: 'b', command: 'npx', protocol: '2026-07-28' }) as any
+    assert.equal(stateless.protocol, '2026-07-28')
+})
+
+test('formFromItem: 服务端 protocol 回填（缺省 auto），formToPayload 往返保真', () => {
+    const item = {
+        id: 'p', displayName: 'p', enabled: true, state: 'connected',
+        toolCount: 0, toolNames: [], agents: '*', updatedAt: '',
+        transport: { type: 'stdio', command: 'npx' },
+        protocol: '2026-07-28',
+    } as any
+    const form = formFromItem(item)
+    assert.equal(form.protocol, '2026-07-28')
+    assert.equal((formToPayload(form) as any).protocol, '2026-07-28')
+    // 未投影 protocol 的服务端（旧版）回填缺省 auto
+    const legacy = formFromItem({ ...item, protocol: undefined })
+    assert.equal(legacy.protocol, 'auto')
+})
+
 test('formToPayload: 未知传输字段（env/inheritEnv）原样合回，编辑不丢配置', () => {
     const form = {
         ...emptyForm(),
