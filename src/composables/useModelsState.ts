@@ -39,6 +39,9 @@ export interface AvailableModel {
     name: string
     /** 模型类型：chat 缺省；image 生图 / classifier 决策裁判（不进会话模型选择器）。 */
     type?: 'chat' | 'image' | 'classifier'
+    /** 协议适配器：GET 投影回传（chat 为继承/兑底的 resolved 值）；非 chat 必填；
+     * PATCH 传 null 显式清除（merge 语义下省略无法清除，对齐 thinkingLevelMap 模式）。 */
+    api?: string | null
     // Optional overrides
     contextWindow?: number
     maxTokens?: number
@@ -298,6 +301,10 @@ const saveModel = async (providerId: string, model: AvailableModel) => {
         // null 是发给后端的“删除”信号；后端 merge 后会 delete 该字段，本地同步剔除。
         if (model.thinkingLevelMap === null) {
             delete merged.thinkingLevelMap
+        }
+        // api 同款：null 表示清除（如非 chat 改回 chat 后旧类型 api 滞留）
+        if (model.api === null) {
+            delete merged.api
         }
         provider.models[existingModelIndex] = merged
     } else {

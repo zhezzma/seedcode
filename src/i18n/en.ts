@@ -607,6 +607,11 @@ export default {
         inputCapabilities: 'Input Capabilities',
         inputText: 'Text',
         inputImage: 'Image',
+        api: {
+            label: 'Protocol Adapter (api)',
+            placeholder: 'Select api',
+            hint: 'Required for non-chat models: image uses openrouter-images / openrouter-chat-images / pi-image (upstream endpoints POST /images, /chat/completions, /image respectively); classifier uses typesafe-system-one. Leave empty for chat to inherit provider-level api.',
+        },
         type: {
             label: 'Model Type',
             chat: 'Chat',

@@ -168,3 +168,70 @@ test('applyModelFormData drops residual cost.tiers when next model has none', as
     assert.equal(formData.cost.tiers, undefined)
     assert.equal(formData.cost.input, 0.5)
 })
+
+// ── 2026-12 非 chat api 必填（服务端 model-bridge 1.8.0 缺 api 抛错的配套） ──
+
+test('model form state defaults api to empty (chat inherits provider-level api)', async () => {
+    const stateModule = await import('../src/components/models/model-form-state.ts').catch(() => null)
+    assert.ok(stateModule)
+
+    const formData = stateModule.createDefaultModelFormData()
+    assert.equal(formData.api, '')
+})
+
+test('applyModelFormData backfills api from existing model (edit path)', async () => {
+    const stateModule = await import('../src/components/models/model-form-state.ts').catch(() => null)
+    assert.ok(stateModule)
+
+    const formData = stateModule.createDefaultModelFormData()
+    stateModule.applyModelFormData(formData, {
+        id: 'img-y',
+        name: 'Img Y',
+        type: 'image',
+        api: 'openrouter-images',
+    } as any)
+
+    assert.equal(formData.api, 'openrouter-images')
+    // 旧数据无 api：回填空（chat 继承语义）
+    stateModule.applyModelFormData(formData, { id: 'old', name: 'Old' } as any)
+    assert.equal(formData.api, '')
+})
+
+test('image/classifier api option lists match server-side valid sets', async () => {
+    const stateModule = await import('../src/components/models/model-form-state.ts').catch(() => null)
+    assert.ok(stateModule)
+
+    assert.deepEqual([...stateModule.IMAGE_API_OPTIONS], ['openrouter-images', 'openrouter-chat-images', 'pi-image'])
+    assert.deepEqual([...stateModule.CLASSIFIER_API_OPTIONS], ['typesafe-system-one', 'cloudflare-workers-ai-system-one', 'llama-cpp-classify', 'openai-decisions', 'pi-decision'])
+})
+
+test('applyModelFormData ignores inherited api for chat models (GET resolves provider-level api)', async () => {
+    // 服务端 GET 对 chat 模型也回传继承的 provider 级 api（如 openai-completions）：
+    // 无条件回填会暗藏残留值，一切换到 image/classifier 即成非法选项
+    const stateModule = await import('../src/components/models/model-form-state.ts').catch(() => null)
+    assert.ok(stateModule)
+
+    const formData = stateModule.createDefaultModelFormData()
+    stateModule.applyModelFormData(formData, {
+        id: 'chat-x',
+        name: 'Chat X',
+        type: 'chat',
+        api: 'openai-completions', // GET 回传的继承值
+    } as any)
+    assert.equal(formData.api, '', 'chat 模型的继承 api 不得回填进表单')
+
+    // 非 chat 才采信
+    stateModule.applyModelFormData(formData, {
+        id: 'img-y', name: 'Img Y', type: 'image', api: 'pi-image',
+    } as any)
+    assert.equal(formData.api, 'pi-image')
+})
+
+test('apiValueForSave: non-chat carries value, chat add omits, chat edit null-clears', async () => {
+    const stateModule = await import('../src/components/models/model-form-state.ts').catch(() => null)
+    assert.ok(stateModule && typeof stateModule.apiValueForSave === 'function')
+
+    assert.equal(stateModule.apiValueForSave('image', 'pi-image', 'add'), 'pi-image')
+    assert.equal(stateModule.apiValueForSave('chat', 'openai-completions', 'add'), undefined)
+    assert.equal(stateModule.apiValueForSave('chat', 'openai-completions', 'edit'), null)
+})

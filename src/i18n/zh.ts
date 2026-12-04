@@ -607,6 +607,11 @@ export default {
         inputCapabilities: '输入能力',
         inputText: '文本',
         inputImage: '图片',
+        api: {
+            label: '协议适配器 (api)',
+            placeholder: '选择 api',
+            hint: '非对话模型必填：image 用 openrouter-images / openrouter-chat-images / pi-image（对应上游端点 POST /images、/chat/completions、/image），classifier 用 typesafe-system-one。对话模型留空继承 provider 级 api。',
+        },
         type: {
             label: '模型类型',
             chat: '对话',

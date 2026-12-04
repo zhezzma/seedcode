@@ -6,11 +6,20 @@ import type {
 
 export type ModelTypeOption = 'chat' | 'image' | 'classifier'
 
+/** 非 chat 模型的 api 选项（与 pi-ai 1.8.0 KnownImageApi / KnownClassifierApi 及服务端
+ * model-bridge 的 IMAGE_APIS/CLASSIFIER_APIS 注册表对齐——服务端写入口校验同源清单，
+ * 扩面时三处同步）。 */
+export const IMAGE_API_OPTIONS = ['openrouter-images', 'openrouter-chat-images', 'pi-image'] as const
+export const CLASSIFIER_API_OPTIONS = ['typesafe-system-one', 'cloudflare-workers-ai-system-one', 'llama-cpp-classify', 'openai-decisions', 'pi-decision'] as const
+
 export interface ModelFormState {
     id: string
     name: string
     /** 模型类型：chat 对话 / image 生图 / classifier 决策裁判。 */
     type: ModelTypeOption
+    /** 协议适配器：chat 留空继承 provider 级 api；image/classifier 必须显式选
+     * （服务端 1.8.0 起 model-bridge 对非 chat 缺 api 抛错隔离，写入前校验拦截）。 */
+    api: string
     contextWindow: number
     maxTokens: number
     cost: ModelCost
@@ -24,6 +33,7 @@ export function createDefaultModelFormData(): ModelFormState {
         id: '',
         name: '',
         type: 'chat',
+        api: '',
         contextWindow: 128000,
         maxTokens: 4096,
         cost: {
@@ -36,6 +46,14 @@ export function createDefaultModelFormData(): ModelFormState {
         input: ['text', 'image'],
         thinkingLevelMap: {},
     }
+}
+
+/** 提交时 api 字段的取值：非 chat 带当前值；chat 新增省略（无旧值可清）；
+ * chat 编辑显式 null（服务端 PATCH merge 语义下省略无法清除旧值——对齐
+ * thinkingLevelMap 的显式 null 删除模式）。 */
+export function apiValueForSave(type: ModelTypeOption, api: string, mode: 'add' | 'edit'): string | null | undefined {
+    if (type === 'chat') return mode === 'edit' ? null : undefined
+    return api
 }
 
 /** 提交用 cost：浅拷贝基础费率 + 深拷 tiers，避免把表单 reactive 引用直接写回 state。 */
@@ -57,6 +75,12 @@ export function applyModelFormData(target: ModelFormState, initialData?: Availab
     target.id = initialData?.id ?? defaults.id
     target.name = initialData?.name ?? defaults.name
     target.type = initialData?.type ?? defaults.type
+    // 编辑回填：仅非 chat 采信已有 api——服务端 GET 对 chat 模型也回传继承的
+    // provider 级 api（openai-completions 等），无条件回填会暗藏残留值，
+    // 一切换到 image/classifier 即成非法选项（select 空白+校验放行→服务端 400）
+    target.api = initialData?.type && initialData.type !== 'chat'
+        ? ((initialData as { api?: string }).api ?? defaults.api)
+        : defaults.api
     target.contextWindow = initialData?.contextWindow ?? defaults.contextWindow
     target.maxTokens = initialData?.maxTokens ?? defaults.maxTokens
     target.cost = buildModelCostForSave({

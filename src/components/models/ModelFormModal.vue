@@ -2,7 +2,7 @@
 import { reactive, computed, watch } from 'vue'
 import { AvailableModel, ThinkingLevelKey, ThinkingLevelMap } from '../../composables/useModelsState'
 import { THINKING_LEVELS as ALL_THINKING_LEVELS } from '../../utils/thinking-levels'
-import { createDefaultModelFormData, applyModelFormData, buildModelCostForSave } from './model-form-state'
+import { createDefaultModelFormData, applyModelFormData, buildModelCostForSave, apiValueForSave, IMAGE_API_OPTIONS, CLASSIFIER_API_OPTIONS } from './model-form-state'
 
 const props = defineProps<{
     show: boolean
@@ -85,10 +85,26 @@ watch(() => props.show, (newVal) => {
 
 const hasSelectedInput = computed(() => formData.input.length > 0)
 
+/** 非 chat 时 api 必填（服务端 400 文案同款语义）；api 选项按类型切换 */
+const apiOptions = computed(() => formData.type === 'image'
+    ? IMAGE_API_OPTIONS
+    : formData.type === 'classifier' ? CLASSIFIER_API_OPTIONS : [])
+
+const isNonChat = computed(() => formData.type === 'image' || formData.type === 'classifier')
+
+// 类型切换即清空 api：残留值（如 image 的 openrouter-images 切到 classifier）
+// 不在新区间选项内，select 会显示空白但 isFormValid 只查非空而放行，
+// 提交后被服务端 400 拒——清空让必填校验当场拦住
+watch(() => formData.type, () => {
+    formData.api = ''
+})
+
 const isFormValid = computed(() => {
     return formData.id.trim().length > 0
         && formData.name.trim().length > 0
         && hasSelectedInput.value
+        // 非 chat 的 api 必填（后端同款校验，前端提前拦住避免 400 往返）
+        && (!isNonChat.value || formData.api.trim().length > 0)
 })
 
 const isReadonly = computed(() => props.mode === 'edit' && props.custom === false)
@@ -116,6 +132,11 @@ const handleSubmit = () => {
         id: formData.id,
         name: formData.name,
         type: formData.type,
+        // 非 chat 带当前值；chat 编辑显式 null 清除旧值（PATCH merge 省略不清除，
+        // 残留旧类型 api 会成脏数据）、chat 新增省略
+        ...(apiValueForSave(formData.type, formData.api, props.mode) === undefined
+            ? {}
+            : { api: apiValueForSave(formData.type, formData.api, props.mode) }),
         contextWindow: formData.contextWindow,
         maxTokens: formData.maxTokens,
         // 表单只编辑基础费率；tiers 不展示但必须随 cost 整对象 PATCH 带回，否则服务端会丢掉阶梯价。
@@ -200,6 +221,18 @@ const handleSubmit = () => {
                         <option value="classifier">{{ $t('model.type.classifier') }}</option>
                     </select>
                     <p class="text-xs text-base-content/50 mt-1">{{ $t('model.type.hint') }}</p>
+                </div>
+
+                <!-- Model Api（非 chat 必选；chat 继承 provider 级） -->
+                <div v-if="isNonChat" class="form-control md:col-span-2">
+                    <label class="label">
+                        <span class="label-text">{{ $t('model.api.label') }} <span class="text-error">*</span></span>
+                    </label>
+                    <select v-model="formData.api" class="select select-bordered w-full" :disabled="isReadonly">
+                        <option v-if="!formData.api" value="" disabled>{{ $t('model.api.placeholder') }}</option>
+                        <option v-for="opt in apiOptions" :key="opt" :value="opt">{{ opt }}</option>
+                    </select>
+                    <p class="text-xs text-base-content/50 mt-1">{{ $t('model.api.hint') }}</p>
                 </div>
 
                 <!-- Capabilities -->
