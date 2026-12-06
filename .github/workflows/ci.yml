@@ -313,11 +313,15 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          # vite build 在 android 构建机上 OOM（默认 ~2GB 堆上限），显式放宽
+          NODE_OPTIONS: "--max-old-space-size=6144"
         run: |
           npx tauri android build --target aarch64
 
       - name: build android debug apk
         if: matrix.build_type == 'debug'
+        env:
+          NODE_OPTIONS: "--max-old-space-size=6144"
         run: |
           npx tauri android build --debug --target aarch64
           echo "Listing build artifacts:"
