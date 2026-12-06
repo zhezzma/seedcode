@@ -40,7 +40,7 @@ interface GroupTaskDetail {
     message: string
     status: string
     outcome?: string
-    members: Array<{ key: string; name: string; memory: boolean; childSession?: string }>
+    members: Array<{ key: string; name: string; persistent: boolean; childSession?: string }>
 }
 
 const props = defineProps<{

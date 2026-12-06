@@ -1,6 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useUiSettingsStore } from '../stores/setting'
-import { NEW_SESSION_ROUTE_NAME } from '../utils/route-helpers'
+import { NEW_SESSION_ROUTE_NAME, NEW_GROUP_PATH, NEW_GROUP_ROUTE_NAME } from '../utils/route-helpers'
 import { ensureLocalServerLoaded, effectiveGatewayMode } from '../composables/local-server'
 
 // Layouts
@@ -9,6 +9,7 @@ import MainLayout from '../layouts/MainLayout.vue'
 // Views
 import SetupView from '../views/SetupView.vue'
 import HomeView from '../views/HomeView.vue'
+import GroupCreateView from '../views/GroupCreateView.vue'
 import SettingsView from '../views/SettingsView.vue'
 import ExtensionsView from '../views/ExtensionsView.vue'
 import AgentsView from '../views/AgentsView.vue'
@@ -48,6 +49,11 @@ const router = createRouter({
                     path: 'new',
                     name: NEW_SESSION_ROUTE_NAME,
                     component: HomeView
+                },
+                {
+                    path: NEW_GROUP_PATH,
+                    name: NEW_GROUP_ROUTE_NAME,
+                    component: GroupCreateView
                 },
                 {
                     path: 'settings',

@@ -7,6 +7,8 @@ const root = path.resolve(import.meta.dirname, '..')
 const sidebarSource = readFileSync(path.join(root, 'src/components/AppSidebar.vue'), 'utf8')
 const zhSource = readFileSync(path.join(root, 'src/i18n/zh.ts'), 'utf8')
 const enSource = readFileSync(path.join(root, 'src/i18n/en.ts'), 'utf8')
+const routerSource = readFileSync(path.join(root, 'src/router/index.ts'), 'utf8')
+const routeHelpersSource = readFileSync(path.join(root, 'src/utils/route-helpers.ts'), 'utf8')
 
 test('agent group header shows a + button to start a new chat for that agent', () => {
     // 组头名称占 flex-1（后随字体/颜色类随样式迭代），把 + 按钮推到行右侧
@@ -60,4 +62,16 @@ test('group rows fall into agent grouping naturally with no pseudo group', () =>
     assert.doesNotMatch(sidebarSource, /if \(session\.isGroup\) continue/)
     assert.doesNotMatch(sidebarSource, /sorted\.unshift\(/)
     assert.match(sidebarSource, /const idx = indexOf\.get\(session\.agentId\)/)
+})
+
+test('new group entry opens the dedicated workbench route and closes the mobile drawer', async () => {
+    const { NEW_GROUP_PATH, NEW_GROUP_ROUTE_NAME } = await import('../src/utils/route-helpers.ts')
+    assert.equal(NEW_GROUP_PATH, '/groups/new')
+    assert.equal(NEW_GROUP_ROUTE_NAME, 'new-group')
+    assert.match(routerSource, /import GroupCreateView from '\.\.\/views\/GroupCreateView\.vue'/)
+    assert.match(routerSource, /path: NEW_GROUP_PATH,\s*name: NEW_GROUP_ROUTE_NAME,\s*component: GroupCreateView/)
+    assert.match(sidebarSource, /@click="createNewGroup"/)
+    assert.match(sidebarSource, /const createNewGroup = async \(\) => \{\s*await router\.push\(\{ name: NEW_GROUP_ROUTE_NAME \}\)\s*closeSidebarDrawer\(\)\s*\}/)
+    assert.doesNotMatch(sidebarSource, /TeamGroupWizard|groupWizardOpen/)
+    assert.ok(routeHelpersSource.includes("export const NEW_GROUP_PATH = '/groups/new'"))
 })

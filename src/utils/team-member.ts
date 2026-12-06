@@ -37,7 +37,10 @@ export const loadHubToolsOnce = (): Promise<HubLoadResult<string>> => {
         const agentsState = useAgentsState()
         inflightTools.promise = agentsState.loadAgentTools(HUB_AGENT_ID).then(() => {
             const tools = agentsState.agentTools[HUB_AGENT_ID] ?? []
-            return { ok: tools.length > 0, items: tools.map((t: { name: string }) => t.name) }
+            const ok = tools.length > 0
+            // 空清单同样不缓存（hub 尚未建/未同步）：否则本次进程内一直命中失败结果
+            if (!ok) inflightTools.promise = null
+            return { ok, items: tools.map((t: { name: string }) => t.name) }
         }).catch(() => {
             inflightTools.promise = null
             return { ok: false, items: [] as string[] }
@@ -52,7 +55,9 @@ export const loadHubSkillsOnce = (): Promise<HubLoadResult<string>> => {
         const skillsState = useSkillsState()
         inflightSkills.promise = skillsState.loadAgentSkills(HUB_AGENT_ID).then((skills: Array<{ id: string, name?: string }>) => {
             const items = skills.map((s) => s.id)
-            return { ok: items.length > 0, items }
+            const ok = items.length > 0
+            if (!ok) inflightSkills.promise = null
+            return { ok, items }
         }).catch(() => {
             inflightSkills.promise = null
             return { ok: false, items: [] as string[] }

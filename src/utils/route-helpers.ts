@@ -2,6 +2,8 @@ import { type RouteLocationNormalized, type RouteLocationNormalizedLoaded } from
 
 export const NEW_SESSION_PATH = '/new'
 export const NEW_SESSION_ROUTE_NAME = 'new-session'
+export const NEW_GROUP_PATH = '/groups/new'
+export const NEW_GROUP_ROUTE_NAME = 'new-group'
 
 export function isNewSession(route: RouteLocationNormalized | RouteLocationNormalizedLoaded | null | undefined): boolean {
     if (!route) return false

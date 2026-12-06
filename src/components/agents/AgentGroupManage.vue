@@ -9,7 +9,7 @@
  *   添加/编辑成员（弹窗内嵌 TeamMemberFields——与建群向导同一 view 同一
  *   字段面：名字/类型（编辑也开放互转）/引用或人格/记忆/高级五件套；
  *   编辑 key 原样回传保记忆连续）、设为群主（置首+responder 指向）、
- *   移除（服务端同步清 memory 登记）、记忆开关
+ *   移除（服务端同步清 persistent 登记）、持续会话开关
  *
  * 契约：PATCH /groups/:sessionId 的 members 是全量替换数组；本组件每次动作
  * 都从最新 doc 投影 members 全量回传，key 一并回传（沿用原 key——编辑改名
@@ -32,7 +32,7 @@ import AgentGroupTasks from './AgentGroupTasks.vue'
 export interface MemberDoc {
     key: string
     name: string
-    memory: boolean
+    persistent: boolean
     source: {
         type: 'agent' | 'inline'
         agentId?: string
@@ -149,7 +149,7 @@ watch(() => props.sessionId, () => {
  *  场景沿用原 key 保记忆连续（改名不换记忆登记），服务端 normalizeMembers
  *  优先用传入 key）；未编辑成员原样保留 key */
 const membersInput = (list: MemberDoc[]): TeamGroupMemberInput[] =>
-    list.map(m => ({ key: m.key, name: m.name, source: m.source as TeamGroupMemberInput['source'], memory: m.memory }))
+    list.map(m => ({ key: m.key, name: m.name, source: m.source as TeamGroupMemberInput['source'], persistent: m.persistent }))
 
 const patchGroup = async (body: Record<string, unknown>, opts?: { keepDrafts?: boolean }): Promise<boolean> => {
     if (!doc.value) return false
@@ -161,7 +161,7 @@ const patchGroup = async (body: Record<string, unknown>, opts?: { keepDrafts?: b
     saving.value = true
     try {
         await apiPatch(`/api/extensions/team-chat/groups/${encodeURIComponent(props.sessionId)}`, body)
-        // 详情回读与侧栏/群列表同步无依赖，并行（toggleMemory 连点体感）
+        // 详情回读与侧栏/群列表同步无依赖，并行（togglePersistent 连点体感）
         await Promise.all([load(opts), sessionsState.loadSessions()])
         // 群管理面 PATCH 成员/应答后，已打开的本群聊天视图名册与 queue 投影同步
         // 刷新（名册到达线=开群/回合边界，管理面变更不在其中——不刷则 @ 补全
@@ -246,9 +246,9 @@ const removeMember = (member: MemberDoc) => {
         : { members: membersInput(next) }, { keepDrafts: true })
 }
 
-const toggleMemory = (member: MemberDoc) => {
+const togglePersistent = (member: MemberDoc) => {
     if (!doc.value) return
-    patchGroup({ members: membersInput(doc.value.members.map(m => m.key === member.key ? { ...m, memory: !m.memory } : m)) }, { keepDrafts: true })
+    patchGroup({ members: membersInput(doc.value.members.map(m => m.key === member.key ? { ...m, persistent: !m.persistent } : m)) }, { keepDrafts: true })
 }
 
 // ── 成员表单弹窗（添加/编辑共用一套：内嵌 TeamMemberFields，编辑全字段可改）──
@@ -286,16 +286,16 @@ const submitForm = async () => {
             : { type: 'inline' as const, systemPrompt: f.systemPrompt })
     if (memberFormMode.value === 'add') {
         // 新成员 key 传空串（缺省语义）：服务端按身份重算（inline=name 哈希）
-        const next = [...doc.value.members, { key: '', name: f.name.trim(), memory: f.memory, source }]
+        const next = [...doc.value.members, { key: '', name: f.name.trim(), persistent: f.persistent, source }]
         // 失败保持表单打开（saveBasics 同款）：失败关表单=丢用户填的人格/五件套
         await patchGroup({ members: membersInput(next) }, { keepDrafts: true }) || closeForm()
     } else {
-        // 编辑：key 原样回传——改名后 key 稳定 → memory 登记连续（服务端
+        // 编辑：key 原样回传——改名后 key 稳定 → persistent 登记连续（服务端
         // normalizeMembers 沿用传入 key）；新配置经 turn-task 复用会话全量回刷
         // configure 生效（模型/思考/人格即时生效，无需移除重加）；换类型/换引用
         // 同样原 key 沿用（source 变了但身份链不变）
         const next = doc.value.members.map(m => m.key === memberFormKey.value
-            ? { ...m, name: f.name.trim(), memory: f.memory, source }
+            ? { ...m, name: f.name.trim(), persistent: f.persistent, source }
             : m)
         await patchGroup({ members: membersInput(next) }, { keepDrafts: true }) || closeForm()
     }
@@ -413,10 +413,10 @@ const submitForm = async () => {
                             {{ member.source.systemPrompt }}
                         </p>
                         <div class="flex items-center justify-between pt-2 border-t border-base-300">
-                            <label class="label cursor-pointer gap-1.5 text-xs py-0">
-                                <span class="label-text">{{ t('sidebar.memoryToggle') }}</span>
-                                <input type="checkbox" class="toggle toggle-xs toggle-primary" :checked="member.memory"
-                                    :disabled="saving" @change="toggleMemory(member)" />
+                            <label class="label cursor-pointer gap-1.5 text-xs py-0" :title="t('sidebar.persistentHint')">
+                                <span class="label-text">{{ t('sidebar.persistentToggle') }}</span>
+                                <input type="checkbox" class="toggle toggle-xs toggle-primary" :checked="member.persistent"
+                                    :disabled="saving" @change="togglePersistent(member)" />
                             </label>
                             <div class="flex items-center gap-1">
                                 <button class="btn btn-ghost btn-xs gap-1" :disabled="saving" @click="openEdit(member)">

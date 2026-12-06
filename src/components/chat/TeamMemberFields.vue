@@ -217,16 +217,16 @@ defineExpose({ projectSource })
     </div>
     <div v-else class="form-control w-full">
         <label class="label py-1">
-            <span class="label-text font-medium">{{ t('sidebar.memberPrompt') }} <span class="text-error">*</span></span>
+            <span class="label-text font-medium">{{ t('sidebar.memberPrompt') }}</span>
         </label>
         <textarea v-model="props.member.systemPrompt" class="textarea textarea-bordered h-24 text-sm w-full"
             :placeholder="t('sidebar.memberPrompt')" rows="3" />
     </div>
 
-    <!-- 固定记忆 -->
-    <label class="label cursor-pointer gap-2 justify-start py-1 w-fit">
-        <span class="label-text text-sm">{{ t('sidebar.memoryToggle') }}</span>
-        <input v-model="props.member.memory" type="checkbox" class="toggle toggle-sm toggle-primary" />
+    <!-- 持续会话 -->
+    <label class="label cursor-pointer gap-2 justify-start py-1 w-fit" :title="t('sidebar.persistentHint')">
+        <span class="label-text text-sm">{{ t('sidebar.persistentToggle') }}</span>
+        <input v-model="props.member.persistent" type="checkbox" class="toggle toggle-sm toggle-primary" />
     </label>
 
     <!-- inline 成员子代理级配置（对齐 AgentSubagents 表单形态；agent 引用成员的

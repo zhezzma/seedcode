@@ -11,7 +11,7 @@ export interface TeamMemberRow {
     type: 'inline' | 'agent'
     systemPrompt: string
     agentId: string
-    memory: boolean
+    persistent: boolean
     /** provider/model（select 值 'provider/model'；空=跟随群默认） */
     model: string
     /** '' = 跟随群默认 */
@@ -37,7 +37,7 @@ let rowIdSeq = 0
 
 export const newTeamMemberRow = (): TeamMemberRow => ({
     _rowId: ++rowIdSeq,
-    name: '', type: 'inline', systemPrompt: '', agentId: '', memory: false,
+    name: '', type: 'inline', systemPrompt: '', agentId: '', persistent: false,
     model: '', thinkingLevel: '',
     toolsMode: 'inherit', enabledTools: [],
     skillsMode: 'inherit', enabledSkills: [],
@@ -47,7 +47,7 @@ export const newTeamMemberRow = (): TeamMemberRow => ({
 /** MemberDoc（GET /groups/:id 投影）→ 表单行展平：黑名单/白名单反算回勾选态。 */
 export const memberDocToRow = (m: {
     name: string
-    memory: boolean
+    persistent: boolean
     source: {
         type: 'agent' | 'inline'
         agentId?: string
@@ -63,7 +63,7 @@ export const memberDocToRow = (m: {
     const s = m.source
     const row = newTeamMemberRow()
     row.name = m.name
-    row.memory = m.memory
+    row.persistent = m.persistent
     row.type = s.type === 'agent' ? 'agent' : 'inline'
     row.agentId = s.agentId ?? ''
     row.systemPrompt = s.systemPrompt ?? ''
@@ -82,17 +82,17 @@ export const memberDocToRow = (m: {
     return row
 }
 
-/** 表单行校验（三处共用：名字必填；agent 型必选引用；inline 型必填人格）。 */
+/** 表单行校验（三处共用：名字必填；agent 型必选引用；inline 型人格可空）。 */
 export const teamMemberValid = (m: TeamMemberRow): boolean => {
     if (!m.name.trim()) return false
     if (m.type === 'agent') return Boolean(m.agentId)
-    return Boolean(m.systemPrompt.trim())
+    return true
 }
 
 /** inline source 投影：空配置不携带字段（服务端按缺省回退 hub agent 配置——
  *  v7.4 统一配置源）。hubTools/hubSkills = 当前全集（custom 差集计算用）。 */
 export const buildInlineSource = (m: TeamMemberRow, hubTools: string[], hubSkills: string[]): TeamGroupInlineSource => {
-    const source: TeamGroupInlineSource = { type: 'inline', systemPrompt: m.systemPrompt }
+    const source: TeamGroupInlineSource = { type: 'inline', systemPrompt: m.systemPrompt.trim() }
     if (m.model.includes('/')) {
         // 首个 / 分隔（与 useChatState splitModelId 同口径）：modelId 自身可含 /
         //（如 openrouter 形态），lastIndexOf 会把 provider 切错导致往返漂移

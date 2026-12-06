@@ -69,7 +69,7 @@ const selectedModelValue = computed({
 })
 
 // 模型下拉浮层（useFloatingMenu 组合式：开合/定位/外点关闭/视口跟随/生命周期
-// 同源收敛——与 TeamMemberFields/TeamGroupWizard 同款接线，不再自持单份）
+// 同源收敛——与 TeamMemberFields/GroupCreateView 同款接线，不再自持单份）
 const modelMenu = useFloatingMenu()
 const {
     open: modelDropdownOpen, triggerRef: modelTriggerRef, panelRef: modelPanelRef,

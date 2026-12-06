@@ -183,7 +183,7 @@ test('sidebar shows new-chat and new-group buttons side by side at all times', (
     // 常驻并排（不再按 tab 互斥换位）；新群聊用 UsersIcon 与新对话区分
     assert.match(sidebarSource, /<div class="shrink-0 px-4 flex gap-2">/)
     assert.match(sidebarSource, /@click="createNewSession"/)
-    assert.match(sidebarSource, /@click="groupWizardOpen = true"/)
+    assert.match(sidebarSource, /@click="createNewGroup"/)
     assert.match(sidebarSource, /<UsersIcon class="h-5 w-5" \/>/)
     assert.doesNotMatch(sidebarSource, /v-if="sessionTab === 'groups'"/)
 })

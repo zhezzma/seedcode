@@ -419,7 +419,7 @@ export interface TeamGroupMemberInput {
     key?: string
     name: string
     source: { type: 'agent'; agentId: string } | TeamGroupInlineSource
-    memory: boolean
+    persistent: boolean
 }
 
 /** 首建 hub 默认三件（透传 team-chat POST /groups：仅 hub 尚未创建时服务端

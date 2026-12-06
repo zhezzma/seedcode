@@ -17,7 +17,7 @@ import { getSessionBucketKey, moveSessionToRouteState } from '../src/composables
  * 用 esbuild 打包驱动（同 session-auto-rename-title-set.test.ts 模式）。
  *
  * 覆盖面：
- * 1. TeamGroupWizard inline 成员高级配置（模型/思考/工具/技能/扩展 → buildInlineSource 投影）
+ * 1. GroupCreateView inline 成员高级配置（模型/思考/工具/技能/扩展 → buildInlineSource 投影）
  * 2. 群管理视图（agents/AgentTeamGroups——右栏 hub 形态 + AgentsView hub 形态 + HomeView groupSessionId 传递）
  * 3. settings store tab 类型含 'groups'
  */
@@ -26,7 +26,7 @@ const testDir = path.dirname(fileURLToPath(import.meta.url))
 const read = (rel: string) => readFileSync(path.resolve(testDir, rel), 'utf8')
 const repoFile = (rel: string) => path.resolve(testDir, rel).replace(/\\/g, '/')
 
-const wizard = read('../src/components/chat/TeamGroupWizard.vue')
+const createPage = read('../src/views/GroupCreateView.vue')
 const workspacePanel = read('../src/components/workspace/WorkspacePanel.vue')
 const agentTeamGroups = read('../src/components/agents/AgentTeamGroups.vue')
 const homeView = read('../src/views/HomeView.vue')
@@ -42,7 +42,7 @@ test('TeamMemberFields: 成员字段全量面（名字/类型/引用或人格/�
     assert.match(fields, /props\.member\.type/, '类型（radio 对）')
     assert.match(fields, /props\.member\.agentId/, 'agent 引用 select')
     assert.match(fields, /props\.member\.systemPrompt/, 'inline 人格')
-    assert.match(fields, /props\.member\.memory/, '记忆开关')
+    assert.match(fields, /props\.member\.persistent/, '持续会话开关')
     assert.match(fields, /props\.member\.model/, '模型选择（复用 ModelSelectMenuContent）')
     assert.match(fields, /props\.member\.thinkingLevel/, '思考程度菜单')
     assert.match(fields, /props\.member\.toolsMode/, '工具模式（radio）')
@@ -110,16 +110,18 @@ test('TeamMemberFields: 高级配置数据源（共享加载器：hub 目录 + �
     assert.match(tm, /export const loadHubToolsOnce/, 'hub 工具共享加载器')
     assert.match(tm, /export const loadHubSkillsOnce/, 'hub 技能共享加载器')
     assert.match(tm, /export const loadExtensionsOnce/, '扩展清单共享加载器')
-    assert.match(tm, /ok: tools\.length > 0/, '空全集=失败面（C-I3 守卫数据源）')
+    assert.match(tm, /const ok = tools\.length > 0/, '空全集=失败面（C-I3 守卫数据源）')
+    assert.match(tm, /if \(!ok\) inflightTools\.promise = null/, '空清单不缓存（下次重拉）')
     assert.match(fields, /loadHubToolsOnce\(\)\.then\(\(\{ ok \}\) => \{[\s\S]*?if \(!ok\) return/, '组件消费 ok 守卫（不回算不消费 pending）')
 })
 
-test('TeamMemberFields: 三处统一复用（向导成员行 / 群管理弹窗——同一 view）', () => {
+test('TeamMemberFields: 三处统一复用（新建页编辑弹窗 / 群管理弹窗——同一 view）', () => {
     const agentGroupManage = read('../src/components/agents/AgentGroupManage.vue')
-    assert.match(wizard, /<TeamMemberFields :ref/, '建群向导成员行内嵌组件')
+    assert.match(createPage, /<TeamMemberFields :member="editDraft"/, '新建页编辑弹窗内嵌组件')
     assert.match(agentGroupManage, /<TeamMemberFields ref="memberFieldsRef"/, '群管理弹窗内嵌组件（添加/编辑共用）')
-    // 投影统一走组件实例方法（差集用组件内部全集，免三处各自同步）
-    assert.match(wizard, /memberRefs\[index\]\?\.projectSource\(\)/, '向导提交投影=组件方法')
+    // 投影统一语义：新建页提交用纯函数核 buildInlineSource（弹窗卸载不依赖组件实例）；
+    // 群管理弹窗保存时组件在场，走实例方法 projectSource
+    assert.match(createPage, /buildInlineSource\(member, hubTools, hubSkills\)/, '新建页提交投影=纯函数核（hub 全集共享加载器）')
     assert.match(agentGroupManage, /memberFieldsRef\.value\?\.projectSource\(\)/, '弹窗提交投影=组件方法')
 })
 
@@ -132,37 +134,29 @@ test('TeamMemberFields: 编辑全字段可改（memberDocToRow 预填 + 无 disa
     assert.doesNotMatch(agentGroupManage, /groupEditAgentHint/, 'agent 引用编辑不再只有提示文案')
 })
 
-test('TeamGroupWizard: 向导瘦身（字段面全部委托统一组件）', () => {
-    // 原五件套断言对象已搬入 TeamMemberFields——向导只剩行卡片/增删/提交投影
-    assert.doesNotMatch(wizard, /member\.toolsMode/, '字段面不再在向导内联')
-    assert.match(wizard, /newTeamMemberRow/, '行工厂复用组件导出')
-    assert.match(wizard, /teamMemberValid/, '校验复用组件导出')
+test('GroupCreateView: 成员字段面委托统一组件', () => {
+    // 卡片只持有行状态；完整字段与提交投影仍由 TeamMemberFields 负责
+    assert.doesNotMatch(createPage, /member\.toolsMode/, '字段面不再在页面内联')
+    assert.match(createPage, /newTeamMemberRow/, '行工厂复用')
+    assert.match(createPage, /teamMemberValid/, '校验复用')
+    assert.match(createPage, /<TeamMemberFields/, '统一字段组件')
 })
 
-test('TeamGroupWizard: 首建 hub 默认模型/思考（hubMissing 才显 + hubDefaults 投影 + 首个 / 拆分）', () => {
-    // 首建判定：agentsList 反查 hub（HUB_AGENT_ID 从 utils/team-member re-export，
-    // 两仓契约常量同源）；未载时挂载拉 loadAgents 兑底
-    assert.match(wizard, /const hubMissing = computed\(\(\) => !agentsState\.agentsList\.some\(a => a\.id === HUB_AGENT_ID\)\)/, 'hubMissing 判定（agentsList 反查 hub）')
-    assert.match(wizard, /import \{ HUB_AGENT_ID, THINKING_LEVELS \} from '\.\.\/\.\.\/utils\/team-member'/, 'hub 常量同源 import')
-    assert.match(wizard, /if \(!agentsState\.agentsList\?\.length\) agentsState\.loadAgents\?\.\(\)/, 'agentsList 未载时挂载拉取')
-    // 只在首建时渲染选择器（v-if 门控）
-    assert.match(wizard, /v-if="hubMissing"/, '选择器 hubMissing 门控')
-    // 投影：首建 +（模型含 / 或思考非空）才写 hubDefaults——两条独立路径
-    // （仅模型投影 / 仅思考投影），仅思考时 provider/model 不携带（模型留
-    // 跟随系统缺省不硬塞空 provider）；thinkingLevel 非空才携带（条件展开）
-    assert.match(wizard, /if \(hubMissing\.value && \(hubModel\.value\.includes\('\/'\) \|\| hubThinkingLevel\.value\)\) \{/, '首建+（模型含 / 或思考非空）才投影')
-    assert.match(wizard, /\.\.\.\(hubModel\.value\.includes\('\/'\) \? \{\s*provider: hubModel\.value\.slice\(0, slash\),\s*model: hubModel\.value\.slice\(slash \+ 1\),\s*\} : \{\}\)/, 'provider/model 仅模型含 / 时条件展开（仅思考路径不带）')
-    assert.match(wizard, /\.\.\.\(hubThinkingLevel\.value \? \{ thinkingLevel: hubThinkingLevel\.value \} : \{\}\)/, 'thinkingLevel 条件展开（空不携带）')
-    // 拆分口径：首个 /（indexOf，同 buildInlineSource——modelId 可含 /，
-    // lastIndexOf 会把 provider 切错导致往返漂移）
-    const proj = wizard.match(/const slash = hubModel\.value\.indexOf\('\/'\)[\s\S]{0,300}/)![0]
+test('GroupCreateView: 首建 hub 默认模型/思考（hubMissing 才显 + hubDefaults 投影 + 首个 / 拆分）', () => {
+    // 首建判定与加载均沿用现有 agentsList/HUB_AGENT_ID 契约
+    assert.match(createPage, /const hubMissing = computed\(\(\) => agentsLoaded\.value && !agentsState\.agentsList\.some\(agent => agent\.id === HUB_AGENT_ID\)\)/, 'hubMissing 判定（agentsList 已加载后反查 hub）')
+    assert.match(createPage, /HUB_AGENT_ID, THINKING_LEVELS/, 'hub 常量同源 import')
+    assert.match(createPage, /if \(!agentsState\.agentsList\.length\) await agentsState\.loadAgents\(\)/, 'agentsList 未载时挂载拉取')
+    assert.match(createPage, /v-if="hubMissing"/, '选择器 hubMissing 门控')
+    assert.match(createPage, /if \(hubMissing\.value && \(hubModel\.value\.includes\('\/'\) \|\| hubThinkingLevel\.value\)\) \{/, '首建+（模型含 / 或思考非空）才投影')
+    assert.match(createPage, /\.\.\.\(hubModel\.value\.includes\('\/'\) \? \{\s*provider: hubModel\.value\.slice\(0, slash\),\s*model: hubModel\.value\.slice\(slash \+ 1\),\s*\} : \{\}\)/, 'provider/model 仅模型含 / 时条件展开')
+    assert.match(createPage, /\.\.\.\(hubThinkingLevel\.value \? \{ thinkingLevel: hubThinkingLevel\.value \} : \{\}\)/, 'thinkingLevel 条件展开')
+    const proj = createPage.match(/const slash = hubModel\.value\.indexOf\('\/'\)[\s\S]{0,300}/)![0]
     assert.match(proj, /provider: hubModel\.value\.slice\(0, slash\)/, 'provider=前段')
     assert.match(proj, /model: hubModel\.value\.slice\(slash \+ 1\)/, 'model=后段')
-    assert.doesNotMatch(wizard, /hubModel\.value\.lastIndexOf\('/, '不用 lastIndexOf 拆分')
-    // 菜单形态复用：ModelSelectMenuContent + Teleport 浮层 + computeFloatingMenuStyle
-    assert.match(wizard, /<ModelSelectMenuContent :available-models="availableModels"/, '模型菜单复用 ModelSelectMenuContent')
-    assert.match(wizard, /useFloatingMenu\(\)/, '浮层菜单组合式接线（定位实现唯一在 useFloatingMenu）')
-    // payload 类型透传（useSessionsState createTeamGroup 入参含 hubDefaults）
+    assert.doesNotMatch(createPage, /hubModel\.value\.lastIndexOf\('/, '不用 lastIndexOf 拆分')
+    assert.match(createPage, /<ModelSelectMenuContent :available-models="availableModels"/, '模型菜单复用 ModelSelectMenuContent')
+    assert.match(createPage, /useFloatingMenu\(\)/, '浮层菜单组合式接线')
     assert.match(sessionsState, /hubDefaults\?: TeamHubDefaults/, 'createTeamGroup 入参类型含 hubDefaults')
 })
 
@@ -235,7 +229,7 @@ test('AgentGroupManage: 群管理动作面（设群主/移除/记忆/加成员/P
     // keepDrafts 机制：改成员类动作不覆写群信息弹窗未保存草稿（removeMember
     // 同口径，漏了会在移除成员时把用户编到一半的 name/bulletin/icon 抹回库值）
     assert.match(agentGroupManage, /, \{ keepDrafts: true \}\)/, '改成员类 patch 带 keepDrafts')
-    const rmBlock = agentGroupManage.slice(agentGroupManage.indexOf('const removeMember'), agentGroupManage.indexOf('const toggleMemory'))
+    const rmBlock = agentGroupManage.slice(agentGroupManage.indexOf('const removeMember'), agentGroupManage.indexOf('const togglePersistent'))
     assert.match(rmBlock, /keepDrafts: true/, 'removeMember 同口径带 keepDrafts')
     // saveBasics 仅在保存成功（含 saving 守卫未命中）时关弹窗——守卫静默跳过时
     // 关弹窗会让用户误以为已保存
@@ -262,33 +256,23 @@ test('AgentGroupManage: 群头像压缩链（FileReader→canvas 最长边 256/j
     assert.match(agentGroupManage, /input\.value = ''/, '读后置空 input（同文件重选再触发）')
 })
 
-test('群管理面风格统一（同 CronView/PromptEditorModal 形态，不再自拟样式）', () => {
+test('群管理面与新建页沿用统一字段和卡片规范', () => {
     const agentGroupManage = read('../src/components/agents/AgentGroupManage.vue')
-    const wizard = read('../src/components/chat/TeamGroupWizard.vue')
     const fields = read('../src/components/chat/TeamMemberFields.vue')
-    // 群头部（v7.5：群信息分区迁 header 编辑弹窗）：圆形头像兑底容器（w-16）
-    // + 缺省群聊气泡兑底（原 w-5 分区锚随 section 删除击穿，随迁改锚）
     assert.match(agentGroupManage, /w-16 h-16 rounded-full/, '群头部圆形头像容器（w-16）')
     assert.match(agentGroupManage, /ChatBubbleLeftRightIcon v-else class="w-8 h-8"/, '头像缺省兑底（群聊气泡）')
     assert.match(agentGroupManage, /card bg-base-200 border border-base-300/, '信息卡壳（同 CronView/PromptCard）')
-    // 字段：form-control + label-text font-medium（同 PromptEditorModal）
-    assert.match(agentGroupManage, /form-control w-full/, '表单字段结构')
-    assert.match(wizard, /form-control w-full/, '向导字段结构')
-    // 弹窗头：font-bold text-lg + btn-circle btn-ghost XMark w-5 h-5（同 PromptEditorModal）
-    for (const src of [agentGroupManage, wizard]) {
-        assert.match(src, /font-bold text-lg/, '弹窗标题')
-        assert.match(src, /btn btn-sm btn-circle btn-ghost[^"]*"[^>]*>\s*<XMarkIcon class="w-5 h-5"/s, '关闭钮规格')
-    }
-    // 成员卡：card + card-body p-3 + 底部 border-t 分隔行（同 CronView 任务卡）
-    assert.match(agentGroupManage, /card-body p-3 sm:p-4/, '成员卡内距')
-    assert.match(wizard, /card bg-base-200 border border-base-300/, '向导成员行卡片化')
-    // 不再出现自拟边框色/裸 label
-    for (const src of [agentGroupManage, wizard, fields]) {
+    assert.match(agentGroupManage, /form-control w-full/, '管理表单字段结构')
+    assert.match(createPage, /form-control/, '新建页字段结构')
+    assert.match(createPage, /<ViewHeader/, '新建页使用标准页面返回头，不再复用弹窗头')
+    assert.match(agentGroupManage, /font-bold text-lg/, '管理弹窗标题')
+    assert.match(agentGroupManage, /btn btn-sm btn-circle btn-ghost[^"]*"[^>]*>\s*<XMarkIcon class="w-5 h-5"/s, '管理弹窗关闭钮规格')
+    assert.match(agentGroupManage, /card-body p-3 sm:p-4/, '管理成员卡内距')
+    assert.match(createPage, /card bg-base-200 border border-base-300 shadow-sm/, '新建页成员卡（AgentGroupManage 成员卡同款 card 壳）')
+    for (const src of [agentGroupManage, createPage, fields]) {
         assert.doesNotMatch(src, /border-base-content\/10/, '自拟边框色已清除')
     }
     assert.doesNotMatch(agentGroupManage, /text-base font-semibold/, '自拟标题字号已清除')
-    // 勾选块容器（AgentSubagents 规范形态：base-200/50 圆角壳 + 卡片网格）
-    // v7.4.3：勾选块容器随三段收敛搬入 FilterModeSection
     const fms = read('../src/components/chat/FilterModeSection.vue')
     assert.match(fms, /bg-base-200\/50 rounded-xl border border-base-300/, '勾选块容器（FilterModeSection）')
     assert.match(fms, /bg-base-100 p-2 rounded-lg border border-base-300 hover:border-primary\/30/, '卡片网格（同 AgentSubagents 形态）')
@@ -583,7 +567,7 @@ test('useChatState: 群回合等待态生命周期（发送置位→ext.team_sta
     // 同群并发拉新序号守卫（晚到的旧 GET 不得覆盖新状态）+ POST 成功即触发新序号
     // 拉新（防在途旧 GET 取数早于入队、返回时抹掉乐观项的取数竞态）
     assert.match(cs, /groupTurnRefreshSeq\.get\(sessionId\) !== seq/, 'seq 守卫丢弃过期响应')
-    assert.match(cs, /refreshGroupTurnState\(targetKey\)\n/, 'POST 成功即拉新（新序号作废在途旧 GET）')
+    assert.match(cs, /refreshGroupTurnState\(targetKey\)\r?\n/, 'POST 成功即拉新（新序号作废在途旧 GET）')
     // 失败回滚按乐观泡 id 精确删（位置切片在并发连发下会误删他人乐观泡）
     assert.match(cs, /filter\(m => \(m as any\)\.id !== optimisticId\)/, '失败回滚按 id 精确删')
     // 图片丢弃提示先于空文本守卫（图片-only 发送也要有反馈）
@@ -770,15 +754,15 @@ test('复用收拢: 群判定/hub 常量/浮层定位/思考档位统一同源�
     assert.doesNotMatch(read('../src/components/chat/TeamMemberFields.vue'), /= 'team-chat-hub'/, 'TeamMemberFields 不再字面量定义')
     // 3) 浮层定位唯一实现：utils/floating-menu；接线唯一实现：useFloatingMenu
     //    组合式（单元+组：开合/外点关闭/视口跟随/生命周期挂卸）——三个消费组件
-    //    （TeamMemberFields/TeamGroupWizard/AgentSubagents）全部经组合式，不再各持
+    //    （TeamMemberFields/GroupCreateView/AgentSubagents）全部经组合式，不再各持
     const floating = read('../src/utils/floating-menu.ts')
     assert.match(floating, /export function computeFloatingMenuStyle/, '公共函数')
     assert.match(read('../src/composables/useFloatingMenu.ts'), /computeFloatingMenuStyle\(/, '组合式单元调公共定位')
     assert.match(read('../src/composables/useFloatingMenu.ts'), /export function useFloatingMenuGroup/, '菜单组导出（外点关/视口跟随/生命周期）')
-    for (const file of ['../src/components/chat/TeamMemberFields.vue', '../src/components/chat/TeamGroupWizard.vue', '../src/components/agents/tabs/AgentSubagents.vue']) {
+    for (const file of ['../src/components/chat/TeamMemberFields.vue', '../src/views/GroupCreateView.vue', '../src/components/agents/tabs/AgentSubagents.vue']) {
         assert.match(read(file), /useFloatingMenuGroup\(\[/, `${file} 浮层菜单组接线`)
     }
-    for (const file of ['../src/components/chat/TeamMemberFields.vue', '../src/components/chat/TeamGroupWizard.vue', '../src/components/agents/tabs/AgentSubagents.vue']) {
+    for (const file of ['../src/components/chat/TeamMemberFields.vue', '../src/views/GroupCreateView.vue', '../src/components/agents/tabs/AgentSubagents.vue']) {
         assert.doesNotMatch(read(file), /document\.addEventListener\('click', handle\w*\)/, `${file} 不再自管外点监听`)
     }
     // 4) 思考档位唯一权威：utils/thinking-levels（ChatInput/TeamMemberFields/ModelFormModal 三处 import）

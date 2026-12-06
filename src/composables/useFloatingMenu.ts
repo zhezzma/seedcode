@@ -1,5 +1,5 @@
 /**
- * Teleport+fixed 浮层菜单单元与互斥组（TeamGroupWizard/TeamMemberFields 的
+ * Teleport+fixed 浮层菜单单元与互斥组（TeamMemberFields/GroupCreateView 的
  * 模型+思考下拉共用接线——v7.6 收敛：此前两组件各持一份逐行同构的
  * 开合状态+外点关闭+视口跟随+生命周期挂卸，~70 行×2）。
  *

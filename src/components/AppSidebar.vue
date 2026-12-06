@@ -17,12 +17,11 @@ import { SIDEBAR_ITEMS } from '../config/navigation'
 import { isDesktopTauri } from '../utils/environment'
 import SessionActionMenu from './chat/SessionActionMenu.vue'
 import SessionInfoModal from './chat/SessionInfoModal.vue'
-import TeamGroupWizard from './chat/TeamGroupWizard.vue'
 import GatewaySwitcher from './GatewaySwitcher.vue'
 
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
-import { NEW_SESSION_ROUTE_NAME } from '../utils/route-helpers'
+import { NEW_SESSION_ROUTE_NAME, NEW_GROUP_ROUTE_NAME } from '../utils/route-helpers'
 
 
 import { SessionRow, useSessionsState, isGroupSessionRow } from '../composables/useSessionsState'
@@ -313,8 +312,11 @@ const selectSession = (key: string) => {
     closeSidebarDrawer()
 }
 
-// ── team-chat 建群向导（顶部「新群聊」按钮入口）──
-const groupWizardOpen = ref(false)
+// ── team-chat 独立建群工作台（顶部「新群聊」按钮入口）──
+const createNewGroup = async () => {
+    await router.push({ name: NEW_GROUP_ROUTE_NAME })
+    closeSidebarDrawer()
+}
 
 const createNewSession = () => {
     // Navigate to new-session route
@@ -634,7 +636,7 @@ const handleNavClick = (item: any) => {
                 <PlusIcon class="h-5 w-5" />
                 <span class="font-medium" :class="isCollapsed && 'lg:hidden'">{{ $t('sidebar.newChat') }}</span>
             </button>
-            <button @click="groupWizardOpen = true"
+            <button @click="createNewGroup"
                 :class="isCollapsed && 'px-0'"
                 class="btn btn-primary btn-sm gap-2 shadow-md hover:shadow-lg transition-shadow rounded-xl flex-1"
                 :title="$t('sidebar.newGroup')">
@@ -792,8 +794,6 @@ const handleNavClick = (item: any) => {
     <SessionInfoModal :open="infoModalOpen" :session="infoSession" :loading="infoLoading"
         @close="infoModalOpen = false" />
 
-    <!-- team-chat 建群向导（顶部「新群聊」按钮入口） -->
-    <TeamGroupWizard v-if="groupWizardOpen" @close="groupWizardOpen = false" />
 </template>
 
 <style scoped>

@@ -50,7 +50,7 @@ test('buildInlineSource: custom 差集 = 全集 − 勾选', () => {
 test('_pending 差集生命周期：全集未到 → 投影兜底直传差集（不漂移成全放行）', () => {
     // doc → row：黑名单挂 _pending（全集未知，勾选态无法回显）
     const row = memberDocToRow({
-        name: 'bob', memory: true,
+        name: 'bob', persistent: true,
         source: { type: 'inline', systemPrompt: 'P', disabledTools: ['bash', 'grep'], skills: { type: 'custom', disabledSkills: ['tdd'] } },
     })
     assert.equal(row.toolsMode, 'custom')
@@ -64,7 +64,7 @@ test('_pending 差集生命周期：全集未到 → 投影兜底直传差集（
 
 test('_pending 差集生命周期：全集到达 → 回算勾选态后投影同结果（往返不漂移）', () => {
     const row = memberDocToRow({
-        name: 'bob', memory: false,
+        name: 'bob', persistent: false,
         source: { type: 'inline', systemPrompt: 'P', disabledTools: ['bash', 'grep'], skills: { type: 'custom', disabledSkills: ['tdd'] } },
     })
     // 模拟组件 onMounted 回算（全集到达）：勾选=全集−disabled
@@ -77,7 +77,7 @@ test('_pending 差集生命周期：全集到达 → 回算勾选态后投影同
     // 投影 → 回读 doc 形状 → 再展平：与初值一致
     const source = buildInlineSource(row, [...HUB_TOOLS], [...HUB_SKILLS])
     assert.deepEqual(source.disabledTools, ['bash', 'grep'])
-    const back = memberDocToRow({ name: 'bob', memory: false, source: { type: 'inline', systemPrompt: 'P', ...source } })
+    const back = memberDocToRow({ name: 'bob', persistent: false, source: { type: 'inline', systemPrompt: 'P', ...source } })
     assert.deepEqual(back._pendingDisabledTools, ['bash', 'grep'])
     assert.deepEqual(back._pendingDisabledSkills, ['tdd'])
 })
@@ -94,7 +94,7 @@ test('显式全不选 ≠ 未初始化：enabled 空且无 pending → 差集=�
 
 test('memberDocToRow: extensions 白名单/agent 引用/模型往返', () => {
     const row = memberDocToRow({
-        name: '子代理甲', memory: true,
+        name: '子代理甲', persistent: true,
         source: { type: 'agent', agentId: 'worker-1', provider: 'p1', model: 'm1', thinkingLevel: 'high', extensions: ['coding-tools'] },
     })
     assert.equal(row.type, 'agent')
@@ -105,11 +105,11 @@ test('memberDocToRow: extensions 白名单/agent 引用/模型往返', () => {
     assert.deepEqual(row.selectedExtensions, ['coding-tools'])
 })
 
-test('teamMemberValid: 名字必填 + 分型必填', () => {
+test('teamMemberValid: 名字必填 + agent 型必选引用；inline 人格可空', () => {
     const inline = newTeamMemberRow()
-    assert.equal(teamMemberValid(inline), false)
+    assert.equal(teamMemberValid(inline), false) // 缺名字
     inline.name = 'bob'
-    assert.equal(teamMemberValid(inline), false) // inline 缺人格
+    assert.equal(teamMemberValid(inline), true) // 人格可空
     inline.systemPrompt = 'P'
     assert.equal(teamMemberValid(inline), true)
     const agent = newTeamMemberRow()
