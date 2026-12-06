@@ -558,6 +558,10 @@ const handleKeydown = (e: KeyboardEvent, onSend: () => void) => {
             suppressCommandSuggestionsOnce.value = true
             closePathMention()
             inputText.value = history[historyIndex.value]
+            // 光标落开头：ArrowUp 触发条件是「光标在第一行」，而 v-model 重置 value 后
+            // 浏览器把光标默认放到末尾——多行历史下再按 ArrowUp 会退化为普通光标
+            // 上移，无法连续往前翻。开头永远在第一行，连续回溯不受历史内容行数影响。
+            nextTick(() => focusTextareaAt(0))
             return
         }
     }
@@ -582,6 +586,9 @@ const handleKeydown = (e: KeyboardEvent, onSend: () => void) => {
                     closePathMention()
                     inputText.value = savedDraft.value
                 }
+                // 光标落末尾：ArrowDown 触发条件是「光标在最后一行」；显式落尾兜住
+                // 恢复草稿与当前文本相同、DOM 不更新光标停留原处的边界，保证可连续往后翻。
+                nextTick(() => focusTextareaAt(inputText.value.length))
                 return
             }
         }
