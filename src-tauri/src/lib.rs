@@ -284,7 +284,7 @@ fn open_terminal_at(path: &str) -> Result<(), String> {
             .args(["-a", "Terminal", path])
             .spawn()
         {
-            Ok(child) => {
+            Ok(mut child) => {
                 std::thread::spawn(move || {
                     let _ = child.wait();
                 });
@@ -311,7 +311,7 @@ fn open_terminal_at(path: &str) -> Result<(), String> {
             // spawn 成功 ≠ 窗口出现：gnome-terminal 这类 D-Bus 客户端会秒退委托，
             // 无 DISPLAY/损坏安装也会 spawn 成功后立刻退出。detach 线程 wait() 回收
             // 子进程防僵尸；秒退场景用户看不到窗口，属可接受降级（逐个候选已尽力）。
-            if let Ok(child) = std::process::Command::new(program)
+            if let Ok(mut child) = std::process::Command::new(program)
                 .args(*args)
                 .arg(path)
                 .spawn()
