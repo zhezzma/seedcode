@@ -309,7 +309,7 @@ const submit = async () => {
 
 <template>
     <div class="flex flex-col h-full">
-        <ViewHeader :title="$t('sidebar.newGroup')">
+        <ViewHeader :title="$t('sidebar.newGroup')" is-main-page wc-pad>
             <template #actions>
                 <button class="btn btn-primary btn-sm" :disabled="!valid || creating"
                     :title="valid ? '' : createDisabledReason" @click="submit">
@@ -371,7 +371,7 @@ const submit = async () => {
                                             :class="{ 'rotate-180': hubThinkingMenuOpen }" />
                                     </button>
                                 </div>
-                                <p class="text-xs text-base-content/60">{{ $t('sidebar.hubDefaultHint') }}</p>
+                                <p class="mt-2 text-xs text-base-content/60">{{ $t('sidebar.hubDefaultHint') }}</p>
                             </div>
                         </div>
                     </div>
@@ -394,8 +394,6 @@ const submit = async () => {
                             class="input input-sm input-bordered w-full pl-8" />
                         <MagnifyingGlassIcon class="w-4 h-4 absolute left-2.5 top-2.5 opacity-50" />
                     </div>
-                    <p class="text-sm text-base-content/60">{{ $t('sidebar.groupAgentDragHint') }}</p>
-
                     <div v-if="agentsLoadFailed" class="flex flex-col items-center justify-center gap-3 p-8 text-base-content/50">
                         <p class="text-center italic text-sm">{{ $t('sidebar.groupAgentsLoadFailed') }}</p>
                         <button class="btn btn-ghost btn-sm" @click="loadAgents">{{ $t('common.refresh') }}</button>
@@ -447,10 +445,6 @@ const submit = async () => {
                             <PlusIcon class="w-5 h-5" />
                         </button>
                     </div>
-                    <p class="text-sm text-base-content/60">
-                        {{ dragActive ? $t('sidebar.groupDropActive') : $t('sidebar.groupDropHint') }}
-                    </p>
-
                     <div v-if="duplicateAgents" class="alert alert-error py-2 text-sm">
                         {{ $t('sidebar.groupDuplicateAgent') }}
                     </div>

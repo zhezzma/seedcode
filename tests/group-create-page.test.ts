@@ -12,7 +12,8 @@ test('group create starts with a blank inline owner row (never an agent) and a u
     // 旧向导同源语义：首位成员 = 空白 inline 群主行，由用户填写（或切 agent 引用）；
     // 绝不自动选 Agent 当默认群主
     assert.match(view, /<ViewHeader/)  // ViewHeader 自带返回箭头（无 left slot 时恒渲染），无需额外 prop
-    assert.match(view, /<ViewHeader :title="\$t\('sidebar\.newGroup'\)">/)
+    // 与 Cron/Mcp/Settings 同款：wc-pad 给桌面窗控让位，is-main-page 桌面隐藏返回箭头
+    assert.match(view, /<ViewHeader :title="\$t\('sidebar\.newGroup'\)" is-main-page wc-pad>/)
     assert.match(view, /groupName = ref\(t\('sidebar\.groupNameDefault'\)\)/)
     assert.match(view, /const ownerRow = newTeamMemberRow\(\)/)
     assert.match(view, /members = ref<TeamMemberRow\[\]>\(\[ownerRow\]\)/)
@@ -111,8 +112,8 @@ test('workbench is stacked by default, two-column on wide screens, and fully tra
     const zh = read('src/i18n/zh.ts')
     const en = read('src/i18n/en.ts')
     const keys = [
-        'groupNameDefault', 'groupAgentsSection', 'groupAgentSearch', 'groupAgentDragHint',
-        'groupAgentAdded', 'groupAddAgent', 'groupDropHint', 'groupDropActive',
+        'groupNameDefault', 'groupAgentsSection', 'groupAgentSearch',
+        'groupAgentAdded', 'groupAddAgent',
         'groupSetOwner', 'groupCustomMember', 'groupMoreSettings', 'groupUnnamedMember', 'groupOwnerEmptyHint', 'groupDefaultOwnerName',
         'groupDuplicateAgent', 'groupNoAgents',
     ]
