@@ -1,21 +1,24 @@
 {
-    "build": {
-        "beforeBuildCommand": "",
-        "frontendDist": "ui-fallback"
-    },
-    "app": {
-        "windows": [
-            {
-                "title": "seedcode",
-                "width": 800,
-                "height": 600,
-                "maximized": true,
-                "decorations": false,
-                "url": "seedui://localhost/"
-            }
-        ]
-    },
-    "bundle": {
-        "resources": ["resources/seedagent/**/*"]
-    }
+  "build": {
+    "beforeBuildCommand": "",
+    "frontendDist": "ui-fallback"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "seedcode",
+        "width": 800,
+        "height": 600,
+        "maximized": true,
+        "decorations": false,
+        "url": "seedui://localhost/",
+        "dragDropEnabled": false
+      }
+    ]
+  },
+  "bundle": {
+    "resources": [
+      "resources/seedagent/**/*"
+    ]
+  }
 }
