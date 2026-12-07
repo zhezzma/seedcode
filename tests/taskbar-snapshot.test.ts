@@ -124,6 +124,72 @@ test('返回深拷贝，调用方改动不污染源消息', () => {
     assert.equal(details.tasks[0].subject, 'A')
 })
 
+test('同轮并发乱序 settle：高 rev 胜出，旧 rev 不得覆盖新状态（含 clear）', () => {
+    // 典型场景：update #1 completed (rev=2) 与 update #2 in_progress (rev=3) 并行，rev=3 先 settle
+    const messages: MinimalMessage[] = [
+        { role: 'assistant' },
+        msg({
+            details: {
+                tasks: [
+                    { id: 1, subject: 'A', status: 'completed' },
+                    { id: 2, subject: 'B', status: 'in_progress' },
+                ],
+                nextId: 3,
+                rev: 3,
+            },
+        }),
+        { role: 'toolResult', toolName: 'bash', details: {} },
+        msg({
+            details: {
+                tasks: [
+                    { id: 1, subject: 'A', status: 'completed' },
+                    { id: 2, subject: 'B', status: 'pending' },
+                ],
+                nextId: 3,
+                rev: 2,
+            },
+        }),
+    ]
+    const snap = extractTaskBarSnapshot(messages)!
+    assert.equal(snap.tasks[1].status, 'in_progress')
+
+    // clear (rev=4) 先于旧 update (rev=3) settle：不得复活已清空列表
+    const clearedRace: MinimalMessage[] = [
+        { role: 'assistant' },
+        msg({ details: { tasks: [], nextId: 1, rev: 4 } }),
+        msg({ details: { tasks: [{ id: 1, subject: 'A', status: 'completed' }], nextId: 2, rev: 3 } }),
+    ]
+    const cleared = extractTaskBarSnapshot(clearedRace)!
+    assert.equal(cleared.tasks.length, 0)
+    assert.equal(cleared.nextId, 1)
+})
+
+test('跨轮/独立 fork：遇到非 toolResult 消息重置轮内 rev，新会话 rev=1 可正常胜出旧会话高 rev', () => {
+    const messages: MinimalMessage[] = [
+        msg({ details: { tasks: [{ id: 1, subject: 'old', status: 'completed' }], nextId: 2, rev: 10 } }),
+        { role: 'user' },
+        { role: 'assistant' },
+        msg({ details: { tasks: [{ id: 1, subject: 'forked-new', status: 'pending' }], nextId: 2, rev: 1 } }),
+    ]
+    const snap = extractTaskBarSnapshot(messages)!
+    assert.equal(snap.tasks[0].subject, 'forked-new')
+})
+
+test('历史无 rev 记录兼容 + 非法 rev 整条跳过', () => {
+    // 历史无 rev → 新版带 rev：无缝过渡
+    const mixed: MinimalMessage[] = [
+        snapMsg(['legacy'], 2),
+        msg({ details: { tasks: [{ id: 1, subject: 'legacy', status: 'completed' }], nextId: 2, rev: 1 } }),
+    ]
+    assert.equal(extractTaskBarSnapshot(mixed)!.tasks[0].status, 'completed')
+
+    // 非法 rev（负数/小数/NaN/非数字）整条跳过
+    assert.equal(extractTaskBarSnapshot([msg({ details: { tasks: [], nextId: 1, rev: -1 } })]), null)
+    assert.equal(extractTaskBarSnapshot([msg({ details: { tasks: [], nextId: 1, rev: 1.5 } })]), null)
+    assert.equal(extractTaskBarSnapshot([msg({ details: { tasks: [], nextId: 1, rev: NaN } })]), null)
+    assert.equal(extractTaskBarSnapshot([msg({ details: { tasks: [], nextId: 1, rev: '1' } })]), null)
+})
+
 // ============================================================
 // 面板关闭记忆状态机（applySnapshotToMemory）
 // 语义：✕ 任何状态可关闭；重现只由「新活步骤创建」触发；

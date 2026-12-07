@@ -43,6 +43,7 @@ import {
 import ToolDiffView from './ToolDiffView.vue'
 import { sortBackgroundAgents } from '../../utils/background-agents-sort.ts'
 import { extractToolResultImages, extractAbsoluteToolResultImagePaths, toolResultText } from '../../utils/tool-result-media.ts'
+import { isSubagentWaiting, isToolHeaderExpandable, subagentWaitingText } from '../../utils/subagent-card.ts'
 import { useUiSettingsStore } from '../../stores/setting'
 
 const props = defineProps<{
@@ -89,11 +90,6 @@ const subagentRows = computed(() => sortBackgroundAgents(subagentResults.value a
 /** 子代理整体状态文字 */
 const subagentStatusText = computed(() => {
     return props.details?.statusText || ''
-})
-
-/** resume 清单（action:"resume" 且无 agent/session 参数的只读列表调用）：无运行结果与轨迹，按普通工具卡展开显示（候选清单在文本结果里）。语义收敛：mode 只有 foreground/background，resume 只是 action */
-const isResumeListing = computed(() => {
-    return isSubagentTool.value && props.args?.action === 'resume' && !props.args?.agent && !props.args?.session
 })
 
 /** 获取子代理状态对应的图标（前台 pending→…；后台 working/idle 由 status 动作 traceResults 随行） */
@@ -167,7 +163,12 @@ const statusText = computed(() => {
         const label = getStatusLabel(r?.status)
         return `${icon} ${props.toolName}: ${r?.agent || ''} ${label}`
     }
-    if (isSubagentTool.value && props.state === 'calling') return t('tool.calling', { toolName: props.toolName })
+    // 排队态（calling 且尚无进度 details）：本轮被 pi-durable 转串行时（含任一 sequential 工具，
+    // 如 MCP destructive 工具），其余 subagent 调用在 checkpoint.pending 里等前一个跑完，
+    // 没有 start/details——不能只显示「正在调用 subagent...」，至少要能看出是哪个子代理
+    if (isSubagentTool.value && isSubagentWaiting(props.state, subagentResults.value)) {
+        return subagentWaitingText(props.toolName, props.args, getStatusLabel('pending'), getStatusIcon('pending'))
+    }
     switch (props.state) {
         case 'calling':
             return t('tool.calling', { toolName: props.toolName })
@@ -425,20 +426,15 @@ function openTrace(subId?: string) {
     traceViewer.open(parentSessionId, subagentResults.value, subId)
 }
 
-/** subagent 卡无可打开轨迹且失败时的兜底：允许展开查看错误信息（否则错误无处可看） */
-const subagentErrorExpandable = computed(() => {
-    return isSubagentTool.value && props.state === 'error' && !canViewTrace.value
-})
+/** 头部可展开（有 body 可看）：普通工具卡恒可；subagent 卡仅在无轨迹可开时——resume 清单、
+ *  排队中（整轮被转串行、尚无 start/details）、运行中但尚未拿到 subagentSessionId、失败兜底。
+ *  此前仅 error 才可展开：排队中的 subagent 卡既是「正在调用 subagent...」占位又是点击死区。 */
+const headerExpandable = computed(() => isToolHeaderExpandable(isSubagentTool.value, canViewTrace.value))
 
-/** 头部点击：resume 清单卡按普通工具卡展开/收起；subagent 运行卡直接打开轨迹（失败且无轨迹时回退展开错误详情）；其他工具卡展开/收起 */
+/** 头部点击：subagent 卡有轨迹直接打开轨迹，否则展开/收起（看 args / 错误）；其他工具卡展开/收起 */
 function onHeaderClick() {
-    if (isSubagentTool.value) {
-        if (isResumeListing.value) {
-            toggleOpen()
-            return
-        }
-        if (canViewTrace.value) openTrace()
-        else if (subagentErrorExpandable.value) toggleOpen()
+    if (canViewTrace.value) {
+        openTrace()
         return
     }
     toggleOpen()
@@ -447,7 +443,7 @@ function onHeaderClick() {
 
 <template>
     <div class="card   bg-base-200  overflow-hidden  ">
-        <!-- Header（subagent 卡点击直接打开轨迹，无展开内容） -->
+        <!-- Header（subagent 卡有轨迹时点击直接开轨迹、无展开体；其余与普通工具卡一样展开/收起） -->
         <div @click="onHeaderClick"
             class="flex items-center gap-2 px-3 py-2 cursor-pointer select-none  bg-base-200  text-sm">
             <!-- Status Icon -->
@@ -463,8 +459,8 @@ function onHeaderClick() {
                 {{ statusText }}
             </div>
 
-            <!-- Toggle Icon（subagent 运行卡无展开内容，不显示；resume 清单卡按普通卡展开；失败且无轨迹时可展开错误详情） -->
-            <div v-if="!isSubagentTool || subagentErrorExpandable || isResumeListing" class="flex-none text-base-content/50">
+            <!-- Toggle Icon（subagent 卡有轨迹可开时不显示——点击直接开轨迹；无轨迹时与展开体同条件显示） -->
+            <div v-if="headerExpandable" class="flex-none text-base-content/50">
                 <ChevronDownIcon v-if="isOpen" class="w-4 h-4" />
                 <ChevronRightIcon v-else class="w-4 h-4" />
             </div>
@@ -506,8 +502,8 @@ function onHeaderClick() {
             </div>
         </div>
 
-        <!-- Details Body（subagent 运行卡只看轨迹，resume 清单卡按普通卡展开；失败且无轨迹时兜底展开错误） -->
-        <div v-if="isOpen && (!isSubagentTool || subagentErrorExpandable || isResumeListing)" class="px-3 py-2 pt-0 space-y-2" >
+        <!-- Details Body（与 headerExpandable 同条件：subagent 卡仅无轨迹可开时展开 args/结果/错误） -->
+        <div v-if="isOpen && headerExpandable" class="px-3 py-2 pt-0 space-y-2" >
                 <!-- Arguments -->
                 <div>
                     <div class="flex items-center gap-2 mb-1 flex-wrap">
