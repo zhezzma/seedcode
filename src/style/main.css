@@ -63,6 +63,21 @@
     -webkit-backdrop-filter: blur(8px);
 }
 
+/* a2ui 表单 label 允许换行。daisyUI 的 .label 自带 white-space: nowrap + inline-flex，
+   服务端下发的长 label（含括号说明的设置项）会原样撑成一整行，把设置弹窗顶破出横向
+   滚动条。只解除 nowrap、保留 flex（Slider 的「文字 + 右侧数值」布局依赖它）；
+   flex item 的 min-width:auto 同样会阻止换行，一并归零。作用域限定 .a2ui-surface
+   不影响聊天区等非 a2ui 场景。 */
+.a2ui-surface .label {
+    white-space: normal;
+    max-width: 100%;
+}
+
+.a2ui-surface .label > .label-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
 /* Utility: hide scrollbar but keep scroll behavior */
 .scrollbar-hidden {
     scrollbar-width: none;
