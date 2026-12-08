@@ -8,11 +8,11 @@ import { ref } from 'vue'
 import { UserGroupIcon, StopIcon, EyeIcon, ChevronDownIcon, XMarkIcon } from '@heroicons/vue/24/outline'
 import { useBackgroundAgents, type BackgroundAgentEntry } from '../../composables/useBackgroundAgents'
 import { useChatState } from '../../composables/useChatState'
-import { useSubagentTrace } from '../../composables/useSubagentTrace'
+import { useAgentTrace } from '../../composables/useAgentTrace'
 
 const bg = useBackgroundAgents()
 const chatState = useChatState()
-const traceViewer = useSubagentTrace()
+const traceViewer = useAgentTrace()
 
 const stopping = ref<string | null>(null)
 
@@ -37,7 +37,7 @@ const stopAgent = async (name: string) => {
     }
 }
 
-// 打开后台子代理的轨迹抽屉：与前台 ToolInvocation 卡片同一抽屉（SubagentTraceDrawer）。
+// 打开后台子代理的轨迹抽屉：与前台 ToolInvocation 卡片同一抽屉（AgentTraceDrawer）。
 // 服务端后台路径与前台共用轨迹线（ext.subagent_trace 推送 subId=子会话id +
 // <ts>_<childId>.jsonl 侧车同目录落盘）。合成 result 满足抽屉 tab 形状
 // （subagentSessionId/agent/task/status）
@@ -93,7 +93,7 @@ const openTrace = (agent: BackgroundAgentEntry) => {
                     </span>
                     <button type="button" @click="openTrace(agent)"
                         class="btn btn-ghost btn-xs btn-circle shrink-0 text-base-content/50 hover:text-base-content"
-                        :title="$t('subagentTrace.title')">
+                        :title="$t('agentTrace.title')">
                         <EyeIcon class="h-3.5 w-3.5" />
                     </button>
                     <button v-if="agent.status === 'working'" type="button" @click="stopAgent(agent.name)"

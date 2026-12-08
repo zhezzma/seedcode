@@ -88,10 +88,10 @@ test('MessageBubble 两处 fork 按钮受 isLoading 控制隐藏（仅流式中�
     }
 })
 
-// ==================== Bug 2: 桌面端点击遮罩应能关闭子代理轨迹抽屉 ====================
+// ==================== Bug 2: 桌面端点击遮罩应能关闭代理轨迹抽屉 ====================
 
-test('SubagentTraceDrawer 遮罩在桌面端不再 pointer-events-none（点击可关闭）', () => {
-    const source = readFileSync(path.resolve(testDir, '../src/components/chat/SubagentTraceDrawer.vue'), 'utf8')
+test('AgentTraceDrawer 遮罩在桌面端不再 pointer-events-none（点击可关闭）', () => {
+    const source = readFileSync(path.resolve(testDir, '../src/components/chat/AgentTraceDrawer.vue'), 'utf8')
 
     const overlayIdx = source.indexOf('fixed inset-0 z-40 app-backdrop')
     assert.notEqual(overlayIdx, -1, '应存在全屏遮罩元素')

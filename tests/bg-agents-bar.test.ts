@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { sortBackgroundAgents } from '../src/utils/background-agents-sort.ts'
+import { sortAgentRows } from '../src/utils/agent-rows-sort.ts'
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 
@@ -21,7 +21,7 @@ test('后台子代理入口统一到输入框上方 dock 区（ChatHeader 顶栏
     assert.ok(!header.includes('UserGroupIcon'), '顶栏群组图标已删')
     assert.ok(!header.includes('bgPanelRef'), '面板 ref 已删')
     assert.ok(!header.includes('useBackgroundAgents'), '数据源消费移至 BgAgentsBar')
-    assert.ok(!header.includes('useSubagentTrace'), '轨迹抽屉调用移至 BgAgentsBar')
+    assert.ok(!header.includes('useAgentTrace'), '轨迹抽屉调用移至 BgAgentsBar')
     assert.ok(!header.includes('chat.backgroundAgents.title'), '模板不再引用面板文案')
 
     const bar = read('src/components/chat/BgAgentsBar.vue')
@@ -38,7 +38,7 @@ test('后台子代理入口统一到输入框上方 dock 区（ChatHeader 顶栏
     assert.ok(!bar.includes('z-50'), '无浮层无 z-index')
     // 面板要素：状态徽标 + 眼睛（轨迹抽屉）+ 停止按钮 + X 关闭钮（同 TaskBar 折叠条模式）
     assert.match(bar, /chat\.backgroundAgents\.status\.'/)
-    assert.match(bar, /subagentTrace\.title/)
+    assert.match(bar, /agentTrace\.title/)
     assert.match(bar, /chat\.backgroundAgents\.stop/)
     assert.match(bar, /chat\.backgroundAgents\.dismissHint/)
     assert.match(bar, /@click="bg\.dismissBar\(\)"/)
@@ -108,9 +108,9 @@ test('/bgagents 客户端命令：切换面板显隐，显隐状态在单例与 
 test('sortedAgents：运行中置顶，其余按最近活动倒序（刚完成的贴着运行区）', () => {
     // 纯函数直测（utils 无依赖，pending-queue.test.ts 同款形态）；composable 侧仅守接线
     const composable = read('src/composables/useBackgroundAgents.ts')
-    assert.match(composable, /computed\(\(\) => sortBackgroundAgents\(agents\.value\)\)/)
+    assert.match(composable, /computed\(\(\) => sortAgentRows\(agents\.value\)\)/)
 
-    const order = sortBackgroundAgents([
+    const order = sortAgentRows([
         { name: 'old-done', status: 'completed', lastActivityAt: 1000 },
         { name: 'new-done', status: 'error', lastActivityAt: 3000 },
         { name: 'slow-working', status: 'working' },
@@ -121,6 +121,6 @@ test('sortedAgents：运行中置顶，其余按最近活动倒序（刚完成�
     assert.deepEqual(order, ['newer-working', 'slow-working', 'new-done', 'old-done', 'idle-no-ts'])
     // 入参不被变异（readonly 纯函数）
     const input = [{ name: 'a', status: 'working', lastActivityAt: 2 }, { name: 'b', status: 'completed', lastActivityAt: 9 }]
-    sortBackgroundAgents(input)
+    sortAgentRows(input)
     assert.deepEqual(input.map(a => a.name), ['a', 'b'])
 })

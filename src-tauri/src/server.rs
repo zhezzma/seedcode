@@ -206,7 +206,12 @@ pub(crate) fn resolve_server_dir(resource_dir: &Path) -> Option<PathBuf> {
 
 impl ServerManager {
     pub fn status(&self) -> ServerStatus {
-        self.status.lock().unwrap().clone()
+        // 锁内只做字段赋值与 clone，不会 panic；即便中毒也按「恢复内值」处理，不让一次
+        // 异常级联成 IPC 命令 panic
+        self.status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn set_intent_restart(&self) {
@@ -223,7 +228,11 @@ impl ServerManager {
     /// - Restarting 退避窗口（无 pid、监控存活）：仅广播当前状态（≤15s 内已计划重拉）；
     /// - 复用孤儿实例（无 pid、监控已退出、Running）：v1 限制——仅广播状态，不强制动作。
     pub fn request_restart(&self, app: &AppHandle) {
-        let st = self.status.lock().unwrap().clone();
+        let st = self
+            .status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         if !st.bundled {
             return;
         }
@@ -250,7 +259,7 @@ impl ServerManager {
 
     fn update_status(&self, app: Option<&AppHandle>, mutate: impl FnOnce(&mut ServerStatus)) {
         let st = {
-            let mut guard = self.status.lock().unwrap();
+            let mut guard = self.status.lock().unwrap_or_else(|e| e.into_inner());
             mutate(&mut guard);
             guard.clone()
         };

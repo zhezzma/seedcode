@@ -119,3 +119,16 @@ test('teamMemberValid: 名字必填 + agent 型必选引用；inline 人格可�
     agent.agentId = 'a1'
     assert.equal(teamMemberValid(agent), true)
 })
+
+test('loadExtensionsOnce：失败不缓存（与 loadHubToolsOnce / loadHubSkillsOnce 同语义）', async () => {
+    // team-member.ts 依赖 pinia 单例，node 环境无法 import，沿用源码结构断言
+    const { readFileSync } = await import('node:fs')
+    const { resolve, dirname } = await import('node:path')
+    const { fileURLToPath } = await import('node:url')
+    const src = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../src/utils/team-member.ts'), 'utf8')
+    const fn = src.match(/export const loadExtensionsOnce[\s\S]*?\n\}/)?.[0]
+    assert.ok(fn, 'loadExtensionsOnce 应存在')
+    // 失败分支必须释放 in-flight 占位，否则一次网络抖动沉淀为进程生命周期内的永久空清单
+    //（允许注释行；且必须先于 return）
+    assert.match(fn, /\.catch\(\(\) => \{(?:\s*\/\/[^\n]*)*\s*inflightExtensions\.promise = null\s*return \[/)
+})

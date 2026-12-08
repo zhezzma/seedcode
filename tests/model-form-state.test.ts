@@ -235,3 +235,37 @@ test('apiValueForSave: non-chat carries value, chat add omits, chat edit null-cl
     assert.equal(stateModule.apiValueForSave('chat', 'openai-completions', 'add'), undefined)
     assert.equal(stateModule.apiValueForSave('chat', 'openai-completions', 'edit'), null)
 })
+
+// ─── ModelFormModal.vue 接线（静态断言，仓库对 SFC 的既有测试惯例） ──────────
+//
+// 回归背景：组件曾有 `watch(() => formData.type, () => formData.api = '')`。编辑非 chat 模型时
+// watch(props.show) 回填 type+api 后，同一轮 flush 里该 watcher 因 type 变化触发，把刚回填的 api
+// 清空 → 协议下拉空白、保存按钮禁用。用户主动切换类型才需要清空 api，回填不是用户操作：
+// 联动必须挂在 select 的 @change 上，且不得再出现对 formData.type 的 watch。
+test('ModelFormModal: type→api 清空只挂在 select @change（用户主动切换），不再 watch formData.type', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { resolve, dirname } = await import('node:path')
+    const { fileURLToPath } = await import('node:url')
+    const src = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../src/components/models/ModelFormModal.vue'), 'utf8')
+
+    assert.doesNotMatch(src, /watch\(\s*\(\s*\)\s*=>\s*formData\.type/, '不得 watch formData.type（回填时触发会把刚回填的 api 清空）')
+    assert.match(
+        src,
+        /<select v-model="formData\.type"[^>]*@change="onTypeChange"/,
+        '类型 select 应通过 @change 挂用户切换联动',
+    )
+    const fn = src.match(/const onTypeChange = \(\) => \{[\s\S]*?\n\}/)?.[0]
+    assert.ok(fn, 'onTypeChange 应存在')
+    assert.match(fn, /formData\.api = ''/, '用户切换类型后清空 api')
+})
+
+test('ModelFormModal: 回填期间 api 随 type 一起恢复（纯函数行为，供 @change 联动的前提）', async () => {
+    const stateModule = await import('../src/components/models/model-form-state.ts')
+    const formData = stateModule.createDefaultModelFormData()
+    stateModule.applyModelFormData(formData, { id: 'img', name: 'Img', type: 'image', api: 'openrouter-images' })
+    assert.equal(formData.type, 'image')
+    assert.equal(formData.api, 'openrouter-images')
+    // chat 模型不回填继承的 provider 级 api（残留值会成为非法选项）
+    stateModule.applyModelFormData(formData, { id: 'c', name: 'C', type: 'chat', api: 'openai-completions' })
+    assert.equal(formData.api, '')
+})

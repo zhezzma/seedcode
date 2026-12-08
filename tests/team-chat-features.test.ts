@@ -706,7 +706,7 @@ test('AgentGroupTasks: 任务列表 + 点击复用轨迹抽屉（自定义轨迹
     assert.match(tasks, /\/tasks\/\$\{task.taskId\}\/trace\/\$\{encodeURIComponent\(memberKey\)\}\?offset=\$\{offset\}/, 'traceUrl 端点（subId→memberKey 映射）')
     assert.match(tasks, /if \(memberKey === undefined\) throw new Error\(t\('groupTasks.noTrace'\)\)/, '映射缺失显式提示（评审 C-M1）')
     assert.match(tasks, /managedConfig: false/, '非受管配置目标（隐藏模型行）')
-    assert.match(tasks, /useSubagentTrace\(\)/, '抽屉复用（不自建查看器）')
+    assert.match(tasks, /useAgentTrace\(\)/, '抽屉复用（不自建查看器）')
     // 评审 C-I1：statusBadge/traceActive 词表收敛（orphaned/未知终态→error，防尾条永久假流式）
     assert.match(tasks, /\? \(task.outcome === 'completed' \? 'completed' : task.outcome === 'aborted' \? 'aborted' : 'error'\)/, '终态词表收敛')
     // 评审 C-I2：在途载期间到达的回合边界事件不丢弃（补刷标记）
@@ -718,12 +718,12 @@ test('AgentGroupTasks: 任务列表 + 点击复用轨迹抽屉（自定义轨迹
     assert.match(tasks, /border-t border-base-300/, '底行分隔')
 })
 
-test('SubagentTraceDrawer: 自定义轨迹源 + 非受管配置门控', () => {
-    const drawer = read('../src/components/chat/SubagentTraceDrawer.vue')
-    const composable = read('../src/composables/useSubagentTrace.ts')
-    // poll() 走 traceUrl（缺省 subagents 侧车路由——原路径不破坏）
+test('AgentTraceDrawer: 自定义轨迹源 + 非受管配置门控', () => {
+    const drawer = read('../src/components/chat/AgentTraceDrawer.vue')
+    const composable = read('../src/composables/useAgentTrace.ts')
+    // poll() 走 traceUrl（缺省 subagents 侧车路由——原路径保留，路径段经 encodeURIComponent）
     assert.match(drawer, /t.traceUrl !== undefined/, '自定义轨迹源分派')
-    assert.match(drawer, /\/api\/extensions\/subagents\/sessions\/\$\{t.parentSessionId\}\/subagents\/\$\{subId\}\?offset=/, 'subagents 缺省路径保留')
+    assert.match(drawer, /\/api\/extensions\/subagents\/sessions\/\$\{encodeURIComponent\(t\.parentSessionId\)\}\/subagents\/\$\{encodeURIComponent\(subId\)\}\?offset=/, 'subagents 缺省路径保留')
     // 配置面门控：managedConfig=false 不拉 config 不显下拉
     assert.match(drawer, /managedConfig !== false/, 'config 拉取门控')
     assert.match(drawer, /v-if="managedConfig" ref="modelMenuRef"/, '模型下拉门控')

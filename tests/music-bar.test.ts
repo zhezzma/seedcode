@@ -29,7 +29,7 @@ test('音乐状态条挂载到输入框上方 dock 区（bg-agents 之后 taskba
     assert.match(bar, /chat\.musicBar\.status\.'/)
     assert.match(bar, /v-if="task\.status === 'working'"/)
     assert.match(bar, /@click="music\.dismissBar\(\)"/)
-    assert.ok(!bar.includes('useSubagentTrace'), '无轨迹抽屉接线')
+    assert.ok(!bar.includes('useAgentTrace'), '无轨迹抽屉接线')
     // 停止按钮经 stopMusic（audio-gen stop 路由）
     assert.match(bar, /@click="stopMusic\(task\.taskId\)"/)
 })

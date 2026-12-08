@@ -19,7 +19,7 @@ import {
     CommandLineIcon
 } from '@heroicons/vue/24/outline'
 import { useWorkspaceViewer } from '../../composables/useWorkspaceViewer'
-import { useSubagentTrace } from '../../composables/useSubagentTrace'
+import { useAgentTrace } from '../../composables/useAgentTrace'
 import { useChatState } from '../../composables/useChatState'
 import { fetchRawFile, fetchRepos, fetchStatus, fetchTree } from '../../composables/workspace-api.ts'
 import {
@@ -41,9 +41,17 @@ import {
     type DiffLine,
 } from '../../utils/tool-diff.ts'
 import ToolDiffView from './ToolDiffView.vue'
-import { sortBackgroundAgents } from '../../utils/background-agents-sort.ts'
+import { sortAgentRows } from '../../utils/agent-rows-sort.ts'
 import { extractToolResultImages, extractAbsoluteToolResultImagePaths, toolResultText } from '../../utils/tool-result-media.ts'
-import { isSubagentWaiting, isToolHeaderExpandable, subagentWaitingText } from '../../utils/subagent-card.ts'
+import {
+    extractAgentTraceResults,
+    formatAgentCardStatusText,
+    isSubagentWaiting,
+    isToolCardAborted,
+    isToolHeaderExpandable,
+    normalizeAgentTraceRows,
+    subagentWaitingText,
+} from '../../utils/agent-trace-card.ts'
 import { useUiSettingsStore } from '../../stores/setting'
 
 const props = defineProps<{
@@ -52,12 +60,12 @@ const props = defineProps<{
     result?: any
     state?: 'calling' | 'success' | 'error'
     errorMessage?: string
-    details?: any  // subagent 进度详情
+    details?: any  // 代理委托进度详情（subagent / acp_* 等复用 SubagentDetails 契约）
 }>()
 
 const { t } = useI18n()
 const wsViewer = useWorkspaceViewer()
-const traceViewer = useSubagentTrace()
+const traceViewer = useAgentTrace()
 const chatState = useChatState()
 const settings = useUiSettingsStore()
 
@@ -72,27 +80,34 @@ function isTerminalStatus(status?: string) {
     return status === 'completed' || status === 'error' || status === 'aborted'
 }
 
-// ─── Subagent 相关 ─────────────────────────
+// ─── 代理委托卡 / Subagent 相关 ─────────────────────────
+/** subagent 扩展工具本体：排队态目标解析与受管运行配置（/subagents/:subId/config）仅它拥有 */
 const isSubagentTool = computed(() => {
     return props.toolName === 'subagent'
 })
 
-/** 子代理结果列表 */
-const subagentResults = computed(() => {
-    return props.details?.results || []
+/** 已失败工具卡是否源自明确中止（pi-durable `<harness>` abort 诊断 / 消息级 abort），避免中止后的残留非终态行误判为 error */
+const cardAborted = computed(() => {
+    return props.state === 'error' && isToolCardAborted(props.result, props.errorMessage)
+})
+
+/** 委托代理结果列表（严格校验 SubagentDetails 契约，并按卡片结算态归一化残留非终态，使行/排序/抽屉与头部同口径） */
+const agentTraceResults = computed(() => {
+    return normalizeAgentTraceRows(extractAgentTraceResults(props.details), props.details?.mode, props.state, cardAborted.value)
+})
+
+/** 是否按「代理进度卡 + 轨迹抽屉」渲染：由 SubagentDetails 契约驱动（覆盖 subagent 与
+ *  acp_<alias>/acp_<group>/acp_fanout 等复用同契约的委托工具，不误伤 web_search/memory_search/acp_status/acp_login） */
+const hasAgentTraceCard = computed(() => {
+    return isSubagentTool.value || agentTraceResults.value.length > 0
 })
 
 /** 展示序：运行中置顶 + 最近活动倒序（status 全量清单的历史工人不再把运行中的埋底；
- *  与 BgAgentsBar 同规则，utils/background-agents-sort 单一事实源）。数据源/抽屉定位
- *  仍用 subagentResults（顺序无关）。 */
-const subagentRows = computed(() => sortBackgroundAgents(subagentResults.value as any[]))
+ *  与 BgAgentsBar 同规则，utils/agent-rows-sort 单一事实源）。数据源/抽屉定位
+ *  仍用 agentTraceResults（顺序无关）。 */
+const agentTraceRows = computed(() => sortAgentRows(agentTraceResults.value as any[]))
 
-/** 子代理整体状态文字 */
-const subagentStatusText = computed(() => {
-    return props.details?.statusText || ''
-})
-
-/** 获取子代理状态对应的图标（前台 pending→…；后台 working/idle 由 status 动作 traceResults 随行） */
+/** 获取代理状态对应的图标（前台 pending→…；后台 working/idle 由 status 动作 traceResults 随行） */
 function getStatusIcon(status?: string) {
     switch (status) {
         case 'pending': return '⏳'
@@ -108,7 +123,7 @@ function getStatusIcon(status?: string) {
     }
 }
 
-/** 获取状态对应的 CSS 颜色类（working 同 thinking 信息色、idle 同默认弱化色，与 SubagentTraceDrawer 徽标对齐） */
+/** 获取状态对应的 CSS 颜色类（working 同 thinking 信息色、idle 同默认弱化色，与 AgentTraceDrawer 徽标对齐） */
 function getStatusColorClass(status?: string) {
     switch (status) {
         case 'thinking': return 'text-info'
@@ -137,36 +152,26 @@ function getStatusLabel(status?: string) {
     }
 }
 
-/** 格式化耗时；endedAt 存在时显示静态时长（完成后不再随当前时间增长） */
+/** 格式化耗时；endedAt 存在时显示静态时长（完成后不再随当前时间增长，下限 0 防时钟偏差出负数） */
 function formatElapsed(startedAt?: number, endedAt?: number) {
     if (!startedAt) return ''
-    const elapsed = Math.round(((endedAt ?? Date.now()) - startedAt) / 1000)
+    const elapsed = Math.max(0, Math.round(((endedAt ?? Date.now()) - startedAt) / 1000))
     if (elapsed < 60) return `${elapsed}s`
     const min = Math.floor(elapsed / 60)
     const sec = elapsed % 60
     return `${min}m ${sec}s`
 }
 
-/** 格式化 token 数量 */
-function formatTokens(count: number) {
-    if (count < 1000) return count.toString()
-    if (count < 10000) return `${(count / 1000).toFixed(1)}k`
-    return `${Math.round(count / 1000)}k`
-}
-
 const statusText = computed(() => {
-    // 对 subagent 工具始终显示富状态（运行中与完成后保持一致的结构与文案）。
-    // 取置顶行（排序后最相关：运行中/最近活动；后台多工人时标题不取垫底老工人）
-    if (isSubagentTool.value && subagentRows.value.length > 0) {
-        const r = subagentRows.value[0]
-        const icon = getStatusIcon(r?.status)
-        const label = getStatusLabel(r?.status)
-        return `${icon} ${props.toolName}: ${r?.agent || ''} ${label}`
+    // 对带代理进度结果的卡片始终显示富状态（运行中与完成后保持一致的结构与文案）。
+    // 前台多结果（如 acp_fanout / race）按全体汇总，单行/后台清单取置顶行
+    if (hasAgentTraceCard.value && agentTraceRows.value.length > 0) {
+        return formatAgentCardStatusText(props.toolName, agentTraceRows.value, props.details?.mode, getStatusIcon, getStatusLabel, props.state, cardAborted.value)
     }
     // 排队态（calling 且尚无进度 details）：本轮被 pi-durable 转串行时（含任一 sequential 工具，
     // 如 MCP destructive 工具），其余 subagent 调用在 checkpoint.pending 里等前一个跑完，
     // 没有 start/details——不能只显示「正在调用 subagent...」，至少要能看出是哪个子代理
-    if (isSubagentTool.value && isSubagentWaiting(props.state, subagentResults.value)) {
+    if (isSubagentTool.value && isSubagentWaiting(props.state, agentTraceResults.value)) {
         return subagentWaitingText(props.toolName, props.args, getStatusLabel('pending'), getStatusIcon('pending'))
     }
     switch (props.state) {
@@ -410,31 +415,32 @@ const writeDiffLines = computed<DiffLine[] | null>(() => {
 /** 当前卡应显示 diff 视图时的行数据（edit/write 之外恒为 null） */
 const fileDiffLines = computed<DiffLine[] | null>(() => editDiffLines.value ?? writeDiffLines.value)
 
-// ─── 子代理轨迹查看 ─────────────────────────
-/** 任一子代理带回 subagentSessionId 即可查看落盘轨迹 */
+// ─── 代理轨迹查看 ─────────────────────────
+/** 任一代理结果带回 subagentSessionId 即可查看落盘轨迹 */
 const canViewTrace = computed(() => {
-    return isSubagentTool.value && subagentResults.value.some((r: any) => r?.subagentSessionId)
+    return hasAgentTraceCard.value && agentTraceResults.value.some((r: any) => r?.subagentSessionId)
 })
 
-/** 打开轨迹抽屉（全局状态，抽屉在 HomeView 挂载；点在哪个子代理行上就定位哪个 tab） */
+/** 打开轨迹抽屉（全局状态，抽屉在 HomeView 挂载；点在哪个代理行上就定位哪个 tab） */
 function openTrace(subId?: string) {
     // 优先用服务端随 details 下发的 sessionId（轨迹真实落盘归属）：会话树内切分支后
     // 当前会话 id（树根）与工具运行的分支 conversation id 会分叉，旧卡片无此字段时
     // 回落当前会话 id（根分支场景两者一致，兼容历史）
     const parentSessionId = props.details?.sessionId || chatState.currentSession?.id
     if (!parentSessionId) return
-    traceViewer.open(parentSessionId, subagentResults.value, subId)
+    // 非 subagent 工具（如 acp_*）不经 subagents 运行配置端点管理，关闭 managedConfig 避免抽屉 GET /config 404
+    traceViewer.open(parentSessionId, agentTraceResults.value, subId, isSubagentTool.value ? undefined : { managedConfig: false })
 }
 
-/** 头部可展开（有 body 可看）：普通工具卡恒可；subagent 卡仅在无轨迹可开时——resume 清单、
+/** 头部可展开（有 body 可看）：普通工具卡恒可；代理轨迹卡仅在无轨迹可开时——resume 清单、
  *  排队中（整轮被转串行、尚无 start/details）、运行中但尚未拿到 subagentSessionId、失败兜底。
  *  此前仅 error 才可展开：排队中的 subagent 卡既是「正在调用 subagent...」占位又是点击死区。 */
-const headerExpandable = computed(() => isToolHeaderExpandable(isSubagentTool.value, canViewTrace.value))
+const headerExpandable = computed(() => isToolHeaderExpandable(hasAgentTraceCard.value, canViewTrace.value))
 
-/** 头部点击：subagent 卡有轨迹直接打开轨迹，否则展开/收起（看 args / 错误）；其他工具卡展开/收起 */
+/** 头部点击：代理轨迹卡有轨迹直接打开轨迹，否则展开/收起（看 args / 错误）；其他工具卡展开/收起 */
 function onHeaderClick() {
     if (canViewTrace.value) {
-        openTrace()
+        openTrace(agentTraceRows.value.find((r) => r?.subagentSessionId)?.subagentSessionId)
         return
     }
     toggleOpen()
@@ -443,7 +449,7 @@ function onHeaderClick() {
 
 <template>
     <div class="card   bg-base-200  overflow-hidden  ">
-        <!-- Header（subagent 卡有轨迹时点击直接开轨迹、无展开体；其余与普通工具卡一样展开/收起） -->
+        <!-- Header（代理轨迹卡有轨迹时点击直接开轨迹、无展开体；其余与普通工具卡一样展开/收起） -->
         <div @click="onHeaderClick"
             class="flex items-center gap-2 px-3 py-2 cursor-pointer select-none  bg-base-200  text-sm">
             <!-- Status Icon -->
@@ -459,16 +465,16 @@ function onHeaderClick() {
                 {{ statusText }}
             </div>
 
-            <!-- Toggle Icon（subagent 卡有轨迹可开时不显示——点击直接开轨迹；无轨迹时与展开体同条件显示） -->
+            <!-- Toggle Icon（代理轨迹卡有轨迹可开时不显示——点击直接开轨迹；无轨迹时与展开体同条件显示） -->
             <div v-if="headerExpandable" class="flex-none text-base-content/50">
                 <ChevronDownIcon v-if="isOpen" class="w-4 h-4" />
                 <ChevronRightIcon v-else class="w-4 h-4" />
             </div>
         </div>
 
-        <!-- Subagent Progress (运行中与完成后均可见，保持一致结构) -->
-        <div v-if="isSubagentTool && subagentResults.length > 0" class="px-3 py-2 pt-0">
-            <div v-for="(r, idx) in subagentRows" :key="idx"
+        <!-- Agent Trace Progress (运行中与完成后均可见，保持一致结构) -->
+        <div v-if="hasAgentTraceCard && agentTraceResults.length > 0" class="px-3 py-2 pt-0">
+            <div v-for="(r, idx) in agentTraceRows" :key="r.subagentSessionId || r.bgName || idx"
                 class="flex items-center gap-2 py-1" :class="{ 'border-t border-base-300 mt-1 pt-1': Number(idx) > 0 }">
                 <!-- Status icon -->
                 <span class="text-sm flex-none">{{ getStatusIcon(r.status) }}</span>
@@ -486,23 +492,23 @@ function onHeaderClick() {
                 <span v-if="r.status === 'tool_running' && r.currentTool" class="text-xs text-warning/80 font-mono">→ {{ r.currentTool }}</span>
                 <!-- Turn info -->
                 <span v-if="Number(r.usage?.turns) > 0" class="text-xs text-base-content/40">Turn {{ r.usage.turns }}</span>
-                <!-- Elapsed（终态且有 endedAt 显示静态时长；历史数据无 endedAt 则隐藏，避免计时器无限增长） -->
-                <span v-if="r.startedAt && (!isTerminalStatus(r.status) || r.endedAt)" class="text-xs text-base-content/40 ml-auto">{{ formatElapsed(r.startedAt, r.endedAt) }}</span>
-                <!-- 轨迹入口：点击直接定位到该子代理的 tab -->
+                <!-- Elapsed（运行中显示动态耗时；结算后仅 endedAt 存在时显示静态时长，避免历史/残留行计时器无限增长） -->
+                <span v-if="r.startedAt && ((state === 'calling' && !isTerminalStatus(r.status)) || r.endedAt)" class="text-xs text-base-content/40 ml-auto">{{ formatElapsed(r.startedAt, r.endedAt) }}</span>
+                <!-- 轨迹入口：点击直接定位到该代理的 tab -->
                 <button v-if="r.subagentSessionId"
                     class="btn btn-ghost btn-xs btn-circle flex-none text-base-content/40 hover:text-primary"
-                    :title="$t('subagentTrace.viewAgentTrace', { agent: r.agent })" @click.stop="openTrace(r.subagentSessionId)">
+                    :title="$t('agentTrace.viewAgentTrace', { agent: r.agent })" @click.stop="openTrace(r.subagentSessionId)">
                     <CommandLineIcon class="w-3 h-3" />
                 </button>
             </div>
             <!-- Streaming text preview -->
-            <div v-if="subagentResults.length === 1 && subagentResults[0].streamingText && subagentResults[0].status === 'thinking'"
+            <div v-if="state === 'calling' && agentTraceResults.length === 1 && agentTraceResults[0].streamingText && agentTraceResults[0].status === 'thinking'"
                 class="mt-1 text-xs text-base-content/50 font-mono truncate max-w-full">
-                <span class="opacity-60">▸ </span>{{ subagentResults[0].streamingText.slice(-150) }}
+                <span class="opacity-60">▸ </span>{{ agentTraceResults[0].streamingText.slice(-150) }}
             </div>
         </div>
 
-        <!-- Details Body（与 headerExpandable 同条件：subagent 卡仅无轨迹可开时展开 args/结果/错误） -->
+        <!-- Details Body（与 headerExpandable 同条件：代理轨迹卡仅无轨迹可开时展开 args/结果/错误） -->
         <div v-if="isOpen && headerExpandable" class="px-3 py-2 pt-0 space-y-2" >
                 <!-- Arguments -->
                 <div>

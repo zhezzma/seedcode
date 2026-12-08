@@ -910,10 +910,10 @@ export default {
         statusRunning: 'Running',
         relayDepth: 'Relay ×{depth}',
     },
-    subagentTrace: {
-        title: 'Subagent Trace',
+    agentTrace: {
+        title: 'Agent Trace',
         viewAgentTrace: 'View {agent} trace',
-        empty: 'No trace yet (subagent has not produced output)',
+        empty: 'No trace yet (agent has not produced output)',
         cleaned: ' (trace cleaned up or not yet created)',
         loadFailed: 'Failed to load',
         config: {

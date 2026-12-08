@@ -110,10 +110,13 @@ const createDisabledReason = computed(() => {
     return ''
 })
 const valid = computed(() => createDisabledReason.value === '')
+/** 可选 Agent = 全量剔除 hub（hub 自身不可作为成员引用，服务端 invalidMembersReason 会 400）。
+ *  徽标分母、空态与 filteredAgents 同源：此前分母/空态读 agentsList，存在 hub 时显示 3/4，
+ *  仅有 hub 时误显「无搜索结果」而非「暂无智能体」 */
+const selectableAgents = computed(() => agentsState.agentsList.filter(agent => agent.id !== HUB_AGENT_ID))
 const filteredAgents = computed(() => {
     const query = agentQuery.value.trim().toLocaleLowerCase()
-    // hub 自身不可作为成员引用（服务端 invalidMembersReason 会 400）
-    const selectable = agentsState.agentsList.filter(agent => agent.id !== HUB_AGENT_ID)
+    const selectable = selectableAgents.value
     if (!query) return selectable
     return selectable.filter(agent =>
         [agent.name, agent.description, agent.id]
@@ -140,8 +143,10 @@ const loadAgents = async () => {
     }
 }
 onMounted(() => {
-    if (modelsState.providers.value && Object.keys(modelsState.providers.value).length === 0) {
-        modelsState.loadModels()
+    if (modelsState.providers.value.length === 0) {
+        // loadModels 失败会重新抛出（useModelsState）：浮动 Promise 不 catch = Unhandled Rejection；
+        // 失败仅影响成员弹窗的模型下拉（空列表），静默即可
+        void modelsState.loadModels().catch(() => { })
     }
     void loadAgents()
 })
@@ -222,18 +227,33 @@ const onAgentDragStart = (event: DragEvent, agent: AgentInfo) => {
     event.dataTransfer.setData('text/plain', agent.id)
 }
 
-const onAgentDragEnter = () => {
+/** 只认自定义 MIME 的拖拽（与 onAgentDrop 同口径）：拖入任意文本/文件时落区不高亮 */
+const isAgentDrag = (event: DragEvent): boolean =>
+    Array.from(event.dataTransfer?.types ?? []).includes(AGENT_DRAG_TYPE)
+
+const onAgentDragEnter = (event: DragEvent) => {
+    if (!isAgentDrag(event)) return
+    event.preventDefault()
     dragDepth += 1
     dragActive.value = true
 }
 
 const onAgentDragOver = (event: DragEvent) => {
+    if (!isAgentDrag(event)) return
+    event.preventDefault()
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
 }
 
-const onAgentDragLeave = () => {
+const onAgentDragLeave = (event: DragEvent) => {
+    if (!isAgentDrag(event)) return
     dragDepth = Math.max(0, dragDepth - 1)
     if (dragDepth === 0) dragActive.value = false
+}
+
+/** 源行 dragend（松手 / Esc 取消 / 落到窗外）：无条件复位，dragleave 不成对的边缘场景不残留高亮 */
+const onAgentDragEnd = () => {
+    dragDepth = 0
+    dragActive.value = false
 }
 
 const onAgentDrop = (event: DragEvent) => {
@@ -386,7 +406,7 @@ const submit = async () => {
                     <h3 class="text-lg font-bold flex items-center gap-2">
                         <UsersIcon class="w-5 h-5 text-primary" />
                         {{ $t('sidebar.groupAgentsSection') }}
-                        <span class="badge badge-neutral badge-sm">{{ filteredAgents.length }}/{{ agentsState.agentsList.length }}</span>
+                        <span class="badge badge-neutral badge-sm">{{ filteredAgents.length }}/{{ selectableAgents.length }}</span>
                     </h3>
                     <!-- 搜索框（ModelSelectMenuContent 同款：relative + 绝对定位放大镜） -->
                     <div class="relative">
@@ -398,7 +418,7 @@ const submit = async () => {
                         <p class="text-center italic text-sm">{{ $t('sidebar.groupAgentsLoadFailed') }}</p>
                         <button class="btn btn-ghost btn-sm" @click="loadAgents">{{ $t('common.refresh') }}</button>
                     </div>
-                    <div v-else-if="agentsState.agentsList.length === 0" class="flex flex-col items-center justify-center p-8 text-base-content/50">
+                    <div v-else-if="selectableAgents.length === 0" class="flex flex-col items-center justify-center p-8 text-base-content/50">
                         <div class="text-4xl mb-4">🤖</div>
                         <p class="text-center italic text-sm">{{ $t('sidebar.groupNoAgents') }}</p>
                     </div>
@@ -409,7 +429,7 @@ const submit = async () => {
                         <div v-for="agent in filteredAgents" :key="agent.id"
                             class="group flex items-stretch pl-4 transition-colors"
                             :class="[isAdded(agent.id) ? '' : 'cursor-grab hover:bg-base-300 active:cursor-grabbing']"
-                            :draggable="!isAdded(agent.id)" @dragstart="onAgentDragStart($event, agent)">
+                            :draggable="!isAdded(agent.id)" @dragstart="onAgentDragStart($event, agent)" @dragend="onAgentDragEnd">
                             <div class="self-center shrink-0 my-3 mr-3">
                                 <AgentAvatar :avatar="agent.avatar" :name="agent.name || agent.id" size="sm" />
                             </div>
@@ -432,8 +452,8 @@ const submit = async () => {
                         </div>
                     </div>
                 </section>
-                <section class="order-1 flex min-w-0 flex-1 flex-col gap-4 lg:order-2" @dragenter.prevent="onAgentDragEnter"
-                    @dragover.prevent="onAgentDragOver" @dragleave="onAgentDragLeave" @drop.prevent="onAgentDrop">
+                <section class="order-1 flex min-w-0 flex-1 flex-col gap-4 lg:order-2" @dragenter="onAgentDragEnter($event)"
+                    @dragover="onAgentDragOver($event)" @dragleave="onAgentDragLeave($event)" @drop.prevent="onAgentDrop">
                     <div class="flex justify-between items-center">
                         <h3 class="text-lg font-bold flex items-center gap-2">
                             <UserGroupIcon class="w-5 h-5 text-primary" />

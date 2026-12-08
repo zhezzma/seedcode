@@ -6,17 +6,17 @@ import { fileURLToPath } from 'node:url'
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 
-// ==================== 子代理轨迹推送接线（ext.subagent_trace → 抽屉增量） ====================
+// ==================== 代理轨迹推送接线（ext.subagent_trace → 抽屉增量） ====================
 //
-// 服务端 subagents 扩展在轨迹侧车覆写同刻扇出增量（offset/total 与只读路由同源）。
+// 服务端 subagents / acp-agents 扩展在轨迹侧车覆写同刻扇出增量（offset/total 与只读路由同源）。
 // 客户端抽屉：打开时一次性 GET 全量（offset 0），运行中增量走推送；轮询自旋链删除，
 // poll 保留为一次性缺口拉平路径。
 //
-// 注：SubagentTraceDrawer.vue 依赖 vue 响应性单例，无法在 node 环境 import，
+// 注：AgentTraceDrawer.vue 依赖 vue 响应性单例，无法在 node 环境 import，
 // 沿用源码结构断言模式。
 
 const repoRoot = path.resolve(__dirname, '..')
-const drawer = readFileSync(path.join(repoRoot, 'src/components/chat/SubagentTraceDrawer.vue'), 'utf8')
+const drawer = readFileSync(path.join(repoRoot, 'src/components/chat/AgentTraceDrawer.vue'), 'utf8')
 
 test('抽屉订阅 ext.subagent_trace（两仓事件名契约）并经 onExtensionEvent 总线', () => {
     assert.match(
@@ -44,11 +44,11 @@ test('订阅处理器：归属（key=parentSessionId + subId）与载荷形状�
 })
 
 test('applyTraceDelta 委托纯函数游标：重叠续接/缺口/收缩统一处理 + 对账兜底', () => {
-    // 三态判定核心在 src/utils/subagent-trace-cursor.ts（行为级测试见
-    // tests/subagent-trace-cursor.test.ts）；抽屉侧断言委托关系与结果分派
+    // 三态判定核心在 src/utils/agent-trace-cursor.ts（行为级测试见
+    // tests/agent-trace-cursor.test.ts）；抽屉侧断言委托关系与结果分派
     assert.match(
         drawer,
-        /import \{ resolveTraceDelta \} from '\.\.\/\.\.\/utils\/subagent-trace-cursor'/,
+        /import \{ resolveTraceDelta \} from '\.\.\/\.\.\/utils\/agent-trace-cursor'/,
         '三态判定应委托纯函数模块（行为级测试覆盖处）',
     )
     const start = drawer.indexOf('function applyTraceDelta')
@@ -71,9 +71,30 @@ test('applyTraceDelta 委托纯函数游标：重叠续接/缺口/收缩统一�
 test('初始载入保留一次性 GET（快照线不携带大轨迹，首屏仍走 offset 全量）', () => {
     assert.match(
         drawer,
-        /\/api\/extensions\/subagents\/sessions\/\$\{t\.parentSessionId\}\/subagents\/\$\{subId\}\?offset=/,
+        /\/api\/extensions\/subagents\/sessions\/\$\{encodeURIComponent\(t\.parentSessionId\)\}\/subagents\/\$\{encodeURIComponent\(subId\)\}\?offset=/,
         '一次性 GET 路径应保留（首载 + 缺口拉平）',
     )
     // 请求 offset 必须取发送时刻的游标快照（响应期间可能被推送推进 → 重叠切片依赖它）
     assert.match(drawer, /const requestedOffset = traceOffset/, '发送时刻游标快照应存在')
+})
+
+test('路径段一律 encodeURIComponent：抽屉已复用到 acp_* 等外部代理，subagentSessionId 不保证是安全字符', () => {
+    // 与 useBackgroundAgents.stopAgent 同口径；含 / ? # % 的 id 不再截断路径或注入参数
+    const configUrls = drawer.match(/\/subagents\/sessions\/\$\{encodeURIComponent\(t\.parentSessionId\)\}\/subagents\/\$\{encodeURIComponent\(subId\)\}\/config/g) ?? []
+    assert.equal(configUrls.length, 2, 'GET 与 PUT /config 两处都应编码')
+    // 任何未编码的插值都不允许出现在 subagents 路由里
+    assert.doesNotMatch(drawer, /subagents\/sessions\/\$\{t\.parentSessionId\}/)
+    assert.doesNotMatch(drawer, /\/subagents\/\$\{subId\}/)
+})
+
+test('reload：poll 之后校验代际——切 tab/关抽屉后旧链不得关掉新 tab 的加载态或抢跑对账', () => {
+    const start = drawer.indexOf('async function reload()')
+    assert.ok(start >= 0, 'reload 应存在')
+    const fn = drawer.slice(start, start + 1200)
+    assert.match(fn, /const epoch = \+\+pollEpoch/, 'reload 应占代')
+    assert.match(fn, /await poll\(\)\s*(?:\/\/[^\n]*\n\s*)*if \(epoch !== pollEpoch\) return/, 'poll 返回后应先校验代际')
+    const guard = fn.indexOf('if (epoch !== pollEpoch) return')
+    const setLoading = fn.indexOf('loading.value = false')
+    const reconcile = fn.indexOf('startReconcile()')
+    assert.ok(guard > 0 && guard < setLoading && guard < reconcile, '代际校验必须先于 loading=false 与 startReconcile')
 })

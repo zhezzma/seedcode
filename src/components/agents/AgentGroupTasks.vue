@@ -3,7 +3,7 @@
  * 群任务历史 tab（AgentGroupManage 第一 tab；v7.3）：
  * 在飞 + 历史全量代理任务（GroupTurnTask durable 任务面）——GET
  * /groups/:id/tasks 分页列表（新→旧；queue 位置标注），点击任务拉详情
- * （成员执行面：子会话映射）后复用 SubagentTraceDrawer 看执行过程
+ * （成员执行面：子会话映射）后复用 AgentTraceDrawer 看执行过程
  * （traceUrl 自定义轨迹源 = /tasks/:id/trace/:memberKey，侧车同契约；
  * managedConfig: false 隐藏模型配置行）。
  *
@@ -18,7 +18,7 @@ import { ArrowPathIcon, ChevronRightIcon, ClipboardDocumentListIcon, UserIcon } 
 import { apiGet } from '../../composables/api-client'
 import { useToast } from '../../composables/useToast'
 import { onExtensionEvent } from '../../composables/extension-events'
-import { useSubagentTrace } from '../../composables/useSubagentTrace'
+import { useAgentTrace } from '../../composables/useAgentTrace'
 import { TEAM_STATE_EVENT } from '../../composables/useSessionsState'
 
 export interface GroupTaskItem {
@@ -52,7 +52,7 @@ const props = defineProps<{
 
 const { t } = useI18n()
 const toast = useToast()
-const trace = useSubagentTrace()
+const trace = useAgentTrace()
 
 const loading = ref(false)
 const tasks = ref<GroupTaskItem[]>([])

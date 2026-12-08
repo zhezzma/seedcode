@@ -20,7 +20,7 @@ import ChatInput from '../components/chat/ChatInput.vue'
 import ChatDockArea from '../components/chat/ChatDockArea.vue'
 import SessionTreeModal from '../components/chat/SessionTreeModal.vue'
 import SessionTreeRail from '../components/chat/SessionTreeRail.vue'
-import SubagentTraceDrawer from '../components/chat/SubagentTraceDrawer.vue'
+import AgentTraceDrawer from '../components/chat/AgentTraceDrawer.vue'
 import VoiceChatOverlay from '../components/chat/VoiceChatOverlay.vue'
 import MediaPreviewOverlay from '../components/chat/MediaPreviewOverlay.vue'
 import WorkspacePanel from '../components/workspace/WorkspacePanel.vue'
@@ -1172,8 +1172,8 @@ async function applyDefaultSessionBehavior() {
                 :leaf-id="chatState.sessionLeafId" :busy="sessionTreeBusy"
                 @close="showSessionTreeModal = false" @jump-to-entry="handleJumpToTreeEntry" />
 
-            <!-- 子代理轨迹抽屉（全局状态驱动，ToolInvocation 卡片按钮打开） -->
-            <SubagentTraceDrawer />
+            <!-- 代理轨迹抽屉（全局状态驱动，ToolInvocation / BgAgentsBar / AgentGroupTasks 打开） -->
+            <AgentTraceDrawer />
         </div>
 
         <!-- Workspace Panel (PC 右侧侧栏，可拖宽)。!isMobile：移动端由 drawer 实例负责，

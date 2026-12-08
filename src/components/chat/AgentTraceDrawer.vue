@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 子代理轨迹抽屉：实时查看 + 刷新恢复重放。
+ * 代理轨迹抽屉：实时查看 + 刷新恢复重放（复用方：subagent 子代理、群聊成员任务、acp_* 外部代理）。
  *
  * 数据流：GET /api/extensions/subagents/sessions/:parentSessionId/subagents/:subId?offset=N
  * 增量拉取落盘 jsonl（subagents 扩展写入），entries 只增不删，offset 累计即可。
@@ -21,9 +21,9 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ChevronDownIcon, XMarkIcon, CpuChipIcon, LightBulbIcon, CheckIcon } from '@heroicons/vue/24/outline'
 import { apiGet, apiPut, ApiError } from '../../composables/api-client'
 import { onExtensionEvent } from '../../composables/extension-events'
-import { resolveTraceDelta } from '../../utils/subagent-trace-cursor'
+import { resolveTraceDelta } from '../../utils/agent-trace-cursor'
 import { i18n } from '../../i18n'
-import { useSubagentTrace, type SubagentTraceTarget } from '../../composables/useSubagentTrace'
+import { useAgentTrace, type AgentTraceTarget } from '../../composables/useAgentTrace'
 import { splitModelId } from '../../composables/useChatState'
 import { useModelsState } from '../../composables/useModelsState'
 import { createContentConverter, type DisplayMessage, type DisplayBlock } from '../../composables/useChatMessages'
@@ -32,15 +32,15 @@ import { writeClipboard } from '../../utils/clipboard'
 import MessageBubble from './MessageBubble.vue'
 import ModelSelectMenuContent from '../models/ModelSelectMenuContent.vue'
 
-const trace = useSubagentTrace()
+const trace = useAgentTrace()
 const { currentReadingMsgId, readAloud: ttsReadAloud } = useTTS()
 const modelsState = useModelsState()
 // 会话模型选择器同款模型列表（ComputedRef，模板自动解包）
 const availableModels = modelsState.availableModels
 
-// ─── Tab（每个有 subagentSessionId 的子代理一个）───
+// ─── Tab（每个有 subagentSessionId 的代理一个）───
 const tabs = computed(() => {
-    const t: SubagentTraceTarget | null = trace.current.value
+    const t: AgentTraceTarget | null = trace.current.value
     if (!t) return []
     return t.results.filter((r: any) => r?.subagentSessionId)
 })
@@ -51,11 +51,11 @@ const activeSubId = ref('')
 
 const activeResult = computed(() => tabs.value.find((r: any) => r.subagentSessionId === activeSubId.value))
 
-/** 轨迹源受管面：subagents 目标（缺省 true）才有运行配置端点；群成员等
- *  自定义源（managedConfig: false）隐藏模型/思考下拉，只留状态徽标 */
+/** 轨迹源受管面：subagents 目标（缺省 true）才有运行配置端点；群成员、acp_* 外部代理等
+ *  非受管源（managedConfig: false）隐藏模型/思考下拉，只留状态徽标 */
 const managedConfig = computed(() => trace.current.value?.managedConfig !== false)
 
-// 活跃子代理（状态非终态）：正在直播的轨迹尾块思考走纯文本（is-loading 透传给
+// 活跃代理（状态非终态）：正在直播的轨迹尾块思考走纯文本（is-loading 透传给
 // MessageBubble → ThinkingBlock），不做 markdown 全量重渲——抽屉 1.5s 轮询一次，
 // markdown 分支会随思考文本增长每次全量双渲染，是抽屉卡顿主因
 const traceActive = computed(() => {
@@ -93,7 +93,7 @@ async function loadRuntimeConfig(): Promise<void> {
     if (!key || !t || !subId) return
     try {
         const res = await apiGet<SubagentRuntimeConfig>(
-            `/api/extensions/subagents/sessions/${t.parentSessionId}/subagents/${subId}/config`,
+            `/api/extensions/subagents/sessions/${encodeURIComponent(t.parentSessionId)}/subagents/${encodeURIComponent(subId)}/config`,
             true, // 静默：失败写内联 configError，不打断轨迹浏览
         )
         if (configKey.value !== key) return // 晚到（切 tab/关抽屉）：丢弃
@@ -103,7 +103,7 @@ async function loadRuntimeConfig(): Promise<void> {
     } catch (e: any) {
         if (configKey.value !== key) return
         if (epoch !== saveEpoch) return // 同上：save 发起后的晚到失败不再改写当前状态
-        configError.value = e?.message || (i18n.global as any).t('subagentTrace.loadFailed')
+        configError.value = e?.message || (i18n.global as any).t('agentTrace.loadFailed')
     }
 }
 
@@ -118,7 +118,7 @@ async function saveRuntimeConfig(patch: { provider?: string; model?: string; thi
     const epoch = ++saveEpoch
     try {
         const res: SubagentRuntimeConfig = await apiPut(
-            `/api/extensions/subagents/sessions/${t.parentSessionId}/subagents/${subId}/config`,
+            `/api/extensions/subagents/sessions/${encodeURIComponent(t.parentSessionId)}/subagents/${encodeURIComponent(subId)}/config`,
             patch,
         )
         if (configKey.value !== key) return
@@ -266,7 +266,7 @@ let pollEpoch = 0
 let traceOffset = 0
 
 /** 统一增量应用口（HTTP 初始载入与推送增量两路同游标语义）：三态判定委托
- *  resolveTraceDelta 纯函数（行为级测试见 tests/subagent-trace-cursor.test.ts）。
+ *  resolveTraceDelta 纯函数（行为级测试见 tests/agent-trace-cursor.test.ts）。
  *  返回 'resync'（缺口/total 收缩）时调用方回退全量重拉。 */
 function applyTraceDelta(delta: TraceEntry[], total: number, baseOffset: number): 'apply' | 'noop' | 'resync' {
     const r = resolveTraceDelta({ total, baseOffset, traceOffset })
@@ -293,10 +293,12 @@ async function poll() {
     // 发送时刻的游标快照：响应期间游标可能被推送推进，重叠切片依赖它
     const requestedOffset = traceOffset
     try {
-        // 轨迹源：自定义（群聊任务 tab）或 subagents 侧车路由缺省
+        // 轨迹源：自定义（群聊任务 tab）或 subagents 侧车路由缺省。路径段一律 encodeURIComponent：
+        // 抽屉已复用到 acp_* 等外部代理，subagentSessionId 不保证是 URL 安全字符
+        //（含 / ? # % 会截断路径或注入参数；与 useBackgroundAgents.stopAgent 同口径）
         const url = t.traceUrl !== undefined
             ? t.traceUrl(subId, requestedOffset)
-            : `/api/extensions/subagents/sessions/${t.parentSessionId}/subagents/${subId}?offset=${requestedOffset}`
+            : `/api/extensions/subagents/sessions/${encodeURIComponent(t.parentSessionId)}/subagents/${encodeURIComponent(subId)}?offset=${requestedOffset}`
         const res = await apiGet<any>(url, true) // 静默：失败由内联 loadError 呈现，不弹全局 toast
         // 代际已过（切 tab / 重开 / 关闭 / 卸载）：丢弃响应，新链由 reload 发起
         if (epoch !== pollEpoch || t !== trace.current.value || subId !== activeSubId.value) return
@@ -310,7 +312,7 @@ async function poll() {
     } catch (e: any) {
         if (epoch !== pollEpoch || t !== trace.current.value || subId !== activeSubId.value) return
         // 主 session 删除后目录级联清理 / 服务不可达：显示（无轮询重试，下次缺口/重开触发）
-        loadError.value = e?.message || (i18n.global as any).t('subagentTrace.loadFailed')
+        loadError.value = e?.message || (i18n.global as any).t('agentTrace.loadFailed')
         lastErrorStatus.value = e instanceof ApiError ? e.code : 0
     }
 }
@@ -335,7 +337,7 @@ const unsubscribeTracePush = onExtensionEvent('ext.subagent_trace', (data, key) 
 /** 切 tab / 打开：清空重放（清状态后一次性 GET 全量，运行中增量走推送线） */
 async function reload() {
     stopReconcile()
-    pollEpoch++ // 作废在途请求
+    const epoch = ++pollEpoch // 作废在途请求
     entries.value = []
     traceOffset = 0
     // 全局 surface 注册表会被会话切换 clearAllSurfaces 清空，持久 Set 若不同步清理
@@ -346,6 +348,9 @@ async function reload() {
     followTail.value = true
     loading.value = true
     await poll()
+    // poll 期间已切 tab / 关抽屉 / 卸载（代际前进）：loading 与对账由新一代 reload 负责，
+    // 旧链不得提前关掉新 tab 的加载态（否则闪现「暂无轨迹」空态）或抢跑 startReconcile
+    if (epoch !== pollEpoch) return
     loading.value = false
     // 抽屉仍开着才续对账（trace.current 在 reload 期间被清空则不重启）
     if (trace.current.value) startReconcile()
@@ -524,12 +529,12 @@ function close() {
                     <div class="sm:hidden mx-auto mb-2 h-1 w-10 cursor-pointer rounded-full bg-base-content/20"
                         @click="close()"></div>
                     <div class="flex items-center gap-2">
-                        <div class="text-sm font-semibold text-base-content/80 flex-1">{{ $t('subagentTrace.title') }}</div>
+                        <div class="text-sm font-semibold text-base-content/80 flex-1">{{ $t('agentTrace.title') }}</div>
                         <button class="btn btn-ghost btn-sm btn-circle" @click.stop="close()">
                             <XMarkIcon class="w-4 h-4" />
                         </button>
                     </div>
-                    <!-- Tab：并行/chain 多子代理切换 -->
+                    <!-- Tab：并行/chain 多代理切换 -->
                     <div v-if="tabs.length > 0" class="flex gap-1 mt-2 overflow-x-auto">
                         <button v-for="r in tabs" :key="r.subagentSessionId"
                             class="btn btn-xs font-mono shrink-0"
@@ -549,7 +554,7 @@ function close() {
                                 <!-- 首个配置在途：禁用并显示加载占位，避免短暂误显「未设置」 -->
                                 <CpuChipIcon class="h-3.5 w-3.5 shrink-0" />
                                 <span class="truncate max-w-[200px]">{{ runtimeConfig === null && !configError ? $t('common.loading')
-                                    : $t('chat.models') + (currentModelLabel ? '(' + currentModelLabel + ')' : '(' + $t('subagentTrace.config.unset') + ')') }}</span>
+                                    : $t('chat.models') + (currentModelLabel ? '(' + currentModelLabel + ')' : '(' + $t('agentTrace.config.unset') + ')') }}</span>
                                 <ChevronDownIcon class="w-3 h-3 shrink-0 opacity-50 transition-transform"
                                     :class="{ 'rotate-180': modelMenuOpen }" />
                             </button>
@@ -593,7 +598,7 @@ function close() {
                 <div ref="containerRef" class="flex-1 overflow-y-auto px-3 py-3" @scroll.passive="onScroll">
 
                     <div v-if="loadError" class="text-xs text-error bg-error/10 rounded p-2 mb-2">
-                        {{ loadError }}<template v-if="lastErrorStatus === 404">{{ $t('subagentTrace.cleaned') }}</template>
+                        {{ loadError }}<template v-if="lastErrorStatus === 404">{{ $t('agentTrace.cleaned') }}</template>
                     </div>
 
                     <div v-if="loading && entries.length === 0" class="flex justify-center py-8">
@@ -601,7 +606,7 @@ function close() {
                     </div>
 
                     <div v-if="!loading && entries.length === 0 && !loadError" class="text-center text-xs text-base-content/40 py-8">
-                        {{ $t('subagentTrace.empty') }}
+                        {{ $t('agentTrace.empty') }}
                     </div>
 
                     <MessageBubble v-for="(m, mi) in displayMessages" :key="m.id" :message="m"

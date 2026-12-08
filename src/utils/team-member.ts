@@ -66,12 +66,17 @@ export const loadHubSkillsOnce = (): Promise<HubLoadResult<string>> => {
     return inflightSkills.promise
 }
 
-/** 全局扩展清单（enabled 投影；失败返空数组——扩展面无 _pending 语义）。 */
+/** 全局扩展清单（enabled 投影；失败返空数组——扩展面无 _pending 语义，但失败同样不缓存） */
 export const loadExtensionsOnce = (): Promise<Array<{ id: string, name: string }>> => {
     if (!inflightExtensions.promise) {
         inflightExtensions.promise = apiGet<Array<{ id: string, name: string, enabled: boolean }>>('/api/extensions')
             .then((raw) => (raw ?? []).filter((e) => e.enabled).map(({ id, name }) => ({ id, name })))
-            .catch(() => [] as Array<{ id: string, name: string }>)
+            .catch(() => {
+                // 失败不缓存（与 loadHubToolsOnce / loadHubSkillsOnce 同语义）：不释放占位的话，
+                // 一次网络抖动会沉淀为进程生命周期内永久命中的空清单
+                inflightExtensions.promise = null
+                return [] as Array<{ id: string, name: string }>
+            })
     }
     return inflightExtensions.promise
 }

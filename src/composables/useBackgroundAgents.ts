@@ -11,7 +11,7 @@ import { computed, effectScope, ref, watch } from 'vue'
 import { onExtensionEvent, type ExtensionEventListener } from './extension-events'
 import { useChatState } from './useChatState'
 import { apiPost } from './api-client'
-import { sortBackgroundAgents } from '../utils/background-agents-sort'
+import { sortAgentRows } from '../utils/agent-rows-sort'
 
 /** 后台子代理状态条目（服务端 BackgroundAgentStatus 同形状；两仓契约）。 */
 export interface BackgroundAgentEntry {
@@ -180,9 +180,9 @@ function buildBackgroundAgentsState() {
     /** 运行中数量（按钮徽标）。 */
     const workingCount = computed(() => agents.value.filter((a) => a.status === 'working').length)
 
-    /** 展示序：运行中置顶，其余按最近活动倒序（规则与动机见 utils/background-agents-sort.ts）。
+    /** 展示序：运行中置顶，其余按最近活动倒序（规则与动机见 utils/agent-rows-sort.ts）。
      *  供 bar/面板 v-for 消费；stopAgent/寻址仍按 name，与顺序无关。 */
-    const sortedAgents = computed(() => sortBackgroundAgents(agents.value))
+    const sortedAgents = computed(() => sortAgentRows(agents.value))
 
     /** 按钮线：停掉某个后台子代理的当前工作（会话保留，仍可 send）。
      *  POST 响应带回停止后的清单；busy 流开时推送线已到，此处幂等。 */

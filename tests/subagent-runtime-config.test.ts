@@ -13,12 +13,12 @@ const __dirname = path.dirname(__filename)
 // 有 subId 的 tab 加一行运行配置：模型下拉（复用 ModelSelectMenuContent + splitModelId
 // 拆 provider/model）与思考档下拉（选项来自 GET 响应）；PUT 只提交改动的键。
 //
-// 注：SubagentTraceDrawer.vue 依赖 vue 响应性单例，无法在 node 环境 import，
-// 沿用源码结构断言模式（tests/subagent-trace-wiring.test.ts 开创）。
+// 注：AgentTraceDrawer.vue 依赖 vue 响应性单例，无法在 node 环境 import，
+// 沿用源码结构断言模式（tests/agent-trace-wiring.test.ts 开创）。
 
 const repoRoot = path.resolve(__dirname, '..')
 const read = (file: string) => readFileSync(path.join(repoRoot, file), 'utf8')
-const drawer = read('src/components/chat/SubagentTraceDrawer.vue')
+const drawer = read('src/components/chat/AgentTraceDrawer.vue')
 
 test('抽屉运行配置：模型菜单复用 ModelSelectMenuContent，模型 id 用 splitModelId 拆分', () => {
     assert.match(drawer, /import ModelSelectMenuContent from '\.\.\/models\/ModelSelectMenuContent\.vue'/)
@@ -81,6 +81,6 @@ test('静态模型文字已移除（会过时，与运行配置行重复）', ()
 
 test('i18n 两种语言都有运行配置文案', () => {
     for (const file of ['src/i18n/zh.ts', 'src/i18n/en.ts']) {
-        assert.match(read(file), /subagentTrace:\s*\{[\s\S]*?config:\s*\{[\s\S]*?unset:/)
+        assert.match(read(file), /agentTrace:\s*\{[\s\S]*?config:\s*\{[\s\S]*?unset:/)
     }
 })

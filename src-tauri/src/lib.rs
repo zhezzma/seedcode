@@ -15,9 +15,75 @@ mod ui;
 #[cfg(target_os = "windows")]
 mod win_toast;
 
-#[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
+/// 判断是否为 Windows 保留设备名（CON/PRN/AUX/NUL/CONIN$/CONOUT$/COM1-9/COM¹-³/LPT1-9/LPT¹-³）。
+/// Win32 路径解析对首个 `.` 之前的基名做大小写不敏感匹配且剥离其尾部空格，
+/// 因此 `NUL.apk`、`con.png`、`PRN .txt`、`CONIN$`、`COM¹.log` 在 OS 层都会解析到设备句柄而非普通文件。
+fn is_windows_reserved_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end();
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "COM\u{00B9}" // COM¹
+            | "COM\u{00B2}" // COM²
+            | "COM\u{00B3}" // COM³
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+            | "LPT\u{00B9}" // LPT¹
+            | "LPT\u{00B2}" // LPT²
+            | "LPT\u{00B3}" // LPT³
+    )
+}
+
+/// 写盘文件名消毒（write_share_cache_file / write_download_file / write_download_chunk 共用）：
+/// JS 层已消毒，这里是防路径穿越与非法落盘名的最后一道兜底。
+/// - `/`、`\`、`:`、Windows 非法字符 `< > " | ? *`、控制字符 → `_`：`Path::join` 不规范化
+///   `..`，且在 Windows 上遇到 `D:` 盘符前缀或 `\\server\share` UNC 前缀会**整体替换基目录**
+///   （std 对 prefix 组件的特殊处理，只替换分隔符拦不住；ui.rs resolve_web_file 已显式拒绝）；
+/// - 剥掉首尾空白与段尾 `.`/空格：Win32 规范化会静默剥离段尾这两类字符
+///   （`".. "` 在 OS 层等价 `..`）；
+/// - 结果为空、`.`、`..` → Err（写到目录本身或穿越到上级都不是合法落盘名）；
+/// - Windows 保留设备名（CON/PRN/AUX/NUL/CONIN$/CONOUT$/COM1-9/COM¹-³/LPT1-9/LPT¹-³，含带扩展名/尾空格）加 `_` 前缀，
+///   防止落盘时写入设备句柄。
+/// 返回值只含普通字符，`dir.join(返回值)` 的 parent 必为 dir 本身。
+fn sanitize_file_name(file_name: &str) -> Result<String, String> {
+    let cleaned: String = file_name
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    let cleaned = cleaned.trim().trim_end_matches(['.', ' ']);
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        return Err("invalid file name".into());
+    }
+    if is_windows_reserved_device_name(cleaned) {
+        return Ok(format!("_{cleaned}"));
+    }
+    Ok(cleaned.to_string())
 }
 
 // 原生剪贴板写入。WebView 的 navigator.clipboard 异步写入会被 Windows
@@ -88,8 +154,8 @@ fn write_share_cache_file(
     base64_data: String,
 ) -> Result<String, String> {
     use base64::Engine as _;
-    // JS 层已消毒，这里再兜底一次防路径穿越（join 不规范化 ..）
-    let safe_name: String = file_name.replace(['/', '\\'], "_");
+    // JS 层已消毒，这里再兜底一次防路径穿越（分隔符/盘符前缀/..，见 sanitize_file_name）
+    let safe_name = sanitize_file_name(&file_name)?;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(base64_data)
         .map_err(|err| err.to_string())?;
@@ -106,14 +172,14 @@ fn write_share_cache_file(
 }
 
 // 下载落盘目标路径（write_download_file / write_download_chunk 共用）：
-// 文件名消毒兜底防路径穿越（join 不规范化 ..，JS 层已消毒这里再来一次）；
+// 文件名消毒兜底防路径穿越（见 sanitize_file_name）；
 // 目录对齐前端旧 getTauriDownloadTarget：Android 的 home_dir 在 tauri 解析为
 // 外置存储根 /storage/emulated/0，join("Download") 即公共下载目录；桌面 download_dir。
 fn download_target_path(
     app: &tauri::AppHandle,
     file_name: &str,
 ) -> Result<std::path::PathBuf, String> {
-    let safe_name: String = file_name.replace(['/', '\\'], "_");
+    let safe_name = sanitize_file_name(file_name)?;
     let dir = if cfg!(target_os = "android") {
         app.path()
             .home_dir()
@@ -141,10 +207,10 @@ fn write_download_file(
     base64_data: String,
 ) -> Result<String, String> {
     use base64::Engine as _;
+    let path = download_target_path(&app, &file_name)?;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(base64_data)
         .map_err(|err| err.to_string())?;
-    let path = download_target_path(&app, &file_name)?;
     std::fs::write(&path, bytes).map_err(|err| err.to_string())?;
     Ok(path.to_string_lossy().to_string())
 }
@@ -163,10 +229,10 @@ fn write_download_chunk(
 ) -> Result<String, String> {
     use base64::Engine as _;
     use std::io::Write as _;
+    let path = download_target_path(&app, &file_name)?;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(base64_data)
         .map_err(|err| err.to_string())?;
-    let path = download_target_path(&app, &file_name)?;
     let mut options = std::fs::OpenOptions::new();
     options.create(true).write(true);
     // append 与 truncate 互斥（std 同时置位在部分平台报错），按块语义二选一
@@ -394,7 +460,12 @@ pub fn run() {
                 let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
 
                 let _tray = TrayIconBuilder::new()
-                    .icon(app.default_window_icon().unwrap().clone())
+                    // 图标来自 bundle 配置；缺失属于打包配置错误，走 setup 错误而非 panic
+                    .icon(
+                        app.default_window_icon()
+                            .ok_or("default window icon is missing")?
+                            .clone(),
+                    )
                     .menu(&menu)
                     .show_menu_on_left_click(false)
                     .on_menu_event(|app, event| match event.id.as_ref() {
@@ -434,15 +505,18 @@ pub fn run() {
         .on_window_event(|_window, event| match event {
             #[cfg(desktop)]
             WindowEvent::CloseRequested { api, .. } => {
-                _window.hide().unwrap();
-                api.prevent_close();
+                // 关窗 = 隐藏到托盘。仅在 hide 成功时阻止销毁；若系统拒绝 hide，
+                // 记日志并放行关闭，避免窗口既藏不住也关不掉（也不 unwrap 击穿事件循环）
+                match _window.hide() {
+                    Ok(()) => api.prevent_close(),
+                    Err(err) => log::error!("failed to hide main window on close: {err}"),
+                }
             }
             #[cfg(not(desktop))]
             WindowEvent::CloseRequested { .. } => {}
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
-            greet,
             write_clipboard_text,
             write_clipboard_image,
             write_clipboard_html,
@@ -463,4 +537,124 @@ pub fn run() {
                 server::shutdown(app);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_file_name;
+
+    #[test]
+    fn keeps_plain_file_name() {
+        assert_eq!(sanitize_file_name("photo.png").unwrap(), "photo.png");
+        assert_eq!(
+            sanitize_file_name("app-debug.apk").unwrap(),
+            "app-debug.apk"
+        );
+    }
+
+    #[test]
+    fn replaces_separators_and_drive_prefix() {
+        // Windows：Path::join("D:evil.bat") 会整体替换基目录——盘符前缀必须被拆掉
+        assert_eq!(sanitize_file_name("D:evil.bat").unwrap(), "D_evil.bat");
+        assert_eq!(sanitize_file_name("a/b\\c.png").unwrap(), "a_b_c.png");
+        assert_eq!(sanitize_file_name("..\\..\\x").unwrap(), ".._.._x");
+    }
+
+    #[test]
+    fn rejects_dot_dotdot_and_empty_names() {
+        assert!(sanitize_file_name("..").is_err());
+        assert!(sanitize_file_name(".").is_err());
+        assert!(sanitize_file_name("").is_err());
+        assert!(sanitize_file_name("   ").is_err());
+        // Win32 会剥离段尾 `.`/空格：".. " 在 OS 层等价 ".."
+        assert!(sanitize_file_name(".. ").is_err());
+        assert!(sanitize_file_name("...").is_err());
+    }
+
+    #[test]
+    fn replaces_control_chars_and_trims_trailing_dots_and_spaces() {
+        assert_eq!(sanitize_file_name("a\0b.png").unwrap(), "a_b.png");
+        assert_eq!(sanitize_file_name("x.png. . ").unwrap(), "x.png");
+        assert_eq!(sanitize_file_name("  y.zip  ").unwrap(), "y.zip");
+        // 点开头的常规文件名保留
+        assert_eq!(sanitize_file_name(".bashrc").unwrap(), ".bashrc");
+    }
+
+    #[test]
+    fn replaces_windows_illegal_chars_and_unc_paths() {
+        assert_eq!(
+            sanitize_file_name("a<b>c\"d|e?f*g.txt").unwrap(),
+            "a_b_c_d_e_f_g.txt"
+        );
+        // UNC / 设备前缀路径：反斜杠、问号、冒号全部消毒，绝不保留 prefix 组件
+        assert_eq!(
+            sanitize_file_name(r"\\server\share\x").unwrap(),
+            "__server_share_x"
+        );
+        assert_eq!(sanitize_file_name(r"\\?\C:\x").unwrap(), "____C__x");
+    }
+
+    #[test]
+    fn neutralizes_windows_reserved_device_names() {
+        for (input, expected) in [
+            ("CON", "_CON"),
+            ("prn", "_prn"),
+            ("Aux", "_Aux"),
+            ("NUL.apk", "_NUL.apk"),
+            ("con.png", "_con.png"),
+            ("PRN .txt", "_PRN .txt"),
+            ("  aux.tar.gz  ", "_aux.tar.gz"),
+            ("COM1", "_COM1"),
+            ("com9.log", "_com9.log"),
+            ("LPT1", "_LPT1"),
+            ("lpt9.. ", "_lpt9"),
+            ("CONIN$", "_CONIN$"),
+            ("conout$.txt", "_conout$.txt"),
+            ("COM\u{00B9}", "_COM\u{00B9}"),
+            ("com\u{00B2}.log", "_com\u{00B2}.log"),
+            ("COM\u{00B3} .txt", "_COM\u{00B3} .txt"),
+            ("LPT\u{00B9}.bin", "_LPT\u{00B9}.bin"),
+            ("lpt\u{00B2}", "_lpt\u{00B2}"),
+            ("lpt\u{00B3}.. ", "_lpt\u{00B3}"),
+        ] {
+            assert_eq!(
+                sanitize_file_name(input).unwrap(),
+                expected,
+                "reserved device name should be neutralized: {input}"
+            );
+        }
+        // 形似但非保留设备名的常规文件名原样保留
+        for safe in ["console.log", "null.apk", "com0.txt", "com10.txt", "lpt0.txt", ".nul"] {
+            assert_eq!(sanitize_file_name(safe).unwrap(), safe);
+        }
+    }
+
+    #[test]
+    fn joined_path_stays_inside_base_dir() {
+        // 消毒后的名字 join 到任意基目录，parent 必为基目录本身（无分隔符/前缀可逃逸）
+        let base = std::path::Path::new("/base/cache/share");
+        for name in [
+            "D:evil.bat",
+            "../../etc/passwd",
+            "a/b",
+            r"\\server\share\x",
+            r"\\?\C:\x",
+            "NUL.apk",
+            "a<b>c|d?e*f.txt",
+            "..",
+            "",
+        ] {
+            match sanitize_file_name(name) {
+                Ok(safe) => {
+                    let joined = base.join(&safe);
+                    assert_eq!(joined.parent(), Some(base));
+                    assert_eq!(
+                        joined.file_name().map(|s| s.to_string_lossy().to_string()),
+                        Some(safe)
+                    );
+                }
+                Err(_) => assert!(name == ".." || name.is_empty(), "{name} 不应被拒绝"),
+            }
+        }
+    }
 }

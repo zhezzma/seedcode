@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { resolveTraceDelta } from '../src/utils/subagent-trace-cursor.ts'
+import { resolveTraceDelta } from '../src/utils/agent-trace-cursor.ts'
 
-// ==================== 子代理轨迹游标三态合并（纯函数行为测试） ====================
+// ==================== 代理轨迹游标三态合并（纯函数行为测试） ====================
 //
 // applyTraceDelta 的游标核心：推送增量与 HTTP 拉取两路共用的 offset/total/baseOffset
 // 判定。语义与既有只读轨迹路由（offset/total 按全部非 header entry 计数）同源。

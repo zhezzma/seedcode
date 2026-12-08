@@ -910,10 +910,10 @@ export default {
         statusRunning: '执行中',
         relayDepth: '接力 ×{depth}',
     },
-    subagentTrace: {
-        title: '子代理轨迹',
+    agentTrace: {
+        title: '代理轨迹',
         viewAgentTrace: '查看 {agent} 轨迹',
-        empty: '暂无轨迹（子代理尚未产出）',
+        empty: '暂无轨迹（代理尚未产出）',
         cleaned: '（轨迹已清理或尚未创建）',
         loadFailed: '加载失败',
         config: {

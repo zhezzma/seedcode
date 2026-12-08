@@ -1,5 +1,6 @@
 /**
- * 子代理轨迹游标三态合并（纯函数，无 Vue 依赖——node:test 可直测）。
+ * 代理轨迹游标三态合并（纯函数，无 Vue 依赖——node:test 可直测；
+ * 复用方：subagent 子代理、群聊成员任务、acp_* 外部代理）。
  *
  * 推送增量（ext.subagent_trace）与 HTTP 拉取（GET /subagents/:subId?offset=）
  * 两路共用同一游标（traceOffset）消费，offset/total/baseOffset 口径与只读轨迹

@@ -94,10 +94,13 @@ const isNonChat = computed(() => formData.type === 'image' || formData.type === 
 
 // 类型切换即清空 api：残留值（如 image 的 openrouter-images 切到 classifier）
 // 不在新区间选项内，select 会显示空白但 isFormValid 只查非空而放行，
-// 提交后被服务端 400 拒——清空让必填校验当场拦住
-watch(() => formData.type, () => {
+// 提交后被服务端 400 拒——清空让必填校验当场拦住。
+// 只挂在 select 的 @change（用户主动切换）：不能用 watch(formData.type)——
+// 编辑非 chat 模型时 watch(props.show) 回填 type+api 后，同一轮 flush 里 type watcher
+// 会因 type 变化触发，把刚回填的 api 清空（协议下拉空白、保存禁用）
+const onTypeChange = () => {
     formData.api = ''
-})
+}
 
 const isFormValid = computed(() => {
     return formData.id.trim().length > 0
@@ -215,7 +218,8 @@ const handleSubmit = () => {
                     <label class="label">
                         <span class="label-text">{{ $t('model.type.label') }}</span>
                     </label>
-                    <select v-model="formData.type" class="select select-bordered w-full" :disabled="isReadonly">
+                    <select v-model="formData.type" class="select select-bordered w-full" :disabled="isReadonly"
+                        @change="onTypeChange">
                         <option value="chat">{{ $t('model.type.chat') }}</option>
                         <option value="image">{{ $t('model.type.image') }}</option>
                         <option value="classifier">{{ $t('model.type.classifier') }}</option>

@@ -88,7 +88,7 @@ watch(expanded, (open) => {
     }
 })
 
-// 直播自动跟随：仅当用户停留在底部附近（<60px，与 SubagentTraceDrawer/useScrollManager
+// 直播自动跟随：仅当用户停留在底部附近（<60px，与 AgentTraceDrawer/useScrollManager
 // 同阈值）才跟随；用户向上回看时不强制拉底，滚回底部后自动恢复跟随。
 // 时序注意：本 watch 为 pre-flush，回调触发时 DOM 尚未插入最新文本，此刻测距才准确；
 // 若在 nextTick 后（内容已长高）再测，恰好位于底部的用户会被误判为"不在底部"而停止跟随。

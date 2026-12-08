@@ -32,7 +32,7 @@ import { getSurface } from '../../composables/useA2UISurfaces'
 import { useChatState } from '../../composables/useChatState'
 import { useTTS } from '../../composables/useTTS'
 import { useBackgroundAgents } from '../../composables/useBackgroundAgents'
-import { useSubagentTrace } from '../../composables/useSubagentTrace'
+import { useAgentTrace } from '../../composables/useAgentTrace'
 import { computeBlockKeys } from '../../utils/blockKeys'
 import type { DisplayMessage } from '../../composables/useChatMessages'
 import { useMediaQuery } from '@vueuse/core'
@@ -55,7 +55,7 @@ const props = defineProps<{
     isBranchTail?: boolean
     /** 跳转定位闪光：rail/树跳转落到本气泡时短暂高亮（HomeView 定时清除） */
     flash?: boolean
-    /** 覆盖助手显示名（子代理轨迹抽屉传子代理名）；不传用当前 agent 名 */
+    /** 覆盖助手显示名（代理轨迹抽屉传代理名）；不传用当前 agent 名 */
     agentName?: string
 }>()
 
@@ -74,11 +74,11 @@ const { t } = useI18n()
 // 分支/重试对后台 durable 回合无意义）——比接一层不可用 UI 更诚实，直接不渲染
 const isTeamMessage = computed(() => props.message.speaker !== undefined)
 
-// 后台子代理报告气泡 → 轨迹抽屉（与前台 ToolInvocation 卡同一 SubagentTraceDrawer）：
+// 后台子代理报告气泡 → 轨迹抽屉（与前台 ToolInvocation 卡同一 AgentTraceDrawer）：
 // 按报告署名从注册表现查 conversationId（当前分支 doc；查不到则不显示按钮——
 // 历史分支的报告无当前分支寻址键，隐藏比错开更诚实）
 const bgAgents = useBackgroundAgents()
-const traceViewer = useSubagentTrace()
+const traceViewer = useAgentTrace()
 const openReportTrace = (name: string): void => {
     const chatState = useChatState()
     const key = chatState.sessionKey
@@ -685,7 +685,7 @@ const assistantBlockKeys = computed(() => computeBlockKeys(assistantParsedBlocks
                             <!-- 轨迹入口：按名查到当前分支注册表条目才显示（与前台子代理卡同一抽屉）；
                                  .stop 防止触发头部开合 -->
                             <button v-if="reportTraceTarget(block.subagentName!)" @click.stop="openReportTrace(block.subagentName!)"
-                                class="btn btn-ghost btn-xs btn-circle shrink-0" :title="$t('subagentTrace.viewAgentTrace', { agent: block.subagentName })">
+                                class="btn btn-ghost btn-xs btn-circle shrink-0" :title="$t('agentTrace.viewAgentTrace', { agent: block.subagentName })">
                                 <EyeIcon class="h-3.5 w-3.5" />
                             </button>
                             <!-- 开合指示（对位工具卡 chevron）：标题区 flex-1 占满后自然贴右 -->

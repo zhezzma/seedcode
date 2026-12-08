@@ -39,9 +39,9 @@ test('agent library stays complete and shares click and native drag add behavior
     assert.match(view, /@dragstart="onAgentDragStart\(\$event, agent\)"/)
     assert.match(view, /@click="addAgent\(agent\)"/)
     assert.match(view, /@drop\.prevent="onAgentDrop"/)
-    assert.match(view, /@dragenter\.prevent="onAgentDragEnter"/)
-    assert.match(view, /@dragover\.prevent="onAgentDragOver"/)
-    assert.match(view, /@dragleave="onAgentDragLeave"/)
+    assert.match(view, /@dragenter="onAgentDragEnter\(\$event\)"/)
+    assert.match(view, /@dragover="onAgentDragOver\(\$event\)"/)
+    assert.match(view, /@dragleave="onAgentDragLeave\(\$event\)"/)
     assert.match(view, /application\/x-seedcode-agent-id/)
     assert.match(view, /agentsState\.agentsList\.find\(agent => agent\.id === id\)/)
     assert.match(view, /const addAgent = \(agent: AgentInfo\)[\s\S]*?addAgentToMembers\(members\.value, agent\)/)
@@ -121,4 +121,39 @@ test('workbench is stacked by default, two-column on wide screens, and fully tra
         assert.ok(zh.includes(`${key}:`), `zh ${key}`)
         assert.ok(en.includes(`${key}:`), `en ${key}`)
     }
+})
+
+test('agent library excludes hub consistently: badge denominator and empty state use the selectable list', () => {
+    // filteredAgents 已排除 hub，但徽标分母/空态此前仍读 agentsList：存在 hub 时显示 3/4、
+    // 仅有 hub 时误显「无搜索结果」而非「暂无智能体」
+    assert.match(view, /const selectableAgents = computed\(\(\) => agentsState\.agentsList\.filter\(agent => agent\.id !== HUB_AGENT_ID\)\)/)
+    assert.match(view, /const selectable = selectableAgents\.value/)
+    assert.match(view, /\{\{ filteredAgents\.length \}\}\/\{\{ selectableAgents\.length \}\}/)
+    assert.match(view, /v-else-if="selectableAgents\.length === 0"/)
+    assert.doesNotMatch(view, /\{\{ filteredAgents\.length \}\}\/\{\{ agentsState\.agentsList\.length \}\}/)
+})
+
+test('onMounted does not leak an unhandled rejection from loadModels', () => {
+    // loadModels 失败会重新抛出（useModelsState）；未 catch 的浮动 Promise = Unhandled Rejection
+    assert.match(view, /void modelsState\.loadModels\(\)\.catch\(\(\) => \{\s*\}\)/)
+})
+
+test('drag enter/over/leave only accept agent-drags (custom MIME) and reset state on the source row dragend', () => {
+    assert.match(view, /const isAgentDrag = \(event: DragEvent\): boolean =>/)
+    assert.match(view, /Array\.from\(event\.dataTransfer\?\.types \?\? \[\]\)\.includes\(AGENT_DRAG_TYPE\)/)
+    const enter = view.match(/const onAgentDragEnter = \(event: DragEvent\) => \{[\s\S]*?\n\}/)?.[0]
+    assert.ok(enter, 'onAgentDragEnter 应接收 event')
+    assert.match(enter, /if \(!isAgentDrag\(event\)\) return\s+event\.preventDefault\(\)/)
+    const over = view.match(/const onAgentDragOver = \(event: DragEvent\) => \{[\s\S]*?\n\}/)?.[0]
+    assert.ok(over, 'onAgentDragOver 应接收 event')
+    assert.match(over, /if \(!isAgentDrag\(event\)\) return\s+event\.preventDefault\(\)\s+if \(event\.dataTransfer\) event\.dataTransfer\.dropEffect = 'copy'/)
+    const leave = view.match(/const onAgentDragLeave = \(event: DragEvent\) => \{[\s\S]*?\n\}/)?.[0]
+    assert.ok(leave, 'onAgentDragLeave 应接收 event')
+    assert.match(leave, /if \(!isAgentDrag\(event\)\) return/)
+    assert.match(view, /@dragenter="onAgentDragEnter\(\$event\)"/)
+    assert.match(view, /@dragover="onAgentDragOver\(\$event\)"/)
+    assert.doesNotMatch(view, /@dragenter\.prevent=|@dragover\.prevent=/, '非 agent 拖拽不得无条件 preventDefault 显示复制光标')
+    assert.match(view, /@dragleave="onAgentDragLeave\(\$event\)"/)
+    assert.match(view, /@dragstart="onAgentDragStart\(\$event, agent\)" @dragend="onAgentDragEnd"/)
+    assert.match(view, /const onAgentDragEnd = \(\) => \{\s*dragDepth = 0\s*dragActive\.value = false/)
 })
