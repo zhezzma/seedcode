@@ -59,7 +59,7 @@ const emit = defineEmits<{
     (e: 'send', mode?: BusySendBehavior): void
 }>()
 // busy 双通道主色高亮跟随设置：'steer' → 「插入」主色；默认 'follow' → 「排队」主色。
-// 设置同时决定发送键（Ctrl+Enter）的默认通道（HomeView 无 mode 时回落 busySendBehavior），此处仅管视觉
+// busySendBehavior 决定发送键的默认通道（HomeView 无 mode 时回落该设置），发送键本身见 设置 › 输入框 › 发送快捷键；此处仅管视觉
 const busySteerEmphasized = computed(() => settingsStore.busySendBehavior === 'steer')
 
 const { allCommands, isLoaded: commandsLoaded } = useCommandState()
@@ -75,6 +75,7 @@ const {
     handleInputFocus,
     stopRecording,
     handleKeydown,
+    handleCompositionEnd,
     closeDropdowns,
     addAttachment,
     removeAttachment,
@@ -642,6 +643,7 @@ defineExpose({
                 :placeholder="ghostText || (centered ? $t('chat.inputPlaceholderHome') : $t('chat.inputPlaceholder'))"
                 class="textarea textarea-ghost w-full resize-none focus:outline-none focus:bg-transparent text-base min-h-[44px] max-h-[200px] px-3 py-3 leading-6 placeholder:text-base-content/40 hide-scrollbar"
                 @keydown="handleInputKeydown" @focus="handleInputFocus" @input="onTextareaInput" @paste="handlePaste"
+                @compositionend="handleCompositionEnd"
                 :disabled="disabled"></textarea>
 
             <!-- Toolbar Bottom -->
@@ -799,7 +801,7 @@ defineExpose({
                     <!-- Send / Stop / busy 双通道 -->
                     <!-- busy + 输入框有文字 + 非命令文本：显式双选——「插入」立即注入当前回复(steer) /
                          「排队」作为后续追问(follow-up)。主色跟随 busySendBehavior 设置；
-                         小屏（<sm）退化为纯图标。发送键（Ctrl+Enter）不携带 mode，默认通道由设置决定。
+                         小屏（<sm）退化为纯图标。发送键（由设置决定）不携带 mode，默认通道由设置决定。
                          命令文本（/xxx）走既有命令分支，mode 不被消费 → 回退下方原发送按钮 -->
                     <template v-if="isBusy && inputText.trim() && !busyCommandText">
                         <button @click="onSend('steer')"

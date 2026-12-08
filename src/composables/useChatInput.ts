@@ -2,6 +2,7 @@ import { ref, watch, nextTick } from 'vue'
 import { SpeechRecognitionService } from '../utils/asr/speechRecognition'
 import { takeAudioControl, releaseAudioControl } from '../utils/audioManager'
 import { useUiSettingsStore } from '../stores/setting'
+import { isSendShortcut, isWithinImeCommitWindow } from '../utils/send-shortcut.ts'
 import { useToast } from './useToast'
 import { i18n } from '../i18n'
 import { readFile } from '../utils/fileReader'
@@ -454,7 +455,18 @@ const restoreSessionDraft = () => {
     closePathMention()
 }
 
+/** 最近一次 IME compositionend 的时刻（performance.now()）。WebKit 下提交候选词的 Enter keydown
+ *  在 compositionend 之后才派发（isComposing 已 false、keyCode 为 13），只能靠时间窗口兜底。 */
+const lastCompositionEndAt = ref(0)
+
+const handleCompositionEnd = () => {
+    lastCompositionEndAt.value = performance.now()
+}
+
 const handleKeydown = (e: KeyboardEvent, onSend: () => void) => {
+    // WebKit IME 提交候选词的 Enter 紧随 compositionend 到达且事件内无组合标记——视为组合期，
+    // 面板确认 / 命令建议 / 发送一概不接管（选词不该触发任何一个）。必须放在首行。
+    if (e.key === 'Enter' && isWithinImeCommitWindow(lastCompositionEndAt.value)) return
     // ——— 补全面板键盘路由（# 文件 / @ 群成员；两面板互斥不同屏）———
     // 与命令补全互斥（命令要求全文 ^/ 开头，补全 token 以 #/@ 起头），各自判可见即可；
     // 历史浏览态优先（历史恢复时已显式收起面板，historyIndex!==-1 分支是双保险）。
@@ -487,7 +499,8 @@ const handleKeydown = (e: KeyboardEvent, onSend: () => void) => {
             }
             return
         }
-        if ((e.key === 'Enter' && !e.shiftKey && !e.ctrlKey) || (e.key === 'Tab' && !e.ctrlKey && !e.shiftKey)) {
+        // Enter 确认只认无修饰键（Cmd/Ctrl+Enter 是发送键，不得被面板吞掉）
+        if ((e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) || (e.key === 'Tab' && !e.ctrlKey && !e.shiftKey)) {
             e.preventDefault()
             if (memberPanelOpen) {
                 const selected = memberMentionEntries.value[memberMentionIndex.value]
@@ -524,7 +537,7 @@ const handleKeydown = (e: KeyboardEvent, onSend: () => void) => {
                 (commandSuggestionIndex.value - 1 + commandSuggestions.value.length) % commandSuggestions.value.length
             return
         }
-        if (e.key === 'Enter' && !e.ctrlKey) {
+        if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
             e.preventDefault()
             const selected = commandSuggestions.value[commandSuggestionIndex.value]
             if (selected) confirmCommandSuggestion(selected)
@@ -599,8 +612,10 @@ const handleKeydown = (e: KeyboardEvent, onSend: () => void) => {
         historyIndex.value = -1
     }
 
-    // Ctrl+Enter 发送消息
-    if (e.key === 'Enter' && e.ctrlKey) {
+    // 发送键由设置决定（设置 › 输入框 › 发送快捷键：Ctrl+Enter / Enter），IME 组合期不发送。
+    // 必须留在末段：补全面板 / 命令建议的 Enter 确认先于此——Enter 发送模式下面板可见时
+    // Enter 是「确认选中项」而不是发送
+    if (isSendShortcut(e, useUiSettingsStore().sendShortcut)) {
         e.preventDefault()
         stopRecording()
         onSend()
@@ -684,6 +699,7 @@ const _chatInputState = {
     handleMicClick,
     handleInputFocus,
     handleKeydown,
+    handleCompositionEnd,
     closeDropdowns,
     stopRecording,
     addAttachment,

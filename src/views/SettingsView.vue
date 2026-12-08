@@ -22,7 +22,6 @@ import {
     ArrowTopRightOnSquareIcon,
     LanguageIcon,
     ClockIcon,
-    ChatBubbleLeftRightIcon,
     PlusIcon,
     QrCodeIcon,
     QueueListIcon,
@@ -33,6 +32,7 @@ import { useToast } from '../composables/useToast'
 import { writeClipboard } from '../utils/clipboard'
 import { localServer, restartLocalServer, switchGateway, gatewaySwitchBlockReason } from '../composables/local-server'
 import { parseGatewayShareQr } from '../utils/gateway-qr'
+import { normalizeSendShortcut } from '../utils/send-shortcut.ts'
 import QrScannerModal from '../components/QrScannerModal.vue'
 import type { GatewayProfile } from '../stores/setting'
 
@@ -281,11 +281,10 @@ const saveSilenceDuration = (event: Event) => {
     configStore.save({ silenceDuration: ms })
 }
 
-const saveBusySendBehavior = (event: Event) => {
-    configStore.save({
-        busySendBehavior: (event.target as HTMLSelectElement).value as BusySendBehavior,
-    })
-}
+// 设置 › 输入框：排队消息 / 发送快捷键。radio 挂 @change 写回（方向键在组内切换只触发 change，不触发 click）
+const setBusySendBehavior = (value: string) => configStore.save({ busySendBehavior: value as BusySendBehavior })
+
+const setSendShortcut = (value: string) => configStore.save({ sendShortcut: normalizeSendShortcut(value) })
 
 const saveAsr = () => {
     configStore.save({
@@ -378,22 +377,6 @@ const logout = async () => {
                                 <ChevronRightIcon class="h-5 w-5 text-base-content/40" />
                             </li>
 
-                            <li class="flex items-center justify-between gap-4 p-4">
-                                <div class="flex items-center gap-3">
-                                    <ChatBubbleLeftRightIcon class="h-5 w-5 text-base-content/60" />
-                                    <div>
-                                        <span class="font-medium">{{ $t('settings.busySendBehavior') }}</span>
-                                        <p class="text-xs text-base-content/50">{{
-                                            $t('settings.busySendBehaviorDesc') }}</p>
-                                    </div>
-                                </div>
-                                <select class="select select-bordered select-sm max-w-44"
-                                    :value="configStore.busySendBehavior" @change="saveBusySendBehavior">
-                                    <option value="steer">{{ $t('settings.busySendBehaviorSteer') }}</option>
-                                    <option value="follow">{{ $t('settings.busySendBehaviorFollow') }}</option>
-                                </select>
-                            </li>
-
                             <li class="flex items-center justify-between p-4">
                                 <div class="flex items-center gap-3">
                                     <template v-if="configStore.isDark">
@@ -438,6 +421,48 @@ const logout = async () => {
                                 <input type="checkbox" class="toggle toggle-primary"
                                     :checked="configStore.isSessionTreeRailVisible"
                                     @change="configStore.toggleSessionTreeRail()" />
+                            </li>
+                        </ul>
+                    </div>
+                </div>
+
+                <div class="space-y-2">
+                    <h4 class="text-sm font-medium text-base-content/60 px-2">{{ $t('settings.inputBox.title') }}</h4>
+                    <div class="card bg-base-200 shadow-sm">
+                        <ul class="divide-y divide-base-300">
+                            <!-- 分段控件用 daisyUI join radio（与 CronView / McpView 同款）：aria-label 即可见文字、跟随语言，
+                                 选中项自动主色；两组 name 必须不同，否则会被浏览器算成同一组 -->
+                            <li class="flex items-center justify-between gap-4 p-4">
+                                <div>
+                                    <span class="font-medium">{{ $t('settings.inputBox.queueMessage') }}</span>
+                                    <p class="text-xs text-base-content/50">{{ $t('settings.inputBox.queueMessageDesc') }}</p>
+                                </div>
+                                <div class="join shrink-0">
+                                    <input class="join-item btn btn-sm" type="radio" name="busy-send-behavior" value="follow"
+                                        :aria-label="$t('settings.inputBox.queueWait')"
+                                        :checked="configStore.busySendBehavior === 'follow'"
+                                        @change="setBusySendBehavior('follow')" />
+                                    <input class="join-item btn btn-sm" type="radio" name="busy-send-behavior" value="steer"
+                                        :aria-label="$t('settings.inputBox.insert')"
+                                        :checked="configStore.busySendBehavior === 'steer'"
+                                        @change="setBusySendBehavior('steer')" />
+                                </div>
+                            </li>
+                            <li class="flex items-center justify-between gap-4 p-4">
+                                <div>
+                                    <span class="font-medium">{{ $t('settings.inputBox.sendShortcut') }}</span>
+                                    <p class="text-xs text-base-content/50">{{ $t('settings.inputBox.sendShortcutDesc') }}</p>
+                                </div>
+                                <div class="join shrink-0">
+                                    <input class="join-item btn btn-sm" type="radio" name="send-shortcut" value="enter"
+                                        :aria-label="$t('settings.inputBox.enter')"
+                                        :checked="configStore.sendShortcut === 'enter'"
+                                        @change="setSendShortcut('enter')" />
+                                    <input class="join-item btn btn-sm" type="radio" name="send-shortcut" value="ctrl-enter"
+                                        :aria-label="$t('settings.inputBox.ctrlEnter')"
+                                        :checked="configStore.sendShortcut === 'ctrl-enter'"
+                                        @change="setSendShortcut('ctrl-enter')" />
+                                </div>
                             </li>
                         </ul>
                     </div>

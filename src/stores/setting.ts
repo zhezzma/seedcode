@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { gatewayHostLabel } from '../utils/gateway-url.ts'
+import { type SendShortcut, DEFAULT_SEND_SHORTCUT, normalizeSendShortcut } from '../utils/send-shortcut.ts'
 
 export type ASREngineType = 'fun-asr' | 'voice-gateway'
 export type TTSEngineType = 'edge' | 'qwen' | 'voice-gateway'
@@ -60,6 +61,7 @@ export interface UiSettings {
     silenceDuration: number
     autoSendCommands: boolean
     busySendBehavior: BusySendBehavior
+    sendShortcut: SendShortcut  // 输入框发送键（设置 › 输入框 › 发送快捷键），默认 Ctrl+Enter
     assistantMsgMerge: boolean
     language: 'zh' | 'en'
     showAllProviders: boolean  // 是否显示没有 apiKey 的提供商
@@ -407,6 +409,7 @@ const getDefaultSettings = (): UiSettings => ({
     silenceDuration: 2000,
     autoSendCommands: true,
     busySendBehavior: 'follow',
+    sendShortcut: DEFAULT_SEND_SHORTCUT,
     assistantMsgMerge: true,
     language: 'zh',
     showAllProviders: true,
@@ -495,6 +498,8 @@ const loadConfig = (): UiSettings => {
             }
 
             const normalized = migrateLegacyVoiceSettings(parsed, merged)
+            // 发送快捷键：老配置无此字段 / 手改坏值回落默认，随下方「规范化后回写」落盘
+            normalized.sendShortcut = normalizeSendShortcut(normalized.sendShortcut)
             const serializedSaved = JSON.stringify(parsed)
             const serializedNormalized = JSON.stringify(normalized)
 
