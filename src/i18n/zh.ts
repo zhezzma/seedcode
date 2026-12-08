@@ -1550,7 +1550,7 @@ export default {
             protocol: '协议',
             protocolAuto: '自动',
             protocolStateless: '无状态 2026-07-28',
-            protocolHint: '自动：先标准握手，被拒后自动无状态发现；无状态：适用于仅讲 MCP 2026-07-28 修订（rmcp 系）的服务器',
+            protocolHint: '自动：握手被拒后回退无状态；无状态：仅支持 MCP 2026-07-28（rmcp 系）',
             command: '命令',
             commandError: '命令不能为空',
             args: '参数',

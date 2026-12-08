@@ -1030,7 +1030,7 @@ onUnmounted(() => {
                                 :checked="form.protocol === '2026-07-28'"
                                 @click="form.protocol = '2026-07-28'" />
                         </div>
-                        <label class="label"><span class="label-text-alt opacity-50">{{
+                        <label class="label"><span class="label-text-alt opacity-60 leading-4 break-words">{{
                             t('mcp.form.protocolHint') }}</span></label>
                     </div>
 

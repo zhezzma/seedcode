@@ -1549,7 +1549,7 @@ export default {
             protocol: 'Protocol',
             protocolAuto: 'Auto',
             protocolStateless: 'Stateless 2026-07-28',
-            protocolHint: 'Auto: standard handshake first, automatic stateless discovery when rejected; Stateless: for servers that only speak the MCP 2026-07-28 revision (rmcp-based)',
+            protocolHint: 'Auto: falls back to stateless if the handshake is rejected; Stateless: MCP 2026-07-28 (rmcp) only',
             command: 'Command',
             commandError: 'Command is required',
             args: 'Arguments',
