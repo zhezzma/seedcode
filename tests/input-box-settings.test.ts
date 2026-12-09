@@ -5,6 +5,7 @@ import path from 'node:path'
 import {
     DEFAULT_SEND_SHORTCUT,
     IME_COMMIT_WINDOW_MS,
+    isImeCommitEnter,
     isSendShortcut,
     isWithinImeCommitWindow,
     normalizeSendShortcut,
@@ -141,30 +142,43 @@ test('useChatInput: 发送判定位于 handleKeydown 末段——补全面板与
     assert.equal(fn.indexOf('onSend()', sendAt) > 0, true, '发送判定命中后调用 onSend')
 })
 
-test('useChatInput: WebKit 下 IME 提交候选词的 Enter 以 isComposing=false/keyCode=13 到达——用 compositionend 时间戳兼底，守卫位于 handleKeydown 顶部且同时覆盖面板确认与发送', () => {
+test('useChatInput: WebKit 下 IME 提交候选词的纯 Enter 以 isComposing=false/keyCode=13 到达——用 isImeCommitEnter 兜底，守卫位于 handleKeydown 顶部且不拦截 Ctrl/Cmd+Enter', () => {
     const source = read('src/composables/useChatInput.ts')
     // 1) 记录组合结束时刻（Safari 先派发 compositionend 再派发提交候选的 Enter keydown）
     assert.match(source, /const lastCompositionEndAt = ref\(0\)/)
     const endFn = extractFn(source, 'handleCompositionEnd')
     assert.match(endFn, /lastCompositionEndAt\.value = performance\.now\(\)/)
-    // 2) 纯函数可单测：间隔小于阈值视为仍在组合期
-    assert.match(source, /import \{[^}]*isWithinImeCommitWindow[^}]*\} from '\.\.\/utils\/send-shortcut\.ts'/)
+    // 2) 纯函数可单测：只拦截窗口内的无修饰键 Enter（放行 Ctrl/Cmd+Enter 等组合键）
+    assert.match(source, /import \{[^}]*isImeCommitEnter[^}]*\} from '\.\.\/utils\/send-shortcut\.ts'/)
     // 3) 守卫在 handleKeydown 第一行，面板确认 / 命令建议 / 发送都在它之后
     const fn = extractFn(source, 'handleKeydown')
-    const guardAt = fn.indexOf('isWithinImeCommitWindow(')
+    const guardAt = fn.indexOf('isImeCommitEnter(')
     assert.ok(guardAt > 0 && guardAt < fn.indexOf('pathMentionVisible.value || memberPanelOpen'), '守卫应先于面板分支')
     assert.ok(guardAt < fn.lastIndexOf('isSendShortcut('), '守卫应先于发送判定')
-    assert.match(fn.slice(guardAt, guardAt + 120), /^isWithinImeCommitWindow\(lastCompositionEndAt\.value\)\)\s*return/)
+    assert.match(fn.slice(guardAt, guardAt + 120), /^isImeCommitEnter\(e,\s*lastCompositionEndAt\.value\)\)\s*return/)
 })
 
 test('isWithinImeCommitWindow：compositionend 后 IME_COMMIT_WINDOW_MS 内视为组合期（WebKit 提交候选的 Enter 紧随 compositionend 到达）', () => {
-    const now = 10_000 // 固定 now，避免边界样本园 performance.now() 漂移越过窗口
+    const now = 10_000 // 固定 now，避免边界样本因 performance.now() 漂移越过窗口
     assert.equal(isWithinImeCommitWindow(now - 1, now), true)
     assert.equal(isWithinImeCommitWindow(now - IME_COMMIT_WINDOW_MS + 1, now), true)
     assert.equal(isWithinImeCommitWindow(now - IME_COMMIT_WINDOW_MS, now), false, '窗口边界为开区间')
     assert.equal(isWithinImeCommitWindow(now - IME_COMMIT_WINDOW_MS - 1, now), false)
     assert.equal(isWithinImeCommitWindow(0, now), false, '从未组合过（0）不算组合期')
-    assert.ok(IME_COMMIT_WINDOW_MS >= 100 && IME_COMMIT_WINDOW_MS <= 1000, '阈值应在 100~1000ms 量级')
+    assert.ok(IME_COMMIT_WINDOW_MS >= 50 && IME_COMMIT_WINDOW_MS <= 200, '阈值应在毫秒级短窗口（50~200ms），避免误伤正常快速发送')
+})
+
+test('isImeCommitEnter：只拦截窗口内无修饰键的纯 Enter，Ctrl/Cmd/Shift/Alt+Enter 绝不被 IME 窗口吞掉', () => {
+    const now = 10_000
+    const justCommitted = now - 20 // 刚按空格上屏 20ms 后
+    assert.equal(isImeCommitEnter(enter(), justCommitted, now), true, '窗口内纯 Enter 视为 WebKit 晚到的选词确认')
+    assert.equal(isImeCommitEnter(enter({ ctrlKey: true }), justCommitted, now), false, '上屏后立刻按 Ctrl+Enter 不得被吞')
+    assert.equal(isImeCommitEnter(enter({ metaKey: true }), justCommitted, now), false, '上屏后立刻按 Cmd+Enter 不得被吞')
+    assert.equal(isImeCommitEnter(enter({ shiftKey: true }), justCommitted, now), false, 'Shift+Enter 不是 IME 选词')
+    assert.equal(isImeCommitEnter(enter({ altKey: true }), justCommitted, now), false, 'Alt+Enter 不是 IME 选词')
+    assert.equal(isImeCommitEnter(enter({ key: 'a' }), justCommitted, now), false, '非 Enter 键不拦截')
+    assert.equal(isImeCommitEnter(enter(), now - IME_COMMIT_WINDOW_MS, now), false, '超出窗口后纯 Enter 正常放行')
+    assert.equal(isImeCommitEnter(enter(), 0, now), false, '从未发生过组合时不拦截')
 })
 
 // ---------- i18n ----------

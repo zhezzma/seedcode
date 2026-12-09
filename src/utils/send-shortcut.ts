@@ -16,15 +16,30 @@ export function normalizeSendShortcut(value: unknown): SendShortcut {
 /**
  * WebKit（macOS 桌面端 / Safari）下，IME 提交候选词的 Enter keydown 在 compositionend **之后**才派发，
  * 到达时 isComposing 已为 false、keyCode 为 13（非 229），isSendShortcut 的事件内守卫拦不住。
- * 因此调用方记录 compositionend 时刻，Enter 落在下面这个窗口内就视为仍是组合期。
- * 阈值取 ProseMirror 同款的 500ms：足够覆盖「compositionend → 提交 Enter」的微秒级间隙，
- * 又短于人类「选完词再 deliberate 按 Enter 发送」的间隔。
+ * 因此调用方记录 compositionend 时刻，无修饰键 Enter 落在下面这个窗口内就视为仍是组合期。
+ * 晚到 keydown 与 compositionend 源于同一次按键派发（毫秒级间隙）；取 100ms 足以覆盖主线程抖动，
+ * 同时避免过长窗口吞掉「上屏后立刻按 Enter 发送」的正常操作。
  */
-export const IME_COMMIT_WINDOW_MS = 500
+export const IME_COMMIT_WINDOW_MS = 100
 
 /** 从未发生过组合（lastCompositionEndAt === 0）不算组合期。 */
 export function isWithinImeCommitWindow(lastCompositionEndAt: number, now: number = performance.now()): boolean {
     return lastCompositionEndAt > 0 && now - lastCompositionEndAt < IME_COMMIT_WINDOW_MS
+}
+
+/**
+ * 判断 keydown 是否为 WebKit 下紧随 compositionend 到达的 IME 候选词确认 Enter。
+ * 只有无修饰键的纯 Enter 才可能是 IME 选词；带 Ctrl / Cmd / Shift / Alt 的组合键
+ * （例如 Ctrl+Enter / Cmd+Enter 发送、Shift+Enter 换行）绝不是 IME 选词，不得被窗口吞掉。
+ */
+export function isImeCommitEnter(
+    event: SendKeyEvent,
+    lastCompositionEndAt: number,
+    now: number = performance.now(),
+): boolean {
+    if (event.key !== 'Enter') return false
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return false
+    return isWithinImeCommitWindow(lastCompositionEndAt, now)
 }
 
 /** isSendShortcut 只读 KeyboardEvent 的这几个字段（KeyboardEvent 可直接传入，便于纯函数测试）。 */

@@ -2,7 +2,7 @@ import { ref, watch, nextTick } from 'vue'
 import { SpeechRecognitionService } from '../utils/asr/speechRecognition'
 import { takeAudioControl, releaseAudioControl } from '../utils/audioManager'
 import { useUiSettingsStore } from '../stores/setting'
-import { isSendShortcut, isWithinImeCommitWindow } from '../utils/send-shortcut.ts'
+import { isSendShortcut, isImeCommitEnter } from '../utils/send-shortcut.ts'
 import { useToast } from './useToast'
 import { i18n } from '../i18n'
 import { readFile } from '../utils/fileReader'
@@ -464,9 +464,10 @@ const handleCompositionEnd = () => {
 }
 
 const handleKeydown = (e: KeyboardEvent, onSend: () => void) => {
-    // WebKit IME 提交候选词的 Enter 紧随 compositionend 到达且事件内无组合标记——视为组合期，
-    // 面板确认 / 命令建议 / 发送一概不接管（选词不该触发任何一个）。必须放在首行。
-    if (e.key === 'Enter' && isWithinImeCommitWindow(lastCompositionEndAt.value)) return
+    // WebKit IME 提交候选词的纯 Enter 紧随 compositionend 到达且事件内无组合标记——视为组合期，
+    // 面板确认 / 命令建议 / 发送一概不接管（选词不该触发任何一个）。必须放在首行；
+    // 带 Ctrl / Cmd / Shift / Alt 的组合键（如 Ctrl+Enter 发送）不属 IME 选词，放行。
+    if (isImeCommitEnter(e, lastCompositionEndAt.value)) return
     // ——— 补全面板键盘路由（# 文件 / @ 群成员；两面板互斥不同屏）———
     // 与命令补全互斥（命令要求全文 ^/ 开头，补全 token 以 #/@ 起头），各自判可见即可；
     // 历史浏览态优先（历史恢复时已显式收起面板，historyIndex!==-1 分支是双保险）。
