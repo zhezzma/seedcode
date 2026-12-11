@@ -5,6 +5,7 @@ import mdhljs from 'markdown-it-highlightjs'
 import mdct from './markdown-it-code-title.ts'
 import hljs from './hljs.ts'
 import markdownItMermaid from "./markdown-it-mermaid.ts"
+import markdownItCarousel from "./markdown-it-carousel.ts"
 
 const katexPlugin = typeof mk === 'function'
     ? mk
@@ -33,6 +34,7 @@ export function createMarkdownItInstance(options: MarkdownConfigOptions = {}): M
     md.use(mila, { attrs: { target: '_blank', rel: 'noopener' } })
     md.use(katexPlugin, { throwOnError: false, errorColor: " #cc0000", enableBareBlocks: true, enableMathBlockInHtml: false, enableMathInlineInHtml: false, enableFencedBlocks: true });
     md.use(markdownItMermaid)
+    md.use(markdownItCarousel)
 
     return md
 }

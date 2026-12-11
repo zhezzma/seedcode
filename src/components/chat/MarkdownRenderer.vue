@@ -8,13 +8,20 @@ import { useMediaPreview } from '../../composables/useMediaPreview'
 import { fetchRawFile, mediaKindFromPath } from '../../composables/workspace-api'
 import { reservedImageStyle, recordImageElementDimensions } from '../../utils/imageDimensions'
 import { pauseOtherChatMedia } from '../../utils/chat-media'
+import {
+    applyCarouselLabels,
+    captureCarouselState,
+    enhanceRenderedCarousels,
+    handleCarouselClick,
+    handleCarouselKeydown,
+} from '../../utils/markdown/carousel-controller'
 
 const props = defineProps<{
     content: string
 }>()
 
 const settings = useUiSettingsStore()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const { openLightbox, downloadImage, downloadMedia } = useMediaPreview()
 const renderedHtml = ref('')
 const isRendering = ref(false)
@@ -182,15 +189,23 @@ const enhanceRenderedMedia = () => {
     })
 }
 
+const getCarouselLabels = () => ({
+    previous: t('chat.carouselPrevious'),
+    next: t('chat.carouselNext'),
+    slideLabel: (n: number) => t('chat.carouselSlide', { n }),
+})
+
 const setRenderedHtml = async (html: string) => {
     // 摘除必须在 v-html 重写前（旧 DOM 还在）；新 DOM 升级完成后移植回来。
     // 整链（赋值→patch→enhance→移植）都在微任务里跑完，浏览器不会画出中间态帧。
+    const savedCarouselState = captureCarouselState(contentElement.value)
     const detached = detachMediaWrappers()
     renderedHtml.value = resolveMarkdownResourceUrls(html, settings.apiBaseUrl)
     await nextTick()
     enhanceRenderedImages()
     enhanceRenderedMedia()
     transplantMediaWrappers(detached)
+    enhanceRenderedCarousels(contentElement.value, savedCarouselState, getCarouselLabels())
     // 绝对路径图片拉字节替换（异步不阻塞渲染；占位 1x1 先行，拉到后替换）
     void hydrateAbsoluteImages()
 }
@@ -256,6 +271,12 @@ const handleContentClick = (event: MouseEvent) => {
     const target = event.target
     if (!(target instanceof Element)) return
 
+    if (handleCarouselClick(target)) {
+        event.preventDefault()
+        event.stopPropagation()
+        return
+    }
+
     const downloadButton = target.closest('[data-markdown-image-download]')
     if (downloadButton) {
         event.preventDefault()
@@ -280,9 +301,14 @@ const handleContentClick = (event: MouseEvent) => {
 }
 
 const handleContentKeydown = (event: KeyboardEvent) => {
+    const target = event.target
+    if (target instanceof Element && handleCarouselKeydown(target, event.key, event)) {
+        event.preventDefault()
+        return
+    }
+
     if (event.key !== 'Enter' && event.key !== ' ') return
 
-    const target = event.target
     if (!(target instanceof Element) || target.closest('[data-markdown-image-download]')) return
 
     const image = target instanceof HTMLImageElement
@@ -334,6 +360,10 @@ watch([() => props.content, () => settings.apiBaseUrl], ([newContent, newBase], 
     }
     renderContent(newContent)
 }, { immediate: true })
+
+watch(locale, () => {
+    applyCarouselLabels(contentElement.value, getCarouselLabels())
+})
 
 onMounted(() => {
     renderContent(props.content)
@@ -433,5 +463,176 @@ onUnmounted(() => {
     .markdown-body :deep(.markdown-image-preview:focus-within [data-markdown-image-download]) {
         opacity: 1;
     }
+}
+
+.markdown-body :deep(.md-carousel) {
+    margin: 16px 0;
+    border-radius: 10px;
+    outline: none;
+}
+
+.markdown-body :deep(.md-carousel:focus-visible) {
+    outline: 2px solid var(--color-accent-fg);
+    outline-offset: 4px;
+}
+
+.markdown-body :deep(.md-carousel-header) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 10px;
+}
+
+.markdown-body :deep(.md-carousel-nav) {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4px 12px;
+    border: none;
+    border-radius: 9999px;
+    -webkit-appearance: none;
+    appearance: none;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    line-height: 1.4;
+    color: var(--color-fg-default);
+    background-color: color-mix(in oklab, var(--color-fg-default) 8%, transparent);
+    cursor: pointer;
+    user-select: none;
+    transition: background-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+}
+
+.markdown-body :deep(.md-carousel-nav:hover:not(:disabled)) {
+    background-color: color-mix(in oklab, var(--color-fg-default) 14%, transparent);
+}
+
+.markdown-body :deep(.md-carousel-nav:disabled) {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
+.markdown-body :deep(.md-carousel-nav:focus-visible),
+.markdown-body :deep(.md-carousel-dot:focus-visible) {
+    outline: 2px solid var(--color-accent-fg);
+    outline-offset: 2px;
+}
+
+.markdown-body :deep(.md-carousel-dots) {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+
+.markdown-body :deep(.md-carousel-dot) {
+    position: relative;
+    width: 6px;
+    height: 6px;
+    padding: 0;
+    border: none;
+    border-radius: 9999px;
+    -webkit-appearance: none;
+    appearance: none;
+    background-color: color-mix(in oklab, var(--color-fg-default) 24%, transparent);
+    cursor: pointer;
+    transition: width 0.2s ease, background-color 0.2s ease;
+}
+
+.markdown-body :deep(.md-carousel-dot::after) {
+    content: '';
+    position: absolute;
+    inset: -8px -4px;
+}
+
+.markdown-body :deep(.md-carousel-dot:hover:not(.is-active)) {
+    background-color: color-mix(in oklab, var(--color-fg-default) 45%, transparent);
+}
+
+.markdown-body :deep(.md-carousel-dot.is-active) {
+    width: 16px;
+    background-color: var(--color-fg-default);
+}
+
+.markdown-body :deep(.md-carousel-slide) {
+    display: none;
+}
+
+.markdown-body :deep(.md-carousel-slide.is-active) {
+    display: block;
+}
+
+.markdown-body :deep(.md-carousel-slide.is-active.is-entering) {
+    animation: md-carousel-fade-in 0.18s ease-out;
+}
+
+@keyframes md-carousel-fade-in {
+    from {
+        opacity: 0;
+    }
+    to {
+        opacity: 1;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .markdown-body :deep(.md-carousel-slide.is-active.is-entering) {
+        animation: none;
+    }
+}
+
+.markdown-body :deep(.md-carousel-figure) {
+    margin: 0;
+}
+
+.markdown-body :deep(.md-carousel-frame) {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    padding: 8px;
+    border: 1px solid var(--color-border-muted);
+    border-radius: 10px;
+    background-color: var(--color-canvas-default);
+    overflow: hidden;
+}
+
+.markdown-body :deep(.md-carousel-frame .markdown-image-preview) {
+    display: inline-block;
+    max-width: 100%;
+}
+
+.markdown-body :deep(.md-carousel-frame img) {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    border-radius: 6px;
+}
+
+.markdown-body :deep(.md-carousel-caption) {
+    margin-top: 8px;
+    font-size: 0.85rem;
+    line-height: 1.5;
+    color: var(--color-fg-muted);
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+
+.markdown-body :deep(.md-carousel-card) {
+    padding: 14px 16px;
+    border: 1px solid var(--color-border-muted);
+    border-radius: 10px;
+    background-color: var(--color-canvas-default);
+    overflow-x: auto;
+}
+
+.markdown-body :deep(.md-carousel-card > *:first-child) {
+    margin-top: 0;
+}
+
+.markdown-body :deep(.md-carousel-card > *:last-child) {
+    margin-bottom: 0;
 }
 </style>
