@@ -8,6 +8,8 @@ import type { TeamGroupInlineSource } from '../composables/useSessionsState'
 
 export interface TeamMemberRow {
     name: string
+    /** 可选：成员一句职责简介（给群主派活与 auto 路由参考） */
+    description: string
     type: 'inline' | 'agent'
     systemPrompt: string
     agentId: string
@@ -37,7 +39,7 @@ let rowIdSeq = 0
 
 export const newTeamMemberRow = (): TeamMemberRow => ({
     _rowId: ++rowIdSeq,
-    name: '', type: 'inline', systemPrompt: '', agentId: '', persistent: false,
+    name: '', description: '', type: 'inline', systemPrompt: '', agentId: '', persistent: false,
     model: '', thinkingLevel: '',
     toolsMode: 'inherit', enabledTools: [],
     skillsMode: 'inherit', enabledSkills: [],
@@ -47,6 +49,7 @@ export const newTeamMemberRow = (): TeamMemberRow => ({
 /** MemberDoc（GET /groups/:id 投影）→ 表单行展平：黑名单/白名单反算回勾选态。 */
 export const memberDocToRow = (m: {
     name: string
+    description?: string
     persistent: boolean
     source: {
         type: 'agent' | 'inline'
@@ -63,6 +66,7 @@ export const memberDocToRow = (m: {
     const s = m.source
     const row = newTeamMemberRow()
     row.name = m.name
+    row.description = m.description ?? ''
     row.persistent = m.persistent
     row.type = s.type === 'agent' ? 'agent' : 'inline'
     row.agentId = s.agentId ?? ''

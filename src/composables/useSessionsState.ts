@@ -413,11 +413,15 @@ export type TeamGroupInlineSource = {
     extensions?: string[]
 }
 
+export type TeamGroupExecutionMode = 'sequential' | 'parallel'
+
 export interface TeamGroupMemberInput {
     /** 可选：沿用现有成员 key（编辑成员场景，保记忆连续；服务端 normalizeMembers
      *  优先用传入 key，缺省按身份重算） */
     key?: string
     name: string
+    /** 可选：成员一句职责简介（供群主派活与 auto 路由参考） */
+    description?: string
     source: { type: 'agent'; agentId: string } | TeamGroupInlineSource
     persistent: boolean
 }
@@ -431,7 +435,7 @@ export interface TeamHubDefaults {
     thinkingLevel?: string
 }
 
-const createTeamGroup = async (input: { name: string; members: TeamGroupMemberInput[]; bulletin?: string; hubDefaults?: TeamHubDefaults }) => {
+const createTeamGroup = async (input: { name: string; members: TeamGroupMemberInput[]; bulletin?: string; executionMode?: TeamGroupExecutionMode; hubDefaults?: TeamHubDefaults }) => {
     const result = await apiPost<{ shellSessionId: string }>('/api/extensions/team-chat/groups', input)
     // 群行随 /api/sessions 投影（建群即产壳会话行），刷新统一列表
     await loadSessions()

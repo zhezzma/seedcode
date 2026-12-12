@@ -19,8 +19,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { TrashIcon, PlusIcon, StarIcon, ArrowPathIcon, PencilIcon, XMarkIcon, ChatBubbleLeftRightIcon, UsersIcon, ClipboardDocumentListIcon, PhotoIcon } from '@heroicons/vue/24/outline'
 
-import { apiGet, apiPatch } from '../../composables/api-client'
-import { useSessionsState, type TeamGroupMemberInput } from '../../composables/useSessionsState'
+import { apiGet, apiPatch, apiPost } from '../../composables/api-client'
+import { useSessionsState, type TeamGroupExecutionMode, type TeamGroupMemberInput } from '../../composables/useSessionsState'
 import { useChatState } from '../../composables/useChatState'
 import { useToast } from '../../composables/useToast'
 import TeamMemberFields, {
@@ -32,6 +32,7 @@ import AgentGroupTasks from './AgentGroupTasks.vue'
 export interface MemberDoc {
     key: string
     name: string
+    description?: string
     persistent: boolean
     source: {
         type: 'agent' | 'inline'
@@ -54,6 +55,7 @@ interface GroupDoc {
     bulletin: string
     members: MemberDoc[]
     defaultResponder: { kind: string, memberKey?: string }
+    executionMode?: TeamGroupExecutionMode
 }
 
 const props = defineProps<{
@@ -75,6 +77,7 @@ const nameDraft = ref('')
 // iconDraft null=清除头像）
 const showInfo = ref(false)
 const iconDraft = ref<string | null>(null)
+const executionModeDraft = ref<TeamGroupExecutionMode>('sequential')
 const iconFileInput = ref<HTMLInputElement | null>(null)
 const showAdd = ref(false)
 // 成员表单（弹窗）：添加与编辑共用一套，内嵌 TeamMemberFields（与建群向导
@@ -128,6 +131,7 @@ const load = async (opts?: { keepDrafts?: boolean }) => {
             bulletinDraft.value = result.bulletin ?? ''
             nameDraft.value = result.name ?? ''
             iconDraft.value = result.icon ?? null
+            executionModeDraft.value = result.executionMode === 'parallel' ? 'parallel' : 'sequential'
         }
     } catch (error) {
         toast.error((error as Error)?.message || t('sidebar.groupLoadError'))
@@ -149,7 +153,7 @@ watch(() => props.sessionId, () => {
  *  场景沿用原 key 保记忆连续（改名不换记忆登记），服务端 normalizeMembers
  *  优先用传入 key）；未编辑成员原样保留 key */
 const membersInput = (list: MemberDoc[]): TeamGroupMemberInput[] =>
-    list.map(m => ({ key: m.key, name: m.name, source: m.source as TeamGroupMemberInput['source'], persistent: m.persistent }))
+    list.map(m => ({ key: m.key, name: m.name, ...(m.description?.trim() ? { description: m.description.trim() } : {}), source: m.source as TeamGroupMemberInput['source'], persistent: m.persistent }))
 
 const patchGroup = async (body: Record<string, unknown>, opts?: { keepDrafts?: boolean }): Promise<boolean> => {
     if (!doc.value) return false
@@ -178,10 +182,12 @@ const patchGroup = async (body: Record<string, unknown>, opts?: { keepDrafts?: b
 
 const saveBasics = async () => {
     if (!doc.value) return
-    // icon 草稿随保存落库（null=清除；string=canvas 压缩后的 dataURL）；仅在
-    // 保存成功（含 saving 守卫未命中）时关弹窗——守卫静默跳过时关弹窗会让
-    // 用户误以为已保存
-    const ok = await patchGroup({ name: nameDraft.value.trim() || doc.value.name, bulletin: bulletinDraft.value, icon: iconDraft.value })
+    const ok = await patchGroup({
+        name: nameDraft.value.trim() || doc.value.name,
+        bulletin: bulletinDraft.value,
+        icon: iconDraft.value,
+        executionMode: executionModeDraft.value,
+    })
     if (ok) showInfo.value = false
 }
 
@@ -251,6 +257,23 @@ const togglePersistent = (member: MemberDoc) => {
     patchGroup({ members: membersInput(doc.value.members.map(m => m.key === member.key ? { ...m, persistent: !m.persistent } : m)) }, { keepDrafts: true })
 }
 
+const resettingKey = ref('')
+const resetMemberMemory = async (member: MemberDoc) => {
+    if (!doc.value || resettingKey.value) return
+    const sid = props.sessionId
+    resettingKey.value = member.key
+    try {
+        await apiPost(`/api/extensions/team-chat/groups/${encodeURIComponent(sid)}/members/${encodeURIComponent(member.key)}/reset`, {})
+        if (props.sessionId !== sid) return
+        toast.info(t('sidebar.groupResetMemoryDone', { name: member.name }), 3000)
+    } catch (error) {
+        if (props.sessionId !== sid) return
+        toast.error((error as Error)?.message || t('sidebar.groupResetMemoryFailed'), 5000)
+    } finally {
+        if (resettingKey.value === member.key) resettingKey.value = ''
+    }
+}
+
 // ── 成员表单弹窗（添加/编辑共用一套：内嵌 TeamMemberFields，编辑全字段可改）──
 const formOpen = computed(() => memberFormMode.value === 'edit' ? memberFormKey.value !== '' : showAdd.value)
 const formTitle = computed(() => memberFormMode.value === 'edit' ? t('sidebar.groupEditMember') : t('sidebar.groupAddMember'))
@@ -284,20 +307,16 @@ const submitForm = async () => {
         ?? (f.type === 'agent'
             ? { type: 'agent' as const, agentId: f.agentId }
             : { type: 'inline' as const, systemPrompt: f.systemPrompt })
+    const desc = f.description.trim() || undefined
     if (memberFormMode.value === 'add') {
-        // 新成员 key 传空串（缺省语义）：服务端按身份重算（inline=name 哈希）
-        const next = [...doc.value.members, { key: '', name: f.name.trim(), persistent: f.persistent, source }]
-        // 失败保持表单打开（saveBasics 同款）：失败关表单=丢用户填的人格/五件套
-        await patchGroup({ members: membersInput(next) }, { keepDrafts: true }) || closeForm()
+        const next = [...doc.value.members, { key: '', name: f.name.trim(), description: desc, persistent: f.persistent, source }]
+        if (await patchGroup({ members: membersInput(next) }, { keepDrafts: true })) closeForm()
     } else {
-        // 编辑：key 原样回传——改名后 key 稳定 → persistent 登记连续（服务端
-        // normalizeMembers 沿用传入 key）；新配置经 turn-task 复用会话全量回刷
-        // configure 生效（模型/思考/人格即时生效，无需移除重加）；换类型/换引用
-        // 同样原 key 沿用（source 变了但身份链不变）
+        // 编辑：key 原样回传——改名后 key 稳定 → persistent 登记连续
         const next = doc.value.members.map(m => m.key === memberFormKey.value
-            ? { ...m, name: f.name.trim(), persistent: f.persistent, source }
+            ? { ...m, name: f.name.trim(), description: desc, persistent: f.persistent, source }
             : m)
-        await patchGroup({ members: membersInput(next) }, { keepDrafts: true }) || closeForm()
+        if (await patchGroup({ members: membersInput(next) }, { keepDrafts: true })) closeForm()
     }
 }
 
@@ -409,15 +428,25 @@ const submitForm = async () => {
                                 </div>
                             </div>
                         </div>
-                        <p v-if="member.source.type === 'inline'" class="text-xs opacity-60 line-clamp-2">
+                        <p v-if="member.description" class="text-xs text-base-content/80 line-clamp-2">
+                            {{ member.description }}
+                        </p>
+                        <p v-else-if="member.source.type === 'inline'" class="text-xs opacity-60 line-clamp-2">
                             {{ member.source.systemPrompt }}
                         </p>
                         <div class="flex items-center justify-between pt-2 border-t border-base-300">
-                            <label class="label cursor-pointer gap-1.5 text-xs py-0" :title="t('sidebar.persistentHint')">
-                                <span class="label-text">{{ t('sidebar.persistentToggle') }}</span>
-                                <input type="checkbox" class="toggle toggle-xs toggle-primary" :checked="member.persistent"
-                                    :disabled="saving" @change="togglePersistent(member)" />
-                            </label>
+                            <div class="flex items-center gap-2">
+                                <label class="label cursor-pointer gap-1.5 text-xs py-0" :title="t('sidebar.persistentHint')">
+                                    <span class="label-text">{{ t('sidebar.persistentToggle') }}</span>
+                                    <input type="checkbox" class="toggle toggle-xs toggle-primary" :checked="member.persistent"
+                                        :disabled="saving" @change="togglePersistent(member)" />
+                                </label>
+                                <button v-if="member.persistent" class="btn btn-ghost btn-xs text-xs opacity-70 hover:opacity-100"
+                                    :disabled="saving || resettingKey === member.key" @click="resetMemberMemory(member)">
+                                    <ArrowPathIcon class="w-3 h-3" :class="{ 'animate-spin': resettingKey === member.key }" />
+                                    {{ t('sidebar.groupResetMemory') }}
+                                </button>
+                            </div>
                             <div class="flex items-center gap-1">
                                 <button class="btn btn-ghost btn-xs gap-1" :disabled="saving" @click="openEdit(member)">
                                     <PencilIcon class="w-3.5 h-3.5" />
@@ -491,6 +520,13 @@ const submitForm = async () => {
                                 <option value="everyone">{{ t('sidebar.responderEveryone') }}</option>
                                 <option value="mentions">{{ t('sidebar.responderMentions') }}</option>
                                 <option value="auto">{{ t('sidebar.responderAuto') }}</option>
+                            </select>
+                        </div>
+                        <div class="form-control w-full">
+                            <label class="label py-1"><span class="label-text font-medium">{{ t('sidebar.groupExecutionMode') }}</span></label>
+                            <select v-model="executionModeDraft" class="select select-bordered select-sm w-full" :disabled="saving">
+                                <option value="sequential">{{ t('sidebar.executionSequential') }}</option>
+                                <option value="parallel">{{ t('sidebar.executionParallel') }}</option>
                             </select>
                         </div>
                         <div class="modal-action mt-4">

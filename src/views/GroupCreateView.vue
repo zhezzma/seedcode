@@ -12,7 +12,7 @@ import TeamMemberFields from '@/components/chat/TeamMemberFields.vue'
 import ModelSelectMenuContent from '@/components/models/ModelSelectMenuContent.vue'
 import { useAgentsState, type AgentInfo } from '@/composables/useAgentsState'
 import { useModelsState } from '@/composables/useModelsState'
-import { useSessionsState, type TeamGroupMemberInput, type TeamHubDefaults } from '@/composables/useSessionsState'
+import { useSessionsState, type TeamGroupExecutionMode, type TeamGroupMemberInput, type TeamHubDefaults } from '@/composables/useSessionsState'
 import { useToast } from '@/composables/useToast'
 import { useFloatingMenu, useFloatingMenuGroup } from '@/composables/useFloatingMenu'
 import { HUB_AGENT_ID, THINKING_LEVELS, buildInlineSource, loadHubSkillsOnce, loadHubToolsOnce, newTeamMemberRow, teamMemberValid, type TeamMemberRow } from '@/utils/team-member'
@@ -44,6 +44,7 @@ const agentQuery = ref('')
 const creating = ref(false)
 const moreOpen = ref(false)
 const bulletin = ref('')
+const executionMode = ref<TeamGroupExecutionMode>('sequential')
 const hubModel = ref('')
 const hubThinkingLevel = ref('')
 
@@ -102,8 +103,13 @@ const duplicateAgents = computed(() => hasDuplicateAgentMembers(members.value))
 const createDisabledReason = computed(() => {
     if (!groupName.value.trim()) return t('sidebar.groupNameRequired')
     if (members.value.length === 0) return t('sidebar.groupMembersRequired')
+    const seenNames = new Set<string>()
     for (const member of members.value) {
-        if (!member.name.trim()) return t('sidebar.groupMemberIncomplete', { name: t('sidebar.groupUnnamedMember') })
+        const trimmed = member.name.trim()
+        if (!trimmed) return t('sidebar.groupMemberIncomplete', { name: t('sidebar.groupUnnamedMember') })
+        const lower = trimmed.toLowerCase()
+        if (seenNames.has(lower)) return t('sidebar.groupDuplicateMemberName', { name: trimmed })
+        seenNames.add(lower)
         if (member.type === 'agent' && !member.agentId) return t('sidebar.groupMemberAgentRequired', { name: member.name })
     }
     if (duplicateAgents.value) return t('sidebar.groupDuplicateAgent')
@@ -289,18 +295,23 @@ const submit = async () => {
         }
         const hubTools = tools?.items ?? []
         const hubSkills = skills?.items ?? []
-        const payload: { name: string; members: TeamGroupMemberInput[]; bulletin?: string; hubDefaults?: TeamHubDefaults } = {
+        const payload: {
+            name: string
+            members: TeamGroupMemberInput[]
+            bulletin?: string
+            executionMode?: TeamGroupExecutionMode
+            hubDefaults?: TeamHubDefaults
+        } = {
             name: groupName.value.trim(),
             members: members.value.map(member => ({
                 name: member.name.trim(),
-                // 弹窗关闭即卸载 TeamMemberFields——投影不依赖组件实例：
-                // agent 型直投影引用；inline 型经纯函数核 buildInlineSource
-                //（hub 全集来自共享加载器，弹窗编辑期已预热缓存）
+                ...(member.description?.trim() ? { description: member.description.trim() } : {}),
                 source: member.type === 'agent'
                     ? { type: 'agent' as const, agentId: member.agentId }
                     : buildInlineSource(member, hubTools, hubSkills),
                 persistent: member.persistent,
             })),
+            executionMode: executionMode.value,
         }
         if (bulletin.value.trim()) payload.bulletin = bulletin.value.trim()
         // 与旧创建链一致：仅首建 hub 时携带，provider/model 按首个 / 拆分。
@@ -367,6 +378,16 @@ const submit = async () => {
                                 </label>
                                 <textarea id="group-bulletin" v-model="bulletin" class="textarea textarea-bordered w-full"
                                     rows="3" :placeholder="$t('sidebar.groupBulletinHint')"></textarea>
+                            </div>
+
+                            <div class="form-control">
+                                <label class="label" for="group-exec-mode">
+                                    <span class="label-text">{{ $t('sidebar.groupExecutionMode') }}</span>
+                                </label>
+                                <select id="group-exec-mode" v-model="executionMode" class="select select-bordered select-sm w-full">
+                                    <option value="sequential">{{ $t('sidebar.executionSequential') }}</option>
+                                    <option value="parallel">{{ $t('sidebar.executionParallel') }}</option>
+                                </select>
                             </div>
 
                             <div v-if="hubMissing" class="form-control w-full">
@@ -488,7 +509,10 @@ const submit = async () => {
                                         <div v-if="member.thinkingLevel" class="badge badge-outline badge-xs">{{ $t(`chat.thinkingLevels.${member.thinkingLevel}`) }}</div>
                                     </div>
                                 </div>
-                                <p v-if="member.type === 'inline'" class="text-xs opacity-60 line-clamp-2">
+                                <p v-if="member.description" class="text-xs text-base-content/80 line-clamp-2">
+                                    {{ member.description }}
+                                </p>
+                                <p v-else-if="member.type === 'inline'" class="text-xs opacity-60 line-clamp-2">
                                     {{ member.systemPrompt || $t('sidebar.groupOwnerEmptyHint') }}
                                 </p>
                                 <div class="flex items-center justify-between pt-2 border-t border-base-300" @click.stop>

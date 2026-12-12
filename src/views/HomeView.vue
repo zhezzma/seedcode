@@ -890,11 +890,25 @@ const currentGroupSessionId = computed(() => {
     return row && isGroupSessionRow(row) ? key : undefined
 })
 
-// 群回合等待态（当前会话是群且 queue 非空）：消息区尾部「…」打字点指示器数据源
+// 群回合等待态（当前会话是群且 queue 非空）：消息区尾部等待指示器 + 在飞成员进度数据源
 const groupTurnBusy = computed(() => {
     if (!currentGroupSessionId.value) return false
     const sd = chatState.sessionsMap.get(chatState.sessionKey)
     return sd?.groupTurnBusy === true
+})
+const groupTurnProgressLabel = computed(() => {
+    if (!currentGroupSessionId.value) return ''
+    const p = chatState.sessionsMap.get(chatState.sessionKey)?.groupTurnProgress
+    if (!p || p.activeMemberNames.length === 0) return ''
+    const names = p.activeMemberNames.join(t('chat.groupTurnBar.nameSep'))
+    if (p.picks.length > 1) {
+        return t('chat.groupTurnBar.replyingProgress', {
+            names,
+            done: p.completedMemberKeys.length,
+            total: p.picks.length,
+        })
+    }
+    return t('chat.groupTurnBar.replying', { names })
 })
 
 // 移动端判断与 tailwind lg 断点一致（1024px）
@@ -1125,14 +1139,13 @@ async function applyDefaultSessionBehavior() {
                             @fork="forkMessage" @navigate-branch="navigateBranch" />
                     </div>
 
-                    <!-- 群回合等待态：群消息是后台 durable 任务（无 SSE 流），发送到回复
-                         落位之间消息区零反馈——尾部挂「…」打字点（发送置位 → ext.team_state
-                         终态广播 busy=false 熄灭；接力/后续排队中保持亮） -->
+                    <!-- 群回合等待态：展示当前正在回复的成员与进度（若未到达具体进度帧则仅显打字点） -->
                     <Transition name="fade-up">
                         <div v-if="groupTurnBusy" class="mx-auto w-full px-2 py-1"
                             :class="{ 'lg:pl-4': settingsStore.isSessionTreeRailVisible }">
-                            <div class="chat-bubble bg-base-200/80 px-4 py-2.5 rounded-xl w-fit">
+                            <div class="chat-bubble bg-base-200/80 px-4 py-2.5 rounded-xl w-fit flex items-center gap-2 text-xs text-base-content/70">
                                 <span class="loading loading-dots loading-sm text-base-content/60"></span>
+                                <span v-if="groupTurnProgressLabel">{{ groupTurnProgressLabel }}</span>
                             </div>
                         </div>
                     </Transition>

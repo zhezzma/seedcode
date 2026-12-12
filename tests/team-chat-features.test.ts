@@ -252,7 +252,7 @@ test('AgentGroupManage: 群头像压缩链（FileReader→canvas 最长边 256/j
     assert.match(agentGroupManage, /reader\.onerror = \(\) => fail\(\)/, 'FileReader 失败反馈')
     assert.match(agentGroupManage, /img\.onerror = \(\) => fail\(\)/, 'Image 解码失败反馈')
     assert.match(agentGroupManage, /iconDraft\.value = canvas\.toDataURL/, '压缩产物入草稿（非原图 dataURL）')
-    assert.match(agentGroupManage, /patchGroup\(\{ name: nameDraft\.value\.trim\(\) \|\| doc\.value\.name, bulletin: bulletinDraft\.value, icon: iconDraft\.value \}\)/, '保存随 PATCH 全量落库（icon null=清除）')
+    assert.match(agentGroupManage, /patchGroup\(\{\s*name: nameDraft\.value\.trim\(\) \|\| doc\.value\.name,\s*bulletin: bulletinDraft\.value,\s*icon: iconDraft\.value,\s*executionMode: executionModeDraft\.value,?\s*\}\)/, '保存随 PATCH 全量落库（icon null=清除，executionMode 同提交）')
     assert.match(agentGroupManage, /input\.value = ''/, '读后置空 input（同文件重选再触发）')
 })
 

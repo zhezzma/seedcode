@@ -70,6 +70,14 @@ export interface SessionStatus {
 
 /** 群回合队列条目（GET /groups/:id queue 白名单投影；taskId 不出 API 的说法不适用——
  *  这里是服务端 team-chat 端点自己的投影，taskId/message/picks/enqueuedAt 全在场） */
+export interface GroupTurnProgress {
+    taskId?: string
+    activeMemberKeys: string[]
+    activeMemberNames: string[]
+    completedMemberKeys: string[]
+    picks: string[]
+}
+
 export interface GroupTurnQueueItem {
     taskId: string
     message: string
@@ -108,6 +116,8 @@ export interface ChatSessionData {
     /** 群回合进行中（服务端 queue 非空；发送置位 / ext.team_state 终态广播清零 /
      * 重开群会话时 GET /groups/:id queue 投影恢复）→ 消息区尾部等待态指示器 */
     groupTurnBusy?: boolean
+    /** 群回合实时执行进度（ext.team_state 成员切换事件更新；终态 idle 清空） */
+    groupTurnProgress?: GroupTurnProgress | null
     /** 群回合队列投影（服务端 queue 白名单投影：taskId/message/picks/enqueuedAt）。
      * 到达线：发送成功本地 append / ext.team_state 回合边界拉新 / 开群恢复拉取。
      * GroupTurnBar 的数据源（busy 条 + stop 按钮的排队明细） */
@@ -420,6 +430,7 @@ const sendMessage = async (message?: string, attachments?: ChatAttachment[], ses
                 // 排队残留时保持等待态（本地 queue 仍是真相源；清 busy 会让
                 // GroupTurnBar 提前消失）——零排队才熄灭
                 if (!(sessionData.groupTurnQueue?.length)) sessionData.groupTurnBusy = false
+                if (!sessionData.groupTurnBusy) sessionData.groupTurnProgress = null
                 useToast().info(result.reason ?? (i18n.global as any).t('chat.groupNoResponder'), 3000)
             } else if (result?.taskId) {
                 // 队列投影本地推进（GroupTurnBar 明细）：服务端已入队，回合边界
@@ -443,6 +454,7 @@ const sendMessage = async (message?: string, attachments?: ChatAttachment[], ses
             // 发送失败时若仍有排队中的回合，保持等待态（与 skip 分支同口径；
             // 零排队才熄灭）
             if (!(sessionData.groupTurnQueue?.length)) sessionData.groupTurnBusy = false
+            if (!sessionData.groupTurnBusy) sessionData.groupTurnProgress = null
             useToast().error((error as Error)?.message || (i18n.global as any).t('chat.groupSendFailed'), 5000)
         } finally {
             sessionData.chatSending = false
@@ -1243,6 +1255,10 @@ function refreshGroupTurnState(sessionId: string): void {
         if (Array.isArray(result.queue)) {
             sd.groupTurnQueue = result.queue
             sd.groupTurnBusy = result.queue.length > 0
+            if (result.queue.length === 0
+                || (sd.groupTurnProgress?.taskId && result.queue[0]?.taskId !== sd.groupTurnProgress.taskId)) {
+                sd.groupTurnProgress = null
+            }
         }
         if (Array.isArray(result.members)) {
             sd.groupMembers = result.members.map(m => ({ key: m.key, name: m.name }))
@@ -1997,17 +2013,39 @@ onServerMessage((msg: any) => {
         ) {
             refreshSettledMessages(sessionId)
         }
-        // 群回合终态（服务端 turn-task terminal commit 后广播，两仓契约 ext.team_state
-        // {busy}）：busy=queue 残留（接力/后续排队）→ 等待态持续；false 即本群全部
-        // 回合收尾，熄灭指示器。回合边界同步拉 queue 投影（接力建链/排队推进的
-        // 明细变化只在此边界发生）；重开群会话时同源拉取兑底恢复
+        // 群回合状态（在飞进度 / 终态）：
+        // - 带 activeMemberNames 的帧是在飞成员进度广播，原地更新进度条不触发额外 GET；
+        // - 终态帧（无 activeMemberNames）同步更新 busy 并拉取 queue 明细，idle 时清空进度。
         if (
             event === TEAM_STATE_EVENT
             && state.sessionsMap.has(sessionId)
         ) {
             const sd = state.sessionsMap.get(sessionId)
-            if (sd) sd.groupTurnBusy = data?.busy === true
-            refreshGroupTurnState(sessionId)
+            const hasProgress = Array.isArray(data?.activeMemberNames)
+            let needQueueSync = !hasProgress
+            if (sd) {
+                sd.groupTurnBusy = data?.busy === true
+                if (sd.groupTurnBusy && hasProgress) {
+                    const taskId = typeof data.taskId === 'string' ? data.taskId : undefined
+                    sd.groupTurnProgress = {
+                        taskId,
+                        activeMemberKeys: Array.isArray(data.activeMemberKeys) ? data.activeMemberKeys : [],
+                        activeMemberNames: data.activeMemberNames,
+                        completedMemberKeys: Array.isArray(data.completedMemberKeys) ? data.completedMemberKeys : [],
+                        picks: Array.isArray(data.picks) ? data.picks : [],
+                    }
+                    // 多标签页/重开群恰好收到进度帧而本地 queue 为空或未含本任务时，补拉队列避免显示「0 条排队」
+                    if (!sd.groupTurnQueue?.length
+                        || (taskId && !sd.groupTurnQueue.some(q => q.taskId === taskId))) {
+                        needQueueSync = true
+                    }
+                } else {
+                    sd.groupTurnProgress = null
+                }
+            }
+            if (needQueueSync) {
+                refreshGroupTurnState(sessionId)
+            }
         }
         if (!isExtensionEvent(event)) return
         emitExtensionEvent(event, data, sessionId)

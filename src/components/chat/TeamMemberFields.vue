@@ -188,6 +188,13 @@ defineExpose({ projectSource })
             :placeholder="t('sidebar.memberName')" />
     </div>
 
+    <!-- 职责简介（可选：给群主派活与 auto 智能路由参考） -->
+    <div class="form-control w-full mt-1">
+        <label class="label py-1"><span class="label-text font-medium">{{ t('sidebar.memberDescription') }}</span></label>
+        <input v-model="props.member.description" maxlength="200" class="input input-bordered input-sm w-full"
+            :placeholder="t('sidebar.memberDescriptionPh')" />
+    </div>
+
     <!-- 类型：radio 对（inline|agent 互转，编辑态也开放） -->
     <div class="form-control w-full mt-1">
         <label class="label py-1"><span class="label-text font-medium">{{ t('sidebar.memberType') }}</span></label>
