@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onUnmounted } from 'vue'
+import { ref, computed } from 'vue'
 import { useRouter } from 'vue-router'
 import {
     Bars3Icon,
@@ -7,8 +7,6 @@ import {
     MoonIcon,
     PlusIcon,
     PhoneIcon,
-    BellIcon,
-    BellSlashIcon,
     ArrowPathIcon,
     ArrowsPointingInIcon,
     RectangleGroupIcon,
@@ -21,9 +19,9 @@ import ViewHeader from '../ViewHeader.vue'
 import SessionCompactionModal from './SessionCompactionModal.vue'
 import { NEW_SESSION_ROUTE_NAME } from '../../utils/route-helpers'
 import { useChatState } from '../../composables/useChatState'
-import { useSessionsState, isGroupSessionRow } from '../../composables/useSessionsState'
-import { apiPost } from '../../composables/api-client'
-import { onExtensionEvent } from '../../composables/extension-events'
+import { useSessionsState, getSessionCapabilities } from '../../composables/useSessionsState'
+import { getExtensionConnectionTooltipLines, getExtensionViewsBySlot } from '../../extensions/extension-runtime'
+import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
 
 defineProps<{
     sessionName?: string
@@ -45,74 +43,17 @@ const panel = useWorkspacePanel()
 const showStatusTip = ref(false)
 /** 会话名 tooltip：点击 agent icon/name 切换（移动端顶栏不显示会话名，靠这里看 title） */
 const showTitleTip = ref(false)
-const notifyEnabled = ref(false)
-const notifyLoading = ref(false)
 /** 会话级压缩设置弹窗（pi-durable 1.5.1；仅既有会话可开——新会话页无 sessionId）。 */
 const compactionModalOpen = ref(false)
 
 const isSession = computed(() => Boolean(chatState.sessionKey))
 
-// 群会话判定（唯一权威面 isGroupSessionRow，非桶位置——归档群/回收站回填的
-// 群行同样命中）：群壳会话消息全是 custom entry，树投影无 preview，分支导航
-//（retry/edit）对群无场景——移动端会话树按钮隐藏（桌面 SessionTreeRail 不动）
 const sessionsState = useSessionsState()
-const isGroupSession = computed(() => {
+const sessionCapabilities = computed(() => {
     const key = chatState.sessionKey
-    if (!key) return false
-    const row = sessionsState.findSessionLocal(key)
-    return isGroupSessionRow(row)
+    const row = key ? sessionsState.findSessionLocal(key) : undefined
+    return getSessionCapabilities(row)
 })
-
-const buildNotifyAgentQuery = (agentId: string) => {
-    return agentId ? `?agentId=${encodeURIComponent(agentId)}` : ''
-}
-
-// 会话切换/agent 切换：重置铃铛——现态由 attach 快照线（ext.notify_state）随帧恢复，
-// 不再逐次轮询 GET；重置防上一会话的状态在快照到达前闪现
-watch(
-    () => [chatState.sessionKey, chatState.agentsSelectedId],
-    () => {
-        notifyEnabled.value = false
-    },
-    { immediate: true }
-)
-
-// 推送线 + 快照线：ext.notify_state（两仓契约，与服务端 NOTIFY_STATE_EVENT 同值）
-// → 铃铛状态。POST toggle 的响应仍是最直接的按钮线（toggleNotify 内已有），本订阅
-// 覆盖快照恢复与多窗口同步。
-const unsubscribeNotifyState = onExtensionEvent('ext.notify_state', (data, key) => {
-    if (!key || key !== chatState.sessionKey) return
-    if (!data || typeof data !== 'object') return
-    const d = data as { enabled?: unknown }
-    if (typeof d.enabled !== 'boolean') return
-    notifyEnabled.value = d.enabled
-})
-
-// ChatHeader 随 HomeView 反复装卸：组件级订阅必须退订（模块级总线不随组件清理）
-onUnmounted(() => unsubscribeNotifyState())
-
-const toggleNotify = async () => {
-    const sessionId = chatState.sessionKey
-    const agentId = chatState.agentsSelectedId
-    if (!sessionId || notifyLoading.value) return
-
-    const nextEnabled = !notifyEnabled.value
-    notifyLoading.value = true
-    try {
-        const result = await apiPost<{ enabled: boolean }>(
-            `/api/extensions/notify/settings/sessions/${encodeURIComponent(sessionId)}${buildNotifyAgentQuery(agentId)}`,
-            { enabled: nextEnabled }
-        )
-        if (chatState.sessionKey === sessionId && chatState.agentsSelectedId === agentId) {
-            notifyEnabled.value = Boolean(result?.enabled)
-        }
-    } catch {
-        // POST 失败：点击未做乐观更新，notifyEnabled 仍是点击前的服务端真值；
-        // 不做本地改写（旧 fallback 是重拉 GET，该轮询端点已删）
-    } finally {
-        notifyLoading.value = false
-    }
-}
 
 const createNewSession = () => {
     router.push({ name: NEW_SESSION_ROUTE_NAME })
@@ -144,11 +85,21 @@ const agentIconUrl = computed(() => {
 })
 const agentIconEmoji = computed(() => (agentIconUrl.value ? '' : chatState.currentAgent?.avatar || ''))
 
-// ---- 状态 tooltip 行（服务端 status 扩展拼好的展示行，纯渲染零拼接：token 统计 /
-// 模型与思考等级 / CPU·内存·磁盘，显示段由服务端设置表单控制） ----
+// ---- 顶栏连接状态 tooltip 扩展行（纯渲染零拼接，由扩展视图通过 setConnectionTooltipLines 注入） ----
 
-/** Tooltip 各行内容（空数组 = 只显示连接状态） */
-const statusTipLines = computed<string[]>(() => chatState.sessionStatus?.lines ?? [])
+/** Tooltip 各行内容（空数组 = 只显示连接状态；由扩展 headless 视图通过 setConnectionTooltipLines 注入） */
+const statusTipLines = computed<string[]>(() => getExtensionConnectionTooltipLines(chatState.sessionKey))
+
+const activeSessionOwner = computed(() => {
+    const key = chatState.sessionKey
+    if (!key) return undefined
+    const row = sessionsState.findSessionLocal(key) as { ownerExtensionId?: string } | undefined
+    return row?.ownerExtensionId
+})
+
+const headerActionViews = computed(() =>
+    getExtensionViewsBySlot('chat-header-action', { sessionOwner: activeSessionOwner.value }),
+)
 
 defineExpose({
     handleClickOutside
@@ -189,8 +140,8 @@ defineExpose({
                              点外部经 handleClickOutside 链关闭 -->
                         <div v-if="sessionName" role="tooltip"
                             class="absolute top-full mt-2 left-0 z-50 transition-opacity duration-200
-                                bg-neutral text-neutral-content text-xs font-normal rounded-lg px-3 py-2
-                                shadow-lg truncate max-w-[70vw]"
+                                bg-base-300 text-base-content border border-base-content/15 text-xs font-normal rounded-lg px-3 py-2
+                                shadow-xl truncate max-w-[70vw]"
                             :class="showTitleTip ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 pointer-events-none'">
                             {{ sessionName }}
                         </div>
@@ -216,11 +167,11 @@ defineExpose({
                     <!-- Multi-line tooltip: hover (PC) + click (mobile) -->
                     <div role="tooltip" class="absolute top-full mt-2 right-0
                                 transition-opacity duration-200
-                                bg-neutral text-neutral-content text-xs rounded-lg px-3 py-2
-                                shadow-lg whitespace-nowrap z-50"
+                                bg-base-300 text-base-content border border-base-content/15 text-xs rounded-lg px-3 py-2
+                                shadow-xl whitespace-nowrap z-50"
                         :class="showStatusTip ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 pointer-events-none'">
-                        <div>{{ isConnected ? $t('common.connected') : $t('common.disconnected') }}</div>
-                        <div v-for="(line, i) in statusTipLines" :key="i" class="text-neutral-content/70">{{ line }}
+                        <div class="font-medium">{{ isConnected ? $t('common.connected') : $t('common.disconnected') }}</div>
+                        <div v-for="(line, i) in statusTipLines" :key="i" class="text-base-content/75">{{ line }}
                         </div>
                     </div>
                 </div>
@@ -253,35 +204,24 @@ defineExpose({
 
                 <!-- Session tree（仅移动端：桌面端用左侧 SessionTreeRail；群会话隐藏——
                      树全是 [custom] 空行，分支导航对群无意义） -->
-                <button v-if="isSession && !isGroupSession" @click="emit('open-session-tree')"
+                <button v-if="isSession && sessionCapabilities.branching" @click="emit('open-session-tree')"
                     class="btn btn-ghost btn-circle btn-xs lg:hidden" :title="$t('chat.openSessionTree')">
                     <QueueListIcon class="h-5 w-5" />
                 </button>
 
-                <!-- Session notify toggle -->
-                <button v-if="isSession" @click="toggleNotify" class="btn btn-ghost btn-circle btn-xs"
-                    :class="{ 'text-primary': notifyEnabled }" :disabled="notifyLoading"
-                    :title="`${$t('settings.notifications')}: ${notifyEnabled ? $t('common.enabled') : $t('common.disabled')}`">
-                    <BellIcon v-if="notifyEnabled" class="h-5 w-5" />
-                    <BellSlashIcon v-else class="h-5 w-5" />
-                </button>
+                <!-- 动态扩展顶栏操作按钮（chat-header-action 插槽） -->
+                <template v-for="v in headerActionViews" :key="`${v.extensionId}:${v.id}:${v.hash ?? ''}`">
+                    <ExtensionViewHost class="contents" :entry="v" :view-props="{ sessionKey: chatState.sessionKey, agentId: chatState.agentsSelectedId }" />
+                </template>
 
-                <!-- Background subagents 入口已迁至输入框上方 dock 区（BgAgentsBar）：
-                     PC/移动端统一，顶栏不再放按钮 -->
-
-                <!-- Session compaction settings：会话级压缩覆盖（跟随/覆盖 agent 默认）。
-                     PC/移动共用；移动端顶栏为此隐藏了会话名（见上方 title 区）。
-                     群会话隐藏（spec 9.12）：群壳是 display-only 消息总线，无 LLM
-                     上下文可压，入口无意义。 -->
-                <button v-if="isSession && !isGroupSession" @click="compactionModalOpen = true"
+                <!-- Session compaction settings -->
+                <button v-if="isSession && sessionCapabilities.compaction" @click="compactionModalOpen = true"
                     class="btn btn-ghost btn-circle btn-xs" :title="$t('chat.compaction.title')">
                     <ArrowsPointingInIcon class="h-5 w-5" />
                 </button>
 
-                <!-- Workspace panel toggle: PC 与移动端共用（移动端在 ChatHeader
-                     按钮区开 right-drawer，与左侧 sidebar drawer 对称）。
-                     无 agent 选中时隐藏，避免点开个空 drawer。 -->
-                <button v-if="chatState.agentsSelectedId" @click="panel.toggle()"
+                <!-- Workspace panel toggle: 按 capabilities.workspace 门控 -->
+                <button v-if="chatState.agentsSelectedId && sessionCapabilities.workspace" @click="panel.toggle()"
                     class="btn btn-ghost btn-circle btn-xs" :class="{ 'text-primary': panel.isOpen.value }"
                     :title="$t('workspace.toggle')">
                     <RectangleGroupIcon class="h-5 w-5" />

@@ -2,13 +2,13 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { CheckIcon, Cog6ToothIcon, SunIcon, MoonIcon, ServerStackIcon, CloudIcon, ArrowTopRightOnSquareIcon } from '@heroicons/vue/24/outline'
+import { CheckIcon, Cog6ToothIcon, SunIcon, MoonIcon, ServerStackIcon, CloudIcon } from '@heroicons/vue/24/outline'
 import { useUiSettingsStore, type GatewayProfile } from '../stores/setting'
 import { localServer, switchGateway, gatewaySwitchBlockReason } from '../composables/local-server'
 import { useToast } from '../composables/useToast'
 import { gatewayHostLabel } from '../utils/gateway-url'
-import { openExternalLink, parseExternalUrl } from '../utils/external-link'
-import { apiGet } from '../composables/api-client'
+import { getExtensionViewsBySlot } from '../extensions/extension-runtime'
+import ExtensionViewHost from './extensions/ExtensionViewHost.vue'
 
 defineProps<{ collapsed: boolean }>()
 
@@ -74,22 +74,21 @@ const determinePlacement = () => {
 
 const openMenu = async () => {
     isOpen.value = true
-    linksSubmenuOpen.value = false
-    void loadExternalLinks()
     await nextTick()
     determinePlacement()
 }
 
+const dismissMenu = () => {
+    isOpen.value = false
+}
+
 const closeMenu = () => {
     isOpen.value = false
-    cancelLinksSubmenuClose()
-    linksSubmenuOpen.value = false
-    touchTapPending = false
     emit('navigate')
 }
 
 const toggleMenu = () => {
-    if (isOpen.value) closeMenu()
+    if (isOpen.value) dismissMenu()
     else void openMenu()
 }
 
@@ -98,10 +97,14 @@ const onDocumentMouseDown = (e: MouseEvent) => {
     if (!isOpen.value) return
     const target = e.target as Node | null
     if (target && rootRef.value?.contains(target)) return
-    closeMenu()
+    dismissMenu()
 }
 const onDocumentKeydown = (e: KeyboardEvent) => {
-    if (e.key === 'Escape' && isOpen.value) closeMenu()
+    if (e.key === 'Escape' && !e.defaultPrevented && isOpen.value) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        dismissMenu()
+    }
 }
 
 watch(isOpen, (open) => {
@@ -117,13 +120,12 @@ watch(isOpen, (open) => {
 onBeforeUnmount(() => {
     document.removeEventListener('mousedown', onDocumentMouseDown, true)
     document.removeEventListener('keydown', onDocumentKeydown)
-    cancelLinksSubmenuClose()
 })
 
 /** 切换账号：共享守卫（local 未就绪/remote 未填地址）拦截，通过则激活并 reload。 */
 const switchTo = (entry: GatewayProfile) => {
     if (entry.id === configStore.activeGatewayId) {
-        closeMenu()
+        dismissMenu()
         return
     }
     const blocked = gatewaySwitchBlockReason(entry)
@@ -135,119 +137,12 @@ const switchTo = (entry: GatewayProfile) => {
     switchGateway(entry.id)
 }
 
-const addServer = () => {
-    closeMenu()
-    // 深链：设置页连接弹窗读取 query 直接落入新增草稿态（与打开时聚焦激活条目区分）
-    void router.push({ path: '/settings', query: { gateway: 'new' } })
-}
-
 const openSettings = () => {
     closeMenu()
     void router.push('/settings')
 }
 
-/** 外部链接（服务端 external-links 扩展清单的只读展示）：
- *  菜单打开时拉取一次（silent：服务器未部署该扩展/不可达不弹全局 toast，
- *  子面板内联提示），hover 条目右侧弹子面板，点行经 openExternalLink 打开。
- *  导航机制同旧实现：JS 触发一次性 <a target="_blank">（utils/external-link），
- *  不用 opener 插件、不用 window.open——后者在 Tauri WebView 内不可靠。 */
-interface ExternalLinkItem {
-    id: string
-    name: string
-    url: string
-}
-
-const externalLinks = ref<ExternalLinkItem[]>([])
-const linksLoading = ref(false)
-const linksLoadFailed = ref(false)
-const linksSubmenuOpen = ref(false)
-let linksCloseTimer: ReturnType<typeof setTimeout> | undefined
-// 迟响应闸：跨网关切换/快速开关菜单时，旧服务器请求的响应不得覆盖当前列表
-let linksRequestSeq = 0
-
-// 触屏点按会派发兼容性 mouse 事件（pointerdown → mouseenter → click）：hover 处理器
-// 若不设防，首点会被「mouseenter 开 + click」的重复处理吞掉或无法再点关。用
-// pointerdown 的 pointerType 识别触控：触控点按期间抑制 hover 处理器，click 对
-// 所有指针类型统一 toggle（首点开、再点关）；鼠标路径完全不受影响。
-let touchTapPending = false
-
-const onLinksButtonPointerDown = (e: PointerEvent) => {
-    touchTapPending = e.pointerType !== 'mouse'
-}
-
-const onLinksEnter = () => {
-    if (!touchTapPending) openLinksSubmenu()
-}
-
-const onLinksLeave = () => {
-    if (!touchTapPending) scheduleLinksSubmenuClose()
-}
-
-const loadExternalLinks = async () => {
-    linksLoading.value = true
-    linksLoadFailed.value = false
-    const requestSeq = ++linksRequestSeq
-    try {
-        const payload = await apiGet<{ links?: Array<{ id?: unknown; name?: unknown; url?: unknown }> }>(
-            '/api/extensions/external-links/links', true)
-        if (requestSeq !== linksRequestSeq) return // 迟响应：已有更新请求，丢弃本次结果
-        // 服务端已做净化，这里只做形状防御：非字符串 url 的条目丢弃
-        externalLinks.value = (payload?.links ?? []).map((link, index) => ({
-            id: typeof link?.id === 'string' && link.id ? link.id : `idx-${index}`,
-            name: typeof link?.name === 'string' ? link.name : '',
-            url: typeof link?.url === 'string' ? link.url : '',
-        })).filter((link) => link.url !== '')
-    } catch {
-        if (requestSeq === linksRequestSeq) linksLoadFailed.value = true
-    } finally {
-        if (requestSeq === linksRequestSeq) linksLoading.value = false
-    }
-}
-
-/** 行显示名：名称留空回退 URL 域名（parseExternalUrl 过非法 URL 再退原始串） */
-const linkLabel = (link: ExternalLinkItem): string => {
-    if (link.name.trim()) return link.name
-    return parseExternalUrl(link.url)?.host ?? link.url
-}
-
-const cancelLinksSubmenuClose = () => {
-    if (linksCloseTimer !== undefined) {
-        clearTimeout(linksCloseTimer)
-        linksCloseTimer = undefined
-    }
-}
-
-const scheduleLinksSubmenuClose = () => {
-    cancelLinksSubmenuClose()
-    // 短延迟跨越条目→子面板的间隙；子面板 mouseenter 会取消
-    linksCloseTimer = setTimeout(() => {
-        linksSubmenuOpen.value = false
-        linksCloseTimer = undefined
-    }, 150)
-}
-
-const openLinksSubmenu = () => {
-    cancelLinksSubmenuClose()
-    linksSubmenuOpen.value = true
-}
-
-const toggleLinksSubmenu = () => {
-    // 所有指针类型统一 toggle：首点开、再点关（含触屏——点击外部链接可关闭已开的子菜单）
-    touchTapPending = false
-    if (linksSubmenuOpen.value) {
-        cancelLinksSubmenuClose()
-        linksSubmenuOpen.value = false
-    } else {
-        openLinksSubmenu()
-    }
-}
-
-/** 打开链接：先关菜单再触发（关菜单发 navigate 收尾抽屉，如移动端），
- *  导航本身仍是原生 <a target="_blank">（openExternalLink） */
-const openLink = (link: ExternalLinkItem) => {
-    closeMenu()
-    openExternalLink(link.url)
-}
+const gatewayMenuViews = computed(() => getExtensionViewsBySlot('gateway-menu'))
 </script>
 
 <template>
@@ -310,9 +205,9 @@ const openLink = (link: ExternalLinkItem) => {
             <div class="mx-2 my-1 border-t border-base-300"></div>
 
             <!-- 账号列表：当前条目 ✓，点击切换；max-h 封顶内部滚动，条目多时不溢出视口 -->
-            <ul class="menu menu-compact w-full p-0 max-h-64 overflow-y-auto" role="menu">
-                <li v-for="entry in menuEntries" :key="entry.id" role="none">
-                    <button type="button" role="menuitem" class="flex items-center gap-2 rounded-xl px-3 py-2 text-sm"
+            <ul class="menu menu-compact w-full p-0 max-h-64 overflow-y-auto overflow-x-hidden" role="menu">
+                <li v-for="entry in menuEntries" :key="entry.id" role="none" class="w-full min-w-0">
+                    <button type="button" role="menuitem" class="flex w-full min-w-0 items-center gap-2 rounded-xl px-3 py-2 text-sm"
                         :class="entry.id === configStore.activeGatewayId ? 'bg-base-300/60 font-semibold' : ''"
                         @click="switchTo(entry)">
                         <span
@@ -329,44 +224,10 @@ const openLink = (link: ExternalLinkItem) => {
                 </li>
             </ul>
 
-            <ul class="menu menu-compact w-full p-0 mt-1" role="menu">
-                <!-- 外部链接：服务端 external-links 扩展清单的只读展示。hover（触屏点击）
-                     弹右侧子面板，链接的增删改在服务端扩展设置表单里做，这里纯展示。 -->
-                <li role="none" class="relative pt-1 border-t border-base-300"
-                    @mouseenter="onLinksEnter" @mouseleave="onLinksLeave">
-                    <button type="button" role="menuitem" class="rounded-xl px-3 py-2 text-sm w-full"
-                        :aria-expanded="linksSubmenuOpen" aria-haspopup="menu"
-                        @pointerdown="onLinksButtonPointerDown" @click="toggleLinksSubmenu">
-                        <ArrowTopRightOnSquareIcon class="h-4 w-4" />
-                        {{ t('gateway.externalLink') }}
-                    </button>
-                    <!-- 链接子面板：桌面 lg: 飞出右侧（锚 li 底沿向上长，扫避视口下缘）；
-                         移动端无 hover，叠在主菜单上方（抽屉 w-80 内右侧放不下）。
-                         max-h 封顶内部滚动，同账号列表策略；PC 端可视高度加大到 96（移动端维持 64） -->
-                    <div v-if="linksSubmenuOpen" class="external-links-submenu block absolute z-50 w-56 rounded-2xl border border-base-300 bg-base-100 p-1 shadow-lg
-                             max-h-64 lg:max-h-96 overflow-y-auto max-lg:left-0 max-lg:right-0 max-lg:w-auto max-lg:bottom-full max-lg:mb-1
-                             lg:left-full lg:bottom-0 lg:ml-1"
-                        role="menu" @mouseenter="cancelLinksSubmenuClose" @mouseleave="scheduleLinksSubmenuClose" @click.stop>
-                        <div v-if="linksLoading" class="flex items-center gap-2 px-3 py-2 text-sm text-base-content/50">
-                            <span class="loading loading-spinner loading-sm"></span>
-                            {{ t('common.loading') }}
-                        </div>
-                        <div v-else-if="linksLoadFailed" class="px-3 py-2 text-xs text-base-content/50">
-                            {{ t('gateway.externalLinkLoadFailed') }}
-                        </div>
-                        <div v-else-if="externalLinks.length === 0" class="px-3 py-2 text-xs text-base-content/50">
-                            {{ t('gateway.externalLinkEmpty') }}
-                        </div>
-                        <template v-else>
-                            <button v-for="link in externalLinks" :key="link.id" type="button" role="menuitem"
-                                class="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-sm cursor-pointer transition-colors hover:bg-base-300/90"
-                                :title="link.url" @click="openLink(link)">
-                                <span class="min-w-0 flex-1 truncate text-left">{{ linkLabel(link) }}</span>
-                            </button>
-                        </template>
-                    </div>
-                </li>
-            </ul>
+            <!-- 动态扩展网关菜单插槽（gateway-menu） -->
+            <template v-for="v in gatewayMenuViews" :key="`${v.extensionId}:${v.id}:${v.hash ?? ''}`">
+                <ExtensionViewHost :entry="v" :view-props="{ closeMenu }" />
+            </template>
         </div>
     </div>
 </template>
@@ -376,7 +237,7 @@ const openLink = (link: ExternalLinkItem) => {
    视觉上是"点一下闪黑块"且随 0.2s transition 短暂停留）。这两个变量是 daisyUI
    直接声明在 .menu(ul) 自身上的，不能设在祖先靠继承覆盖（会被遮蔽），
    必须选中 ul 本身。改成与 hover 一致的 base-content 10% 混合色 */
-.gateway-menu :where(ul.menu) {
+.gateway-menu :deep(ul.menu) {
     --menu-active-bg: color-mix(in oklab, var(--color-base-content) 10%, transparent);
     --menu-active-fg: var(--color-base-content);
 }

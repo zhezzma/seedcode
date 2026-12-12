@@ -18,17 +18,14 @@ test('navigation drops task sessions and archived standalone pages', () => {
     assert.doesNotMatch(navigationSource, /CalendarDaysIcon/)
 })
 
-test('sidebar renders three session tabs and lazy-loads per tab', () => {
+test('sidebar renders dynamic session tabs and lazy-loads per tab', () => {
     assert.match(sidebarSource, /const sessionTab = ref<SidebarSessionTab>\('chats'\)/)
-    // plans/archived 懒加载；chats 由启动链 useAppInit 加载，不进 TAB_LOADERS
-    assert.match(sidebarSource, /plans: \(\) => sessionsState\.loadTaskSessions\(\)/)
-    assert.match(sidebarSource, /archived: \(\) => sessionsState\.loadArchivedSessions\(\)/)
-    assert.doesNotMatch(sidebarSource, /chats: \(\) => sessionsState\.loadSessions\(\)/)
+    assert.match(sidebarSource, /getExtensionViewsBySlot\('sidebar-session-bucket'\)/)
+    assert.match(sidebarSource, /sessionsState\.loadExtensionBucketSessions\(/)
+    assert.match(sidebarSource, /sessionsState\.loadArchivedSessions\(\)/)
     assert.match(sidebarSource, /const loadedTabs = new Set<SidebarSessionTab>\(\)/)
-    // tab 标签由 SESSION_TABS 配置驱动，labelKey 指向 i18n
-    assert.match(sidebarSource, /labelKey: 'sidebar\.tabChats'/)
-    assert.match(sidebarSource, /labelKey: 'sidebar\.tabPlans'/)
-    assert.match(sidebarSource, /labelKey: 'sidebar\.tabArchived'/)
+    assert.match(sidebarSource, /t\('sidebar\.tabChats'\)/)
+    assert.match(sidebarSource, /t\('sidebar\.tabArchived'\)/)
 })
 
 test('sidebar batch delete button is removed', () => {
@@ -39,13 +36,10 @@ test('sidebar batch delete button is removed', () => {
     assert.doesNotMatch(sidebarSource, /sidebar\.clearAll/)
 })
 
-test('row menu items are tab-aware', () => {
-    // 对话 tab 才有置顶；菜单按行归档状态切换归档/取消归档
-    assert.match(sidebarSource, /if \(sessionTab\.value === 'chats'\) \{\s*items\.push\(\{\s*key: session\.pinned \? 'unpin' : 'pin'/)
-    // 已归档行显示取消归档（归档 tab 全部 + 计划 tab 中已归档项）
+test('row menu items are capability-aware', () => {
+    assert.match(sidebarSource, /if \(currentTabDef\.value\?\.pinnable\) \{\s*items\.push\(\{\s*key: session\.pinned \? 'unpin' : 'pin'/)
     assert.match(sidebarSource, /if \(session\.archived\) \{\s*items\.push\(\{\s*key: 'unarchive'/)
-    // 归档入口仅对话 tab 可用：任务会话（计划 tab）不支持归档
-    assert.match(sidebarSource, /\} else if \(sessionTab\.value === 'chats'\) \{\s*(?:\/\/[^\n]*\n\s*)*items\.push\(\{\s*key: 'archive',\s*label: t\('sidebar\.archive'\)/)
+    assert.match(sidebarSource, /\} else if \(currentTabDef\.value\?\.archivable\) \{\s*items\.push\(\{\s*key: 'archive',\s*label: t\('sidebar\.archive'\)/)
     assert.match(sidebarSource, /const handleUnarchiveSession = async \(session: \{ key: string, label: string \}\) => \{\s*await sessionsState\.unarchiveSession\(session\.key\)/)
     assert.match(sidebarSource, /if \(action === 'unarchive'\) \{\s*await handleUnarchiveSession\(session\)/)
 })
@@ -74,7 +68,6 @@ test('sidebars pass stable prefixed menu ids to session action menus', () => {
 
 test('sidebar i18n includes tab labels and archive actions in Chinese and English', () => {
     assert.match(zhSource, /tabChats: '对话'/)
-    assert.match(zhSource, /tabPlans: '计划'/)
     assert.match(zhSource, /tabArchived: '归档'/)
     assert.match(zhSource, /archive: '归档'/)
     assert.match(zhSource, /unarchive: '取消归档'/)
@@ -82,7 +75,6 @@ test('sidebar i18n includes tab labels and archive actions in Chinese and Englis
     assert.match(zhSource, /unpin: '取消置顶'/)
     assert.match(zhSource, /more: '更多'/)
     assert.match(enSource, /tabChats: 'Chats'/)
-    assert.match(enSource, /tabPlans: 'Plans'/)
     assert.match(enSource, /tabArchived: 'Archived'/)
     assert.match(enSource, /archive: 'Archive'/)
     assert.match(enSource, /unarchive: 'Unarchive'/)

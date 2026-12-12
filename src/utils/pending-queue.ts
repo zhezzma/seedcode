@@ -36,6 +36,8 @@ export interface PendingItem {
     /** 来源标记（服务端 queue_state 广播）：extension = 扩展注入的受保护回执（
      *  busy 期入队，对话流不渲染为用户气泡、状态条可见但不可删）；缺省 user */
     source?: 'user' | 'extension'
+    /** 扩展回执可读预览文案（由服务端 InputEntry.data.queuePreview 透传） */
+    queuePreview?: string
 }
 
 /** 服务端队列条目载荷（queue-registry.QueueEntryView / queue_state 广播） */
@@ -43,9 +45,8 @@ export interface ServerQueueEntry {
     id: string
     mode: 'steer' | 'followUp'
     text: string
-    /** 来源标记（seedagent sse-adapter projectInbox：[bg-subagent-report] 前缀
-     *  注册表命中标 extension）；缺省 user */
     source?: 'user' | 'extension'
+    queuePreview?: string
 }
 
 /**
@@ -206,5 +207,6 @@ export function toPendingItems(entries: ServerQueueEntry[] | null | undefined): 
             text: entry.text,
             timestamp: Date.now(),
             ...(entry.source === 'extension' ? { source: 'extension' as const } : {}),
+            ...(typeof entry.queuePreview === 'string' && entry.queuePreview ? { queuePreview: entry.queuePreview } : {}),
         }))
 }

@@ -1,0 +1,307 @@
+<script setup lang="ts">
+/**
+ * ExtensionViewHost — 通用扩展视图挂载容器（零具体扩展知识）。
+ *
+ * 支持两种输入：
+ * - `entry`（来自 ui-manifest）：优先同步读预加载缓存（VirtualMessageList 零异步跳变），未命中则懒加载；
+ * - `module`（直接传入的 ExtensionViewModule，如 openDrawer / openModal 场景）。
+ *
+ * 性能优化：对 `viewProps` 做轻量指纹对比，防止 AI 流式输出每个 text_delta 引发视口内所有工具卡无意义 update()。
+ */
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { getLoadedViewModule, loadExtensionViewModule } from '../../extensions/bundle-cache'
+import {
+    createHostContext,
+    ensureViewActivated,
+    ensureViewStyleInjected,
+    getExtensionScopeEpoch,
+    isExtensionViewActive,
+} from '../../extensions/extension-runtime'
+import { useUiSettingsStore } from '../../stores/setting'
+import type {
+    ExtensionUiManifestEntry,
+    ExtensionViewModule,
+    ExtensionViewMountHandle,
+} from '../../extensions/types'
+
+defineOptions({ inheritAttrs: false })
+
+const props = defineProps<{
+    entry?: ExtensionUiManifestEntry
+    module?: ExtensionViewModule<any>
+    extensionId?: string
+    viewId?: string
+    viewProps?: Record<string, unknown>
+    shadowDom?: boolean
+    closeSelf?: () => void
+    /** 可选活跃守卫（如 AgentDetail 按目标 agentId 独立拉取的 agent-tab，不依赖全局聊天 agent 清单）。 */
+    isActive?: () => boolean
+    /** 显式隔离作用域（跨 Agent 独立面板场景）；未传时默认共享全局扩展作用域。 */
+    isolated?: boolean
+    /** 复用调用方已有的扩展作用域（如隔离作用域打开的 modal/drawer）。 */
+    existingScopeRef?: object
+}>()
+
+const settingsStore = useUiSettingsStore()
+
+const hostEl = ref<HTMLElement | null>(null)
+const loading = ref(false)
+const loadError = ref('')
+
+let mountHandle: ExtensionViewMountHandle<any> | null = null
+let instanceDisposers = new Set<() => void>()
+let mountSeq = 0
+let lastViewProps: Record<string, unknown> | undefined
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+    if (!v || typeof v !== 'object') return false
+    const proto = Object.getPrototypeOf(v)
+    return proto === Object.prototype || proto === null
+}
+
+/** 轻量有界对比（保留 undefined 键、容忍不可序列化对象、避免流式期间深 stringify 大负载）。 */
+function boundedPropsEqual(a: unknown, b: unknown, depth: number): boolean {
+    if (Object.is(a, b)) return true
+    if (depth <= 0 || !a || !b || typeof a !== 'object' || typeof b !== 'object') return false
+    if (Array.isArray(a) && Array.isArray(b)) {
+        if (a.length !== b.length) return false
+        for (let i = 0; i < a.length; i++) {
+            if (!boundedPropsEqual(a[i], b[i], depth - 1)) return false
+        }
+        return true
+    }
+    if (isPlainObject(a) && isPlainObject(b)) {
+        const ka = Object.keys(a)
+        const kb = Object.keys(b)
+        if (ka.length !== kb.length) return false
+        for (const k of ka) {
+            if (!Object.prototype.hasOwnProperty.call(b, k)) return false
+            if (!boundedPropsEqual(a[k], b[k], depth - 1)) return false
+        }
+        return true
+    }
+    return false
+}
+
+function snapshotPropsValue(value: unknown, depth: number): unknown {
+    if (depth <= 0 || value === null || typeof value !== 'object') return value
+    if (Array.isArray(value)) {
+        return value.map((item) => snapshotPropsValue(item, depth - 1))
+    }
+    if (isPlainObject(value)) {
+        const copy: Record<string, unknown> = {}
+        for (const k of Object.keys(value)) {
+            copy[k] = snapshotPropsValue(value[k], depth - 1)
+        }
+        return copy
+    }
+    return value
+}
+
+function snapshotViewProps(propsObj: Record<string, unknown>): Record<string, unknown> {
+    return snapshotPropsValue(propsObj, 2) as Record<string, unknown>
+}
+
+function areViewPropsEqual(
+    a: Record<string, unknown> | undefined,
+    b: Record<string, unknown> | undefined,
+): boolean {
+    if (a === b) return true
+    if (!a || !b) return false
+    return boundedPropsEqual(a, b, 2)
+}
+
+function cleanupMounted() {
+    if (mountHandle) {
+        try {
+            mountHandle.unmount()
+        } catch (e) {
+            console.warn('[ExtensionViewHost] unmount error:', e)
+        }
+        mountHandle = null
+    }
+    for (const fn of [...instanceDisposers]) {
+        try {
+            fn()
+        } catch {
+            // ignore
+        }
+    }
+    instanceDisposers.clear()
+    const sr = hostEl.value?.shadowRoot
+    if (sr && 'adoptedStyleSheets' in sr) {
+        sr.adoptedStyleSheets = []
+    }
+}
+
+function doMount(mod: ExtensionViewModule<any>, extId: string, vId: string, useShadow: boolean, isolated: boolean) {
+    const el = hostEl.value
+    if (!el) return
+    cleanupMounted()
+
+    try {
+        let targetEl: HTMLElement = el
+        let shadowRoot: ShadowRoot | null = null
+        if (useShadow) {
+            shadowRoot = el.shadowRoot ?? el.attachShadow({ mode: 'open' })
+            if ('adoptedStyleSheets' in shadowRoot) {
+                shadowRoot.adoptedStyleSheets = []
+            }
+            shadowRoot.innerHTML = ''
+            const inner = document.createElement('div')
+            inner.setAttribute('data-seed-ext-scope', extId)
+            inner.setAttribute('data-theme', settingsStore.isDark ? 'dark' : 'light')
+            const stopThemeSync = watch(
+                () => settingsStore.isDark,
+                (dark) => inner.setAttribute('data-theme', dark ? 'dark' : 'light'),
+            )
+            instanceDisposers.add(stopThemeSync)
+            shadowRoot.appendChild(inner)
+            targetEl = inner
+        } else {
+            el.innerHTML = ''
+        }
+
+        ensureViewStyleInjected(extId, vId, mod.__css, shadowRoot, isolated ? instanceDisposers : undefined)
+        const ctx = createHostContext(extId, {
+            instanceDisposers,
+            closeSelf: props.closeSelf,
+            isolatedScope: isolated,
+            existingScopeRef: props.existingScopeRef,
+        })
+
+        if (!mod.mount) return
+        const initialProps = props.viewProps ?? {}
+        lastViewProps = snapshotViewProps(initialProps)
+        const res = mod.mount(targetEl, ctx, initialProps)
+        if (typeof res === 'function') {
+            mountHandle = { unmount: res }
+        } else if (res && typeof res.unmount === 'function') {
+            mountHandle = res
+        }
+    } catch (e: any) {
+        cleanupMounted()
+        loadError.value = e?.message || String(e)
+    }
+}
+
+async function resolveAndMount() {
+    const seq = ++mountSeq
+    loadError.value = ''
+
+    const extId = props.entry?.extensionId ?? props.extensionId ?? 'unknown'
+    const vId = props.entry?.id ?? props.viewId ?? 'inline'
+    const useShadow = Boolean(props.entry?.shadowDom ?? props.shadowDom)
+    const isolated = Boolean(props.isolated)
+
+    if (props.module) {
+        doMount(props.module, extId, vId, useShadow, isolated)
+        return
+    }
+    if (!props.entry) {
+        cleanupMounted()
+        return
+    }
+
+    const entryActive = () => (props.isActive ? props.isActive() : isExtensionViewActive(props.entry!))
+    if (!entryActive()) {
+        cleanupMounted()
+        return
+    }
+
+    // 1. 优先同步命中预加载表（零异步抖动）
+    const preloaded = getLoadedViewModule(props.entry)
+    if (preloaded) {
+        if (!props.isActive || isExtensionViewActive(props.entry)) {
+            ensureViewActivated(props.entry, preloaded)
+        }
+        doMount(preloaded, extId, vId, useShadow, isolated)
+        return
+    }
+
+    // 2. 按需异步加载（面板/侧栏页/抽屉等懒加载插槽）
+    // 切换条目进入异步加载前先卸载旧视图，避免加载窗口内旧组件残留存活或异步取消后旧视图重新露出
+    cleanupMounted()
+    loading.value = true
+    try {
+        const mod = await loadExtensionViewModule(props.entry)
+        if (seq !== mountSeq || !entryActive()) return
+        if (!props.isActive || isExtensionViewActive(props.entry)) {
+            ensureViewActivated(props.entry, mod)
+        }
+        // 在调用 mod.mount() 之前先取消 loading 隐藏态，避免扩展在 onMounted 中测得 0x0 尺寸或 focus 失败
+        loading.value = false
+        doMount(mod, extId, vId, useShadow, isolated)
+    } catch (e: any) {
+        if (seq !== mountSeq) return
+        cleanupMounted()
+        loadError.value = e?.message || String(e)
+    } finally {
+        if (seq === mountSeq) loading.value = false
+    }
+}
+
+onMounted(() => {
+    void resolveAndMount()
+})
+
+watch(
+    () => {
+        const extId = props.entry?.extensionId ?? props.extensionId ?? ''
+        return [
+            props.entry?.extensionId,
+            props.entry?.id,
+            props.entry?.hash,
+            props.extensionId,
+            props.viewId,
+            props.module,
+            props.isolated,
+            props.existingScopeRef,
+            props.shadowDom,
+            props.isolated ? 0 : getExtensionScopeEpoch(extId),
+        ]
+    },
+    () => {
+        void resolveAndMount()
+    },
+)
+
+watch(
+    () => props.viewProps,
+    (next) => {
+        if (!mountHandle?.update) return
+        const nextObj = next ?? {}
+        if (areViewPropsEqual(lastViewProps, nextObj)) return
+        lastViewProps = snapshotViewProps(nextObj)
+        try {
+            mountHandle.update(nextObj)
+        } catch (e: any) {
+            console.error('[ExtensionViewHost] extension view update() failed:', e)
+            loadError.value = e?.message || String(e)
+        }
+    },
+    { deep: false },
+)
+
+onBeforeUnmount(() => {
+    mountSeq++
+    cleanupMounted()
+})
+</script>
+
+<template>
+    <div :data-seed-ext-host="entry ? `${entry.extensionId}:${entry.id}` : (extensionId ?? 'inline')" class="contents">
+        <div v-if="loading" class="flex items-center justify-center py-4 text-xs text-base-content/50 gap-2">
+            <span class="loading loading-spinner loading-xs"></span>
+        </div>
+        <div v-else-if="loadError" class="alert alert-error text-xs py-2 px-3 my-1">
+            <span>{{ loadError }}</span>
+        </div>
+        <div
+            ref="hostEl"
+            v-bind="$attrs"
+            :data-seed-ext-scope="entry?.extensionId ?? extensionId ?? 'inline'"
+            v-show="!loading && !loadError"
+        ></div>
+    </div>
+</template>

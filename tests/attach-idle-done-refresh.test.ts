@@ -162,25 +162,19 @@ test('回归：非 attach 的 SSE 流（sendMessage/retry/edit 共享骨架）�
 // 刷新（拉 /messages 让报告气泡落位；消化 run 进行中则附着流实时观看，goal
 // 续跑同收敛机制）。
 
-test('WS ext.subagent_report 旁路触发 settled 刷新（门禁：会话已打开 + 无活跃 SSE）', () => {
+test('WS ext_event refreshMessages 旁路触发 settled 刷新（门禁：会话已打开 + 无活跃 SSE）', () => {
     const onIdx = chatStateSource.indexOf('onServerMessage((msg: any) => {')
     assert.ok(onIdx >= 0, 'onServerMessage 注册应存在')
     const extIdx = chatStateSource.indexOf("msg.event === 'ext_event'", onIdx)
     assert.ok(extIdx >= 0, 'ext_event 分支应存在')
     const extBranch = chatStateSource.slice(extIdx, chatStateSource.indexOf('emitExtensionEvent(event, data, sessionId)', extIdx))
 
-    // 旁路：按字面量识别报告通知 → settled 刷新（拉 /messages + isStreaming 附着流）
-    assert.match(extBranch, /'ext\.subagent_report'/, '应按字面量识别报告通知事件')
+    // 旁路：按通用 refreshMessages === "when-idle" | "always" 触发 settled 刷新（零扩展名硬编码）
+    assert.match(extBranch, /refreshMessages === 'when-idle'/, '应按通用 refreshMessages 协议触发 idle 刷新')
     assert.match(extBranch, /refreshSettledMessages\(sessionId\)/, '报告通知应触发 settled 刷新')
-
-    // 门禁 ①：有活跃 SSE 时跳过——报告回显走流内 message_start 自己落位，
-    // 流中整体替换 chatMessages 会闪工具临时条目（done 才是安全替换点）
     assert.match(extBranch, /sseConnections\.has\(sessionId\)/, '应有活跃 SSE 门禁')
-    // 门禁 ②：未打开过的会话不刷——无会话数据，打开时 attach 全量拉
-    //（queue_state 同门禁）
     assert.match(extBranch, /state\.sessionsMap\.has\(sessionId\)/, '应有会话数据门禁')
 
-    // 通知照常转发扩展事件总线（ext. 前缀事件名，其余订阅者不受影响）
     const forwardIdx = chatStateSource.indexOf('emitExtensionEvent(event, data, sessionId)', extIdx)
     assert.ok(forwardIdx > extIdx, 'ext_event 应照常转发扩展事件总线')
 })

@@ -1,34 +1,62 @@
 <script setup lang="ts">
 /**
- * 扩展面板弹层：按 extension.json 声明的 panel.type 分发到客户端内置面板组件（panel-registry）。
- * 未知类型显示提示文案。
+ * 扩展面板弹层：通过 ExtensionViewHost 动态挂载服务端下发的 extension-panel 视图（零硬编码 panel-registry）。
  */
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { getExtensionPanel } from './panel-registry'
+import { activeDrawer, activeModal, activeTraceDrawer, findExtensionViewById } from '../../extensions/extension-runtime'
+import { useMediaPreview } from '../../composables/useMediaPreview'
+import { resolveLocalizedLabel } from '../../extensions/types'
+import ExtensionViewHost from './ExtensionViewHost.vue'
 
 const props = defineProps<{
     extensionId: string
     extensionName: string
-    panelType: string
+    viewId: string
 }>()
 
 const emit = defineEmits<{ (e: 'close'): void }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const { lightboxOpen, fileViewerOpen } = useMediaPreview()
 
-// 响应式分发：宿主换目标时随 panelType 变化（配合 ExtensionsView 的 :key 重建）
-const panel = computed(() => getExtensionPanel(props.panelType))
+const viewEntry = computed(() => findExtensionViewById(props.extensionId, props.viewId))
+
+// 扩展热禁用导致视图注销时自动关闭弹层，避免停留在“未知面板类型”提示
+watch(viewEntry, (next, prev) => {
+    if (prev && !next) emit('close')
+})
+const modalTitle = computed(() => {
+    const label = resolveLocalizedLabel(viewEntry.value?.label, locale.value, '')
+    return label ? `${props.extensionName} · ${label}` : t('extensions.panelTitle', { name: props.extensionName })
+})
+
+const onKeydown = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape' || e.defaultPrevented) return
+    if (document.querySelector('dialog[open]') || lightboxOpen.value || fileViewerOpen.value) return
+    if (activeTraceDrawer.value || activeModal.value || activeDrawer.value) return
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    emit('close')
+}
+onMounted(() => document.addEventListener('keydown', onKeydown))
+onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
 </script>
 
 <template>
-    <div class="modal modal-open">
+    <div class="modal modal-open !z-[110]">
         <div class="modal-box max-w-md">
-            <h3 class="font-bold text-lg mb-4">{{ t('extensions.panelTitle', { name: extensionName }) }}</h3>
+            <h3 class="font-bold text-lg mb-4">{{ modalTitle }}</h3>
 
-            <component :is="panel.component" v-if="panel" :extension-id="extensionId" />
+            <ExtensionViewHost
+                v-if="viewEntry"
+                :key="`${viewEntry.extensionId}:${viewEntry.id}:${viewEntry.hash ?? ''}`"
+                :entry="viewEntry"
+                :view-props="{ extensionId }"
+                :close-self="() => emit('close')"
+            />
             <p v-else class="text-sm text-base-content/60">
-                {{ t('extensions.unknownPanelType', { type: panelType }) }}
+                {{ t('extensions.unknownPanelType', { type: viewId }) }}
             </p>
 
             <div class="modal-action">

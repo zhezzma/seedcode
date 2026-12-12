@@ -69,8 +69,8 @@ onBeforeUnmount(() => {
                 <h3 class="font-bold text-lg">{{ confirmState.title }}</h3>
                 <p class="py-4 whitespace-pre-wrap">{{ confirmState.message }}</p>
                 <div class="modal-action">
-                    <button class="btn" @click="cancel">{{ $t('common.cancel') }}</button>
-                    <button class="btn btn-primary" @click="ok">{{ $t('common.ok') }}</button>
+                    <button class="btn" @click="cancel">{{ confirmState.cancelText || $t('common.cancel') }}</button>
+                    <button class="btn" :class="confirmState.danger ? 'btn-error' : 'btn-primary'" @click="ok">{{ confirmState.confirmText || $t('common.ok') }}</button>
                 </div>
             </div>
             <!-- form method=dialog：原生关闭走 close 事件统一结清；按钮不进焦点环 -->

@@ -1,28 +1,30 @@
-<!-- 输入框上方唯一扩展挂载点：按 registry 顺序渲染各 widget，
-     显隐由 widget 组件内部条件决定（无数据时根节点 v-if 不渲染）。 -->
+<!-- 输入框上方唯一扩展挂载点：渲染动态注册的 chat-dock 扩展视图与核心 PendingQueueBar。 -->
 <script setup lang="ts">
+import { computed } from 'vue'
 import PendingQueueBar from './PendingQueueBar.vue'
-import TaskBar from './TaskBar.vue'
-import GoalBar from './GoalBar.vue'
-import BgAgentsBar from './BgAgentsBar.vue'
-import MusicBar from './MusicBar.vue'
-import VideoBar from './VideoBar.vue'
-import GroupTurnBar from './GroupTurnBar.vue'
-import { getChatDockWidgets, registerChatDockWidget } from './chat-dock-registry'
+import { getExtensionViewsBySlot } from '../../extensions/extension-runtime'
+import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
+import { useChatState } from '../../composables/useChatState'
+import { useSessionsState } from '../../composables/useSessionsState'
 
-registerChatDockWidget({ id: 'pending-queue', order: 10, component: PendingQueueBar })
-registerChatDockWidget({ id: 'bg-agents', order: 12, component: BgAgentsBar })
-registerChatDockWidget({ id: 'music-bar', order: 14, component: MusicBar })
-registerChatDockWidget({ id: 'video-bar', order: 15, component: VideoBar })
-registerChatDockWidget({ id: 'taskbar', order: 20, component: TaskBar })
-registerChatDockWidget({ id: 'goalbar', order: 5, component: GoalBar })
-registerChatDockWidget({ id: 'group-turn', order: 11, component: GroupTurnBar })
+const chatState = useChatState()
+const sessionsState = useSessionsState()
 
-const widgets = getChatDockWidgets()
+const currentSessionOwner = computed(() => {
+    const key = chatState.sessionKey
+    if (!key) return undefined
+    const row = sessionsState.findSessionLocal(key) as { ownerExtensionId?: string } | undefined
+    return row?.ownerExtensionId
+})
+
+const extensionDockViews = computed(() =>
+    getExtensionViewsBySlot('chat-dock', { sessionOwner: currentSessionOwner.value }),
+)
 </script>
 
 <template>
-    <template v-for="w in widgets" :key="w.id">
-        <component :is="w.component" />
+    <template v-for="v in extensionDockViews" :key="`${v.extensionId}:${v.id}:${v.hash ?? ''}`">
+        <ExtensionViewHost :entry="v" :view-props="{ sessionKey: chatState.sessionKey }" />
     </template>
+    <PendingQueueBar />
 </template>

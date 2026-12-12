@@ -5,8 +5,6 @@ import {
     CubeIcon,
     ChatBubbleLeftRightIcon,
     DocumentTextIcon,
-    ClockIcon,
-    BoltIcon,
     PuzzlePieceIcon,
     ServerStackIcon
 } from '@heroicons/vue/24/outline'
@@ -18,8 +16,6 @@ import {
     CubeIcon as CubeIconSolid,
     ChatBubbleLeftRightIcon as ChatBubbleLeftRightIconSolid,
     DocumentTextIcon as DocumentTextIconSolid,
-    ClockIcon as ClockIconSolid,
-    BoltIcon as BoltIconSolid,
     PuzzlePieceIcon as PuzzlePieceIconSolid,
     ServerStackIcon as ServerStackIconSolid
 } from '@heroicons/vue/24/solid'
@@ -74,20 +70,6 @@ export const ALL_NAV_ITEMS: NavItem[] = [
         icon: ServerStackIcon,
         activeIcon: ServerStackIconSolid,
         route: 'mcp',
-        showInSidebar: true
-    },
-    {
-        label: 'sidebar.cron',
-        icon: ClockIcon,
-        activeIcon: ClockIconSolid,
-        route: 'cron',
-        showInSidebar: true
-    },
-    {
-        label: 'sidebar.hooks',
-        icon: BoltIcon,
-        activeIcon: BoltIconSolid,
-        route: 'hooks',
         showInSidebar: true
     },
     {

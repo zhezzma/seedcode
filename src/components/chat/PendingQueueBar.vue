@@ -4,7 +4,6 @@ import { useI18n } from 'vue-i18n'
 import { ChevronDownIcon, XMarkIcon } from '@heroicons/vue/24/outline'
 import { useChatState } from '../../composables/useChatState'
 import type { PendingItem } from '../../utils/pending-queue'
-import { parseSubagentReport } from '../../utils/subagentReport'
 
 // 自取全局 store（扩展自包含约定：容器不传 props）
 const chatState = useChatState()
@@ -12,17 +11,11 @@ const chatState = useChatState()
 const { t } = useI18n()
 const expanded = ref(false)
 
-/** 后台子代理报告回执（busy 期入队：对话流不渲染为用户气泡，仅本条可见且不可删） */
+/** 扩展受保护回执（busy 期入队：对话流不渲染为用户气泡，仅本条可见且不可删） */
 const isProtectedReceipt = (item: PendingItem) => item.source === 'extension'
 
-/** 报告条目预览：机器格式解析为人话（名 + 状态 + 答案摘录）；解析失败回退原文 */
-const reportPreview = (item: PendingItem) => {
-    const r = parseSubagentReport(item.text)
-    if (!r) return item.text
-    const body = r.body.replace(/\s+/g, ' ').trim()
-    const excerpt = body.length > 80 ? body.slice(0, 80) + '…' : body
-    return `${r.name}${r.status === 'error' ? '❌' : '✅'}：${excerpt}`
-}
+/** 回执条目预览：优先使用服务端结构化 queuePreview，缺省显示原文 */
+const reportPreview = (item: PendingItem) => item.queuePreview || item.text
 </script>
 
 <template>
@@ -46,7 +39,7 @@ const reportPreview = (item: PendingItem) => {
                 <div v-for="item in chatState.pendingQueue" :key="item.id"
                     class="flex items-center gap-2 rounded-lg border border-base-300 bg-base-200 px-2 py-1">
                     <span v-if="isProtectedReceipt(item)" class="badge badge-ghost badge-xs shrink-0 font-normal border-dashed border-base-content/20">
-                        {{ t('chat.pendingQueue.subagentBadge') }}
+                        {{ t('chat.pendingQueue.extensionBadge') }}
                     </span>
                     <span v-else class="badge badge-ghost badge-xs shrink-0 font-normal">
                         {{ item.mode === 'follow' ? t('chat.pendingQueue.followBadge') : t('chat.pendingQueue.steerBadge') }}

@@ -1,0 +1,323 @@
+import type { Component, InjectionKey } from 'vue'
+
+export type ExtensionViewSlot =
+    | 'create-action'
+    | 'chat-header-action'
+    | 'chat-dock'
+    | 'chat-message-footer'
+    | 'chat-input-action'
+    | 'tool-card'
+    | 'message-block'
+    | 'extension-panel'
+    | 'sidebar-page'
+    | 'sidebar-session-bucket'
+    | 'agent-tab'
+    | 'gateway-menu'
+    | 'headless'
+
+export interface ExtensionViewMatch {
+    sessionOwner?: string
+    toolNames?: string[]
+    toolNamePrefixes?: string[]
+    excludeToolNames?: string[]
+    detailsKey?: string
+    customTypes?: string[]
+}
+
+export interface ExtensionBucketCapabilities {
+    pinnable?: boolean
+    archivable?: boolean
+}
+
+export interface ExtensionUiManifestEntry {
+    extensionId: string
+    extensionName: string
+    id: string
+    slot: ExtensionViewSlot
+    mode: 'bundle' | 'a2ui' | 'declarative'
+    order: number
+    url?: string
+    hash?: string
+    label?: string | Record<string, string>
+    iconSvg?: string
+    shadowDom?: boolean
+    match?: ExtensionViewMatch
+    category?: string
+    endpoint?: string
+    emptyLabel?: string | Record<string, string>
+    bucketCapabilities?: ExtensionBucketCapabilities
+}
+
+export interface ExtensionUiManifestResponse {
+    sdkVersion: number
+    views: ExtensionUiManifestEntry[]
+}
+
+export interface ExtensionPanelSummary {
+    id: string
+    label?: string | Record<string, string>
+    iconSvg?: string
+}
+
+export type HostPlatform = 'desktop-bundled' | 'desktop-remote' | 'android' | 'web'
+
+export interface SessionCapabilities {
+    branching: boolean
+    steer: boolean
+    modelConfig: boolean
+    compaction: boolean
+    builtinCommands: boolean
+    workspace: boolean
+    imageAttachments: boolean
+    schedulable: boolean
+    rename?: boolean
+    sessionInfo?: boolean
+}
+
+export interface SessionDeleteActionMeta {
+    label?: string | Record<string, string>
+    confirmMessage?: string | Record<string, string>
+}
+
+export interface HostSessionSummary {
+    id: string
+    agentId: string
+    agentName?: string
+    name?: string
+    model?: string
+    modelProvider?: string
+    thinkingLevel?: string
+    sessionCategory?: string
+    ownerExtensionId?: string
+    ownerDisabled?: boolean
+    icon?: string
+    groupLabel?: string
+    capabilities?: SessionCapabilities
+    archived?: boolean
+    deleted?: boolean
+    pinned?: boolean
+}
+
+export interface HostAgentInfo {
+    id: string
+    name: string
+    avatar?: string
+    description?: string
+    defaultProvider?: string
+    defaultModel?: string
+    defaultThinkingLevel?: string
+}
+
+export interface HostModelInfo {
+    id: string
+    name: string
+    provider?: string
+    reasoning?: boolean
+    thinkingLevelMap?: Record<string, string | null> | null
+}
+
+export interface HostModelGroup {
+    provider: string
+    id?: string
+    name?: string
+    custom?: boolean
+    models: HostModelInfo[]
+}
+
+export interface HostStateSnapshot {
+    sessionKey?: string
+    session?: HostSessionSummary | null
+    agentId: string
+    isBusy: boolean
+    agents: HostAgentInfo[]
+    availableModels: HostModelGroup[]
+}
+
+export interface HostEnvSnapshot {
+    platform: HostPlatform
+    isMobile: boolean
+    theme: 'light' | 'dark'
+    locale: string
+}
+
+export interface TraceDrawerTab {
+    id: string
+    label: string
+    subtitle?: string
+    status?: string
+    agentName?: string
+    turns?: number
+    meta?: Record<string, unknown>
+}
+
+export interface TraceDrawerDeltaPayload {
+    entries?: unknown[]
+    baseOffset?: number
+    total?: number
+    status?: string
+    done?: boolean
+    turns?: number
+}
+
+export interface TraceDrawerOptions {
+    title?: string
+    tabs: TraceDrawerTab[]
+    activeTabId?: string
+    fetchEntries(tabId: string, offset: number): Promise<{ entries: unknown[]; total?: number; status?: string; done?: boolean; turns?: number }>
+    subscribeDelta?(onDelta: (tabId: string, delta?: TraceDrawerDeltaPayload) => void, drawerCtx?: ExtensionHostContext): () => void
+    headerView?: ExtensionViewModule<{ tab: TraceDrawerTab }>
+}
+
+export interface TriggerCompletionItem {
+    id: string
+    label: string
+    description?: string
+    insertText: string
+    badge?: string
+}
+
+export type LocalizedText = string | Record<string, string>
+
+export interface TriggerCompletionProvider {
+    trigger: string
+    title?: LocalizedText
+    priority?: number
+    query(query: string, state: HostStateSnapshot): Promise<TriggerCompletionItem[] | null> | TriggerCompletionItem[] | null
+}
+
+export interface HostCommandRegistration {
+    name: string
+    description: LocalizedText
+    dropdownLabel?: LocalizedText
+    autoSend?: boolean
+    intercept?: 'exact' | 'prefix'
+    handler: (args: string) => void | Promise<void>
+}
+
+export interface ExtensionViewMountHandle<P = Record<string, unknown>> {
+    update?(nextProps: P): void
+    unmount(): void
+}
+
+export interface ExtensionViewModule<P = Record<string, unknown>> {
+    activate?(ctx: ExtensionHostContext): void | (() => void)
+    open?(ctx: ExtensionHostContext): void | Promise<void>
+    mount?(
+        container: HTMLElement,
+        ctx: ExtensionHostContext,
+        initialProps: P,
+    ): ExtensionViewMountHandle<P> | (() => void)
+    __css?: string
+}
+
+export interface ExtensionHostContext {
+    readonly extensionId: string
+    readonly locale: string
+    readonly session: { readonly key?: string; readonly agentId: string }
+    readonly shared: Map<string, unknown>
+    api: {
+        get<T = any>(path: string, opts?: { silent?: boolean }): Promise<T>
+        post<T = any>(path: string, body?: unknown, opts?: { silent?: boolean }): Promise<T>
+        put<T = any>(path: string, body?: unknown, opts?: { silent?: boolean }): Promise<T>
+        patch<T = any>(path: string, body?: unknown, opts?: { silent?: boolean }): Promise<T>
+        delete<T = any>(path: string, opts?: { silent?: boolean }): Promise<T>
+        ext<T = any>(
+            subPath: string,
+            init?: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown; silent?: boolean },
+        ): Promise<T>
+        fetch(path: string, init?: RequestInit): Promise<Response>
+        resolveMediaUrl(url: string): string
+        getBaseUrl(): string
+    }
+    events: {
+        on<T = unknown>(eventName: `ext.${string}`, fn: (data: T, sessionKey?: string) => void): () => void
+        onSessionChange(fn: (sessionKey: string | undefined) => void): () => void
+    }
+    state: {
+        get(): HostStateSnapshot
+        onChange(fn: (snapshot: HostStateSnapshot) => void): () => void
+    }
+    env: {
+        get(): HostEnvSnapshot
+        onChange(fn: (env: HostEnvSnapshot) => void): () => void
+    }
+    ui: {
+        toast: {
+            success(msg: string, duration?: number): void
+            error(msg: string, duration?: number): void
+            warning(msg: string, duration?: number): void
+            info(msg: string, duration?: number): void
+        }
+        confirm(opts: { title?: string; message: string; confirmText?: string; cancelText?: string; danger?: boolean }): Promise<boolean>
+        navigate(path: string): void
+        attachToSession(sessionKey: string): void
+        refreshSessions(): Promise<void>
+        refreshAgents(): Promise<void>
+        openDrawer(opts: {
+            id: string
+            title: string
+            width?: 'md' | 'lg' | 'xl'
+            view: ExtensionViewModule<any>
+            props?: Record<string, unknown>
+        }): () => void
+        openModal(opts: {
+            id: string
+            title: string
+            size?: 'sm' | 'md' | 'lg' | 'xl'
+            view: ExtensionViewModule<any>
+            props?: Record<string, unknown>
+        }): () => void
+        openTraceDrawer(opts: TraceDrawerOptions): () => void
+        openLightbox(src: string): void
+        openWorkspaceFile(path: string, opts?: { preferDiff?: boolean }): void
+        openWorkspaceDiff(opts: { repo: string; mode: 'working' | 'staged' | 'unstaged' | 'untracked' | 'commit'; file: string; ref?: string; deleted?: boolean }): void
+        openExternalLink(url: string): void
+        writeClipboard(text: string): Promise<boolean>
+        bindExclusiveMedia(el: HTMLMediaElement): () => void
+        setConnectionTooltipLines(sessionKey: string | undefined, lines: string[]): void
+        closeSelf?: () => void
+    }
+    commands: {
+        register(cmd: HostCommandRegistration): () => void
+    }
+    input: {
+        registerTriggerProvider(provider: TriggerCompletionProvider): () => void
+        registerPromptOptionsProvider(provider: () => Record<string, unknown> | undefined): () => void
+        setGhostSuggestion(sessionKey: string | undefined, text: string | null): void
+        fillInput(text: string): void
+    }
+    mountVue<P extends Record<string, unknown> = Record<string, unknown>>(
+        component: Component,
+        container: HTMLElement,
+        initialProps: P,
+    ): ExtensionViewMountHandle<P>
+}
+
+export type SharedComponentName =
+    | 'MarkdownRenderer'
+    | 'A2UIRenderer'
+    | 'ToolDiffView'
+    | 'AgentAvatar'
+    | 'ModelSelectMenuContent'
+
+export interface SeedSharedRuntime {
+    version: { sdk: number; vue: string }
+    vue: Record<string, unknown>
+    hostContextKey: InjectionKey<ExtensionHostContext>
+    components: Record<SharedComponentName, Component>
+}
+
+export function resolveLocalizedLabel(
+    label: string | Record<string, string> | undefined,
+    locale: string,
+    fallback: string,
+): string {
+    if (!label) return fallback
+    if (typeof label === 'string') return label
+    if (label[locale]) return label[locale]
+    const lower = locale.toLowerCase()
+    if (lower.startsWith('zh')) {
+        return label['zh-CN'] ?? label['zh'] ?? Object.values(label)[0] ?? fallback
+    }
+    return label['en-US'] ?? label['en'] ?? Object.values(label)[0] ?? fallback
+}

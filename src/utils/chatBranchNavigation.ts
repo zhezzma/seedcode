@@ -10,7 +10,7 @@ export interface BranchInfo {
 }
 
 export interface BranchMessageLike {
-    role: 'user' | 'assistant'
+    role: 'user' | 'assistant' | 'system'
     entryId?: string
     parentEntryId?: string | null
 }

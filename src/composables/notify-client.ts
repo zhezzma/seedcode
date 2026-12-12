@@ -77,20 +77,24 @@ export function connectBrowserWs(onMessage: MessageCallback, onStatus?: StatusCa
 
     console.log(`[notify-client] Connecting to ${wsUrl}...`)
 
+    let socket: WebSocket
     try {
-        ws = new WebSocket(urlWithAuth)
+        socket = new WebSocket(urlWithAuth)
+        ws = socket
     } catch (err) {
         console.error('[notify-client] Failed to create WebSocket:', err)
         scheduleReconnect()
         return
     }
 
-    ws.onopen = () => {
+    socket.onopen = () => {
+        if (ws !== socket) return
         console.log('[notify-client] Connected! Listening for events...')
         if (onStatusFn) onStatusFn(true)
     }
 
-    ws.onmessage = (event) => {
+    socket.onmessage = (event) => {
+        if (ws !== socket) return
         try {
             const message = JSON.parse(event.data)
             if (onMessageFn) onMessageFn(message)
@@ -99,7 +103,8 @@ export function connectBrowserWs(onMessage: MessageCallback, onStatus?: StatusCa
         }
     }
 
-    ws.onclose = (event) => {
+    socket.onclose = (event) => {
+        if (ws !== socket) return
         console.log(`[notify-client] Disconnected. Code: ${event.code}, Reason: ${event.reason}`)
         ws = null
         if (onStatusFn) onStatusFn(false)
@@ -116,7 +121,8 @@ export function connectBrowserWs(onMessage: MessageCallback, onStatus?: StatusCa
         }
     }
 
-    ws.onerror = (event) => {
+    socket.onerror = (event) => {
+        if (ws !== socket) return
         console.error('[notify-client] WebSocket error:', event)
     }
 }
@@ -128,8 +134,13 @@ export function disconnectBrowserWs() {
         reconnectTimer = null
     }
     if (ws) {
-        ws.close()
+        const oldWs = ws
         ws = null
+        oldWs.onopen = null
+        oldWs.onmessage = null
+        oldWs.onclose = null
+        oldWs.onerror = null
+        oldWs.close()
     }
 }
 

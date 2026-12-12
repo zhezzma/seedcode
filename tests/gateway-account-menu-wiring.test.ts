@@ -75,13 +75,7 @@ test('empty URL is rejected with feedback on save & connect', () => {
     )
 })
 
-test('sidebar add-server deep-links into the new-server draft', () => {
-    // 「添加服务器」不能与「设置」同效：经 ?gateway=new 深链直接落入新增草稿态
-    assert.match(
-        switcherSource,
-        /router\.push\(\{ path: '\/settings', query: \{ gateway: 'new' \} \}\)/,
-        'add server must deep-link with gateway=new',
-    )
+test('settings deep-link gateway=new opens the new-server draft', () => {
     assert.match(
         settingsSource,
         /route\.query\.gateway !== 'new' && configStore\.activeGateway/,

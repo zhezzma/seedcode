@@ -178,6 +178,12 @@ const updateVisibleRange = () => {
         if (playing) next.add(key)
     }
 
+    // 扩展视图（含 Shadow DOM）播放中的媒体行保活
+    for (const key of visibleKeys.value) {
+        if (next.has(key)) continue
+        if (rowEls.get(key)?.querySelector('[data-ext-media-playing]')) next.add(key)
+    }
+
     // 编辑中的行不卸载（虚拟滚动编辑态丢失修复）：isEditing/editText 是
     // MessageBubble 组件本地状态，行离屏换 spacer 即整体销毁——滚回来重挂载
     // 变回原样，半成品编辑文本无声丢失。对位上方媒体保活：DOM 标记检测，

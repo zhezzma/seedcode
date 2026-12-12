@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia'
+import { activeHostLocale } from '../extensions/extension-registry.ts'
 import { gatewayHostLabel } from '../utils/gateway-url.ts'
 import { type SendShortcut, DEFAULT_SEND_SHORTCUT, normalizeSendShortcut } from '../utils/send-shortcut.ts'
 
@@ -68,7 +69,7 @@ export interface UiSettings {
     workspacePanel: {
         open: boolean
         width: number
-        tab: 'files' | 'git' | 'agent' | 'groups'
+        tab: 'files' | 'git' | 'agent'
         repoByAgent: Record<string, string>
         /** 可折叠区域的展开状态，跨 session 持久化。
          *  - history: Git tab 的提交历史（默认展开，主要内容）
@@ -765,6 +766,7 @@ export const useUiSettingsStore = defineStore('ui-settings', {
 
         setLanguage(lang: 'zh' | 'en') {
             this.language = lang
+            activeHostLocale.value = lang
             import('../i18n').then(({ i18n }) => {
                 if (i18n.global.locale instanceof Object) {
                     // @ts-ignore
@@ -779,6 +781,7 @@ export const useUiSettingsStore = defineStore('ui-settings', {
 
         initLanguage() {
             const lang = this.language
+            activeHostLocale.value = lang
             import('../i18n').then(({ i18n }) => {
                 if (i18n.global.locale instanceof Object) {
                     // @ts-ignore

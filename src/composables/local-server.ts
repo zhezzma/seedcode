@@ -7,6 +7,7 @@ import { reactive } from 'vue'
 import { useUiSettingsStore, LOCAL_GATEWAY_ID } from '../stores/setting.ts'
 import { gatewaySwitchTargetUrl } from '../utils/route-helpers'
 import { isTauri } from './notify-server-connection'
+import { clearExtensionEventCache } from './extension-events'
 
 export interface ServerStatus {
     bundled: boolean
@@ -175,6 +176,7 @@ export function gatewaySwitchBlockReason(entry: { type: 'local' | 'remote'; apiB
 export function switchGateway(id: string) {
     const settings = useUiSettingsStore()
     if (!settings.gateways.some((g) => g.id === id)) return
+    clearExtensionEventCache()
     settings.setActiveGateway(id)
     // local 条目的「顶层+条目」双写统一收敛到 syncSettings：前置守卫
     // （gatewaySwitchBlockReason）已保证切 local 时 localServer.url/token 就绪；

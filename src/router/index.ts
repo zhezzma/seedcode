@@ -1,6 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useUiSettingsStore } from '../stores/setting'
-import { NEW_SESSION_ROUTE_NAME, NEW_GROUP_PATH, NEW_GROUP_ROUTE_NAME } from '../utils/route-helpers'
+import { NEW_SESSION_ROUTE_NAME } from '../utils/route-helpers'
 import { ensureLocalServerLoaded, effectiveGatewayMode } from '../composables/local-server'
 
 // Layouts
@@ -9,16 +9,14 @@ import MainLayout from '../layouts/MainLayout.vue'
 // Views
 import SetupView from '../views/SetupView.vue'
 import HomeView from '../views/HomeView.vue'
-import GroupCreateView from '../views/GroupCreateView.vue'
 import SettingsView from '../views/SettingsView.vue'
 import ExtensionsView from '../views/ExtensionsView.vue'
 import AgentsView from '../views/AgentsView.vue'
 import ModelsView from '../views/ModelsView.vue'
 import McpView from '../views/McpView.vue'
-import CronView from '../views/CronView.vue'
-import HooksView from '../views/HooksView.vue'
 import LogView from '../views/LogView.vue'
 import PromptsView from '../views/PromptsView.vue'
+import ExtensionRouteHostView from '../views/ExtensionRouteHostView.vue'
 
 
 
@@ -51,11 +49,6 @@ const router = createRouter({
                     component: HomeView
                 },
                 {
-                    path: NEW_GROUP_PATH,
-                    name: NEW_GROUP_ROUTE_NAME,
-                    component: GroupCreateView
-                },
-                {
                     path: 'settings',
                     name: 'settings',
                     component: SettingsView
@@ -81,16 +74,6 @@ const router = createRouter({
                     component: McpView
                 },
                 {
-                    path: 'cron',
-                    name: 'cron',
-                    component: CronView
-                },
-                {
-                    path: 'hooks',
-                    name: 'hooks',
-                    component: HooksView
-                },
-                {
                     path: 'logs',
                     name: 'logs',
                     component: LogView
@@ -99,6 +82,11 @@ const router = createRouter({
                     path: 'prompts',
                     name: 'prompts',
                     component: PromptsView
+                },
+                {
+                    path: 'ext/:extId/:viewId',
+                    name: 'extension-view',
+                    component: ExtensionRouteHostView
                 },
                 {
                     path: 'a2ui-demo',

@@ -1,4 +1,4 @@
-import { ref, watch, nextTick } from 'vue'
+import { computed, ref, watch, nextTick } from 'vue'
 import { SpeechRecognitionService } from '../utils/asr/speechRecognition'
 import { takeAudioControl, releaseAudioControl } from '../utils/audioManager'
 import { useUiSettingsStore } from '../stores/setting'
@@ -8,8 +8,10 @@ import { i18n } from '../i18n'
 import { readFile } from '../utils/fileReader'
 import { createRuntimeId } from '../utils/runtime-id.ts'
 import { useCommandState, type CommandInfo } from './useCommandState'
-import { CLIENT_COMMANDS, filterClientCommands } from './clientCommands'
-import { useSessionsState, isGroupSessionRow } from './useSessionsState'
+import { getAllClientCommands, filterClientCommands } from './clientCommands'
+import { useSessionsState, getSessionCapabilities } from './useSessionsState'
+import { activeHostLocale, registeredTriggerProviders } from '../extensions/extension-registry.ts'
+import { resolveLocalizedLabel, type HostStateSnapshot, type TriggerCompletionItem } from '../extensions/types.ts'
 import { sortByCommandMatchRank } from '../utils/command-name-match.ts'
 import { useInputHistoryStore, newSessionDraftKeyFor } from '../stores/inputHistory'
 import { decideArrowKeyPriority, shouldOpenCommandSuggestions } from '../utils/chat-input-key-routing.ts'
@@ -73,26 +75,32 @@ let pathMentionAgentId: string | null = null
 let pathMentionSeq = 0      // 过期守卫：新输入/关闭后自增，在飞响应作废
 let pathMentionTimer: number | null = null
 
-// ——— 群成员 @ 补全（仅群会话；成员清单由 ChatInput 按当前群注入，本地过滤无网络） ———
-const memberMentionVisible = ref(false)
-const memberMentionEntries = ref<Array<{ key: string, name: string }>>([])
-const memberMentionIndex = ref(0)
-let memberMentionStart = -1
-let memberMentionEnd = -1
-let groupMembers: Array<{ key: string, name: string }> = []
+// ——— 扩展触发补全引擎（TriggerCompletionEngine：消费扩展注册的 TriggerCompletionProvider，如 @ 提及） ———
+const triggerCompletionVisible = ref(false)
+const triggerCompletionTitle = ref('')
+const triggerCompletionItems = ref<TriggerCompletionItem[]>([])
+const triggerCompletionIndex = ref(0)
+let triggerStart = -1
+let triggerEnd = -1
+let triggerSeq = 0
 
-/** ChatInput 在群会话切换时注入成员清单（空数组/清空即关闭成员补全） */
-const setGroupMembers = (members: Array<{ key: string, name: string }>) => {
-    groupMembers = members
-    if (memberMentionVisible.value) closeMemberMention()
+const closeTriggerCompletion = () => {
+    triggerSeq++
+    triggerCompletionVisible.value = false
+    triggerCompletionTitle.value = ''
+    triggerCompletionItems.value = []
+    triggerCompletionIndex.value = 0
+    triggerStart = -1
+    triggerEnd = -1
 }
 
-const closeMemberMention = () => {
-    memberMentionVisible.value = false
-    memberMentionEntries.value = []
-    memberMentionIndex.value = 0
-    memberMentionStart = -1
-    memberMentionEnd = -1
+function parseTriggerToken(text: string, caret: number, trigger: string): { start: number; end: number; query: string } | null {
+    if (!trigger || caret < 0 || caret > text.length) return null
+    let start = caret
+    while (start > 0 && !/\s/.test(text[start - 1])) start--
+    if (caret - start < trigger.length) return null
+    if (!text.slice(start, caret).startsWith(trigger)) return null
+    return { start, end: caret, query: text.slice(start + trigger.length, caret) }
 }
 
 /** 关闭文件补全面板并作废在飞请求（不戏 mentionAgentId——立刻重开会用新值覆盖） */
@@ -206,42 +214,59 @@ const confirmPathMention = (entry: TreeEntry) => {
     }
 }
 
-/** 输入事件驱动：群会话 '@ 成员名前缀补全（本地过滤，无防抖无网络）。
- *  非群会话 / 无成员清单 / 无匹配 → 静默收起。与文件面板互斥：群会话里
- *  updatePathMention 已不再消费 '@ token。 */
-const updateMemberMention = (caret: number) => {
-    if (groupMembers.length === 0) {
-        closeMemberMention()
+/** 输入事件驱动：通用触发补全引擎（按 priority 降序遍历扩展注册的 TriggerCompletionProvider）。
+ *  首个命中 trigger 且返回非 null 数组的 provider 生效；返回 null 表示不适用当前上下文，继续尝试下一个。 */
+const updateTriggerCompletion = (caret: number, stateSnapshot: HostStateSnapshot) => {
+    const providers = registeredTriggerProviders.value
+    if (providers.length === 0) {
+        closeTriggerCompletion()
         return
     }
-    const token = parseMentionToken(inputText.value, caret, '@')
-    if (!token) {
-        closeMemberMention()
+    const sorted = [...providers].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0))
+    const candidates: Array<{ provider: (typeof sorted)[number]; token: { start: number; end: number; query: string } }> = []
+    for (const provider of sorted) {
+        const token = parseTriggerToken(inputText.value, caret, provider.trigger)
+        if (token) candidates.push({ provider, token })
+    }
+    if (candidates.length === 0) {
+        closeTriggerCompletion()
         return
     }
-    const lower = token.query.toLowerCase()
-    const matched = groupMembers.filter(m => m.name.toLowerCase().startsWith(lower)).slice(0, 20)
-    if (matched.length === 0) {
-        closeMemberMention()
-        return
-    }
-    memberMentionStart = token.start
-    memberMentionEnd = token.end
-    memberMentionEntries.value = matched
-    memberMentionIndex.value = 0
-    memberMentionVisible.value = true
+    const seq = ++triggerSeq
+    void (async () => {
+        for (const { provider, token } of candidates) {
+            try {
+                const items = await provider.query(token.query, stateSnapshot)
+                if (seq !== triggerSeq) return
+                if (items == null) continue
+                if (items.length === 0) {
+                    closeTriggerCompletion()
+                    return
+                }
+                triggerStart = token.start
+                triggerEnd = token.end
+                triggerCompletionTitle.value = resolveLocalizedLabel(provider.title, activeHostLocale.value, '')
+                triggerCompletionItems.value = items
+                triggerCompletionIndex.value = 0
+                triggerCompletionVisible.value = true
+                return
+            } catch {
+                if (seq !== triggerSeq) return
+            }
+        }
+        if (seq === triggerSeq) closeTriggerCompletion()
+    })()
 }
 
-/** 确认一条成员补全：替换 [start, end) 为 '@成员名 '（尾空格断词，服务端
- *  mentions.ts 同口径扫描） */
-const confirmMemberMention = (member: { key: string, name: string }) => {
-    if (memberMentionStart < 0 || memberMentionEnd < 0) return
-    const insert = `@${member.name} `
-    const before = inputText.value.slice(0, memberMentionStart)
-    const after = inputText.value.slice(memberMentionEnd)
+/** 确认一条扩展触发补全：替换 [triggerStart, triggerEnd) 为 item.insertText */
+const confirmTriggerCompletion = (item: TriggerCompletionItem) => {
+    if (triggerStart < 0 || triggerEnd < 0) return
+    const insert = item.insertText
+    const before = inputText.value.slice(0, triggerStart)
+    const after = inputText.value.slice(triggerEnd)
     inputText.value = before + insert + after
-    const newCaret = memberMentionStart + insert.length
-    closeMemberMention()
+    const newCaret = triggerStart + insert.length
+    closeTriggerCompletion()
     nextTick(() => focusTextareaAt(newCaret))
 }
 
@@ -261,7 +286,7 @@ watch(inputText, (val) => {
     // 选择等同文件内的程序化修改各自显式关闭，这里兑底一切非 DOM 输入路径）
     if (!val) {
         closePathMention()
-        closeMemberMention()
+        closeTriggerCompletion()
     }
     // 按当前 session 记录输入框内容（草稿）：切换会话时恢复，发送时输入被清空、草稿随之清除。
     // /new 新会话页没有 sessionKey，落到按网关模式区分的哨兵 key 上（两侧服务器互不窜台）
@@ -273,13 +298,11 @@ watch(inputText, (val) => {
     if (commandSuggestionsEnabled.value
         && shouldOpenCommandSuggestions(val, fromHistoryNavigation)) {
         const query = val.slice(1)
-        // 群聊：内置/扩展命令是主会话语义（控制端点打向 hub 壳——409/消息黑洞）
-        // 不公告；prompt/skill 资源命令由 team-chat 端点展开投递（服务端
-        // resolveResourceInvocation 同款）照常公告。普通会话：服务端全量表
-        // + 客户端命令合并去重（原语义）
-        const serverMatches = isGroupChatSession()
-            ? filterCommands.value(query).filter(cmd => cmd.source === 'prompt' || cmd.source === 'skill')
-            : filterCommands.value(query)
+        // 按会话能力决定是否过滤内置/扩展命令：capabilities.builtinCommands === false 时
+        // 仅保留 prompt/skill 资源命令 + 客户端命令
+        const serverMatches = sessionAllowsBuiltinCommands()
+            ? filterCommands.value(query)
+            : filterCommands.value(query).filter(cmd => cmd.source === 'prompt' || cmd.source === 'skill')
         // 去重键同匹配口径：大小写不敏感（服务端 Taskbar 与客户端 taskbar 视为同名）
         const serverNames = new Set(serverMatches.map(cmd => cmd.name.toLowerCase()))
         // 客户端命令（clientCommands 注册表）不在服务端命令表里，按统一匹配规则合并、按 name 去重
@@ -313,7 +336,8 @@ const selectCommand = (cmd: string) => {
     commandDropdownOpen.value = false
     commandSuggestionsVisible.value = false
     closePathMention()
-    const el = document.querySelector('textarea') as HTMLTextAreaElement
+    closeTriggerCompletion()
+    const el = textareaResolver?.() ?? null
     if (el) el.focus()
 }
 
@@ -323,7 +347,8 @@ const confirmCommandSuggestion = (cmd: CommandInfo) => {
     commandSuggestionsVisible.value = false
     commandSuggestions.value = []
     closePathMention()
-    const el = document.querySelector('textarea') as HTMLTextAreaElement
+    closeTriggerCompletion()
+    const el = textareaResolver?.() ?? null
     if (el) el.focus()
 }
 
@@ -410,15 +435,12 @@ const handleInputFocus = () => {
 /** session key 解析回调（由外部设置，避免循环依赖） */
 let _sessionKeyResolver: (() => string) | null = null
 
-/** 当前会话是否群聊（行级身份判定：分类/agentId，非桶位置——与 ChatInput/HomeView
- *  同款，统一调 isGroupSessionRow）。群聊中服务端命令不可用（控制端点打向 hub
- *  壳——409/消息黑洞），/ 补全与命令菜单只保留客户端命令（/taskbar /tree 等面板
- *  开关，纯 UI 无服务端依赖）。 */
-const isGroupChatSession = (): boolean => {
+/** 当前会话是否允许内置/扩展服务端斜杠命令（按 capabilities.builtinCommands 判定） */
+const sessionAllowsBuiltinCommands = (): boolean => {
     const key = _sessionKeyResolver?.()
-    if (!key) return false
+    if (!key) return true
     const row = useSessionsState().findSessionLocal(key)
-    return isGroupSessionRow(row)
+    return getSessionCapabilities(row).builtinCommands
 }
 const setSessionKeyResolver = (resolver: () => string) => {
     _sessionKeyResolver = resolver
@@ -453,6 +475,7 @@ const restoreSessionDraft = () => {
     historyIndex.value = -1
     savedDraft.value = ''
     closePathMention()
+    closeTriggerCompletion()
 }
 
 /** 最近一次 IME compositionend 的时刻（performance.now()）。WebKit 下提交候选词的 Enter keydown
@@ -473,16 +496,16 @@ const handleKeydown = (e: KeyboardEvent, onSend: () => void) => {
     // 历史浏览态优先（历史恢复时已显式收起面板，historyIndex!==-1 分支是双保险）。
     // Tab 仅在面板可见时拦截（否则保持原生焦点移动/ghost 建议等既有路由）；
     // Shift+Enter 保持换行不确认。
-    const memberPanelOpen = memberMentionVisible.value
-    if ((pathMentionVisible.value || memberPanelOpen) && historyIndex.value === -1) {
+    const triggerPanelOpen = triggerCompletionVisible.value
+    if ((pathMentionVisible.value || triggerPanelOpen) && historyIndex.value === -1) {
         // IME 组合期不接管（组合期 Enter 是确认候选词、方向键属于 IME）；
         // 带修饰键的方向键（Shift+↑↓ 跨行选文本）/ Shift+Tab（反向焦点移动）不劫持
         if (e.isComposing || e.keyCode === 229) return
         if (e.key === 'ArrowDown' && !e.shiftKey && !e.altKey && !e.metaKey) {
             e.preventDefault()
-            if (memberPanelOpen) {
-                const count = memberMentionEntries.value.length
-                if (count > 0) memberMentionIndex.value = (memberMentionIndex.value + 1) % count
+            if (triggerPanelOpen) {
+                const count = triggerCompletionItems.value.length
+                if (count > 0) triggerCompletionIndex.value = (triggerCompletionIndex.value + 1) % count
             } else {
                 const count = pathMentionEntries.value.length
                 if (count > 0) pathMentionIndex.value = (pathMentionIndex.value + 1) % count
@@ -491,9 +514,9 @@ const handleKeydown = (e: KeyboardEvent, onSend: () => void) => {
         }
         if (e.key === 'ArrowUp' && !e.shiftKey && !e.altKey && !e.metaKey) {
             e.preventDefault()
-            if (memberPanelOpen) {
-                const count = memberMentionEntries.value.length
-                if (count > 0) memberMentionIndex.value = (memberMentionIndex.value - 1 + count) % count
+            if (triggerPanelOpen) {
+                const count = triggerCompletionItems.value.length
+                if (count > 0) triggerCompletionIndex.value = (triggerCompletionIndex.value - 1 + count) % count
             } else {
                 const count = pathMentionEntries.value.length
                 if (count > 0) pathMentionIndex.value = (pathMentionIndex.value - 1 + count) % count
@@ -503,9 +526,9 @@ const handleKeydown = (e: KeyboardEvent, onSend: () => void) => {
         // Enter 确认只认无修饰键（Cmd/Ctrl+Enter 是发送键，不得被面板吞掉）
         if ((e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) || (e.key === 'Tab' && !e.ctrlKey && !e.shiftKey)) {
             e.preventDefault()
-            if (memberPanelOpen) {
-                const selected = memberMentionEntries.value[memberMentionIndex.value]
-                if (selected) confirmMemberMention(selected)
+            if (triggerPanelOpen) {
+                const selected = triggerCompletionItems.value[triggerCompletionIndex.value]
+                if (selected) confirmTriggerCompletion(selected)
             } else {
                 const selected = pathMentionEntries.value[pathMentionIndex.value]
                 if (selected) confirmPathMention(selected)
@@ -515,7 +538,7 @@ const handleKeydown = (e: KeyboardEvent, onSend: () => void) => {
         if (e.key === 'Escape') {
             e.preventDefault()
             closePathMention()
-            closeMemberMention()
+            closeTriggerCompletion()
             return
         }
     }
@@ -571,6 +594,7 @@ const handleKeydown = (e: KeyboardEvent, onSend: () => void) => {
             }
             suppressCommandSuggestionsOnce.value = true
             closePathMention()
+            closeTriggerCompletion()
             inputText.value = history[historyIndex.value]
             // 光标落开头：ArrowUp 触发条件是「光标在第一行」，而 v-model 重置 value 后
             // 浏览器把光标默认放到末尾——多行历史下再按 ArrowUp 会退化为普通光标
@@ -592,12 +616,14 @@ const handleKeydown = (e: KeyboardEvent, onSend: () => void) => {
                     historyIndex.value++
                     suppressCommandSuggestionsOnce.value = true
                     closePathMention()
+                    closeTriggerCompletion()
                     inputText.value = history[historyIndex.value]
                 } else {
                     // 回到最新：恢复草稿
                     historyIndex.value = -1
                     suppressCommandSuggestionsOnce.value = true
                     closePathMention()
+                    closeTriggerCompletion()
                     inputText.value = savedDraft.value
                 }
                 // 光标落末尾：ArrowDown 触发条件是「光标在最后一行」；显式落尾兜住
@@ -634,7 +660,7 @@ const VIDEO_EXT_RE = /\.(mp4|mov|m4v|mkv|avi|webm|wmv|flv|3gp)$/i
 const isVideoFile = (file: File): boolean =>
     file.type.startsWith('video/') || (!file.type && VIDEO_EXT_RE.test(file.name))
 
-const addAttachment = async (file: File) => {
+const addAttachment = async (file: File, options?: { allowImages?: boolean }) => {
     try {
         // 视频文件不再按文本读取（二进制当文本读只会污染上下文，模型也无法用）:
         // 提示放进工作区用路径引用——generate_video 的素材地址（@相对路径/绝对
@@ -644,6 +670,10 @@ const addAttachment = async (file: File) => {
             return
         }
         const isImage = file.type.startsWith('image/')
+        if (isImage && options?.allowImages === false) {
+            useToast().warning(i18n.global.t('chat.imageAttachmentRejected'))
+            return
+        }
         const result = await readFile(file)
         attachments.value.push({
             id: createRuntimeId('attachment'),
@@ -678,6 +708,7 @@ const appendText = (text: string) => {
     historyIndex.value = -1
     savedDraft.value = ''
     closePathMention()
+    closeTriggerCompletion()
     const current = inputText.value
     if (!current) {
         inputText.value = text
@@ -689,6 +720,8 @@ const appendText = (text: string) => {
 }
 
 // ==================== Export ====================
+
+const clientCommands = computed(() => getAllClientCommands())
 
 const _chatInputState = {
     inputText,
@@ -707,7 +740,7 @@ const _chatInputState = {
     removeAttachment,
     appendText,
     commands: COMMANDS,
-    clientCommands: CLIENT_COMMANDS,
+    clientCommands,
     commandSuggestionsVisible,
     commandSuggestionsEnabled,
     commandSuggestions,
@@ -720,13 +753,13 @@ const _chatInputState = {
     updatePathMention,
     confirmPathMention,
     closePathMention,
-    memberMentionVisible,
-    memberMentionEntries,
-    memberMentionIndex,
-    updateMemberMention,
-    confirmMemberMention,
-    closeMemberMention,
-    setGroupMembers,
+    triggerCompletionVisible,
+    triggerCompletionTitle,
+    triggerCompletionItems,
+    triggerCompletionIndex,
+    updateTriggerCompletion,
+    confirmTriggerCompletion,
+    closeTriggerCompletion,
     setTextareaResolver,
     pushInputHistory,
     restoreSessionDraft,

@@ -7,35 +7,27 @@ import {
     ChevronLeftIcon,
     ChevronRightIcon,
     PencilSquareIcon,
-    EyeIcon,
-    ChevronDownIcon,
-    CheckCircleIcon,
-    ExclamationCircleIcon,
-    MusicalNoteIcon,
-    VideoCameraIcon,
-    PlayIcon,
-    PauseIcon
 } from '@heroicons/vue/24/outline'
-import { computed, nextTick, ref, type ComponentPublicInstance } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { useUiSettingsStore } from '../../stores/setting'
 import { useMediaPreview } from '../../composables/useMediaPreview'
 import { useI18n } from 'vue-i18n'
 import MarkdownRenderer from './MarkdownRenderer.vue'
 import ToolInvocation from './ToolInvocation.vue'
 import ThinkingBlock from './ThinkingBlock.vue'
-import DeliverablesPanel from './DeliverablesPanel.vue'
 import { A2UIRenderer } from '../a2ui'
 import { handleA2UIAction } from '../../composables/useA2UIActions'
 import { reservedImageStyle, recordImageElementDimensions } from '../../utils/imageDimensions'
-import { pauseOtherChatMedia } from '../../utils/chat-media'
 import { getSurface } from '../../composables/useA2UISurfaces'
 import { useChatState } from '../../composables/useChatState'
+import { getSessionCapabilities } from '../../composables/useSessionsState'
 import { useTTS } from '../../composables/useTTS'
-import { useBackgroundAgents } from '../../composables/useBackgroundAgents'
-import { useAgentTrace } from '../../composables/useAgentTrace'
 import { computeBlockKeys } from '../../utils/blockKeys'
 import type { DisplayMessage } from '../../composables/useChatMessages'
 import { useMediaQuery } from '@vueuse/core'
+import { findMessageBlockView } from '../../extensions/extension-runtime'
+import { resolveLocalizedLabel } from '../../extensions/types'
+import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
 
 export interface BranchInfo {
     siblings: string[]
@@ -57,6 +49,8 @@ const props = defineProps<{
     flash?: boolean
     /** 覆盖助手显示名（代理轨迹抽屉传代理名）；不传用当前 agent 名 */
     agentName?: string
+    /** 只读回放模式（如轨迹抽屉）：隐藏编辑/分叉/重试动作，且不借用主聊天的当前智能体头像 */
+    readonly?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -67,116 +61,45 @@ const emit = defineEmits<{
     (e: 'edit', msg: DisplayMessage, newText: string): void
     (e: 'navigate-branch', msg: DisplayMessage, direction: 'prev' | 'next'): void
 }>()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
-// 群聊消息（team.user_message/team.bot_message 投影自带 speaker；undefined=非群）：
-// 群消息不可编辑/分支/重试（编辑重发会直接 prompt 壳会话而非走 team-chat 端点；
-// 分支/重试对后台 durable 回合无意义）——比接一层不可用 UI 更诚实，直接不渲染
-const isTeamMessage = computed(() => props.message.speaker !== undefined)
-
-// 后台子代理报告气泡 → 轨迹抽屉（与前台 ToolInvocation 卡同一 AgentTraceDrawer）：
-// 按报告署名从注册表现查 conversationId（当前分支 doc；查不到则不显示按钮——
-// 历史分支的报告无当前分支寻址键，隐藏比错开更诚实）
-const bgAgents = useBackgroundAgents()
-const traceViewer = useAgentTrace()
-const openReportTrace = (name: string): void => {
-    const chatState = useChatState()
-    const key = chatState.sessionKey
-    const agent = bgAgents.agents.value.find((a) => a.name === name)
-    if (!key || !agent) return
-    traceViewer.open(key, [{
-        subagentSessionId: agent.conversationId,
-        agent: agent.subagentId,
-        ...(agent.task !== undefined ? { task: agent.task } : {}),
-        status: agent.status,
-    }], agent.conversationId)
-}
-const reportTraceTarget = (name: string): string | undefined =>
-    bgAgents.agents.value.find((a) => a.name === name)?.conversationId
-// 报告答案折叠态（对位 ToolInvocation 卡：头部点击开合，收起时答案零挂载）。
-// 回执气泡唯一块（useChatMessages 单块成泡，continue 分支不并块），每气泡一份状态即可；
-// 若未来报告并入多块消息，此 ref 需按块索引拆分
-const reportOpen = ref(false)
-const toggleReportOpen = (): void => { reportOpen.value = !reportOpen.value }
+// 通用会话能力门控（capabilities.branching）：不支持分支的会话或只读回放模式不渲染编辑/分支/重试按钮
+const allowBranching = computed(() => !props.readonly && getSessionCapabilities(chatState.currentSession).branching)
 const uiSettings = useUiSettingsStore()
 // chat-bubble 是 daisyUI 的亮色风格气泡，深色模式下不加，避免灰阶大卡片观感
-const hiddenAssistantBubbleBg = computed(() => uiSettings.isDark || useMediaQuery('(max-width: 1023px)').value || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent))
+const isNarrowViewport = useMediaQuery('(max-width: 1023px)')
+const isMobileUA = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+const hiddenAssistantBubbleBg = computed(() => uiSettings.isDark || isNarrowViewport.value || isMobileUA)
 const chatState = useChatState()
 const { currentReadingMsgId } = useTTS()
-
-// ── 音乐回执卡：原地播放/暂停（audio 长在卡内，不跳浏览器）──
-// 虚拟滚动保活：VirtualMessageList 对含 !paused 媒体的行保持挂载（离屏不卸载，
-// 滚动回来同一元素，进度/播放态原样保留）——通用 audio/video 检测自动覆盖。
-// 全局单播：play 时经 chat-media 单点暂停其他聊天媒体（markdown 内嵌 + 其他音乐卡）。
-const musicAudioEl = ref<HTMLAudioElement | null>(null)
-// ref 必须用函数形式：块在 v-for 内，字符串 ref 会被 Vue 收集成数组
-// （ref_for: true → setupState[ref] = [el]），el.paused undefined / el.pause()
-// TypeError——点击无声。函数 ref 直接拿到元素本身（卸载时 null）
-const assignMusicAudioEl = (el: Element | ComponentPublicInstance | null) => {
-    musicAudioEl.value = el instanceof HTMLAudioElement ? el : null
-}
-const musicPlaying = ref(false)
-const toggleMusicAudio = () => {
-    const el = musicAudioEl.value
-    if (!el) return
-    if (el.paused) void el.play()
-    else el.pause()
-}
-const onMusicPlay = () => {
-    if (musicAudioEl.value) pauseOtherChatMedia(musicAudioEl.value)
-    musicPlaying.value = true
-}
-// 音乐回执折叠态（对位工具卡/subagent-report 卡：头部点击开合，收起时正文零挂载）。
-// audio 留在头部不进正文——折叠卸载不打断播放，虚拟滚动保活照常生效
-const musicOpen = ref(false)
-const toggleMusicOpen = (): void => { musicOpen.value = !musicOpen.value }
-
-// ── 视频回执卡：卡内常驻 <video>（原生 controls）——折叠只卸载下方正文，播放不中断 ──
-// 虚拟滚动保活：VirtualMessageList 对含 !paused 媒体的行保持挂载（通用 audio/video
-// 检测自动覆盖）。全局单播：play 时经 chat-media 单点暂停其他聊天媒体（markdown
-// 内嵌 + 其他音乐/视频卡）。
-const onVideoReportPlay = (event: Event) => {
-    const el = event.target
-    if (el instanceof HTMLVideoElement) pauseOtherChatMedia(el)
-}
-// 视频回执折叠态（对位音乐卡：头部点击开合，收起时正文零挂载；<video> 在卡内
-// 常驻不受折叠影响）
-const videoOpen = ref(false)
-const toggleVideoOpen = (): void => { videoOpen.value = !videoOpen.value }
 
 // A2UI action handling
 function onA2UIAction(action: any, dataModel: Record<string, any>, surfaceId: string, sourceComponentId: string) {
     handleA2UIAction(action, dataModel, surfaceId, sourceComponentId)
 }
 
-// A2UI Action Block 友好展示：把原始 action.name + payload 提炼为人类可读的标签与作答摘要。
-// 选项作答取 context.label/value；自定义作答兜底 payload 顶层或 surface 数据模型内的 customAnswer。
+// A2UI Action Block 友好展示：纯通用协议（优先读取服务端 action.displayLabel / action.displaySummary，
+// 其次通用 context.label / context.value），零具体扩展字段硬编码、零旧数据回退。
 function formatA2UIAction(block: any): { label: string; summary: string } {
     const name = block.a2uiEventName || ''
     const payload = block.a2uiPayload || {}
     const context = payload.action?.context || {}
-    const surfaceId = payload.action?.surfaceId
-    const dataModel = surfaceId ? payload.a2uiClientDataModel?.surfaces?.[surfaceId] : undefined
 
-    const labels: Record<string, string> = {
-        'question.submit': t('chat.a2uiActionQuestion'),
-        'questionnaire.submit': t('chat.a2uiActionQuestionnaire'),
+    const resolvedDisplayLabel = resolveLocalizedLabel(payload.action?.displayLabel, locale.value, '')
+    const label = resolvedDisplayLabel.trim()
+        || name
+        || t('chat.a2uiAction')
+
+    const resolvedSummary = resolveLocalizedLabel(payload.action?.displaySummary, locale.value, '')
+    if (resolvedSummary.trim()) {
+        return { label, summary: resolvedSummary.trim() }
     }
-    const label = labels[name] || t('chat.a2uiAction')
-
-    // 选项作答
+    const sep = locale.value.toLowerCase().startsWith('zh') ? '：' : ': '
     if (typeof context.label === 'string' && context.label.trim()) {
-        return { label, summary: `${t('chat.a2uiActionAnswerChoice')}：${context.label.trim()}` }
+        return { label, summary: `${t('chat.a2uiActionAnswerChoice')}${sep}${context.label.trim()}` }
     }
     if (typeof context.value === 'string' && context.value.trim()) {
-        return { label, summary: `${t('chat.a2uiActionAnswerChoice')}：${context.value.trim()}` }
-    }
-    // 自定义作答：v1.0 事件在 context.customAnswer；旧快照形态在 payload 顶层或 surface 数据模型
-    const custom = typeof context.customAnswer === 'string' ? context.customAnswer
-        : typeof payload.customAnswer === 'string' ? payload.customAnswer
-        : typeof dataModel?.customAnswer === 'string' ? dataModel.customAnswer : ''
-    if (custom.trim()) {
-        return { label, summary: `${t('chat.a2uiActionAnswerCustom')}：${custom.trim()}` }
+        return { label, summary: `${t('chat.a2uiActionAnswerChoice')}${sep}${context.value.trim()}` }
     }
     return { label, summary: '' }
 }
@@ -269,6 +192,7 @@ const onBubbleImageLoad = (e: Event) => {
 const currentAgent = computed(() => chatState.currentAgent)
 const assistantName = computed(() => props.agentName || currentAgent.value?.name || 'Assistant')
 const assistantAvatar = computed(() => {
+    if (props.readonly) return null
     const avatar = currentAgent.value?.avatar
     return isAvatarUrl(avatar) ? avatar : null
 })
@@ -380,11 +304,23 @@ const assistantBlockKeys = computed(() => computeBlockKeys(assistantParsedBlocks
 </script>
 
 <template>
-    <div class="chat group" :class="[message.role === 'user' ? 'chat-end' : 'chat-start', { 'bubble-flash': flash }]">
+    <!-- 系统通知行（role === 'system'，如「回合已中止」等居中轻量胶囊） -->
+    <div v-if="message.role === 'system'" class="flex justify-center my-2">
+        <div class="badge badge-ghost text-xs text-base-content/60 py-2.5 px-3 gap-1.5 h-auto whitespace-normal text-center">
+            <template v-for="(block, bIndex) in message.blocks" :key="'sys-' + bIndex">
+                <span>{{ block.text }}</span>
+            </template>
+        </div>
+    </div>
+    <div v-else class="chat group" :class="[message.role === 'user' ? 'chat-end' : 'chat-start', { 'bubble-flash': flash }]">
         <!-- Avatar -->
         <div class="chat-image avatar hidden md:block">
             <div class="w-10 rounded-full bg-base-300 flex items-center justify-center overflow-hidden">
-                <template v-if="message.role === 'user'">
+                <template v-if="message.sender?.avatar">
+                    <img v-if="isAvatarUrl(message.sender.avatar)" :src="message.sender.avatar" class="w-full h-full object-cover" />
+                    <span v-else class="text-lg">{{ message.sender.avatar }}</span>
+                </template>
+                <template v-else-if="message.role === 'user'">
                     <span class="text-lg">👤</span>
                 </template>
                 <template v-else>
@@ -395,10 +331,9 @@ const assistantBlockKeys = computed(() => computeBlockKeys(assistantParsedBlocks
                 </template>
             </div>
         </div>
-        <!-- Header：群聊消息显示 speaker 署名（team-chat 契约），非群消息维持原语义；
-             speaker=null 是系统对账行（中止/失败），显示「群」而非「You」 -->
+        <!-- Header：优先通用 sender.name，否则常规 user/assistant 名 -->
         <div class="chat-header opacity-70 text-xs mb-1">
-            {{ message.speaker !== undefined ? (message.speaker === null ? $t('chat.groupSystem') : message.speaker) : (message.role === 'user' ? $t('chat.you') : assistantName) }}
+            {{ message.sender?.name ?? (message.role === 'user' ? $t('chat.you') : assistantName) }}
             <!-- steer / follow-up 排队中徽标：回显命中后随气泡转正一起消失 -->
             <span v-if="message.pending"
                 class="badge badge-ghost badge-xs ml-1 py-2 font-normal text-base-content/60 border-dashed border-base-content/20">
@@ -531,12 +466,12 @@ const assistantBlockKeys = computed(() => computeBlockKeys(assistantParsedBlocks
                     :title="$t('common.copy')">
                     <ClipboardIcon class="h-4 w-4" />
                 </button>
-                <button v-if="!isBusy && message.entryId && !isTeamMessage" @click="startEdit"
+                <button v-if="!isBusy && message.entryId && allowBranching" @click="startEdit"
                     class="btn btn-ghost btn-sm btn-circle text-base-content/60 hover:text-info hover:bg-info/10"
                     :title="$t('common.edit')">
                     <PencilSquareIcon class="h-4 w-4" />
                 </button>
-                <button v-if="!isLoading && message.entryId && !isTeamMessage" @click="emit('fork', message)"
+                <button v-if="!isLoading && message.entryId && allowBranching" @click="emit('fork', message)"
                     :disabled="chatState.isForkingEntry(message.lastEntryId ?? message.entryId)"
                     class="btn btn-ghost btn-sm btn-circle text-base-content/60 hover:text-secondary hover:bg-secondary/10 disabled:opacity-40 disabled:cursor-not-allowed"
                     :title="$t('chat.fork')">
@@ -551,7 +486,7 @@ const assistantBlockKeys = computed(() => computeBlockKeys(assistantParsedBlocks
                         <path d="M12 12v3" />
                     </svg>
                 </button>
-                <button v-if="!isBusy && message.entryId && !isTeamMessage" @click="emit('retry', message)"
+                <button v-if="!isBusy && message.entryId && allowBranching" @click="emit('retry', message)"
                     class="btn btn-ghost btn-sm btn-circle text-base-content/60 hover:text-warning hover:bg-warning/10"
                     :title="$t('chat.retry')">
                     <ArrowPathIcon class="h-4 w-4" />
@@ -563,7 +498,7 @@ const assistantBlockKeys = computed(() => computeBlockKeys(assistantParsedBlocks
                      缺了这里，切到该分支（第一页）后无任何导航/操作，成为死胡同。
                      isBranchTail 门控避免与同回合 assistant 气泡的导航重复渲染同一个 n/n；
                      !isBusy 与 assistant 侧一致：run 期间两侧导航整体不渲染 -->
-                <div v-if="!isBusy && !isTeamMessage && isBranchTail && branchInfo && branchInfo.siblings.length > 1" class="flex items-center gap-0.5 ml-1">
+                <div v-if="!isBusy && allowBranching && isBranchTail && branchInfo && branchInfo.siblings.length > 1" class="flex items-center gap-0.5 ml-1">
                     <button @click="emit('navigate-branch', message, 'prev')"
                         class="btn btn-ghost btn-xs btn-circle text-base-content/60 hover:text-primary hover:bg-base-300">
                         <ChevronLeftIcon class="h-3.5 w-3.5" />
@@ -660,133 +595,11 @@ const assistantBlockKeys = computed(() => computeBlockKeys(assistantParsedBlocks
                         <span class="loading loading-dots loading-sm opacity-60"></span>
                         <span>{{ $t('chat.contextCompacting') }}</span>
                     </div>
-                    <!-- 本轮产出物清单（deliverables 回执气泡唯一块）：分组文件列表，
-                         点击开 diff（repo/mode/ref 服务端已解析）/ 直接看文件 -->
-                    <DeliverablesPanel v-else-if="block.type === 'deliverables' && block.deliverableFiles"
-                        :files="block.deliverableFiles" :summary="block.deliverableSummary!" />
-                    <!-- 后台子代理回传报告（[bg-subagent-report] user 输入的回执气泡唯一块）：
-                         agent 徽标 + 状态 + 可折叠答案（默认收起）。卡片结构/头高/内边距
-                         对位 ToolInvocation 卡（card bg-base-200 + px-3 py-2 头部 +
-                         px-3 py-2 pt-0 正文），不再用独立 subagent-report-card 样式 -->
-                    <div v-else-if="block.type === 'subagent-report'" class="card bg-base-200 overflow-hidden">
-                        <div class="flex items-center gap-2 px-3 py-2 cursor-pointer select-none text-sm"
-                            @click="block.text && toggleReportOpen()">
-                            <!-- 状态图标：对位工具卡（error 叉圆 / success 勾圆，w-5 直出无底圈） -->
-                            <div class="flex-none">
-                                <ExclamationCircleIcon v-if="block.subagentStatus === 'error'" class="w-5 h-5 text-error" />
-                                <CheckCircleIcon v-else class="w-5 h-5 text-success" />
-                            </div>
-                            <div class="flex-1 min-w-0 break-words font-medium text-base-content/80 flex items-center gap-2 flex-wrap">
-                                <span>{{ $t('chat.subagentReport.title') }}</span>
-                                <span class="badge badge-sm badge-ghost font-mono">{{ block.subagentName }}</span>
-                                <span v-if="block.subagentStatus === 'error'" class="badge badge-sm badge-error badge-outline">{{ $t('chat.subagentReport.error') }}</span>
-                                <span v-else class="badge badge-sm badge-success badge-outline">{{ $t('chat.subagentReport.completed') }}</span>
-                            </div>
-                            <!-- 轨迹入口：按名查到当前分支注册表条目才显示（与前台子代理卡同一抽屉）；
-                                 .stop 防止触发头部开合 -->
-                            <button v-if="reportTraceTarget(block.subagentName!)" @click.stop="openReportTrace(block.subagentName!)"
-                                class="btn btn-ghost btn-xs btn-circle shrink-0" :title="$t('agentTrace.viewAgentTrace', { agent: block.subagentName })">
-                                <EyeIcon class="h-3.5 w-3.5" />
-                            </button>
-                            <!-- 开合指示（对位工具卡 chevron）：标题区 flex-1 占满后自然贴右 -->
-                            <div class="flex-none text-base-content/50">
-                                <ChevronDownIcon v-if="reportOpen" class="w-4 h-4" />
-                                <ChevronRightIcon v-else class="w-4 h-4" />
-                            </div>
-                        </div>
-                        <!-- 答案正文：收起时零挂载（与工具卡/思考块同策略，虚拟滚动省渲染）；
-                             正文为空（报告 body 可为空串）时头部点击不触发无效果开合；
-                             内边距对位工具卡 body（px-3 py-2 pt-0） -->
-                        <div v-if="reportOpen && block.text" class="px-3 py-2 pt-0 text-sm opacity-90">
-                            <MarkdownRenderer :content="block.text" />
-                        </div>
-                    </div>
-                    <!-- 音乐生成回执（[音乐生成完成/失败] user 输入的回执气泡唯一块）：
-                         音符徽标 + 状态 + 可折叠描述/原因，完成带原地播放键（播放/暂停切换，
-                         不跳浏览器）。卡片结构/头高/内边距对位 ToolInvocation 与
-                         subagent-report 卡；无轨迹入口（音乐生成无轨迹数据） -->
-                    <div v-else-if="block.type === 'music-report'" class="card bg-base-200 overflow-hidden">
-                        <div class="flex items-center gap-2 px-3 py-2 cursor-pointer select-none text-sm"
-                            @click="(block.text || block.musicTaskId) && toggleMusicOpen()">
-                            <!-- 音符图标：对位工具卡 w-5 直出无底圈 -->
-                            <div class="flex-none">
-                                <MusicalNoteIcon class="w-5 h-5"
-                                    :class="block.musicStatus === 'error' ? 'text-error' : 'text-success'" />
-                            </div>
-                            <div class="flex-1 min-w-0 break-words font-medium text-base-content/80 flex items-center gap-2 flex-wrap">
-                                <span>{{ $t('chat.musicReport.title') }}</span>
-                                <span v-if="block.musicStatus === 'error'" class="badge badge-sm badge-error badge-outline">{{ $t('chat.musicReport.error') }}</span>
-                                <span v-else class="badge badge-sm badge-success badge-outline">{{ $t('chat.musicReport.completed') }}</span>
-                            </div>
-                            <!-- 原地播放：卡内 <audio>（无 controls，纯按钮驱动）留在头部——
-                                 折叠只卸载正文，播放不中断；虚拟滚动保活由 VirtualMessageList
-                                 通用检测接管（!paused 的行保持挂载，离屏不掐断，滚动回来
-                                 进度/播放态原样保留）；全局单播经 chat-media 单点暂停
-                                 其他聊天媒体。.stop 防止触发头部开合 -->
-                            <audio v-if="block.musicUrl" :ref="assignMusicAudioEl" :src="block.musicUrl" preload="metadata"
-                                data-music-audio @play="onMusicPlay" @pause="musicPlaying = false" @ended="musicPlaying = false" />
-                            <button v-if="block.musicUrl" type="button" @click.stop="toggleMusicAudio"
-                                class="btn btn-ghost btn-xs btn-circle shrink-0 text-base-content/50 hover:text-base-content"
-                                :title="musicPlaying ? $t('chat.musicReport.pause') : $t('chat.musicReport.play')">
-                                <PauseIcon v-if="musicPlaying" class="h-3.5 w-3.5" />
-                                <PlayIcon v-else class="h-3.5 w-3.5" />
-                            </button>
-                            <!-- 开合指示（对位工具卡 chevron）：标题区 flex-1 占满后自然贴右 -->
-                            <div class="flex-none text-base-content/50">
-                                <ChevronDownIcon v-if="musicOpen" class="w-4 h-4" />
-                                <ChevronRightIcon v-else class="w-4 h-4" />
-                            </div>
-                        </div>
-                        <!-- 正文（描述/原因 + taskId）：收起时零挂载；内边距对位工具卡 body；
-                             文本与 taskId 皆空时头部点击不触发无效果开合 -->
-                        <div v-if="musicOpen" class="px-3 py-2 pt-0">
-                            <div v-if="block.text" class="text-sm opacity-90">
-                                <MarkdownRenderer :content="block.text" />
-                            </div>
-                            <div v-if="block.musicTaskId" class="mt-1 font-mono text-xs opacity-50">
-                                taskId: {{ block.musicTaskId }}
-                            </div>
-                        </div>
-                    </div>
-                    <!-- 视频生成回执（[视频生成完成/失败] user 输入的回执气泡唯一块）：
-                         相机徽标 + 状态 + 卡内常驻 <video>（原生 controls + preload=metadata
-                         + playsinline；折叠只卸载下方正文，播放不中断，虚拟滚动保活由
-                         VirtualMessageList 通用 video 检测接管）+ 可折叠正文（描述/原因
-                         + taskId）。卡片结构/头高/内边距对位 music-report 卡 -->
-                    <div v-else-if="block.type === 'video-report'" class="card bg-base-200 overflow-hidden">
-                        <div class="flex items-center gap-2 px-3 py-2 cursor-pointer select-none text-sm"
-                            @click="(block.text || block.videoTaskId) && toggleVideoOpen()">
-                            <!-- 相机图标：对位工具卡 w-5 直出无底圈 -->
-                            <div class="flex-none">
-                                <VideoCameraIcon class="w-5 h-5"
-                                    :class="block.videoStatus === 'error' ? 'text-error' : 'text-success'" />
-                            </div>
-                            <div class="flex-1 min-w-0 break-words font-medium text-base-content/80 flex items-center gap-2 flex-wrap">
-                                <span>{{ $t('chat.videoReport.title') }}</span>
-                                <span v-if="block.videoStatus === 'error'" class="badge badge-sm badge-error badge-outline">{{ $t('chat.videoReport.error') }}</span>
-                                <span v-else class="badge badge-sm badge-success badge-outline">{{ $t('chat.videoReport.completed') }}</span>
-                            </div>
-                            <!-- 开合指示（对位工具卡 chevron）：标题区 flex-1 占满后自然贴右 -->
-                            <div class="flex-none text-base-content/50">
-                                <ChevronDownIcon v-if="videoOpen" class="w-4 h-4" />
-                                <ChevronRightIcon v-else class="w-4 h-4" />
-                            </div>
-                        </div>
-                        <!-- 成片预览：卡内常驻（不受折叠影响）；@play 全局单播经
-                             chat-media 暂停其他聊天媒体 -->
-                        <video v-if="block.videoUrl" :src="block.videoUrl" controls preload="metadata" playsinline
-                            data-video-report class="w-full max-h-96 rounded"
-                            @play="onVideoReportPlay" />
-                        <!-- 正文（描述/原因 + taskId）：收起时零挂载；内边距对位工具卡 body -->
-                        <div v-if="videoOpen" class="px-3 py-2 pt-0">
-                            <div v-if="block.text" class="text-sm opacity-90">
-                                <MarkdownRenderer :content="block.text" />
-                            </div>
-                            <div v-if="block.videoTaskId" class="mt-1 font-mono text-xs opacity-50">
-                                taskId: {{ block.videoTaskId }}
-                            </div>
-                        </div>
-                    </div>
+                    <ExtensionViewHost
+                        v-else-if="block.type === 'ext-block' && block.extCustomType && findMessageBlockView(block.extCustomType)"
+                        :entry="findMessageBlockView(block.extCustomType)"
+                        :view-props="{ customType: block.extCustomType, data: block.extPayload, content: block.extPayload, entryId: message.entryId, isLastMessage }"
+                    />
                     <div v-else-if="block.type === 'unknown'" class="alert alert-warning text-xs p-2 my-1">
                         <svg xmlns="http://www.w3.org/2000/svg" class="stroke-current shrink-0 h-4 w-4" fill="none"
                             viewBox="0 0 24 24">
@@ -828,7 +641,7 @@ const assistantBlockKeys = computed(() => computeBlockKeys(assistantParsedBlocks
                     <SpeakerWaveIcon class="h-4 w-4" />
                 </template>
             </button>
-            <button v-if="!isLoading && message.entryId && !isTeamMessage" @click="emit('fork', message)"
+            <button v-if="!isLoading && message.entryId && allowBranching" @click="emit('fork', message)"
                 :disabled="chatState.isForkingEntry(message.lastEntryId ?? message.entryId)"
                 class="btn btn-ghost btn-sm btn-circle text-base-content/60 hover:text-secondary hover:bg-secondary/10 disabled:opacity-40 disabled:cursor-not-allowed"
                 :title="$t('chat.fork')">
@@ -843,7 +656,7 @@ const assistantBlockKeys = computed(() => computeBlockKeys(assistantParsedBlocks
                     <path d="M12 12v3" />
                 </svg>
             </button>
-            <button v-if="!isBusy && message.entryId && !isTeamMessage" @click="emit('retry', message)"
+            <button v-if="!isBusy && message.entryId && allowBranching" @click="emit('retry', message)"
                 class="btn btn-ghost btn-sm btn-circle text-base-content/60 hover:text-warning hover:bg-warning/10"
                 :title="$t('chat.retry')">
                 <ArrowPathIcon class="h-4 w-4" />
@@ -853,7 +666,7 @@ const assistantBlockKeys = computed(() => computeBlockKeys(assistantParsedBlocks
             <!-- busy 期间整块不渲染：运行中切分支会把会话级流状态泄漏到目标分支视图，
                  且服务端会替换在途 agent 的内存上下文导致 run 失踪；隐藏比禁用更简单一致
                  （服务端 409 兑底非 UI 路径） -->
-            <div v-if="!isBusy && !isTeamMessage && branchInfo && branchInfo.siblings.length > 1" class="flex items-center gap-0.5 ml-1">
+            <div v-if="!isBusy && allowBranching && branchInfo && branchInfo.siblings.length > 1" class="flex items-center gap-0.5 ml-1">
                 <button @click="emit('navigate-branch', message, 'prev')"
                     class="btn btn-ghost btn-xs btn-circle text-base-content/60 hover:text-primary hover:bg-base-300">
                     <ChevronLeftIcon class="h-3.5 w-3.5" />

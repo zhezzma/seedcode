@@ -1,14 +1,16 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
     PlusIcon,
+    ChevronDownIcon,
     ChevronDoubleLeftIcon,
     ChevronDoubleRightIcon,
     TrashIcon,
     HashtagIcon,
     FolderOpenIcon,
-    UsersIcon,
+    SparklesIcon,
+    PuzzlePieceIcon,
     ArrowLeftStartOnRectangleIcon,
     ArrowRightStartOnRectangleIcon,
 } from '@heroicons/vue/24/outline'
@@ -21,15 +23,22 @@ import GatewaySwitcher from './GatewaySwitcher.vue'
 
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
-import { NEW_SESSION_ROUTE_NAME, NEW_GROUP_ROUTE_NAME } from '../utils/route-helpers'
+import { NEW_SESSION_ROUTE_NAME } from '../utils/route-helpers'
 
 
-import { SessionRow, useSessionsState, isGroupSessionRow } from '../composables/useSessionsState'
+import { SessionRow, useSessionsState, getSessionCapabilities } from '../composables/useSessionsState'
 import { useChatState } from '../composables/useChatState'
 import { useAgentsState } from '../composables/useAgentsState'
 import { useNavActive } from '../composables/useNavActive'
 import { useUiSettingsStore } from '../stores/setting'
 import { useI18n } from 'vue-i18n'
+import { getExtensionViewsBySlot, invokeCreateActionView, manifestVersion } from '../extensions/extension-runtime'
+import {
+    resolveLocalizedLabel,
+    type ExtensionUiManifestEntry,
+    type SessionCapabilities,
+    type SessionDeleteActionMeta,
+} from '../extensions/types'
 
 type SessionMenuItem = {
     key: string
@@ -37,62 +46,116 @@ type SessionMenuItem = {
     tone?: 'default' | 'danger'
 }
 
-// 侧栏会话列表 tab：对话 / 计划 / 归档 / 回收站（群聊并入对话列表展示，无独立 tab）
-export type SidebarSessionTab = 'chats' | 'plans' | 'archived' | 'trash'
+// 侧栏会话列表 tab：核心三桶（chats/archived/trash）+ 扩展声明式桶（sidebar-session-bucket）
+export type SidebarSessionTab = 'chats' | 'archived' | 'trash' | `ext:${string}`
 
-const sessionTab = ref<SidebarSessionTab>('chats')
-
-// 胶囊分段控件的 tab 配置（纯文字：窄侧栏里多档加图标会被挤到截断，标签自解释）
-const SESSION_TABS: Array<{ key: SidebarSessionTab, labelKey: string }> = [
-    { key: 'chats', labelKey: 'sidebar.tabChats' },
-    { key: 'plans', labelKey: 'sidebar.tabPlans' },
-    { key: 'archived', labelKey: 'sidebar.tabArchived' },
-    { key: 'trash', labelKey: 'sidebar.tabTrash' },
-]
-
-// 需懒加载的 tab 与对应 loader（loader 失败返回 null，据此移除标记下次重试）；
-// chats 不在此列：数据由启动链 useAppInit.loadSessions 加载，无需懒加载
-// （统一列表含群行，刷新点=启动/置顶/建群/解散）
-const TAB_LOADERS: Partial<Record<SidebarSessionTab, () => Promise<unknown>>> = {
-    plans: () => sessionsState.loadTaskSessions(),
-    archived: () => sessionsState.loadArchivedSessions(),
-    trash: () => sessionsState.loadDeletedSessions(),
-}
-// 已懒加载过的 tab；失败不标记，下次切换重试
-const loadedTabs = new Set<SidebarSessionTab>()
-// 在途懒加载的 tab 集合：spinner 跟随当前显示 tab 的在途状态，
-// 避免并发切换时先完成的 loader 把仍在途 tab 的 spinner 提前关掉
-const loadingTabs = reactive(new Set<SidebarSessionTab>())
-// 当前 tab 是否首次加载在途
-const tabLoading = computed(() => loadingTabs.has(sessionTab.value))
-
-const switchSessionTab = async (tab: SidebarSessionTab) => {
-    sessionTab.value = tab
-    const loader = TAB_LOADERS[tab]
-    if (!loader || loadedTabs.has(tab)) return
-    loadedTabs.add(tab)
-    loadingTabs.add(tab)
-    try {
-        // loader 失败返回 null（桶保持旧值）；成功返回结果（含空列表）
-        if (await loader() == null) {
-            loadedTabs.delete(tab)
-        }
-    } catch {
-        // loader 违约 reject 时同样释放标记，允许下次重试
-        loadedTabs.delete(tab)
-    } finally {
-        loadingTabs.delete(tab)
-    }
+interface SidebarTabDef {
+    key: SidebarSessionTab
+    label: string
+    emptyLabel: string
+    order: number
+    endpoint?: string
+    category?: string
+    pinnable: boolean
+    archivable: boolean
 }
 
 const route = useRoute()
 const router = useRouter()
 const { confirm } = useConfirm()
 const toast = useToast()
+const { t, locale } = useI18n()
+const configStore = useUiSettingsStore()
 
 const sessionsState = useSessionsState()
 const chatState = useChatState()
 const agentsState = useAgentsState()
+
+const sessionTab = ref<SidebarSessionTab>('chats')
+
+const extensionBucketViews = computed(() =>
+    getExtensionViewsBySlot('sidebar-session-bucket').filter(
+        (v) => v.mode === 'declarative' && typeof v.endpoint === 'string' && v.endpoint.length > 0,
+    ),
+)
+
+const sessionTabs = computed<SidebarTabDef[]>(() => {
+    const tabs: SidebarTabDef[] = [
+        { key: 'chats', label: t('sidebar.tabChats'), emptyLabel: t('sidebar.noChats'), order: 10, pinnable: true, archivable: true },
+        ...extensionBucketViews.value.map((v) => ({
+            key: `ext:${v.extensionId}:${v.id}` as SidebarSessionTab,
+            label: resolveLocalizedLabel(v.label, configStore.language || 'zh-CN', v.id),
+            emptyLabel: resolveLocalizedLabel(v.emptyLabel, configStore.language || 'zh-CN', t('sidebar.noSessions')),
+            order: typeof v.order === 'number' ? v.order : 50,
+            endpoint: v.endpoint!,
+            category: v.category,
+            pinnable: v.bucketCapabilities?.pinnable === true,
+            archivable: v.bucketCapabilities?.archivable === true,
+        })),
+        { key: 'archived', label: t('sidebar.tabArchived'), emptyLabel: t('sidebar.noArchived'), order: 80, pinnable: false, archivable: false },
+        { key: 'trash', label: t('sidebar.tabTrash'), emptyLabel: t('sidebar.noTrash'), order: 90, pinnable: false, archivable: false },
+    ]
+    return tabs.sort((a, b) => a.order - b.order)
+})
+
+const currentTabDef = computed(() => sessionTabs.value.find((tb) => tb.key === sessionTab.value) ?? sessionTabs.value[0])
+
+watch(sessionTabs, (tabs) => {
+    if (!tabs.some((tb) => tb.key === sessionTab.value)) {
+        sessionTab.value = 'chats'
+    }
+})
+
+// 已懒加载过的 tab；失败不标记，下次切换重试
+const loadedTabs = new Set<SidebarSessionTab>()
+// 在途懒加载的 tab 集合：spinner 跟随当前显示 tab 的在途状态
+const loadingTabs = reactive(new Set<SidebarSessionTab>())
+const tabLoading = computed(() => loadingTabs.has(sessionTab.value))
+
+watch(manifestVersion, () => {
+    const activeBucketKeys = new Set(
+        extensionBucketViews.value.map((v) => `ext:${v.extensionId}:${v.id}`),
+    )
+    sessionsState.pruneExtensionBuckets(activeBucketKeys)
+    for (const tab of [...loadedTabs]) {
+        if (tab.startsWith('ext:')) {
+            loadedTabs.delete(tab)
+        }
+    }
+    if (sessionTab.value.startsWith('ext:')) {
+        if (sessionTabs.value.some((tb) => tb.key === sessionTab.value)) {
+            void switchSessionTab(sessionTab.value)
+        } else {
+            sessionTab.value = 'chats'
+        }
+    }
+})
+
+const loadTabBucket = async (tab: SidebarSessionTab): Promise<unknown> => {
+    if (tab === 'archived') return sessionsState.loadArchivedSessions()
+    if (tab === 'trash') return sessionsState.loadDeletedSessions()
+    const def = sessionTabs.value.find((tb) => tb.key === tab)
+    if (def?.endpoint) {
+        return sessionsState.loadExtensionBucketSessions(tab, def.endpoint)
+    }
+    return true
+}
+
+const switchSessionTab = async (tab: SidebarSessionTab) => {
+    sessionTab.value = tab
+    if (tab === 'chats' || loadedTabs.has(tab)) return
+    loadedTabs.add(tab)
+    loadingTabs.add(tab)
+    try {
+        if (await loadTabBucket(tab) == null) {
+            loadedTabs.delete(tab)
+        }
+    } catch {
+        loadedTabs.delete(tab)
+    } finally {
+        loadingTabs.delete(tab)
+    }
+}
 
 // 行内重命名状态
 const renamingKey = ref<string | null>(null)
@@ -107,8 +170,6 @@ const setRenameInput = (el: unknown) => {
 const infoModalOpen = ref(false)
 const infoLoading = ref(false)
 const infoSession = ref<SessionRow | null>(null)
-const { t } = useI18n()
-const configStore = useUiSettingsStore()
 
 const isCollapsed = computed(() => configStore.isSidebarCollapsed)
 
@@ -126,19 +187,19 @@ const activeSessionKey = computed(() => {
 // key 所属桶（桶间互斥由 moveSessionToRouteState 保证）；
 // 桶未加载或无此会话时返回 null，不盲切
 const sessionTabOfKey = (key: string): SidebarSessionTab | null => {
-    // chats 桶即统一列表（群行同住 sessionsResult），群会话 tab 跟随指「对话」
     if (sessionsState.sessionsResult?.sessions?.some(s => s.id === key)) return 'chats'
-    if (sessionsState.taskSessionsResult?.sessions?.some(s => s.id === key)) return 'plans'
+    for (const tb of sessionTabs.value) {
+        if (!tb.endpoint) continue
+        const bucket = sessionsState.extensionBuckets[tb.key]
+        if (bucket?.sessions?.some(s => s.id === key)) return tb.key
+    }
     if (sessionsState.archivedSessionsResult?.sessions?.some(s => s.id === key)) return 'archived'
     if (sessionsState.deletedSessionsResult?.sessions?.some(s => s.id === key)) return 'trash'
     return null
 }
 
-// 每次会话跳转只跟随一次：之后用户手动切到其他 tab 浏览不被拉回。
-// 冷启动点通知时桶数据由 setSessionKey → getSessionById 单查回填，
-// 命中晚于路由跳转，因此同时监听四桶引用变化补切
 let followedKey: string | null = null
-watch([activeSessionKey, () => sessionsState.sessionsResult, () => sessionsState.taskSessionsResult, () => sessionsState.archivedSessionsResult, () => sessionsState.deletedSessionsResult], () => {
+watch([activeSessionKey, () => sessionsState.sessionsResult, () => sessionsState.extensionBuckets, () => sessionsState.archivedSessionsResult, () => sessionsState.deletedSessionsResult], () => {
     const key = activeSessionKey.value
     if (!key || followedKey === key) return
     const tab = sessionTabOfKey(key)
@@ -159,28 +220,27 @@ type DisplaySession = {
     agent: string
     /** 软删会话被活会话 fork 引用的次数（仅回收站桶，> 0 = 清空时保留） */
     referencedBy: number
-    /** team-chat 群行（isGroupSessionRow 判定）：行菜单/群聊 icon/分组归置用 */
-    isGroup: boolean
+    /** 服务端 session-detail 解析下发的净化 SVG 图标 */
+    iconSvg?: string
+    /** 服务端 origin provider 声明的分组名（如 '群聊'） */
+    groupLabel?: string
+    /** 服务端 origin provider 声明的归属扩展 ID */
+    ownerExtensionId?: string
+    /** 会话通用能力位 */
+    capabilities?: Partial<SessionCapabilities>
+    /** 侧栏删除动作自定义文案与确认提示 */
+    deleteAction?: SessionDeleteActionMeta
 }
 
-// agent 显示名：任务会话接口只带 agentId 不带 agentName，本地从 agent 列表解析。
-// 取 name（如「万能助手」），与对话 tab 直接显示 agentName 的结果保持一致
 const agentDisplayName = (s: SessionRow): string => {
+    if (s.groupLabel) return s.groupLabel
     if (s.agentName) return s.agentName
     const agent = agentsState.agentsList?.find(a => a.id === s.agentId)
     return agent?.name || s.agentId || ''
 }
 
-// 当前 tab 展示的会话列表（回收站行不显示置顶标记——置顶对软删会话无意义）。
-// 四桶各自直出，无本地归并：chats 即 sessionsResult 统一列表（含群行，排序
-// 权威在服务端：置顶前置+modified 倒序）；归档/回收站桶群行同走分类标记
-// （服务端已透传 category；旧数据无分类时退化为普通会话行=预期，零 fallback）
 const displaySessions = computed<DisplaySession[]>(() => {
-    // 群行行级判定：三桶一律 isGroupSessionRow 单判（sessionCategory='group'，
-    // chats 桶 toRow 默认参数即它；归档/回收站桶服务端已透传分类，旧数据无分类
-    // 时退化为普通会话行=预期，spec 9.11 零 fallback 约束——不用 agentId 兜底，
-    // 手聊 hub 的普通会话删/归档后会被误判成群）
-    const toRow = (s: SessionRow, isGroup = isGroupSessionRow(s)): DisplaySession => ({
+    const toRow = (s: SessionRow): DisplaySession => ({
         key: s.id,
         label: s?.name || '新对话',
         pinned: sessionTab.value !== 'trash' && Boolean(s.pinned),
@@ -188,14 +248,21 @@ const displaySessions = computed<DisplaySession[]>(() => {
         agentId: s.agentId || '',
         agent: agentDisplayName(s),
         referencedBy: sessionTab.value === 'trash' ? (s.referencedBy ?? 0) : 0,
-        isGroup,
+        iconSvg: s.iconSvg,
+        groupLabel: s.groupLabel,
+        ownerExtensionId: s.ownerExtensionId,
+        capabilities: s.capabilities,
+        deleteAction: s.deleteAction,
     })
     if (sessionTab.value !== 'chats') {
-        const raw = sessionTab.value === 'plans'
-            ? sessionsState.taskSessionsResult?.sessions
-            : sessionTab.value === 'trash'
-                ? sessionsState.deletedSessionsResult?.sessions
-                : sessionsState.archivedSessionsResult?.sessions
+        let raw: SessionRow[] | undefined
+        if (sessionTab.value === 'trash') {
+            raw = sessionsState.deletedSessionsResult?.sessions
+        } else if (sessionTab.value === 'archived') {
+            raw = sessionsState.archivedSessionsResult?.sessions
+        } else {
+            raw = sessionsState.extensionBuckets[sessionTab.value]?.sessions
+        }
         return raw?.map((s: SessionRow) => toRow(s)) ?? []
     }
     return (sessionsState.sessionsResult?.sessions ?? []).map((s: SessionRow) => toRow(s))
@@ -250,8 +317,19 @@ const sessionGroups = computed(() => {
 
 // 列表渲染模型：分组开 → 组头与行交错；关 → 纯行。
 // 组头/行共用一个 v-for，行模板无需按两种视图复制
-type SessionGroupItem = { kind: 'group', key: string, label: string, groupKey: string }
-type SessionRowItem = { kind: 'session', key: string, label: string, pinned: boolean, archived: boolean, referencedBy: number, isGroup: boolean }
+type SessionGroupItem = { kind: 'group', key: string, label: string, groupKey: string, ownerExtensionId?: string }
+type SessionRowItem = {
+    kind: 'session'
+    key: string
+    label: string
+    pinned: boolean
+    archived: boolean
+    referencedBy: number
+    iconSvg?: string
+    ownerExtensionId?: string
+    capabilities?: Partial<SessionCapabilities>
+    deleteAction?: SessionDeleteActionMeta
+}
 type SessionListItem = SessionGroupItem | SessionRowItem
 const toSessionItem = (session: DisplaySession): SessionRowItem => ({
     kind: 'session',
@@ -260,20 +338,21 @@ const toSessionItem = (session: DisplaySession): SessionRowItem => ({
     pinned: session.pinned,
     archived: session.archived,
     referencedBy: session.referencedBy,
-    isGroup: session.isGroup,
+    iconSvg: session.iconSvg,
+    ownerExtensionId: session.ownerExtensionId,
+    capabilities: session.capabilities,
+    deleteAction: session.deleteAction,
 })
 
-// 组的展开/收起状态：按 tab 独立记忆互不干扰（仅会话内记忆，不持久化）；
-// 点组头切换，文件夹图标随状态切换
-const collapsedGroups = ref<Record<SidebarSessionTab, Set<string>>>({
+// 组的展开/收起状态：按 tab 独立记忆互不干扰（仅会话内记忆，不持久化）
+const collapsedGroups = ref<Record<string, Set<string>>>({
     chats: new Set(),
-    plans: new Set(),
     archived: new Set(),
     trash: new Set(),
 })
 const toggleGroup = (key: string) => {
     const tab = sessionTab.value
-    const next = new Set(collapsedGroups.value[tab])
+    const next = new Set(collapsedGroups.value[tab] ?? [])
     if (next.has(key)) {
         next.delete(key)
     } else {
@@ -282,16 +361,17 @@ const toggleGroup = (key: string) => {
     collapsedGroups.value = { ...collapsedGroups.value, [tab]: next }
 }
 // 当前 tab 下某组是否收起
-const isGroupCollapsed = (key: string) => collapsedGroups.value[sessionTab.value].has(key)
+const isGroupCollapsed = (key: string) => collapsedGroups.value[sessionTab.value]?.has(key) ?? false
 
 const sessionListItems = computed<SessionListItem[]>(() => {
     if (!groupByAgent.value) {
         return displaySessions.value.map(toSessionItem)
     }
-    const collapsed = collapsedGroups.value[sessionTab.value]
+    const collapsed = collapsedGroups.value[sessionTab.value] ?? new Set<string>()
     const items: SessionListItem[] = []
     for (const group of sessionGroups.value) {
-        items.push({ kind: 'group', key: `group:${group.key}`, label: group.label, groupKey: group.key })
+        const ownerExtensionId = group.sessions.find(s => s.ownerExtensionId)?.ownerExtensionId
+        items.push({ kind: 'group', key: `group:${group.key}`, label: group.label, groupKey: group.key, ownerExtensionId })
         // 收起的组只保留组头，会话行不进列表
         if (collapsed.has(group.key)) continue
         for (const session of group.sessions) {
@@ -312,10 +392,102 @@ const selectSession = (key: string) => {
     closeSidebarDrawer()
 }
 
-// ── team-chat 独立建群工作台（顶部「新群聊」按钮入口）──
-const createNewGroup = async () => {
-    await router.push({ name: NEW_GROUP_ROUTE_NAME })
+const createActionViews = computed(() => getExtensionViewsBySlot('create-action'))
+const singleCreateAction = computed(() =>
+    createActionViews.value.length === 1 ? createActionViews.value[0] : null,
+)
+const hasMultipleCreateActions = computed(() => createActionViews.value.length >= 2)
+
+const createMenuOpen = ref(false)
+const createGroupRef = ref<HTMLElement | null>(null)
+const createMenuTriggerRef = ref<HTMLElement | null>(null)
+const createMenuPanelRef = ref<HTMLElement | null>(null)
+const createMenuStyle = ref<Record<string, string>>({})
+
+const updateCreateMenuPosition = () => {
+    const collapsedDesktop = isCollapsed.value && typeof window !== 'undefined' && window.innerWidth >= 1024
+    const anchor = collapsedDesktop ? createMenuTriggerRef.value : (createGroupRef.value ?? createMenuTriggerRef.value)
+    const rect = anchor?.getBoundingClientRect()
+    if (!rect) return
+    const margin = 8
+    if (collapsedDesktop) {
+        const top = Math.max(margin, Math.min(rect.top, window.innerHeight - 200))
+        createMenuStyle.value = {
+            position: 'fixed',
+            left: `${rect.right + 8}px`,
+            top: `${top}px`,
+            minWidth: '184px',
+            maxHeight: `${Math.max(160, window.innerHeight - top - margin)}px`,
+        }
+        return
+    }
+    const maxHeight = Math.max(160, Math.min(320, window.innerHeight - rect.bottom - margin * 2))
+    createMenuStyle.value = {
+        position: 'fixed',
+        left: `${rect.left}px`,
+        top: `${rect.bottom + 6}px`,
+        width: `${Math.max(rect.width, 200)}px`,
+        maxHeight: `${maxHeight}px`,
+    }
+}
+
+const closeCreateMenu = () => {
+    createMenuOpen.value = false
+}
+
+const toggleCreateMenu = () => {
+    createMenuOpen.value = !createMenuOpen.value
+    if (createMenuOpen.value) {
+        void nextTick(updateCreateMenuPosition)
+    }
+}
+
+const onCreateMenuDocClick = (event: MouseEvent) => {
+    if (!createMenuOpen.value) return
+    const target = event.target as Node | null
+    if (!target) return
+    if (createMenuTriggerRef.value?.contains(target) || createMenuPanelRef.value?.contains(target)) return
+    closeCreateMenu()
+}
+
+const onCreateMenuKeydown = (event: KeyboardEvent) => {
+    if (event.key === 'Escape' && !event.defaultPrevented && createMenuOpen.value) {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        closeCreateMenu()
+    }
+}
+
+const onCreateMenuViewportChange = () => {
+    if (createMenuOpen.value) updateCreateMenuPosition()
+}
+
+onMounted(() => {
+    document.addEventListener('click', onCreateMenuDocClick)
+    document.addEventListener('keydown', onCreateMenuKeydown)
+    window.addEventListener('resize', onCreateMenuViewportChange)
+    window.addEventListener('scroll', onCreateMenuViewportChange, true)
+})
+
+onBeforeUnmount(() => {
+    document.removeEventListener('click', onCreateMenuDocClick)
+    document.removeEventListener('keydown', onCreateMenuKeydown)
+    window.removeEventListener('resize', onCreateMenuViewportChange)
+    window.removeEventListener('scroll', onCreateMenuViewportChange, true)
+})
+
+watch([isCollapsed, () => route.fullPath, hasMultipleCreateActions], () => {
+    if (createMenuOpen.value) closeCreateMenu()
+})
+
+const handleCreateAction = async (entry: ExtensionUiManifestEntry) => {
+    closeCreateMenu()
     closeSidebarDrawer()
+    try {
+        await invokeCreateActionView(entry)
+    } catch (e: any) {
+        toast.error(e?.message || String(e))
+    }
 }
 
 const createNewSession = () => {
@@ -324,38 +496,31 @@ const createNewSession = () => {
     closeSidebarDrawer()
 }
 
-// 分组组头「+」按钮：为指定 agent 打开新对话页（?agent= 让 /new 预选该智能体）
-const createSessionForAgent = (agentId: string) => {
+// 分组组头「+」按钮：若该组归属扩展且该扩展声明了 create-action 视图，优先调起扩展新建入口；
+// 否则为普通 agent 打开新对话页（?agent= 让 /new 预选该智能体）
+const createSessionForAgent = (agentId: string, ownerExtensionId?: string) => {
+    if (ownerExtensionId) {
+        const action = getExtensionViewsBySlot('create-action').find(v => v.extensionId === ownerExtensionId)
+        if (action) {
+            void handleCreateAction(action)
+            return
+        }
+    }
     router.push({ name: NEW_SESSION_ROUTE_NAME, query: { agent: agentId } })
     closeSidebarDrawer()
 }
 
-const handleDeleteSession = async (session: { key: string, label: string }) => {
-    // 软删可从回收站恢复，无需确认打断（真删除 = 清空回收站，那里仍有确认）
+const handleDeleteSession = async (session: { key: string, label: string, deleteAction?: SessionDeleteActionMeta }) => {
+    // 扩展可声明自定义删除确认文案（如解散群聊）；普通会话软删可从回收站恢复，无需确认打断
+    if (session.deleteAction?.confirmMessage) {
+        const msg = resolveLocalizedLabel(session.deleteAction.confirmMessage, locale.value, '')
+        if (msg && !await confirm(msg)) {
+            return
+        }
+    }
     const result = await sessionsState.deleteSession(session.key)
     if (result?.deleted && chatState.sessionKey === session.key) {
         router.push({ name: 'home' })
-    }
-}
-
-// 解散群（群行菜单专用动作）：走 team-chat 端点（在飞 abort + 壳软删进回收站
-// + 壳软删）；若解散的是当前打开的群会话，回首页。带确认（软删可从回收站
-// 恢复；彻底清除=清空回收站）。
-const handleDissolveGroup = async (session: { key: string, label: string }) => {
-    // key=壳会话 sessionId（群寻址主键）；行必须还在对话桶或归档桶（活跃群现住
-    // sessionsResult 统一列表；回收站不查——进回收站=已解散）
-    const stillGroup = sessionsState.sessionsResult?.sessions?.some(s => s.id === session.key)
-        || sessionsState.archivedSessionsResult?.sessions?.some(s => s.id === session.key)
-    if (!stillGroup) return
-    const confirmed = await confirm(t('sidebar.dissolveGroupConfirm', { name: session.label }))
-    if (!confirmed) return
-    try {
-        await sessionsState.deleteTeamGroup(session.key)
-        if (chatState.sessionKey === session.key) {
-            router.push({ name: 'home' })
-        }
-    } catch (error) {
-        toast.error((error as Error)?.message || t('sidebar.dissolveGroupFailed'), 5000)
     }
 }
 
@@ -420,71 +585,66 @@ const handlePurgeDeleted = async () => {
 // - 已归档行（归档 tab 全部 + 计划 tab 中已归档项）显示取消归档
 // - 回收站行：恢复/重命名/信息（删除/归档/置顶对软删会话无意义）；群行例外
 //   不给重命名（改的是壳会话名，恢复后被群库名打回——改名走群 PATCH）
-const getSessionMenuItems = (session: { pinned?: boolean, archived?: boolean, isGroup?: boolean }): SessionMenuItem[] => {
+const getSessionMenuItems = (session: {
+    pinned?: boolean
+    archived?: boolean
+    capabilities?: Partial<SessionCapabilities>
+    deleteAction?: SessionDeleteActionMeta
+}): SessionMenuItem[] => {
+    const caps = getSessionCapabilities(session)
     if (sessionTab.value === 'trash') {
-        const items: SessionMenuItem[] = [
+        const trashItems: SessionMenuItem[] = [
             { key: 'restore', label: t('sidebar.restore') },
         ]
-        if (!session.isGroup) {
-            items.push({ key: 'rename', label: t('sidebar.rename') })
+        if (caps.rename !== false) {
+            trashItems.push({ key: 'rename', label: t('sidebar.rename') })
         }
-        items.push({ key: 'info', label: t('sidebar.viewInfo') })
-        return items
+        if (caps.sessionInfo !== false) {
+            trashItems.push({ key: 'info', label: t('sidebar.viewInfo') })
+        }
+        return trashItems
     }
 
-    // 群行（行级判定，不限 tab）：菜单对齐普通会话生命周期——置顶/归档/取消
-    // 归档/恢复全部可用（服务端群壳已放行通用端点）；解散走 team-chat 端点
-    // （在飞 abort + 壳软删进回收站；成员子会话随服务端任务树连坐删）；rename/info 不适用群
-    // （改名走 PATCH）
-    if (session.isGroup) {
-        if (session.archived) {
-            return [
-                { key: 'unarchive', label: t('sidebar.unarchive') },
-                { key: 'dissolve', label: t('sidebar.groupLeave'), tone: 'danger' as const },
-            ]
-        }
-        return [
-            { key: session.pinned ? 'unpin' : 'pin', label: session.pinned ? t('sidebar.unpin') : t('sidebar.pin') },
-            { key: 'archive', label: t('sidebar.archive') },
-            { key: 'dissolve', label: t('sidebar.groupLeave'), tone: 'danger' as const },
-        ]
-    }
-
-    const items: SessionMenuItem[] = [
-        {
+    const items: SessionMenuItem[] = []
+    if (caps.rename !== false) {
+        items.push({
             key: 'rename',
             label: t('sidebar.rename'),
-        },
-    ]
+        })
+    }
 
-    if (sessionTab.value === 'chats') {
+    if (currentTabDef.value?.pinnable) {
         items.push({
             key: session.pinned ? 'unpin' : 'pin',
             label: session.pinned ? t('sidebar.unpin') : t('sidebar.pin'),
         })
     }
 
-    items.push({
-        key: 'info',
-        label: t('sidebar.viewInfo'),
-    })
+    if (caps.sessionInfo !== false) {
+        items.push({
+            key: 'info',
+            label: t('sidebar.viewInfo'),
+        })
+    }
 
     if (session.archived) {
         items.push({
             key: 'unarchive',
             label: t('sidebar.unarchive'),
         })
-    } else if (sessionTab.value === 'chats') {
-        // 归档仅对话 tab 可用；任务会话（计划 tab）不支持归档
+    } else if (currentTabDef.value?.archivable) {
         items.push({
             key: 'archive',
             label: t('sidebar.archive'),
         })
     }
 
+    const deleteLabel = session.deleteAction?.label
+        ? resolveLocalizedLabel(session.deleteAction.label, locale.value, '')
+        : ''
     items.push({
         key: 'delete',
-        label: t('common.delete'),
+        label: deleteLabel || t('common.delete'),
         tone: 'danger',
     })
     return items
@@ -547,12 +707,7 @@ const openSessionInfo = async (session: { key: string, label: string }) => {
     }
 }
 
-const handleSessionMenuSelect = async (session: { key: string, label: string }, action: string) => {
-    if (action === 'dissolve') {
-        await handleDissolveGroup(session)
-        return
-    }
-
+const handleSessionMenuSelect = async (session: { key: string, label: string, deleteAction?: SessionDeleteActionMeta }, action: string) => {
     if (action === 'rename') {
         await startRename(session)
         return
@@ -594,14 +749,23 @@ const handleSessionMenuSelect = async (session: { key: string, label: string }, 
 }
 
 const navItems = SIDEBAR_ITEMS
+const sidebarPageViews = computed(() => getExtensionViewsBySlot('sidebar-page'))
 
 const { isItemActive } = useNavActive()
+
+const isExtPageActive = (entry: ExtensionUiManifestEntry) =>
+    route.name === 'extension-view' && route.params.extId === entry.extensionId && route.params.viewId === entry.id
 
 const handleNavClick = (item: any) => {
     if (item.route) {
         router.push({ name: item.route, query: item.query })
         closeSidebarDrawer()
     }
+}
+
+const handleExtPageClick = (entry: ExtensionUiManifestEntry) => {
+    router.push({ name: 'extension-view', params: { extId: entry.extensionId, viewId: entry.id } })
+    closeSidebarDrawer()
 }
 </script>
 
@@ -627,23 +791,75 @@ const handleNavClick = (item: any) => {
             </div>
         </div>
 
-        <!-- New Chat / New Group Buttons（常驻并排：新对话 + 新群聊） -->
-        <div class="shrink-0 px-4 flex gap-2">
-            <button @click="createNewSession"
-                :class="isCollapsed && 'px-0'"
-                class="btn btn-primary btn-sm gap-2 shadow-md hover:shadow-lg transition-shadow rounded-xl flex-1"
-                :title="$t('sidebar.newChat')">
-                <PlusIcon class="h-5 w-5" />
-                <span class="font-medium" :class="isCollapsed && 'lg:hidden'">{{ $t('sidebar.newChat') }}</span>
-            </button>
-            <button @click="createNewGroup"
-                :class="isCollapsed && 'px-0'"
-                class="btn btn-primary btn-sm gap-2 shadow-md hover:shadow-lg transition-shadow rounded-xl flex-1"
-                :title="$t('sidebar.newGroup')">
-                <UsersIcon class="h-5 w-5" />
-                <span class="font-medium" :class="isCollapsed && 'lg:hidden'">{{ $t('sidebar.newGroup') }}</span>
-            </button>
+        <!-- New Chat + 动态扩展 create-action 按钮（0个=单全宽；1个=展开并排/折叠纵排；2+个=组合下拉/折叠右侧浮层） -->
+        <div ref="createGroupRef"
+            class="shrink-0 px-4 flex gap-2"
+            :class="isCollapsed && 'lg:flex-col lg:items-center lg:px-0 lg:gap-2'">
+            <!-- 0 或 1 个扩展 create-action -->
+            <template v-if="!hasMultipleCreateActions">
+                <button type="button" @click="createNewSession"
+                    :class="isCollapsed && 'lg:w-9 lg:h-9 lg:p-0 lg:flex-none'"
+                    class="btn btn-primary btn-sm gap-2 shadow-md hover:shadow-lg transition-shadow rounded-xl flex-1 min-w-0"
+                    :title="$t('sidebar.newChat')"
+                    :aria-label="$t('sidebar.newChat')">
+                    <PlusIcon class="h-5 w-5 shrink-0" />
+                    <span class="font-medium truncate" :class="isCollapsed && 'lg:hidden'">{{ $t('sidebar.newChat') }}</span>
+                </button>
+                <button v-if="singleCreateAction" type="button"
+                    @click="handleCreateAction(singleCreateAction)"
+                    :class="isCollapsed && 'lg:w-9 lg:h-9 lg:p-0 lg:flex-none'"
+                    class="btn btn-primary btn-sm gap-2 shadow-md hover:shadow-lg transition-shadow rounded-xl flex-1 min-w-0"
+                    :title="resolveLocalizedLabel(singleCreateAction.label, configStore.language || 'zh-CN', singleCreateAction.id)"
+                    :aria-label="resolveLocalizedLabel(singleCreateAction.label, configStore.language || 'zh-CN', singleCreateAction.id)">
+                    <span v-if="singleCreateAction.iconSvg" class="h-5 w-5 shrink-0 inline-flex items-center justify-center [&>svg]:w-5 [&>svg]:h-5" v-html="singleCreateAction.iconSvg"></span>
+                    <SparklesIcon v-else class="h-5 w-5 shrink-0" />
+                    <span class="font-medium truncate" :class="isCollapsed && 'lg:hidden'">{{ resolveLocalizedLabel(singleCreateAction.label, configStore.language || 'zh-CN', singleCreateAction.id) }}</span>
+                </button>
+            </template>
+
+            <!-- 2+ 个扩展 create-action：展开态为组合分段主按钮，折叠态为纵排 [新对话] + [更多新建浮层] -->
+            <div v-else
+                class="flex flex-1 min-w-0 shadow-md hover:shadow-lg transition-shadow rounded-xl"
+                :class="isCollapsed && 'lg:flex-col lg:items-center lg:gap-2 lg:flex-none lg:shadow-none lg:hover:shadow-none'">
+                <button type="button" @click="createNewSession"
+                    :class="isCollapsed && 'lg:w-9 lg:h-9 lg:p-0 lg:flex-none lg:rounded-xl lg:border-r-0 lg:shadow-md'"
+                    class="btn btn-primary btn-sm gap-2 rounded-l-xl rounded-r-none border-r border-primary-content/20 flex-1 min-w-0 shadow-none"
+                    :title="$t('sidebar.newChat')"
+                    :aria-label="$t('sidebar.newChat')">
+                    <PlusIcon class="h-5 w-5 shrink-0" />
+                    <span class="font-medium truncate" :class="isCollapsed && 'lg:hidden'">{{ $t('sidebar.newChat') }}</span>
+                </button>
+                <button ref="createMenuTriggerRef" type="button" @click.stop="toggleCreateMenu"
+                    :class="isCollapsed && 'lg:w-9 lg:h-9 lg:p-0 lg:flex-none lg:rounded-xl lg:shadow-md'"
+                    class="btn btn-primary btn-sm px-2.5 rounded-r-xl rounded-l-none shrink-0 shadow-none"
+                    :title="$t('sidebar.moreCreateActions')"
+                    :aria-label="$t('sidebar.moreCreateActions')"
+                    :aria-expanded="createMenuOpen">
+                    <ChevronDownIcon class="h-4 w-4 shrink-0 transition-transform"
+                        :class="[
+                            createMenuOpen ? 'rotate-180' : '',
+                            isCollapsed ? (createMenuOpen ? 'lg:rotate-90' : 'lg:-rotate-90') : '',
+                        ]" />
+                </button>
+            </div>
         </div>
+
+        <Teleport to="body">
+            <div v-if="createMenuOpen && hasMultipleCreateActions"
+                ref="createMenuPanelRef"
+                :style="createMenuStyle"
+                role="menu"
+                class="z-[160] rounded-xl border border-base-300 bg-base-100 p-1.5 shadow-xl overflow-y-auto">
+                <button v-for="action in createActionViews" :key="`${action.extensionId}:${action.id}`"
+                    type="button" role="menuitem"
+                    @click="handleCreateAction(action)"
+                    class="flex items-center gap-2.5 w-full px-3 py-2 rounded-lg text-sm font-medium text-base-content hover:bg-base-200 transition-colors cursor-pointer text-left">
+                    <span v-if="action.iconSvg" class="h-4 w-4 shrink-0 text-primary inline-flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4" v-html="action.iconSvg"></span>
+                    <SparklesIcon v-else class="h-4 w-4 shrink-0 text-primary" />
+                    <span class="truncate">{{ resolveLocalizedLabel(action.label, configStore.language || 'zh-CN', action.id) }}</span>
+                </button>
+            </div>
+        </Teleport>
 
         <!-- Divider -->
         <div class="shrink-0 px-4 py-3">
@@ -671,6 +887,28 @@ const handleNavClick = (item: any) => {
                     {{ $t(item.label) }}
                 </span>
             </button>
+            <!-- 动态扩展独立页面导航项（sidebar-page 插槽） -->
+            <button v-for="extPage in sidebarPageViews" :key="`${extPage.extensionId}:${extPage.id}`"
+                @click="handleExtPageClick(extPage)"
+                class="group flex items-center gap-3 px-1 w-full rounded-2xl text-left transition-all duration-200 hover:bg-base-300/90 hover:border-base-300 hover:shadow-sm border border-transparent active:scale-[0.98] cursor-pointer"
+                :class="[
+                    { 'bg-base-300 shadow-sm': isExtPageActive(extPage) },
+                    isCollapsed && 'lg:justify-center',
+                ]"
+                :title="resolveLocalizedLabel(extPage.label, configStore.language || 'zh-CN', extPage.id)">
+                <div class="p-1 rounded-xl flex items-center justify-center transition-colors duration-200 group-hover:text-primary text-base-content/60"
+                    :class="{ 'text-primary': isExtPageActive(extPage) }">
+                    <span v-if="extPage.iconSvg" class="h-5 w-5 flex items-center justify-center [&>svg]:w-5 [&>svg]:h-5" v-html="extPage.iconSvg"></span>
+                    <FolderIcon v-else class="h-5 w-5" />
+                </div>
+                <span class="font-medium text-sm text-base-content/70 group-hover:text-base-content transition-colors"
+                    :class="[
+                        { 'text-base-content font-semibold': isExtPageActive(extPage) },
+                        isCollapsed && 'lg:hidden',
+                    ]">
+                    {{ resolveLocalizedLabel(extPage.label, configStore.language || 'zh-CN', extPage.id) }}
+                </span>
+            </button>
         </div>
 
 
@@ -680,18 +918,18 @@ const handleNavClick = (item: any) => {
             <div class="border-t border-base-300"></div>
         </div>
 
-        <!-- Session Tabs: 对话 / 计划 / 归档（胶囊分段控件）+ 分组开关 -->
+        <!-- Session Tabs: 核心桶 + 扩展声明式桶（胶囊分段控件）+ 分组开关 -->
         <div class="shrink-0 px-3 pt-2 pb-1 flex items-center gap-1" :class="isCollapsed && 'lg:hidden'">
             <div role="tablist" class="flex flex-1 min-w-0 items-center gap-0.5 rounded-full bg-base-300 p-1">
-                <button v-for="tab in SESSION_TABS" :key="tab.key" role="tab" type="button"
+                <button v-for="tab in sessionTabs" :key="tab.key" role="tab" type="button"
                     class="flex flex-1 min-w-0 items-center justify-center rounded-full px-1 py-1 text-xs font-medium whitespace-nowrap cursor-pointer border transition-all duration-200"
                     :class="sessionTab === tab.key
                         ? 'bg-base-100 border-base-300 shadow-sm text-base-content'
                         : 'border-transparent text-base-content/55 hover:text-base-content'"
                     :aria-selected="sessionTab === tab.key"
-                    :title="$t(tab.labelKey)"
+                    :title="tab.label"
                     @click="switchSessionTab(tab.key)">
-                    <span class="truncate">{{ $t(tab.labelKey) }}</span>
+                    <span class="truncate">{{ tab.label }}</span>
                 </button>
             </div>
             <button type="button" @click="toggleGroupByAgent"
@@ -724,7 +962,7 @@ const handleNavClick = (item: any) => {
             <!-- Empty state -->
             <div v-else-if="!displaySessions || displaySessions.length === 0"
                 class="text-center py-4 text-base-content/50 text-sm">
-                {{ $t(sessionTab === 'chats' ? 'sidebar.noChats' : sessionTab === 'plans' ? 'sidebar.noPlans' : sessionTab === 'trash' ? 'sidebar.noTrash' : 'sidebar.noArchived') }}
+                {{ currentTabDef?.emptyLabel || $t('sidebar.noSessions') }}
             </div>
             <!-- Sessions list: 分组开时组头与行交错，否则纯行 -->
             <div v-else class="space-y-1">
@@ -745,7 +983,7 @@ const handleNavClick = (item: any) => {
                         <button v-if="session.groupKey" type="button"
                             class="btn btn-ghost btn-circle btn-xs shrink-0 "
                             :title="$t('sidebar.newChatForAgent')" :aria-label="$t('sidebar.newChatForAgent')"
-                            @click.stop="createSessionForAgent(session.groupKey)"
+                            @click.stop="createSessionForAgent(session.groupKey, session.ownerExtensionId)"
                             @keydown.stop>
                             <PlusIcon class="h-3.5 w-3.5" />
                         </button>
@@ -765,9 +1003,10 @@ const handleNavClick = (item: any) => {
                             @keydown.enter.prevent="confirmRename" @keydown.esc.prevent="cancelRename"
                             @blur="confirmRename" />
                         <template v-else>
-                            <!-- 群行标识：群聊 icon 前置（平铺混排/伪组内一致） -->
-                            <UsersIcon v-if="session.isGroup" class="h-3.5 w-3.5 shrink-0 text-base-content/50"
-                                aria-hidden="true" />
+                            <!-- 扩展会话图标标识（由服务端 session-detail 统一解析下发净化 SVG，零客户端硬编码） -->
+                            <span v-if="session.iconSvg"
+                                class="h-3.5 w-3.5 shrink-0 inline-flex items-center justify-center text-base-content/50 [&>svg]:w-3.5 [&>svg]:h-3.5"
+                                aria-hidden="true" v-html="session.iconSvg" />
                             <span class="text-sm truncate flex-1"
                                 :class="activeSessionKey === session.key ? 'font-semibold text-primary' : ''">{{
                                 session.label }}</span>

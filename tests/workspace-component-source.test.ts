@@ -305,7 +305,7 @@ test('ChatHeader: 包含 RectangleGroupIcon panel toggle，PC 与移动端共用
     assert.match(src, /useWorkspacePanel/, 'must call useWorkspacePanel')
     assert.match(src, /panel\.toggle/, 'toggle button must call panel.toggle')
     // 防回归：panel toggle 不能被限定为 PC only，移动端也需要能打开 right-drawer
-    assert.match(src, /v-if="chatState\.agentsSelectedId"\s+@click="panel\.toggle\(\)"/,
+    assert.match(src, /v-if="chatState\.agentsSelectedId && sessionCapabilities\.workspace"\s+@click="panel\.toggle\(\)"/,
         'panel toggle must live outside the PC-only `hidden lg:flex` block')
     // 该按钮在选中 agent 时才显示，避免点开空 drawer
     assert.match(src, /chatState\.agentsSelectedId/, 'must hide toggle when no agent selected')

@@ -1,4 +1,4 @@
-export type SessionCategory = 'default' | 'task' | 'group'
+export type SessionCategory = string
 
 export interface SessionRouteState {
     sessionCategory?: SessionCategory
@@ -20,26 +20,39 @@ export interface SessionRouteResult<TSession extends SessionRouteRow> {
 
 export interface SessionRouteBuckets<TSession extends SessionRouteRow> {
     sessionsResult: SessionRouteResult<TSession> | null
-    taskSessionsResult: SessionRouteResult<TSession> | null
     archivedSessionsResult: SessionRouteResult<TSession> | null
     deletedSessionsResult: SessionRouteResult<TSession> | null
+    /** 扩展声明式会话桶（sidebar-session-bucket，按 bucketKey 索引） */
+    extensionBuckets?: Record<string, SessionRouteResult<TSession> | null>
 }
 
-export const normalizeSessionRouteState = (routeState?: SessionRouteState): Required<SessionRouteState> => ({
-    sessionCategory: routeState?.sessionCategory === 'task' ? 'task' : routeState?.sessionCategory === 'group' ? 'group' : 'default',
-    archived: Boolean(routeState?.archived),
-    deleted: Boolean(routeState?.deleted),
-})
+export type CoreSessionBucketKey = 'sessionsResult' | 'archivedSessionsResult' | 'deletedSessionsResult'
 
-export const getSessionBucketKey = (routeState?: SessionRouteState): keyof SessionRouteBuckets<SessionRouteRow> => {
+export type SessionBucketTarget =
+    | { kind: 'core'; key: CoreSessionBucketKey }
+    | { kind: 'extension'; bucketKey: string }
+
+export const normalizeSessionRouteState = (routeState?: SessionRouteState): Required<SessionRouteState> => {
+    const rawCategory = typeof routeState?.sessionCategory === 'string' ? routeState.sessionCategory.trim() : ''
+    return {
+        sessionCategory: rawCategory || 'default',
+        archived: Boolean(routeState?.archived),
+        deleted: Boolean(routeState?.deleted),
+    }
+}
+
+export const getSessionBucketTarget = (
+    routeState?: SessionRouteState,
+    categoryBuckets?: Record<string, string>,
+): SessionBucketTarget => {
     const normalized = normalizeSessionRouteState(routeState)
-    // 优先级：回收站 > 任务（不可归档）> 归档 > 对话。
-    // 群行（sessionCategory='group'）不设独立桶——归对话桶：列表/排序统一随
-    // /api/sessions 服务端投影（归档群仍进归档桶，取消归档/软删恢复后归对话桶）
-    if (normalized.deleted) return 'deletedSessionsResult'
-    if (normalized.sessionCategory === 'task') return 'taskSessionsResult'
-    if (normalized.archived) return 'archivedSessionsResult'
-    return 'sessionsResult'
+    // 优先级：回收站 > 扩展专属声明式桶（由 manifest.category 映射，不可归档）> 归档 > 对话。
+    // 未声明独立桶的分类（如群聊）自然归入对话/归档桶，核心零扩展分类硬编码。
+    if (normalized.deleted) return { kind: 'core', key: 'deletedSessionsResult' }
+    const extBucketKey = categoryBuckets?.[normalized.sessionCategory]
+    if (extBucketKey) return { kind: 'extension', bucketKey: extBucketKey }
+    if (normalized.archived) return { kind: 'core', key: 'archivedSessionsResult' }
+    return { kind: 'core', key: 'sessionsResult' }
 }
 
 export const removeSessionFromResult = <TSession extends SessionRouteRow>(
@@ -57,6 +70,18 @@ export const removeSessionFromResult = <TSession extends SessionRouteRow>(
         sessions: nextSessions,
         total: nextTotal,
     }
+}
+
+export const removeSessionFromExtensionBuckets = <TSession extends SessionRouteRow>(
+    buckets: Record<string, SessionRouteResult<TSession> | null> | undefined,
+    id: string,
+): Record<string, SessionRouteResult<TSession> | null> => {
+    const next: Record<string, SessionRouteResult<TSession> | null> = {}
+    if (!buckets) return next
+    for (const [key, bucket] of Object.entries(buckets)) {
+        next[key] = removeSessionFromResult(bucket, id)
+    }
+    return next
 }
 
 export const prependSessionToResult = <TSession extends SessionRouteRow>(
@@ -80,9 +105,10 @@ export const moveSessionToRouteState = <TSession extends SessionRouteRow>(
     sessionsState: SessionRouteBuckets<TSession>,
     session: TSession,
     routeState?: SessionRouteState,
+    categoryBuckets?: Record<string, string>,
 ): SessionRouteBuckets<TSession> => {
     const normalized = normalizeSessionRouteState(routeState ?? session)
-    const targetKey = getSessionBucketKey(normalized) as keyof SessionRouteBuckets<TSession>
+    const target = getSessionBucketTarget(normalized, categoryBuckets)
     const nextSession = {
         ...session,
         sessionCategory: normalized.sessionCategory,
@@ -90,14 +116,22 @@ export const moveSessionToRouteState = <TSession extends SessionRouteRow>(
         deleted: normalized.deleted,
     } as TSession
 
+    const nextExtensionBuckets = removeSessionFromExtensionBuckets(sessionsState.extensionBuckets, session.id)
     const nextState: SessionRouteBuckets<TSession> = {
         sessionsResult: removeSessionFromResult(sessionsState.sessionsResult, session.id),
-        taskSessionsResult: removeSessionFromResult(sessionsState.taskSessionsResult, session.id),
         archivedSessionsResult: removeSessionFromResult(sessionsState.archivedSessionsResult, session.id),
         deletedSessionsResult: removeSessionFromResult(sessionsState.deletedSessionsResult, session.id),
+        extensionBuckets: nextExtensionBuckets,
     }
 
-    nextState[targetKey] = prependSessionToResult(nextState[targetKey], nextSession)
+    if (target.kind === 'extension') {
+        nextExtensionBuckets[target.bucketKey] = prependSessionToResult(
+            nextExtensionBuckets[target.bucketKey] ?? null,
+            nextSession,
+        )
+    } else {
+        nextState[target.key] = prependSessionToResult(nextState[target.key], nextSession)
+    }
     return nextState
 }
 
@@ -135,16 +169,17 @@ export const insertSessionByModified = <TSession extends SessionRouteRow & { mod
     }
 }
 
-/** 与 moveSessionToRouteState 同构（四桶互斥 + 字段归一），但目标桶按 modified
+/** 与 moveSessionToRouteState 同构（桶间互斥 + 字段归一），但目标桶按 modified
  *  定位插入而非置顶：用于单查回填（点击会话 / 信息刷新）——点击查看不改变
  *  列表排序，与服务端刷新后的顺序一致。 */
 export const mergeSessionToRouteState = <TSession extends SessionRouteRow & { modified?: unknown; pinned?: boolean }>(
     sessionsState: SessionRouteBuckets<TSession>,
     session: TSession,
     routeState?: SessionRouteState,
+    categoryBuckets?: Record<string, string>,
 ): SessionRouteBuckets<TSession> => {
     const normalized = normalizeSessionRouteState(routeState ?? session)
-    const targetKey = getSessionBucketKey(normalized) as keyof SessionRouteBuckets<TSession>
+    const target = getSessionBucketTarget(normalized, categoryBuckets)
     const nextSession = {
         ...session,
         sessionCategory: normalized.sessionCategory,
@@ -152,13 +187,21 @@ export const mergeSessionToRouteState = <TSession extends SessionRouteRow & { mo
         deleted: normalized.deleted,
     } as TSession
 
+    const nextExtensionBuckets = removeSessionFromExtensionBuckets(sessionsState.extensionBuckets, session.id)
     const nextState: SessionRouteBuckets<TSession> = {
         sessionsResult: removeSessionFromResult(sessionsState.sessionsResult, session.id),
-        taskSessionsResult: removeSessionFromResult(sessionsState.taskSessionsResult, session.id),
         archivedSessionsResult: removeSessionFromResult(sessionsState.archivedSessionsResult, session.id),
         deletedSessionsResult: removeSessionFromResult(sessionsState.deletedSessionsResult, session.id),
+        extensionBuckets: nextExtensionBuckets,
     }
 
-    nextState[targetKey] = insertSessionByModified(nextState[targetKey], nextSession)
+    if (target.kind === 'extension') {
+        nextExtensionBuckets[target.bucketKey] = insertSessionByModified(
+            nextExtensionBuckets[target.bucketKey] ?? null,
+            nextSession,
+        )
+    } else {
+        nextState[target.key] = insertSessionByModified(nextState[target.key], nextSession)
+    }
     return nextState
 }

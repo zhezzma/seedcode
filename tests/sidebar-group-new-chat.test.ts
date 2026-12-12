@@ -22,7 +22,7 @@ test('agent group header shows a + button to start a new chat for that agent', (
     // 归入 hub agent 组，其组头同样可 + 新建对话；@click.stop 阻止触发展开/收起
     assert.match(
         sidebarSource,
-        /v-if="session\.groupKey"[\s\S]*?@click\.stop="createSessionForAgent\(session\.groupKey\)"/,
+        /v-if="session\.groupKey"[\s\S]*?@click\.stop="createSessionForAgent\(session\.groupKey, session\.ownerExtensionId\)"/,
         'agent group header should render a + button bound to createSessionForAgent for non-empty groups',
     )
 
@@ -30,7 +30,7 @@ test('agent group header shows a + button to start a new chat for that agent', (
     // 锚定在 + 按钮块内，避免匹配到文件其他位置的 @keydown.stop
     assert.match(
         sidebarSource,
-        /@click\.stop="createSessionForAgent\(session\.groupKey\)"[\s\S]*?@keydown\.stop/,
+        /@click\.stop="createSessionForAgent\(session\.groupKey, session\.ownerExtensionId\)"[\s\S]*?@keydown\.stop/,
     )
 
     // 可访问性：title/aria-label 使用同一 i18n key
@@ -41,11 +41,11 @@ test('agent group header shows a + button to start a new chat for that agent', (
     assert.match(sidebarSource, /<PlusIcon class="h-3\.5 w-3\.5"/)
 })
 
-test('createSessionForAgent navigates to the new-session route with ?agent=<id>', () => {
-    // 复用 NEW_SESSION_ROUTE_NAME，query.agent 指定智能体；同时关闭移动端抽屉
+test('createSessionForAgent navigates to the new-session route with ?agent=<id> (or extension create-action)', () => {
+    // 复用 NEW_SESSION_ROUTE_NAME，query.agent 指定智能体；扩展归属组优先调起对应 create-action 视图；同时关闭移动端抽屉
     assert.match(
         sidebarSource,
-        /const createSessionForAgent = \(agentId: string\) => \{\s*router\.push\(\{ name: NEW_SESSION_ROUTE_NAME, query: \{ agent: agentId \} \}\)\s*closeSidebarDrawer\(\)\s*\}/,
+        /const createSessionForAgent = \(agentId: string, ownerExtensionId\?: string\) => \{[\s\S]*?router\.push\(\{ name: NEW_SESSION_ROUTE_NAME, query: \{ agent: agentId \} \}\)\s*closeSidebarDrawer\(\)\s*\}/,
         'sidebar should navigate to the new-session route with the agent id as a query param',
     )
 })
@@ -64,14 +64,8 @@ test('group rows fall into agent grouping naturally with no pseudo group', () =>
     assert.match(sidebarSource, /const idx = indexOf\.get\(session\.agentId\)/)
 })
 
-test('new group entry opens the dedicated workbench route and closes the mobile drawer', async () => {
-    const { NEW_GROUP_PATH, NEW_GROUP_ROUTE_NAME } = await import('../src/utils/route-helpers.ts')
-    assert.equal(NEW_GROUP_PATH, '/groups/new')
-    assert.equal(NEW_GROUP_ROUTE_NAME, 'new-group')
-    assert.match(routerSource, /import GroupCreateView from '\.\.\/views\/GroupCreateView\.vue'/)
-    assert.match(routerSource, /path: NEW_GROUP_PATH,\s*name: NEW_GROUP_ROUTE_NAME,\s*component: GroupCreateView/)
-    assert.match(sidebarSource, /@click="createNewGroup"/)
-    assert.match(sidebarSource, /const createNewGroup = async \(\) => \{\s*await router\.push\(\{ name: NEW_GROUP_ROUTE_NAME \}\)\s*closeSidebarDrawer\(\)\s*\}/)
-    assert.doesNotMatch(sidebarSource, /TeamGroupWizard|groupWizardOpen/)
-    assert.ok(routeHelpersSource.includes("export const NEW_GROUP_PATH = '/groups/new'"))
+test('sidebar renders dynamic extension create-action entries via invokeCreateActionView', () => {
+    assert.match(sidebarSource, /getExtensionViewsBySlot\('create-action'\)/)
+    assert.match(sidebarSource, /invokeCreateActionView\(entry\)/)
+    assert.doesNotMatch(sidebarSource, /GroupCreateView|NEW_GROUP_PATH|TeamGroupWizard|groupWizardOpen/)
 })

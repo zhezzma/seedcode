@@ -46,14 +46,14 @@ test('abortChat discards stale snapshot when a new run started (success path)', 
 test('branch navigation is hidden while busy (not rendered, not frozen)', () => {
     const bubble = readSrc('src/components/chat/MessageBubble.vue')
     // 两侧导航块（user footer / assistant footer）都在 busy 时不渲染——而不是渲染后禁用；
-    // 群消息（isTeamMessage）同样不渲染（群回合无分支语义）
+    // 不支持分支的会话（!allowBranching）同样不渲染
     assert.ok(
-        bubble.includes('v-if="!isBusy && !isTeamMessage && isBranchTail && branchInfo && branchInfo.siblings.length > 1"'),
-        'user-footer nav should not render while busy (nor team messages)',
+        bubble.includes('v-if="!isBusy && allowBranching && isBranchTail && branchInfo && branchInfo.siblings.length > 1"'),
+        'user-footer nav should not render while busy (nor non-branchable sessions)',
     )
     assert.ok(
-        bubble.includes('v-if="!isBusy && !isTeamMessage && branchInfo && branchInfo.siblings.length > 1"'),
-        'assistant-footer nav should not render while busy (nor team messages)',
+        bubble.includes('v-if="!isBusy && allowBranching && branchInfo && branchInfo.siblings.length > 1"'),
+        'assistant-footer nav should not render while busy (nor non-branchable sessions)',
     )
     // 不采用冻结方案：disabled 不应掺入 isBusy
     assert.ok(

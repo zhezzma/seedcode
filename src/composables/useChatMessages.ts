@@ -9,33 +9,15 @@ import { resolveMediaUrl } from '../utils/media-url'
 import type { PendingItem, PendingSendMode } from '../utils/pending-queue'
 import { i18n } from '../i18n'
 import { isSupportedA2uiMessage, isSurfaceCatalogAllowed, isComponentCatalogAllowed } from './a2uiClient'
+import { findMessageBlockView } from '../extensions/extension-registry.ts'
 
 // Types for internal display
 
-/** deliverables 载荷形状（服务端 ReportItem 对位；定义在块契约处单点导出，
- *  DeliverablesPanel type-only 回引——双方 type-only，无运行时环）。
- *  repo/mode/ref 由服务端 git 验证解析，面板点击直接开 diff */
-export interface DeliverableFile {
-    path: string
-    abs: string
-    repo: string | null
-    change: 'created' | 'modified' | 'renamed' | 'deleted'
-    status: string | null
-    mode: import('./workspace-api').DiffMode | null
-    ref: string | null
-    via: 'tool-input' | 'tool-output' | 'script'
-    tool: string | null
-}
-
-export interface DeliverableSummary {
-    created: number
-    modified: number
-    renamed: number
-    deleted: number
-}
-
 export interface DisplayBlock {
-    type: 'text' | 'tool' | 'image' | 'thinking' | 'error' | 'unknown' | 'a2ui' | 'a2ui_loading' | 'a2ui-action' | 'compacting' | 'deliverables' | 'subagent-report' | 'music-report' | 'video-report'
+    type: 'text' | 'tool' | 'image' | 'thinking' | 'error' | 'unknown' | 'a2ui' | 'a2ui_loading' | 'a2ui-action' | 'compacting' | 'ext-block'
+    /** ext-block 专用：服务端 custom_message 或双面 InputEntry 的 customType 与原始结构化载荷 */
+    extCustomType?: string
+    extPayload?: unknown
     text?: string
     /** thinking 块专用：仍处于流式增长中（delta 正落在该块上）→ 纯文本直播，不做 markdown 渲染。
      * 语义是「曾经增长过」（保守，交错推理防抖见 chat-attach.markLiveStreamBlock） */
@@ -50,7 +32,7 @@ export interface DisplayBlock {
     toolResult?: any
     toolState?: 'calling' | 'success' | 'error'
     toolError?: string
-    toolDetails?: any  // subagent 工具的进度详情
+    toolDetails?: any
     error?: string // For top-level message errors
     source?: {
         type: 'base64' | 'url'
@@ -67,39 +49,17 @@ export interface DisplayBlock {
     // A2UI User Action 字段
     a2uiEventName?: string
     a2uiPayload?: any
-    // deliverables 块专用：本轮产出物清单（服务端 git 验证后的结构化载荷，
-    // DeliverablesPanel 点击直接开 diff/文件）
-    deliverableFiles?: DeliverableFile[]
-    deliverableSummary?: DeliverableSummary
-    // subagent-report 块专用：后台子代理自动回传报告（seedagent background.ts
-    // buildReportText 的两仓文本契约——前缀 [bg-subagent-report] name=… status=…）
-    subagentName?: string
-    subagentStatus?: 'completed' | 'error'
-    // music-report 块专用：音乐生成后台任务回执（seedagent music-task.ts
-    // injectMusicReport 的两仓文本契约——前缀 [音乐生成完成/失败]）
-    musicStatus?: 'completed' | 'error'
-    /** 完成：音频播放地址（/assets/...，卡片播放键）。 */
-    musicUrl?: string
-    /** 失败：上游 taskId（排查锚点，卡片脚注）。 */
-    musicTaskId?: string
-    // video-report 块专用：视频生成后台任务回执（seedagent video-task.ts
-    // injectVideoReport 的两仓文本契约——前缀 [视频生成完成/失败]）
-    videoStatus?: 'completed' | 'error'
-    /** 完成：视频播放地址（/assets/...，卡内常驻 <video> 预览）。 */
-    videoUrl?: string
-    /** 失败：上游 taskId（排查锚点，卡片脚注）。 */
-    videoTaskId?: string
 }
 
 export interface DisplayMessage {
     id: string
-    role: 'user' | 'assistant'
+    role: 'user' | 'assistant' | 'system'
     blocks: DisplayBlock[]
     timestamp?: number
     entryId?: string
     parentEntryId?: string | null
-    /** 群聊消息署名（team.user_message/team.bot_message 的 speaker；null=系统行 */
-    speaker?: string | null
+    /** 通用消息发送者元信息（seed.message 投影） */
+    sender?: { key?: string; name: string; avatar?: string }
     /** 合并气泡（assistantMsgMerge）下组内最后一条 entry 的 id；
      *  fork 等以「气泡末尾」为锚点的操作应优先用它，entryId 保持指向组内第一条
      *  （会话树跳转的反向定位依赖该语义，不可改动） */
@@ -460,13 +420,8 @@ export function createContentConverter(renderedSurfaceIds: Set<string>) {
 
 /** 命令回执类 customType：独立成泡（面板「并入前一条 assistant 气泡」语义不
  *  适用于回执——它是命令执行的产出，不是 AI 回复的内嵌附件；也不吃
- *  assistantMsgMerge）。服务端在 custom_message 里权威标注，客户端只认集合。
- *  （deliverables 不在此列：本轮产出物是该条 AI 回复的内嵌附件，走并入语义） */
+ *  assistantMsgMerge）。服务端在 custom_message 里权威标注，客户端只认集合。 */
 const RECEIPT_CUSTOM_TYPES = new Set(['bash-receipt', 'command-response'])
-
-import { extractMessageText, parseSubagentReport } from '../utils/subagentReport.ts'
-import { parseMusicReport } from '../utils/musicReport.ts'
-import { parseVideoReport } from '../utils/videoReport.ts'
 
 export function useChatMessages(state: ChatStateShape) {
 
@@ -548,44 +503,28 @@ export function useChatMessages(state: ChatStateShape) {
             // - 服务端 custom_message 条目（通道归位后 /messages 投影：type==='custom_message'）
             // - 旧引擎/迁移历史的 role==='custom' 消息（含 SSE live 追加的）
             if (msg.type === 'custom_message' || msg.role === 'custom') {
-                // 群聊消息（team-chat 扩展两仓契约）：独立成泡+署名——不并入
-                // assistant 气泡（它是群成员的独立发言，不是某条 AI 回复的内嵌附件），
-                // 也不走回执集合（它有独立的 speaker 面）。空/aborted 对账行照常渲染。
-                if (msg.customType === 'team.user_message' || msg.customType === 'team.bot_message') {
-                    const teamData = msg.content as { speaker?: string | null, text?: string, ts?: number } | null | undefined
-                    const teamText = typeof teamData?.text === 'string' ? teamData.text : ''
-                    if (teamText) {
-                        displayMessages.push({
-                            id: msg.id || `${state.sessionKey || 'temp'}-msg-${displayMessages.length}`,
-                            role: msg.customType === 'team.user_message' ? 'user' : 'assistant',
-                            blocks: convertToBlocks(teamText),
-                            timestamp: teamData?.ts ?? msg.timestamp,
-                            entryId: msg.entryId,
-                            parentEntryId: msg.parentEntryId,
-                            speaker: teamData?.speaker ?? null,
-                        })
-                    }
-                    continue
-                }
-                // deliverables：结构化载荷（{files, summary}），convertToBlocks 只认
-                // 文本/数组——预构造 deliverables 块后走下方面板并入语义（本轮产出物
-                // 是该条 AI 回复的内嵌附件）；文件数守门，脏载荷静默跳过
+                // 扩展注册的 message-block 视图（通用 custom_message 协议，按 placement 决定独立成泡还是并入）
+                const matchedExtView = msg.customType ? findMessageBlockView(msg.customType) : undefined
                 let panelBlocks: DisplayBlock[]
-                if (msg.customType === 'deliverables') {
-                    const payload = msg.content as { files?: DeliverableFile[]; summary?: DeliverableSummary } | null | undefined
-                    panelBlocks = payload && Array.isArray(payload.files) && payload.files.length > 0
-                        ? [{
-                            type: 'deliverables',
-                            deliverableFiles: payload.files,
-                            deliverableSummary: payload.summary ?? { created: 0, modified: 0, renamed: 0, deleted: 0 },
-                        }]
-                        : []
+                let customPlacement: 'standalone' | 'inline' | undefined
+                if (matchedExtView && msg.customType) {
+                    const payloadObj = msg.content && typeof msg.content === 'object' && !Array.isArray(msg.content)
+                        ? (msg.content as Record<string, unknown>)
+                        : undefined
+                    if (payloadObj?.placement === 'standalone' || payloadObj?.placement === 'inline') {
+                        customPlacement = payloadObj.placement
+                    }
+                    panelBlocks = [{
+                        type: 'ext-block',
+                        extCustomType: msg.customType,
+                        extPayload: msg.content,
+                    }]
                 } else {
                     panelBlocks = convertToBlocks(msg.content)
                 }
                 if (panelBlocks.length === 0) continue
-                // 命令回执（bash-receipt/command-response）：独立成 assistant 文本气泡
-                if (msg.customType && RECEIPT_CUSTOM_TYPES.has(msg.customType)) {
+                // 命令回执或显式声明 placement === 'standalone' 的扩展卡片：独立成 assistant 气泡
+                if (customPlacement === 'standalone' || (msg.customType && RECEIPT_CUSTOM_TYPES.has(msg.customType))) {
                     displayMessages.push({
                         id: msg.id || `${state.sessionKey || 'temp'}-msg-${displayMessages.length}`,
                         role: 'assistant',
@@ -597,11 +536,6 @@ export function useChatMessages(state: ChatStateShape) {
                     continue
                 }
                 // 合并目标：向前回溯最近的 assistant 气泡（跳过中间的 user 气泡）。
-                // 只看列表尾会被排队消息分割：followUp run 在 endRun 同 commit 启动，
-                // 排队消息的用户回显先于 done 前排空的回执到达（deliverables 面板等），
-                // 「前一条必须是 assistant」恒失败 → 面板被割成独立泡（截图实锤）。
-                // 面板语义上属于刚结束的那轮回复，中间夹的用户回显不打断归属；
-                // 确实无 assistant（会话开头）才兑底独立成泡。
                 const anchor = (() => {
                     for (let i = displayMessages.length - 1; i >= 0; i--) {
                         if (displayMessages[i].role === 'assistant') return displayMessages[i]
@@ -609,9 +543,7 @@ export function useChatMessages(state: ChatStateShape) {
                     return null
                 })()
                 if (anchor) {
-                    // 与工具卡同语义：无条件并入（不受 assistantMsgMerge 开关控制）
                     anchor.blocks.push(...panelBlocks)
-                    // 操作锚点跟随组内最后一条 entry（同 1.2 合并路径语义）
                     if (msg.entryId) anchor.lastEntryId = msg.entryId
                 } else {
                     displayMessages.push({
@@ -626,83 +558,19 @@ export function useChatMessages(state: ChatStateShape) {
                 continue
             }
 
-            // 1.15 后台子代理报告（两仓文本契约：[bg-subagent-report] 前缀的 user 输入，
-            // seedagent background.ts buildReportText 产出）：模型消化用的工作面，
-            // 展示层渲染为独立回执气泡（agent 徽标 + 状态 + 可折叠答案）——
-            // 不走普通 user 气泡（原文是机器格式），也不并入 assistant（它是系统侧
-            // 回执，非 AI 回复附件；同 bash-receipt 独立成泡语义）
-            if (msg.role === 'user') {
-                const reportText = extractMessageText(msg.content)
-                const report = reportText !== null ? parseSubagentReport(reportText) : null
-                if (report) {
+            // 1.15 双面 InputEntry（role === 'user' 且携带扩展 customType）：
+            // 主模型读取普通 user 文本，前端若命中已注册的 message-block 扩展视图则渲染为结构化扩展回执卡
+            if (msg.role === 'user' && msg.customType) {
+                const matchedDualView = findMessageBlockView(msg.customType)
+                if (matchedDualView) {
+                    const extData = (msg as any).details ?? msg.content
                     displayMessages.push({
                         id: msg.id || `${state.sessionKey || 'temp'}-msg-${displayMessages.length}`,
                         role: 'assistant',
                         blocks: [{
-                            type: 'subagent-report',
-                            subagentName: report.name,
-                            subagentStatus: report.status,
-                            text: report.body,
-                        }],
-                        timestamp: msg.timestamp,
-                        entryId: msg.entryId,
-                        parentEntryId: msg.parentEntryId,
-                    })
-                    continue
-                }
-            }
-
-            // 1.16 音乐生成回执（两仓文本契约：[音乐生成完成/失败] 前缀的 user 输入，
-            // seedagent music-task.ts injectMusicReport 产出）：模型消化用的工作面，
-            // 展示层渲染为独立回执气泡（音符徽标 + 状态 + 描述/原因，完成带播放键）——
-            // 语义与 subagent-report 回执泡一致（同 bash-receipt 独立成泡）
-            if (msg.role === 'user') {
-                const musicText = extractMessageText(msg.content)
-                const musicReport = musicText !== null ? parseMusicReport(musicText) : null
-                if (musicReport) {
-                    displayMessages.push({
-                        id: msg.id || `${state.sessionKey || 'temp'}-msg-${displayMessages.length}`,
-                        role: 'assistant',
-                        blocks: [{
-                            type: 'music-report',
-                            musicStatus: musicReport.status,
-                            text: musicReport.text,
-                            // 播放键地址同图片块规则拼 apiBaseUrl：服务端注入 /assets 相对地址，
-                            // Tauri 壳 origin（tauri://localhost）下裸相对链接是死链
-                            ...(musicReport.url !== undefined
-                                ? { musicUrl: resolveMediaUrl(musicReport.url, settings.apiBaseUrl) }
-                                : {}),
-                            ...(musicReport.taskId !== undefined ? { musicTaskId: musicReport.taskId } : {}),
-                        }],
-                        timestamp: msg.timestamp,
-                        entryId: msg.entryId,
-                        parentEntryId: msg.parentEntryId,
-                    })
-                    continue
-                }
-            }
-
-            // 1.17 视频生成回执（两仓文本契约：[视频生成完成/失败] 前缀的 user 输入，
-            // seedagent video-task.ts injectVideoReport 产出）：模型消化用的工作面，
-            // 展示层渲染为独立回执气泡（相机徽标 + 状态 + 描述/原因，完成带卡内
-            // 常驻 <video> 预览）——语义与 music-report 回执泡一致（同独立成泡）
-            if (msg.role === 'user') {
-                const videoText = extractMessageText(msg.content)
-                const videoReport = videoText !== null ? parseVideoReport(videoText) : null
-                if (videoReport) {
-                    displayMessages.push({
-                        id: msg.id || `${state.sessionKey || 'temp'}-msg-${displayMessages.length}`,
-                        role: 'assistant',
-                        blocks: [{
-                            type: 'video-report',
-                            videoStatus: videoReport.status,
-                            text: videoReport.text,
-                            // 播放地址同图片块规则拼 apiBaseUrl：服务端注入 /assets 相对地址，
-                            // Tauri 壳 origin（tauri://localhost）下裸相对链接是死链
-                            ...(videoReport.url !== undefined
-                                ? { videoUrl: resolveMediaUrl(videoReport.url, settings.apiBaseUrl) }
-                                : {}),
-                            ...(videoReport.taskId !== undefined ? { videoTaskId: videoReport.taskId } : {}),
+                            type: 'ext-block',
+                            extCustomType: msg.customType,
+                            extPayload: extData,
                         }],
                         timestamp: msg.timestamp,
                         entryId: msg.entryId,
@@ -748,8 +616,10 @@ export function useChatMessages(state: ChatStateShape) {
                 const lastMsg = displayMessages.length > 0 ? displayMessages[displayMessages.length - 1] : null
                 let shouldMerge = false;
 
-                if (settings.assistantMsgMerge && msg.role === 'assistant') {
-                    if (lastMsg && lastMsg.role === 'assistant') {
+                // 仅当双方均无 sender（普通单 Agent 多轮工具流）时合并，防止多方会话跨成员串泡
+                const msgSender = (msg as { sender?: DisplayMessage['sender'] }).sender
+                if (settings.assistantMsgMerge && msg.role === 'assistant' && !msgSender) {
+                    if (lastMsg && lastMsg.role === 'assistant' && !lastMsg.sender) {
                         shouldMerge = true;
                     }
                 }
@@ -773,11 +643,14 @@ export function useChatMessages(state: ChatStateShape) {
                     // 创建新消息
                     const newMsg: DisplayMessage = {
                         id: msg.id || `${state.sessionKey || 'temp'}-msg-${displayMessages.length}`,
-                        role: msg.role as 'user' | 'assistant',
+                        role: (msg.role === 'user' || msg.role === 'system' ? msg.role : 'assistant'),
                         blocks,
                         timestamp: msg.timestamp,
                         entryId: msg.entryId,
                         parentEntryId: msg.parentEntryId,
+                        ...((msg as { sender?: DisplayMessage['sender'] }).sender
+                            ? { sender: (msg as { sender?: DisplayMessage['sender'] }).sender }
+                            : {}),
                     }
                     displayMessages.push(newMsg)
                     // 注册新消息中的 Tool Call
@@ -811,8 +684,8 @@ export function useChatMessages(state: ChatStateShape) {
         if (streamBlocks.length > 0) {
             const lastMsg = displayMessages.length > 0 ? displayMessages[displayMessages.length - 1] : null
 
-            // 根据设置决定是否合并到上一条 assistant 消息（多轮工具调用场景）
-            const shouldMergeStream = settings.assistantMsgMerge && lastMsg && lastMsg.role === 'assistant'
+            // 根据设置决定是否合并到上一条 assistant 消息（多轮工具调用场景；多方署名消息不合并）
+            const shouldMergeStream = settings.assistantMsgMerge && lastMsg && lastMsg.role === 'assistant' && !lastMsg.sender
 
             if (shouldMergeStream && lastMsg) {
                 // 合并模式：追加到前一条 assistant 消息的 blocks 中

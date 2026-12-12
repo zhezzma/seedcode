@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, defineAsyncComponent } from 'vue'
+import ExtensionOverlayHost from '../components/extensions/ExtensionOverlayHost.vue'
+import MediaPreviewOverlay from '../components/chat/MediaPreviewOverlay.vue'
 
 // Async load layouts
 const MobileLayout = defineAsyncComponent(() => import('./MobileLayout.vue'))
@@ -29,4 +31,6 @@ onUnmounted(() => {
 
 <template>
     <component :is="isDesktop ? DesktopLayout : MobileLayout" />
+    <ExtensionOverlayHost />
+    <MediaPreviewOverlay />
 </template>

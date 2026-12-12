@@ -36,15 +36,14 @@ export type SSEEventHandler = (event: SSEEvent) => void
 
 // ==================== SSE Client ====================
 
-/** POST /api/chat/:sessionId/chat 请求体 */
+/** POST /api/chat/:sessionId/chat 请求体（允许扩展通过 registerPromptOptionsProvider 附加字段） */
 export interface ChatPromptBody {
     prompt: string
     images?: string[]
     provider?: string
     model?: string
     thinkingLevel?: string
-    /** 新会话首条消息携带的会话权限模式（permission-gate 扩展） */
-    permissionMode?: string
+    [key: string]: unknown
 }
 
 /**

@@ -1,9 +1,18 @@
 import { reactive } from 'vue'
 
+export interface ConfirmOptions {
+    confirmText?: string
+    cancelText?: string
+    danger?: boolean
+}
+
 interface ConfirmState {
     show: boolean
     title: string
     message: string
+    confirmText: string
+    cancelText: string
+    danger: boolean
     resolve: ((value: boolean) => void) | null
 }
 
@@ -12,10 +21,13 @@ const state = reactive<ConfirmState>({
     show: false,
     title: '确认',
     message: '',
+    confirmText: '',
+    cancelText: '',
+    danger: false,
     resolve: null
 })
 
-const confirm = (message: string, title = '确认操作'): Promise<boolean> => {
+const confirm = (message: string, title = '确认操作', options?: ConfirmOptions): Promise<boolean> => {
     return new Promise((resolve) => {
         // 单槽：已有确认在等待时，旧确认被新确认顶替。按「取消」语义结清旧
         // promise（resolve(false)），而不是 reject：旧 promise 的调用方 catch 的是
@@ -27,6 +39,9 @@ const confirm = (message: string, title = '确认操作'): Promise<boolean> => {
 
         state.message = message
         state.title = title
+        state.confirmText = options?.confirmText ?? ''
+        state.cancelText = options?.cancelText ?? ''
+        state.danger = Boolean(options?.danger)
         state.show = true
         state.resolve = resolve
     })
@@ -50,6 +65,9 @@ const reset = () => {
     state.show = false
     state.message = ''
     state.title = ''
+    state.confirmText = ''
+    state.cancelText = ''
+    state.danger = false
     state.resolve = null
 }
 

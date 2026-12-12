@@ -120,33 +120,33 @@ export async function apiPost<T = any>(path: string, body?: any, silent = false)
     return handleResponse<T>(response, silent)
 }
 
-export async function apiPut<T = any>(path: string, body?: any): Promise<T> {
+export async function apiPut<T = any>(path: string, body?: any, silent = false): Promise<T> {
     const url = `${getBaseUrl()}${path}`
     const response = await fetchWithToast(url, {
         method: 'PUT',
         headers: getHeaders('application/json'),
         body: body !== undefined ? JSON.stringify(body) : undefined,
-    })
-    return handleResponse<T>(response)
+    }, silent)
+    return handleResponse<T>(response, silent)
 }
 
-export async function apiPatch<T = any>(path: string, body?: any): Promise<T> {
+export async function apiPatch<T = any>(path: string, body?: any, silent = false): Promise<T> {
     const url = `${getBaseUrl()}${path}`
     const response = await fetchWithToast(url, {
         method: 'PATCH',
         headers: getHeaders('application/json'),
         body: body !== undefined ? JSON.stringify(body) : undefined,
-    })
-    return handleResponse<T>(response)
+    }, silent)
+    return handleResponse<T>(response, silent)
 }
 
-export async function apiDelete<T = any>(path: string): Promise<T> {
+export async function apiDelete<T = any>(path: string, silent = false): Promise<T> {
     const url = `${getBaseUrl()}${path}`
     const response = await fetchWithToast(url, {
         method: 'DELETE',
         headers: getHeaders(),
-    })
-    return handleResponse<T>(response)
+    }, silent)
+    return handleResponse<T>(response, silent)
 }
 
 /**

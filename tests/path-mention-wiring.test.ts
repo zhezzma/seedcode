@@ -80,10 +80,10 @@ test('useChatInput: 目录确认续探、文件确认收起（插入物尾缀）
     )
 })
 
-test('useChatInput: 键盘路由——补全面板（# 文件 / @ 成员）打开时 ↑↓/Enter/Tab/Esc 走面板', () => {
+test('useChatInput: 键盘路由——补全面板（# 文件 / 扩展触发）打开时 ↑↓/Enter/Tab/Esc 走面板', () => {
     assert.match(
         composableSource,
-        /\(\(pathMentionVisible\.value \|\| memberPanelOpen\) && historyIndex\.value === -1\)/,
+        /\(\(pathMentionVisible\.value \|\| triggerPanelOpen\) && historyIndex\.value === -1\)/,
         '任一补全面板打开且非历史浏览态时接管按键',
     )
     assert.match(composableSource, /e\.isComposing \|\| e\.keyCode === 229/, 'IME 组合期不接管')
@@ -91,10 +91,10 @@ test('useChatInput: 键盘路由——补全面板（# 文件 / @ 成员）打�
     assert.match(composableSource, /e\.key === 'ArrowDown' && !e\.shiftKey && !e\.altKey && !e\.metaKey/, '方向键带修饰键不劫持')
     assert.match(composableSource, /e\.key === 'Enter' && !e\.shiftKey && !e\.ctrlKey/, 'Enter 确认（Shift/Ctrl+Enter 保持原生）')
     assert.match(composableSource, /e\.key === 'Escape'[\s\S]{0,200}closePathMention\(\)/, 'Esc 收起面板')
-    assert.match(composableSource, /e\.key === 'Escape'[\s\S]{0,200}closeMemberMention\(\)/, 'Esc 同步收起成员面板')
+    assert.match(composableSource, /e\.key === 'Escape'[\s\S]{0,200}closeTriggerCompletion\(\)/, 'Esc 同步收起扩展触发面板')
 })
 
-test('useChatInput: 文件补全恒 # 触发（不消费 @——归成员补全）', () => {
+test('useChatInput: 文件补全恒 # 触发，扩展触发走通用 TriggerCompletionEngine', () => {
     assert.match(
         composableSource,
         /parseMentionToken\(inputText\.value, caret, '#'\)/,
@@ -102,34 +102,30 @@ test('useChatInput: 文件补全恒 # 触发（不消费 @——归成员补全�
     )
     assert.match(
         composableSource,
-        /parseMentionToken\(inputText\.value, caret, '@'\)/,
-        'updateMemberMention 应解析 @ token',
+        /registeredTriggerProviders\.value/,
+        'updateTriggerCompletion 应消费扩展注册的 TriggerCompletionProvider',
     )
     assert.match(composableSource, /'#' \+ entry\.path/, '确认插入应回写 # 前缀')
 })
 
-test('useChatInput: 群成员 @ 补全状态机（本地过滤/确认插入/清单注入）', () => {
-    assert.match(composableSource, /groupMembers\.filter\(m => m\.name\.toLowerCase\(\)\.startsWith\(lower\)\)/, '成员名前缀本地过滤')
-    assert.match(composableSource, /`@\$\{member\.name\} `/, '确认插入 @成员名+尾空格断词')
-    assert.match(composableSource, /const setGroupMembers =/, '成员清单注入入口')
+test('useChatInput: 扩展触发补全引擎（priority 排序 / 过期守卫 / 确认插入 insertText）', () => {
+    assert.match(composableSource, /parseTriggerToken\(/, '按 provider.trigger 解析 token')
+    assert.match(composableSource, /seq !== triggerSeq/, '异步查询具备过期守卫')
+    assert.match(composableSource, /const insert = item\.insertText/, '确认插入使用 provider 返回的 insertText')
 })
 
-test('ChatInput: 群会话成员清单注入（@ 补全数据源）', () => {
-    assert.match(componentSource, /updateMemberMention\(el\.selectionStart\)/, '输入事件应同步驱动成员补全解析')
-    // v7.6 名册数据源：复用 chatState.sessionData.groupMembers（useChatState 开群/
-    // 回合边界同源维护），不再自管 GET（开群与 refreshGroupTurnState 并发双请求、
-    // 群管理增删成员后 @ 补全名册陈旧）
-    assert.match(componentSource, /watch\(\(\) => \{[\s\S]{0,400}groupMembers \?\? \[\][\s\S]{0,80}\}, \(members\) => setGroupMembers\(members \?\? \[\]\), \{ immediate: true \}\)/, '群名册随 sessionData.groupMembers 注入（单一数据源）')
+test('ChatInput: 接入通用触发补全引擎', () => {
+    assert.match(componentSource, /updateTriggerCompletion\(el\.selectionStart,/, '输入事件应同步驱动扩展触发补全')
     assert.match(
         componentSource,
-        /v-if="memberMentionVisible"[\s]{0,200}class="[^"]*\bmember-mention-panel\b/,
-        'member-mention-panel 类须挂在 v-if 面板根节点',
+        /v-if="triggerCompletionVisible"[\s]{0,200}class="[^"]*\btrigger-completion-panel\b/,
+        'trigger-completion-panel 类须挂在 v-if 面板根节点',
     )
-    assert.match(componentSource, /@mousedown\.prevent="confirmMemberMention\(member\)"/, '成员条目 mousedown.prevent 确认')
+    assert.match(componentSource, /@mousedown\.prevent="confirmTriggerCompletion\(item\)"/, '触发条目 mousedown.prevent 确认')
 })
 
 test('useChatInput: 程序化修改输入时收起面板（点名关键路径，不计数）', () => {
-    assert.match(composableSource, /if \(!val\) \{[\s\S]{0,80}closePathMention\(\)[\s\S]{0,40}closeMemberMention\(\)/, 'inputText 清空兜底（两面板）')
+    assert.match(composableSource, /if \(!val\) \{[\s\S]{0,80}closePathMention\(\)[\s\S]{0,40}closeTriggerCompletion\(\)/, 'inputText 清空兜底（两面板）')
     assert.match(composableSource, /const appendText[\s\S]{0,300}closePathMention\(\)/, 'appendText 收起')
     assert.match(composableSource, /restoreSessionDraft[\s\S]{0,600}closePathMention\(\)/, '会话切换恢复草稿时收起')
     // 历史浏览分支（下探/回草稿）各自收起
@@ -149,12 +145,13 @@ test('ChatInput: 解构块包含全部补全 API（拦「忘记解构」回归�
         'updatePathMention',
         'confirmPathMention',
         'closePathMention',
-        'memberMentionVisible',
-        'memberMentionEntries',
-        'memberMentionIndex',
-        'updateMemberMention',
-        'confirmMemberMention',
-        'setGroupMembers',
+        'triggerCompletionVisible',
+        'triggerCompletionTitle',
+        'triggerCompletionItems',
+        'triggerCompletionIndex',
+        'updateTriggerCompletion',
+        'confirmTriggerCompletion',
+        'closeTriggerCompletion',
         'setTextareaResolver',
     ]) {
         assert.ok(m[0].includes(name), `解构块应包含 ${name}（否则模板引用 undefined）`)
@@ -178,11 +175,13 @@ test('useChatInput: 导出补全面板 API 供 ChatInput 消费', () => {
         'updatePathMention',
         'confirmPathMention',
         'closePathMention',
-        'memberMentionVisible',
-        'memberMentionIndex',
-        'updateMemberMention',
-        'confirmMemberMention',
-        'setGroupMembers',
+        'triggerCompletionVisible',
+        'triggerCompletionTitle',
+        'triggerCompletionItems',
+        'triggerCompletionIndex',
+        'updateTriggerCompletion',
+        'confirmTriggerCompletion',
+        'closeTriggerCompletion',
         'setTextareaResolver',
     ]) {
         assert.match(composableSource, new RegExp(`\\b${name}\\b,`), `应导出 ${name}`)

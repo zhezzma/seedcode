@@ -1,7 +1,7 @@
 import type { DisplayBlock } from '../composables/useChatMessages'
 
 export interface RenderableMessageLike {
-    role: 'user' | 'assistant' | 'toolResult'
+    role: 'user' | 'assistant' | 'system' | 'toolResult'
     entryId?: string
 }
 

@@ -2,8 +2,6 @@ import { type RouteLocationNormalized, type RouteLocationNormalizedLoaded } from
 
 export const NEW_SESSION_PATH = '/new'
 export const NEW_SESSION_ROUTE_NAME = 'new-session'
-export const NEW_GROUP_PATH = '/groups/new'
-export const NEW_GROUP_ROUTE_NAME = 'new-group'
 
 export function isNewSession(route: RouteLocationNormalized | RouteLocationNormalizedLoaded | null | undefined): boolean {
     if (!route) return false
@@ -19,5 +17,5 @@ export function isNewSession(route: RouteLocationNormalized | RouteLocationNorma
  * 返回 null 表示无需改写。
  */
 export function gatewaySwitchTargetUrl(pathname: string): string | null {
-    return /^\/chat\/.+$/i.test(pathname) ? NEW_SESSION_PATH : null
+    return /^\/(chat|ext)\/.+$/i.test(pathname) ? NEW_SESSION_PATH : null
 }

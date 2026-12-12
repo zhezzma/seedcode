@@ -12,7 +12,7 @@ test('session state defines archived sessions state and archive helpers', () => 
   assert.match(sessionsStateSource, /archivedSessionsResult:\s*SessionsResult \| null/)
   // 失败返回 null（桶保持旧值），侧栏懒加载据此重试；两个懒加载桶同步签名
   assert.match(sessionsStateSource, /const loadArchivedSessions = async \(page = 1, pageSize = 50\): Promise<SessionsResult \| null> =>/)
-  assert.match(sessionsStateSource, /const loadTaskSessions = async \(page = 1, pageSize = 50\): Promise<SessionsResult \| null> =>/)
+  assert.match(sessionsStateSource, /const loadExtensionBucketSessions = async \(/)
   assert.match(sessionsStateSource, /const archiveSession = async \(id: string\) =>/)
   assert.match(sessionsStateSource, /const unarchiveSession = async \(id: string\) =>/)
   assert.match(sessionsStateSource, /archived\?: boolean/)
@@ -41,8 +41,8 @@ test('moveSessionToRouteState removes stale default copies when a session become
   const nextState = moveSessionToRouteState(
     {
       sessionsResult: { sessions: [session], total: 1 },
-      taskSessionsResult: { sessions: [], total: 0 },
       archivedSessionsResult: { sessions: [{ ...session, archived: true }], total: 4 },
+      deletedSessionsResult: null,
     },
     session,
     { sessionCategory: 'default', archived: true },
@@ -60,8 +60,8 @@ test('moveSessionToRouteState removes stale archived copies when a session becom
   const nextState = moveSessionToRouteState(
     {
       sessionsResult: { sessions: [], total: 2 },
-      taskSessionsResult: { sessions: [], total: 0 },
       archivedSessionsResult: { sessions: [archivedSession], total: 1 },
+      deletedSessionsResult: null,
     },
     archivedSession,
     { sessionCategory: 'default', archived: false },
@@ -73,24 +73,26 @@ test('moveSessionToRouteState removes stale archived copies when a session becom
   assert.equal(nextState.sessionsResult?.total, 3)
 })
 
-test('moveSessionToRouteState keeps task sessions in the task bucket even when archived', () => {
-  // task 优先于 archived：归档的计划会话留在计划桶（带 archived 标志），
-  // 与后端任务会话列表（/api/extensions/scheduler/tasks）含归档项、/api/sessions/archived 仅 default 的语义一致
-  const taskSession = { id: 'sess-task', sessionCategory: 'task' as const, archived: false }
+test('moveSessionToRouteState keeps extension-bucket sessions in their declared bucket even when archived', () => {
+  // 扩展声明式桶优先于 archived：归档的计划会话留在对应扩展桶（带 archived 标志）
+  const taskSession = { id: 'sess-task', sessionCategory: 'task', archived: false }
+  const bucketKey = 'ext:scheduler:task-sessions'
   const nextState = moveSessionToRouteState(
     {
-      sessionsResult: { sessions: [{ id: 'sess-task', sessionCategory: 'default' as const, archived: false }], total: 1 },
-      taskSessionsResult: { sessions: [], total: 0 },
+      sessionsResult: { sessions: [{ id: 'sess-task', sessionCategory: 'default', archived: false }], total: 1 },
       archivedSessionsResult: { sessions: [{ ...taskSession, archived: true }], total: 1 },
+      deletedSessionsResult: null,
+      extensionBuckets: { [bucketKey]: { sessions: [], total: 0 } },
     },
     taskSession,
     normalizeSessionRouteState({ sessionCategory: 'task', archived: true }),
+    { task: bucketKey },
   )
 
   assert.deepEqual(nextState.sessionsResult?.sessions, [])
   assert.deepEqual(nextState.archivedSessionsResult?.sessions, [])
-  assert.deepEqual(nextState.taskSessionsResult?.sessions, [{ ...taskSession, archived: true, deleted: false }])
-  assert.equal(nextState.taskSessionsResult?.total, 1)
+  assert.deepEqual(nextState.extensionBuckets?.[bucketKey]?.sessions, [{ ...taskSession, archived: true, deleted: false }])
+  assert.equal(nextState.extensionBuckets?.[bucketKey]?.total, 1)
 })
 
 test('normalizeSessionRouteState normalizes undefined to default/unarchived', () => {
@@ -127,11 +129,11 @@ test('prependSessionToResult dedupes and adjusts total when session already pres
   assert.equal(fallback.total, 2)
 })
 
-test('session state keeps three buckets for sidebar tabs without notification routing helpers', () => {
-  // 三个桶分别是侧栏 tabs（对话/计划/归档）的数据源
+test('session state keeps core buckets plus extensionBuckets without hardcoded task bucket', () => {
   assert.ok(sessionsStateSource.includes('/** 普通会话（侧栏「对话」tab 数据源） */'))
-  assert.ok(sessionsStateSource.includes('/** 计划会话（侧栏「计划」tab + cron 执行目标候选） */'))
   assert.ok(sessionsStateSource.includes('/** 已归档会话（侧栏「归档」tab 数据源） */'))
+  assert.ok(sessionsStateSource.includes('extensionBuckets: Record<string, SessionsResult | null>'))
+  assert.doesNotMatch(sessionsStateSource, /taskSessionsResult/)
   // 通知分流函数已删除
   assert.doesNotMatch(sessionsStateSource, /resolveNotificationSessionRouteState/)
   assert.doesNotMatch(sessionsStateSource, /resolveNotificationSessionCategory/)
@@ -145,7 +147,6 @@ test('moveSessionToRouteState routes soft-deleted sessions to the recycle bin bu
   const nextState = moveSessionToRouteState(
     {
       sessionsResult: { sessions: [], total: 0 },
-      taskSessionsResult: { sessions: [], total: 0 },
       archivedSessionsResult: { sessions: [archivedSession], total: 1 },
       deletedSessionsResult: { sessions: [], total: 0 },
     },
@@ -165,7 +166,6 @@ test('moveSessionToRouteState restores a soft-deleted session back to its origin
   const nextState = moveSessionToRouteState(
     {
       sessionsResult: { sessions: [], total: 0 },
-      taskSessionsResult: { sessions: [], total: 0 },
       archivedSessionsResult: { sessions: [], total: 0 },
       deletedSessionsResult: { sessions: [deletedSession], total: 1 },
     },
@@ -217,7 +217,6 @@ test('mergeSessionToRouteState fills back without reordering the bucket', () => 
   const nextState = mergeSessionToRouteState(
     {
       sessionsResult: { sessions: [], total: 0 },
-      taskSessionsResult: { sessions: [], total: 0 },
       archivedSessionsResult: { sessions: [], total: 0 },
       deletedSessionsResult: { sessions: [first, second], total: 2 },
     },

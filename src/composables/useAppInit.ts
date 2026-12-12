@@ -4,12 +4,14 @@ import { useUiSettingsStore } from '../stores/setting'
 import { useAgentsState } from './useAgentsState'
 import { useChatState } from './useChatState'
 import { useSessionsState } from './useSessionsState'
-import { useCronState } from './useCronState'
 import { useModelsState } from './useModelsState'
 import { connectServer } from './notify-server-connection'
 import { ensureLocalServerLoaded, waitForLocalServerReady, isLocalServerBootFailed } from './local-server'
 import { useCommandState } from './useCommandState'
 import { isNewSession } from '../utils/route-helpers'
+import { manifestError, refreshExtensionUiManifest } from '../extensions/extension-runtime'
+import { manifestLoaded } from '../extensions/extension-registry'
+import { getCurrentScope, watch, type WatchStopHandle } from 'vue'
 
 /**
  * Initializes all domain-specific state composables.
@@ -23,9 +25,11 @@ export function useAppInit() {
     const { loadModels } = useModelsState()
     const chatState = useChatState()
     const { loadCommands, setCurrentAgent } = useCommandState()
-    useCronState()
     useNotify()
     useUiSettingsStore()
+
+    let stopAgentManifestWatch: WatchStopHandle | null = null
+    const callerScope = getCurrentScope()
 
     const init = async () => {
         // 本地网关模式下先等内置服务端状态就绪（会把托管地址回填进 settings）：
@@ -36,7 +40,11 @@ export function useAppInit() {
         // 窗口期内不发任何 API 请求，避免连接拒绝报错刷屏；启动画面由 App 门控展示。
         // 初始启动失败时跳过数据加载，由失败界面的「重启服务」（reload 重走本 init）接管
         await waitForLocalServerReady()
-        if (isLocalServerBootFailed()) return
+        if (isLocalServerBootFailed()) {
+            manifestError.value = 'Local server boot failed'
+            manifestLoaded.value = true
+            return
+        }
 
         // allSettled 错误隔离：任一加载失败不应阻断其余加载，
         // 更不能让 WS 连接永不建立（原 Promise.all 一损俱损且无重试）
@@ -75,6 +83,22 @@ export function useAppInit() {
             setCurrentAgent(chatState.agentsSelectedId || undefined)
             await loadCommands(chatState.agentsSelectedId || undefined)
         }
+
+        // 先注册切 agent 监听再首拉清单（绑定调用方 EffectScope 且幂等去重，避免多次 init 泄漏 watcher）
+        stopAgentManifestWatch?.()
+        const registerWatch = () =>
+            watch(
+                () => chatState.agentsSelectedId,
+                (nextAgentId, prevAgentId) => {
+                    if (nextAgentId !== prevAgentId) {
+                        void refreshExtensionUiManifest(nextAgentId || undefined)
+                    }
+                },
+            )
+        stopAgentManifestWatch = callerScope ? (callerScope.run(registerWatch) ?? null) : registerWatch()
+
+        // 加载扩展 UI 清单并预加载聊天页高频插槽（支持 agent 级四级覆盖与禁用）
+        await refreshExtensionUiManifest(chatState.agentsSelectedId || undefined, { forceGlobal: true })
 
         connectServer()
     }

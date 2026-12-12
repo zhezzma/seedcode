@@ -1,6 +1,6 @@
 import { reactive, computed, type ComputedRef } from 'vue'
 
-import { SessionRow, useSessionsState, isGroupSessionRow, TEAM_REPORT_EVENT, TEAM_STATE_EVENT } from './useSessionsState'
+import { SessionRow, useSessionsState } from './useSessionsState'
 import { apiGet, apiPost, apiDelete } from './api-client'
 import { startChatSSE, attachSessionSSE, startRetrySSE, startEditSSE, type ChatPromptBody, type SSEConnection, type SSEEventHandler } from './sse-client'
 import { AgentInfo, useAgentsState } from './useAgentsState'
@@ -12,7 +12,7 @@ import { type KnownApi } from './useModelsState'
 import { useToast } from './useToast'
 import { clearAllSurfaces } from './useA2UISurfaces'
 import { createRuntimeId } from '../utils/runtime-id.ts'
-import { emitExtensionEvent, isExtensionEvent, onExtensionEvent } from './extension-events'
+import { emitExtensionEvent, isExtensionEvent } from './extension-events'
 import { onServerMessage } from './notify-server-connection'
 import { i18n } from '../i18n'
 import {
@@ -31,7 +31,8 @@ import router from '../router'
 // ==================== Types ====================
 export interface ChatMessage {
     id?: string
-    role: 'user' | 'assistant' | 'toolResult' | 'custom'
+    role: 'user' | 'assistant' | 'system' | 'toolResult' | 'custom'
+    sender?: { key?: string; name: string; avatar?: string }
     content: any
     timestamp?: number
     model?: string
@@ -59,30 +60,6 @@ export interface ChatAttachment {
     dataUrl: string
     mimeType: string
     content?: string
-}
-
-/** 服务端 status 扩展拼好的展示行（ext.status_state 载荷，两仓契约）：
- *  客户端纯渲染零拼接——token 统计 / 模型与思考等级 / CPU·内存·磁盘均由服务端组装 */
-export interface SessionStatus {
-    /** tooltip 展示行（空数组 = 无状态行，tooltip 只显示连接状态） */
-    lines: string[]
-}
-
-/** 群回合队列条目（GET /groups/:id queue 白名单投影；taskId 不出 API 的说法不适用——
- *  这里是服务端 team-chat 端点自己的投影，taskId/message/picks/enqueuedAt 全在场） */
-export interface GroupTurnProgress {
-    taskId?: string
-    activeMemberKeys: string[]
-    activeMemberNames: string[]
-    completedMemberKeys: string[]
-    picks: string[]
-}
-
-export interface GroupTurnQueueItem {
-    taskId: string
-    message: string
-    picks: string[]
-    enqueuedAt: number
 }
 
 export interface ChatSessionData {
@@ -113,18 +90,6 @@ export interface ChatSessionData {
     /** 上下文压缩进行中（compaction_start/end 事件驱动；手动 /compact、阈值自动压缩、
      * 扩展触发的在线压缩均适用）。瞬态：随 resetStreamState 兑底清零防断连残留 */
     compacting?: boolean
-    /** 群回合进行中（服务端 queue 非空；发送置位 / ext.team_state 终态广播清零 /
-     * 重开群会话时 GET /groups/:id queue 投影恢复）→ 消息区尾部等待态指示器 */
-    groupTurnBusy?: boolean
-    /** 群回合实时执行进度（ext.team_state 成员切换事件更新；终态 idle 清空） */
-    groupTurnProgress?: GroupTurnProgress | null
-    /** 群回合队列投影（服务端 queue 白名单投影：taskId/message/picks/enqueuedAt）。
-     * 到达线：发送成功本地 append / ext.team_state 回合边界拉新 / 开群恢复拉取。
-     * GroupTurnBar 的数据源（busy 条 + stop 按钮的排队明细） */
-    groupTurnQueue?: GroupTurnQueueItem[]
-    /** 群成员名册投影（key→显示名；queue picks 的名字渲染用，与 groupTurnQueue 同源拉取） */
-    groupMembers?: { key: string; name: string }[]
-    sessionStatus: SessionStatus | null
 }
 
 export interface ChatState {
@@ -214,7 +179,7 @@ function isHistoryLoadFresh(targetKey: string): boolean {
 // 语义：已有活跃 SSE 时跳过（shouldAttachSession）；且只为「当前会话」建流。
 // 非当前会话不得建 attach（2026-11 状态条丢失 bug 根因）：attach 快照线只在
 // 建流时发一次（服务端 chat.ts collect 一遍扩展现态），而切换会话的 watch 会
-// 清空音乐/后台子代理/goal 状态。若给非当前会话建流（WS 报告触发
+// 重置各扩展状态栏视图。若给非当前会话建流（WS 报告触发
 // refreshSettledMessages、快速切换时 loadChatHistory 晚到调用），其快照被
 // 键守卫拒收，连接却留在 sseConnections 占坑——切回时本函数命中注册表跳过
 // 重挂，快照永不再来，三条 bar 全部丢失（直到下一次推送/再切一轮/刷新）。
@@ -302,35 +267,11 @@ function getSessionData(key: string): ChatSessionData {
             chatRunId: null,
             chatLoading: false,
             compacting: false,
-            sessionStatus: null,
         })
         state.sessionsMap.set(key, data)
     }
     return data
 }
-
-// ==================== status 扩展推送（ext.status_state → sessionStatus 桶） ====================
-// 服务端 status 扩展（seedagent extensions/status，两仓契约）双投递线：
-// - 推送线：GenerationTask.afterResponse（每条终态 provider 消息，含工具轮中间消息）实时扇出
-// - 快照线：attach collect（刷新/切会话时随 attach 流恢复现态）
-// 载荷 = 服务端拼好的展示行数组（token 统计 / 模型与思考等级 / CPU·内存·磁盘，
-// 显示段由服务端设置表单控制），客户端纯渲染零拼接；整体替换入桶后
-// ChatHeader 连接指示器 tooltip（statusTipLines computed）随之实时刷新。
-
-/** ext.status_state 载荷守卫（lines 为字符串数组；ext.* 事件是外部输入，
- *  不得未经校验直入状态桶——同 useGoalState 的 isGoalStatePayload 惯例）。 */
-function isStatusPayload(data: unknown): data is SessionStatus {
-    if (!data || typeof data !== 'object') return false
-    const lines = (data as Record<string, unknown>).lines
-    return Array.isArray(lines) && lines.every((line) => typeof line === 'string')
-}
-
-// 订阅（模块级一次）：事件按 sessionKey 入各自会话桶（跨会话事件写自己的桶，
-// 切回时读到的即现态）；无 key 的孤儿事件丢弃。
-onExtensionEvent('ext.status_state', (data, key) => {
-    if (!key || !isStatusPayload(data)) return
-    getSessionData(key).sessionStatus = data
-})
 
 // ==================== Pending Queue（busy 期间 steer/follow-up 排队可视化） ====================
 // 服务端权威：本地只维护内存视图，三个同步通道（attach 快照 / WS queue_state 广播 /
@@ -359,8 +300,8 @@ export interface ChatSendOverrides {
     /** 'provider/modelId' 格式 */
     model?: string
     thinkingLevel?: string
-    /** permission-gate 会话权限模式（新会话页选择，随首条消息一并生效） */
-    permissionMode?: string
+    /** 扩展通过 registerPromptOptionsProvider 附加的首条消息选项 */
+    [key: string]: unknown
 }
 
 /** 拆分 'provider/modelId'；modelId 本身可含 '/'（如 openrouter 的 vendor 前缀），第一段为 provider */
@@ -384,83 +325,6 @@ const sendMessage = async (message?: string, attachments?: ChatAttachment[], ses
 
     const sessionData = getSessionData(targetKey)
     const sessionId = targetKey
-
-    // ── 群会话分流（team-chat 扩展）──
-    // 群会话不走 SSE/prompt：回合是 durable 任务（服务端 waiting 链串行），
-    // 回复经 ext.team_report 广播触发 refreshSettledMessages 落位；
-    // 乐观 user 气泡被重拉全量替换冲掉（与 !! 命令回执同款语义）。
-    // 群会话判定=行的会话身份（sessionCategory='group' 单判，isGroupSessionRow
-    // 权威面），**不是列表位置**——归档桶/回收站里的群行按位置判会错走普通 SSE
-    // 分支把消息发进 hub 壳会话（消息黑洞）
-    const sessionsStateForGroup = useSessionsState()
-    const rowForGroup = sessionsStateForGroup.findSessionLocal(targetKey)
-    const isGroupSession = isGroupSessionRow(rowForGroup)
-    if (isGroupSession) {
-        // 群消息暂不支持图片：附件被丢弃需明示（静默丢=用户以为发出去了）；
-        // toast 先于空文本守卫——图片-only（无文字）发送同样要有丢弃反馈，
-        // 否则附件已被 HomeView 清空却零提示
-        if (images.length > 0) {
-            useToast().info((i18n.global as any).t('chat.groupImageUnsupported'), 3000)
-        }
-        if (!text.trim()) return
-        // 乐观泡 id 预生成：失败回滚按 id 精确删（并发连发时末条可能是他人已
-        // 入队的乐观泡，位置切片会误删）
-        const optimisticId = generateUUID()
-        sessionData.chatMessages = [...sessionData.chatMessages, {
-            role: 'user',
-            content: text,
-            timestamp: Date.now(),
-            id: optimisticId,
-        }]
-        sessionData.chatSending = true
-        sessionData.groupTurnBusy = true
-        // 作废在途拉新：POST 在途窗口内 team_state 触发的旧 GET（seq 未变）晚归
-        // 会把刚置的 busy 抹掉、GroupTurnBar 闪灭（seq 守卫只防 GET-vs-GET）
-        // ——bump 序号使其过期丢弃；POST 成功后的 refreshGroupTurnState 兑正
-        nextGroupTurnRefreshSeq(targetKey)
-        try {
-            const result = await apiPost<{ dispatched: boolean; reason?: string; taskId?: string; picks?: string[] }>(
-                `/api/extensions/team-chat/groups/${encodeURIComponent(targetKey)}/messages`,
-                { text, requestId: createRuntimeId() },
-            )
-            if (result && !result.dispatched) {
-                // skip 不回滚乐观气泡：服务端在 router 判定前已持久化 user_message
-                // （skip 也入群历史），回滚会「先消失、下次 team_report 全量刷新又
-                // 复活」自相矛盾（第 4 轮审核 P2-7）——toast 说明原因即可；
-                // 排队残留时保持等待态（本地 queue 仍是真相源；清 busy 会让
-                // GroupTurnBar 提前消失）——零排队才熄灭
-                if (!(sessionData.groupTurnQueue?.length)) sessionData.groupTurnBusy = false
-                if (!sessionData.groupTurnBusy) sessionData.groupTurnProgress = null
-                useToast().info(result.reason ?? (i18n.global as any).t('chat.groupNoResponder'), 3000)
-            } else if (result?.taskId) {
-                // 队列投影本地推进（GroupTurnBar 明细）：服务端已入队，回合边界
-                // 由 ext.team_state 拉新兑正；busy 重置位（POST 在途期间穿插的
-                // team_state 事件可能已把乐观置位清掉——HomeView 打点只读 busy）
-                sessionData.groupTurnBusy = true
-                sessionData.groupTurnQueue = [...(sessionData.groupTurnQueue ?? []), {
-                    taskId: result.taskId,
-                    message: text,
-                    picks: result.picks ?? [],
-                    enqueuedAt: Date.now(),
-                }]
-                // 立即触发带新序号的拉新：在途旧 GET 的取数可能早于本次入队 commit
-                //（返回时会把刚入队的任务从本地投影抹掉，seq 守卫只防 GET-vs-GET
-                // 防不了这个取数竞态）——新序号使旧响应作废，新快照含本任务兑正
-                refreshGroupTurnState(targetKey)
-            }
-        } catch (error) {
-            // 失败回滚仅删本条乐观泡（按 id 精确匹配；落位消息带 entryId 不受影响）
-            sessionData.chatMessages = sessionData.chatMessages.filter(m => (m as any).id !== optimisticId)
-            // 发送失败时若仍有排队中的回合，保持等待态（与 skip 分支同口径；
-            // 零排队才熄灭）
-            if (!(sessionData.groupTurnQueue?.length)) sessionData.groupTurnBusy = false
-            if (!sessionData.groupTurnBusy) sessionData.groupTurnProgress = null
-            useToast().error((error as Error)?.message || (i18n.global as any).t('chat.groupSendFailed'), 5000)
-        } finally {
-            sessionData.chatSending = false
-        }
-        return
-    }
 
     // Prepare optimistic content (text + images)
     let optimisticContent: any = text
@@ -520,8 +384,12 @@ const sendMessage = async (message?: string, attachments?: ChatAttachment[], ses
             body.model = split.model
         }
     }
-    if (overrides?.permissionMode) {
-        body.permissionMode = overrides.permissionMode
+    const RESERVED_PROMPT_KEYS = new Set(['prompt', 'images', 'provider', 'model', 'thinkingLevel'])
+    if (overrides) {
+        for (const [k, v] of Object.entries(overrides)) {
+            if (RESERVED_PROMPT_KEYS.has(k) || v === undefined) continue
+            body[k] = v
+        }
     }
     if (overrides?.thinkingLevel) {
         body.thinkingLevel = overrides.thinkingLevel
@@ -622,8 +490,6 @@ const handleCommandDelta = (data: any, targetKey: string) => {
             break
     }
 }
-
-const allowCustomType = ["generated_image"]
 
 /** 压缩失败文案本地化：服务端固定英文原文（Nothing to compact / Already compacted）。
  * 未命中映射返回原文，保留真实错误信息 */
@@ -765,8 +631,8 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
                     }]
                 }
             }
-            // 特殊处理带有完整 content 的初始消息（如 custom 角色消息等）
-            if (data?.message?.role == "custom" && allowCustomType.includes(data?.message?.customType)) {
+            // 特殊处理带有完整 content 的初始消息（通用 custom 角色展示消息，排除 display:false 隐藏条目，零具体扩展硬编码）
+            if (data?.message?.role === 'custom' && data?.message?.display !== false && data?.message?.content) {
                 if (Array.isArray(data.message.content)) {
                     stream.push(...data.message.content)
                 } else if (typeof data.message.content === 'string') {
@@ -941,11 +807,11 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
 
             if (toolCallItem) {
                 // Update final result and status
-                toolCallItem.toolResult = data.result.content
+                toolCallItem.toolResult = data.result?.content
                 toolCallItem.toolError = data.isError ? (typeof data.result === 'string' ? data.result : JSON.stringify(data.result)) : undefined
                 toolCallItem.toolState = data.isError ? 'error' : 'success'
-                // 保存 details（subagent 最终结果详情）
-                if (data.result.details) {
+                // 保存 details（最终结果详情）
+                if (data.result?.details) {
                     toolCallItem.toolDetails = data.result.details
                 }
             }
@@ -953,7 +819,7 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
             // 2. Add independent ToolResult message for history integrity
             sessionData.chatToolMessages = [...sessionData.chatToolMessages, {
                 role: 'toolResult',
-                content: data.result.content,
+                content: data.result?.content,
                 toolName: data.toolName,
                 timestamp: Date.now(),
                 // 变体兜底：历史 block 形如 {type:'toolCall', toolCallId:'x'}（无 id）时，
@@ -1018,6 +884,7 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
                         model: endMsg?.model,
                         provider: endMsg?.provider,
                         api: endMsg?.api,
+                        ...(endMsg?.sender ? { sender: endMsg.sender } : {}),
                     }
                     if (rawError) {
                         msg.errorMessage = rawError
@@ -1109,11 +976,13 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
         case 'done':
             // 会话彻底结束（包括所有重试完成后）
             resetStreamState(sessionData)
+            if (typeof data?.reason === 'string' && data.reason.trim()) {
+                useToast().info(data.reason.trim(), 3000)
+            }
             // 空闲 attach 的 done（见 attachToSessionIfNeeded）：历史刚全量加载过，
             // 下面的 /messages + /entries 重拉与 loadChatHistory 完全重复，跳过；
-            // 真实流 done 必须刷新——最后一条消息、树都在这次落地（状态不在此列：
-            // status 扩展推送线每条消息后已实时到达，run_end/compaction_end 观察者线
-            // 兜住收尾变更，客户端无轮询通道）
+            // 真实流 done 必须刷新——最后一条消息、树都在这次落地（扩展状态由
+            // 服务端扩展事件推送线实时到达，客户端无轮询通道）
             if (options?.skipSettledRefresh) {
                 break
             }
@@ -1232,40 +1101,6 @@ const loadChatHistory = async (sessionKey?: string) => {
     }
 }
 
-/** 群回合状态拉新（queue 投影 + busy 兑正 + 成员名册）：到达线 = 开群恢复 /
- *  ext.team_state 回合边界（接力建链/排队推进只在这些边界变化）。静默失败——
- *  解散后 404 等边缘不点亮指示器。同群并发拉新用会话级序号守卫：晚到的旧
- *  响应不得覆盖新状态（与 loadTaskSessions 同款形态，按 session 分键） */
-const groupTurnRefreshSeq = new Map<string, number>()
-/** 序号 bump 单点：refreshGroupTurnState（随后发 GET）与乐观置 busy（只作废
- *  在途 GET，不发）共用。 */
-function nextGroupTurnRefreshSeq(sessionId: string): number {
-    const seq = (groupTurnRefreshSeq.get(sessionId) ?? 0) + 1
-    groupTurnRefreshSeq.set(sessionId, seq)
-    return seq
-}
-function refreshGroupTurnState(sessionId: string): void {
-    const seq = nextGroupTurnRefreshSeq(sessionId)
-    apiGet<{ queue?: GroupTurnQueueItem[]; members?: { key: string; name: string }[] }>(
-        `/api/extensions/team-chat/groups/${encodeURIComponent(sessionId)}`,
-    ).then(result => {
-        if (groupTurnRefreshSeq.get(sessionId) !== seq) return // 过期响应丢弃
-        const sd = state.sessionsMap.get(sessionId)
-        if (!sd || !result) return
-        if (Array.isArray(result.queue)) {
-            sd.groupTurnQueue = result.queue
-            sd.groupTurnBusy = result.queue.length > 0
-            if (result.queue.length === 0
-                || (sd.groupTurnProgress?.taskId && result.queue[0]?.taskId !== sd.groupTurnProgress.taskId)) {
-                sd.groupTurnProgress = null
-            }
-        }
-        if (Array.isArray(result.members)) {
-            sd.groupMembers = result.members.map(m => ({ key: m.key, name: m.name }))
-        }
-    }).catch(() => { /* 静默 */ })
-}
-
 /**
  * 切换到已有会话
  * 1. 设置 sessionKey
@@ -1298,13 +1133,6 @@ const setSessionKey = async (key: string) => {
     if (session?.agentId) {
         state.agentsSelectedId = session.agentId
     }
-    // 群会话打开时恢复等待态（行级身份判定同发送分流）：busy 真相源=服务端 queue
-    // （durable 任务链）。页面刷新/切走期间终态广播可能已错过（WS 无会话面时
-    // 不更新），重开时 GET /groups/:id queue 投影兑底——否则指示器永久亮/永久火。
-    // 同源拉 queue 明细+成员名册（GroupTurnBar 的数据面）
-    if (isGroupSessionRow(session)) {
-        refreshGroupTurnState(key)
-    }
 
     if (needsLoad) {
         await loadChatHistory(key)
@@ -1336,6 +1164,13 @@ const selectAgent = (agentId: string) => {
     state.agentsSelectedId = agentId
 }
 
+function createControlRequestId(): string {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID()
+    }
+    return `req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
+}
+
 const steerMessage = async (message: string, sessionKey?: string): Promise<boolean> => {
     const targetKey = sessionKey || state.sessionKey
     if (!targetKey) {
@@ -1346,7 +1181,10 @@ const steerMessage = async (message: string, sessionKey?: string): Promise<boole
     try {
         // 打断注入：服务端入 steering 队列，当前 run 内被消费；
         // 入队成功返回服务端账本签发的 entryId（凭它做单条删除/对账）
-        const result = await apiPost<{ id?: string | null; queueRev?: number }>(`/api/chat/${targetKey}/steer`, { text: message })
+        const result = await apiPost<{ id?: string | null; queueRev?: number }>(`/api/chat/${targetKey}/steer`, {
+            text: message,
+            requestId: createControlRequestId(),
+        })
         if (!result?.id) return true // 未入队（扩展命令被立即执行）：无排队气泡，消息已生效
         enqueuePendingItem(targetKey, result.id, message, 'steer', result.queueRev)
     } catch (err: any) {
@@ -1371,8 +1209,20 @@ const followMessage = async (message: string, sessionKey?: string): Promise<bool
 
     try {
         // 控制面：排队到当前 run 结束后再投递；转正信号同 steer（回显 + 服务端快照修正）
-        const result = await apiPost<{ id?: string | null; queueRev?: number }>(`/api/chat/${targetKey}/follow-up`, { text: message })
-        if (!result?.id) return true // 未入队（扩展命令被立即执行）：无排队气泡，消息已生效
+        const result = await apiPost<{
+            id?: string | null
+            queueRev?: number
+            managedExternally?: boolean
+            reason?: string
+        }>(`/api/chat/${targetKey}/follow-up`, {
+            text: message,
+            requestId: createControlRequestId(),
+        })
+        if (typeof result?.reason === 'string' && result.reason.trim()) {
+            useToast().info(result.reason.trim(), 3000)
+        }
+        // 未入队（扩展命令被立即执行）或由扩展自有 UI 管理排队（managedExternally）：不重复登记核心 PendingQueueBar
+        if (result?.managedExternally || !result?.id) return true
         enqueuePendingItem(targetKey, result.id, message, 'follow', result.queueRev)
     } catch (err: any) {
         console.error('Failed to follow-up:', err)
@@ -1866,7 +1716,11 @@ const navigateBranch = async (targetEntryId: string, sessionKey?: string): Promi
     if (!targetKey) return false
 
     try {
-        const result = await apiPost<{ messages: ChatMessage[], navigated: boolean }>(
+        const result = await apiPost<{
+            messages: ChatMessage[],
+            navigated: boolean,
+            extensionEvents?: Array<{ event: string; data: unknown }>,
+        }>(
             `/api/chat/${targetKey}/navigate`,
             { entryId: targetEntryId }
         )
@@ -1882,6 +1736,13 @@ const navigateBranch = async (targetEntryId: string, sessionKey?: string): Promi
         // 不会把其它分支执行过的 !! 复活进本分支
         remountLocalReceipts(sd)
         sd.sessionLeafId = targetEntryId
+        if (Array.isArray(result.extensionEvents)) {
+            for (const ev of result.extensionEvents) {
+                if (ev?.event && ev.event.startsWith('ext.')) {
+                    emitExtensionEvent(ev.event, ev.data, targetKey)
+                }
+            }
+        }
         // 切换 rebind 了服务端会话（fork 语义），树的作用域可能变化；
         // 不刷新会让后续分支切换用陈旧条目定位（服务端 404 → 「切换分支失败」）
         fetchSessionTree(targetKey)
@@ -1909,7 +1770,6 @@ const chatSending = computed(() => getSessionData(state.sessionKey).chatSending)
 const chatRunId = computed(() => getSessionData(state.sessionKey).chatRunId)
 const chatStreamStartedAt = computed(() => getSessionData(state.sessionKey).chatStreamStartedAt)
 const chatLoading = computed(() => getSessionData(state.sessionKey).chatLoading)
-const sessionStatus = computed(() => getSessionData(state.sessionKey).sessionStatus)
 const compacting = computed(() => getSessionData(state.sessionKey).compacting === true)
 const pendingQueue = computed(() => getSessionData(state.sessionKey).pendingQueue)
 const currentAgent = computed(() => {
@@ -1930,7 +1790,7 @@ type UnwrapComputed<T extends object> = {
 const _methods = {
     chatMessages, chatToolMessages, sessionTree, sessionLeafId, chatStream,
     currentSession,
-    chatSending, chatRunId, chatStreamStartedAt, chatLoading, sessionStatus, currentAgent,
+    chatSending, chatRunId, chatStreamStartedAt, chatLoading, currentAgent,
     compacting,
     pendingQueue, removePendingItem,
     sendMessage, steerMessage, followMessage, abortChat, loadChatHistory,
@@ -1939,7 +1799,6 @@ const _methods = {
     retryMessage, editMessage, fetchSessionTree, navigateBranch, forkFromEntry,
     isForkingEntry,
     isCompacting,
-    refreshGroupTurnState,
 }
 const _chatState = Object.assign(state, _methods) as unknown as typeof state & UnwrapComputed<typeof _methods>
 
@@ -1951,7 +1810,7 @@ const _chatState = Object.assign(state, _methods) as unknown as typeof state & U
 // 删除 / abort 清账）都广播权威快照：多窗口收敛 + 断线重连后的陈旧视图修正。
 // 本地不再持久化队列（无 localStorage），快照经 queueRev 门禁后整体替换。
 //
-// ext_event：服务端旁路工作（如 reply-prediction 预测）在 SSE 流关闭（done
+// ext_event：服务端扩展旁路任务在 SSE 流关闭（done
 // 后）才完成时的迟到通道（两仓同步契约，同 seedagent types.ts
 // WsEventDataMap.ext_event）：转发回扩展事件总线——payload.sessionId 即归属
 // key，各扩展 composable 的会话归属校验照常生效。与 SSE 线幂等共存：快线
@@ -1968,84 +1827,20 @@ onServerMessage((msg: any) => {
     }
 
     if (msg.event === 'ext_event') {
-        const { sessionId, event, data } = msg.payload ?? {}
+        const { sessionId, event, data, refreshMessages } = msg.payload ?? {}
         if (typeof sessionId !== 'string' || typeof event !== 'string') return
-        // 后台子代理报告已注入会话（服务端 submit 后广播，两仓契约 ext.subagent_report）：
-        // 主会话 idle（SSE 已断）时对话列表无人拉新——面板状态有 subagent_state 慢线，
-        // 消息面靠本通知触发 settled 刷新让报告气泡落位；消化 run 进行中
-        // （isStreaming）则附着流实时观看（goal 续跑同收敛机制）。有活跃 SSE 时跳过：
-        // 报告回显走流内 message_start 自己落位，流中整体替换 chatMessages 会闪
-        // 工具临时条目（done 才是安全替换点）。未打开过的会话不刷（无会话数据；
-        // 打开时 attach 全量拉，与 queue_state 同门禁）。
+        // 通用消息刷新信号（服务端扩展投递后台消息时携带 refreshMessages，替代硬编码事件名枚举）
         if (
-            event === 'ext.subagent_report'
+            refreshMessages === 'always'
+            && state.sessionsMap.has(sessionId)
+        ) {
+            refreshSettledMessages(sessionId)
+        } else if (
+            refreshMessages === 'when-idle'
             && state.sessionsMap.has(sessionId)
             && !sseConnections.has(sessionId)
         ) {
             refreshSettledMessages(sessionId)
-        }
-        // 音乐生成回执已注入会话（服务端 injectMusicReport 后广播，两仓契约
-        // ext.music_report）：门禁与 ext.subagent_report 同解（idle 无流时拉新让回执
-        // 气泡落位；流中回显走流内 message_start 自己落位，避免整体替换闪烁）
-        if (
-            event === 'ext.music_report'
-            && state.sessionsMap.has(sessionId)
-            && !sseConnections.has(sessionId)
-        ) {
-            refreshSettledMessages(sessionId)
-        }
-        // 视频生成回执已注入会话（服务端 injectVideoReport 后广播，两仓契约
-        // ext.video_report）：门禁与 ext.music_report 同解（idle 无流时拉新让回执
-        // 气泡落位；流中回显走流内 message_start 自己落位，避免整体替换闪烁）
-        if (
-            event === 'ext.video_report'
-            && state.sessionsMap.has(sessionId)
-            && !sseConnections.has(sessionId)
-        ) {
-            refreshSettledMessages(sessionId)
-        }
-        // 群聊回合回投（服务端 turn-task report 相 postCustomEntry 后广播，两仓契约
-        // ext.team_report）：群会话永无 SSE（发送分流到 team-chat 端点），
-        // 恒走拉新让 team.bot_message 气泡落位；多成员/接力逐条广播逐次拉幂等
-        if (
-            event === TEAM_REPORT_EVENT
-            && state.sessionsMap.has(sessionId)
-        ) {
-            refreshSettledMessages(sessionId)
-        }
-        // 群回合状态（在飞进度 / 终态）：
-        // - 带 activeMemberNames 的帧是在飞成员进度广播，原地更新进度条不触发额外 GET；
-        // - 终态帧（无 activeMemberNames）同步更新 busy 并拉取 queue 明细，idle 时清空进度。
-        if (
-            event === TEAM_STATE_EVENT
-            && state.sessionsMap.has(sessionId)
-        ) {
-            const sd = state.sessionsMap.get(sessionId)
-            const hasProgress = Array.isArray(data?.activeMemberNames)
-            let needQueueSync = !hasProgress
-            if (sd) {
-                sd.groupTurnBusy = data?.busy === true
-                if (sd.groupTurnBusy && hasProgress) {
-                    const taskId = typeof data.taskId === 'string' ? data.taskId : undefined
-                    sd.groupTurnProgress = {
-                        taskId,
-                        activeMemberKeys: Array.isArray(data.activeMemberKeys) ? data.activeMemberKeys : [],
-                        activeMemberNames: data.activeMemberNames,
-                        completedMemberKeys: Array.isArray(data.completedMemberKeys) ? data.completedMemberKeys : [],
-                        picks: Array.isArray(data.picks) ? data.picks : [],
-                    }
-                    // 多标签页/重开群恰好收到进度帧而本地 queue 为空或未含本任务时，补拉队列避免显示「0 条排队」
-                    if (!sd.groupTurnQueue?.length
-                        || (taskId && !sd.groupTurnQueue.some(q => q.taskId === taskId))) {
-                        needQueueSync = true
-                    }
-                } else {
-                    sd.groupTurnProgress = null
-                }
-            }
-            if (needQueueSync) {
-                refreshGroupTurnState(sessionId)
-            }
         }
         if (!isExtensionEvent(event)) return
         emitExtensionEvent(event, data, sessionId)

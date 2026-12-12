@@ -7,7 +7,6 @@ import { useUiSettingsStore, type BusySendBehavior } from '../stores/setting'
 import { ChevronDoubleDownIcon, ChevronDownIcon, CheckIcon, FolderIcon, FolderOpenIcon } from '@heroicons/vue/24/outline'
 
 import { useChatMessages, type DisplayMessage } from '../composables/useChatMessages'
-import { usePermissionMode, type PermissionMode } from '../composables/usePermissionMode'
 import { useMediaPreview } from '../composables/useMediaPreview'
 import { useScrollManager } from '../composables/useScrollManager'
 import type { BranchInfo } from '../components/chat/MessageBubble.vue'
@@ -20,25 +19,21 @@ import ChatInput from '../components/chat/ChatInput.vue'
 import ChatDockArea from '../components/chat/ChatDockArea.vue'
 import SessionTreeModal from '../components/chat/SessionTreeModal.vue'
 import SessionTreeRail from '../components/chat/SessionTreeRail.vue'
-import AgentTraceDrawer from '../components/chat/AgentTraceDrawer.vue'
 import VoiceChatOverlay from '../components/chat/VoiceChatOverlay.vue'
-import MediaPreviewOverlay from '../components/chat/MediaPreviewOverlay.vue'
 import WorkspacePanel from '../components/workspace/WorkspacePanel.vue'
 import WorkspaceViewer from '../components/workspace/WorkspaceViewer.vue'
 import WorkspaceContextMenu from '../components/workspace/ContextMenu.vue'
 import AgentFormModal from '../components/agents/AgentFormModal.vue'
 
 import { isNewSession, NEW_SESSION_PATH, NEW_SESSION_ROUTE_NAME } from '../utils/route-helpers'
+import { tryExecuteExtensionCommand } from '../composables/clientCommands'
+import { collectExtensionPromptOptions, getExtensionViewsBySlot } from '../extensions/extension-runtime'
+import ExtensionViewHost from '../components/extensions/ExtensionViewHost.vue'
 import { writeClipboard } from '../utils/clipboard.ts'
 import { useChatState, splitModelId, type ChatSendOverrides, type ChatAttachment } from '../composables/useChatState'
 import { useChatInput } from '../composables/useChatInput'
 import { useCommandState } from '../composables/useCommandState'
-import { useTaskBarState } from '../composables/useTaskBarState'
-import { useGoalState } from '../composables/useGoalState'
-import { useBackgroundAgents } from '../composables/useBackgroundAgents'
-import { useMusicGen } from '../composables/useMusicGen'
-import { useVideoGen } from '../composables/useVideoGen'
-import { SessionRow, useSessionsState, isGroupSessionRow } from '../composables/useSessionsState'
+import { SessionRow, useSessionsState, getSessionCapabilities } from '../composables/useSessionsState'
 import { useAgentsState } from '../composables/useAgentsState'
 import { useToast } from '../composables/useToast'
 import { useWorkspacePanel } from '../composables/useWorkspacePanel'
@@ -58,11 +53,6 @@ const settingsStore = useUiSettingsStore()
 const chatState = useChatState()
 const { setSessionKeyResolver, restoreSessionDraft } = useChatInput()
 setSessionKeyResolver(() => chatState.sessionKey)
-const taskBarState = useTaskBarState()
-const goalbarState = useGoalState()
-const bgAgentsState = useBackgroundAgents()
-const musicGenState = useMusicGen()
-const videoGenState = useVideoGen()
 const sessionsState = useSessionsState()
 const agentsState = useAgentsState()
 const { loadCommands, setCurrentAgent, allCommands, isLoaded } = useCommandState()
@@ -91,6 +81,12 @@ const isBusyAllowedCommand = (text: string): boolean => {
     const name = (trimmed.slice(1).split(/\s+/)[0] || '').toLowerCase()
     return allCommands.value.some(cmd => cmd.name.toLowerCase() === name && (cmd.source === 'prompt' || cmd.source === 'skill'))
 }
+
+const currentSessionOwner = computed(() => chatState.currentSession?.ownerExtensionId)
+const isOwnerExtensionDisabled = computed(() => Boolean(chatState.currentSession?.ownerDisabled))
+const messageFooterViews = computed(() =>
+    getExtensionViewsBySlot('chat-message-footer', { sessionOwner: currentSessionOwner.value }),
+)
 
 // Refs
 const messagesContainerRef = ref<HTMLDivElement | null>(null)
@@ -188,12 +184,8 @@ const currentSessionName = computed(() => {
     const sessionKey = chatState.sessionKey
     if (!sessionKey) return ''
 
-    // 从 sessionsState 四个桶中依次查找（patchSession / triggerSessionRename 会更新这里）
-    const found =
-        sessionsState.sessionsResult?.sessions.find((s: SessionRow) => s.id === sessionKey)
-        || sessionsState.taskSessionsResult?.sessions.find((s: SessionRow) => s.id === sessionKey)
-        || sessionsState.archivedSessionsResult?.sessions.find((s: SessionRow) => s.id === sessionKey)
-        || sessionsState.deletedSessionsResult?.sessions.find((s: SessionRow) => s.id === sessionKey)
+    // 从核心桶与扩展声明式桶统一查找（patchSession / triggerSessionRename 会更新这里）
+    const found = sessionsState.findSessionLocal(sessionKey)
     if (found) {
         return found.name || truncateText(found.name, 9) || '新对话'
     }
@@ -358,94 +350,27 @@ const handleSend = async (mode?: BusySendBehavior) => {
         return
     }
 
-    // /taskbar：客户端命令——重现并展开会话工作步骤面板，不经服务端。
-    // 服务端同名扩展命令在 rpc 宿主下是静默 no-op，
-    // 纯 UI 操作在 busy 时也放行（恰恰是模型跑着、面板被关后最需要看的时刻）。
-    // 注意：下方正则字面量与 "Case 1: Busy + no text" 注释均为
-    // tests/taskbar-restore-command.test.ts 的次序锚点，改名/移动须同步测试。
-    const taskBarCommand = /^\/taskbar(?:\s|$)/i.test(inputText)
-    if (taskBarCommand && !hasAttachments) {
-        if (chatInputRef.value) {
-            chatInputRef.value.inputText = ''
+    // 扩展动态注册的本地斜杠命令（通过 ctx.commands.register 注册，如 /goalbar /taskbar /bgagents /musicbar /videobar）
+    if (!hasAttachments && inputText.trim().startsWith('/')) {
+        if (await tryExecuteExtensionCommand(inputText)) {
+            if (chatInputRef.value) {
+                chatInputRef.value.inputText = ''
+            }
+            return
         }
-        if (!taskBarState.restore()) {
-            useToast().info(t('home.noTaskBar'))
-        }
-        return
-    }
-
-    // /goalbar：客户端命令——重现自动续跑状态条，不经服务端（/goal 是服务端真命令，
-    // 裸 /goal = 帮助，不能劫持）。纯 UI 操作 busy 时也放行（同 /taskbar——
-    // 恰恰是模型跑着、状态条被关后最需要看的时刻）。
-    // 正则字面量被 tests/busy-send-pills.test.ts 注册表↔HomeView 对齐测试锚定。
-    const goalbarCommand = /^\/goalbar(?:\s|$)/i.test(inputText)
-    if (goalbarCommand && !hasAttachments) {
-        if (chatInputRef.value) {
-            chatInputRef.value.inputText = ''
-        }
-        if (!goalbarState.restore()) {
-            useToast().info(t('home.noGoalRunning'))
-        }
-        return
-    }
-
-    // /bgagents：客户端命令——切换后台子代理面板（输入框上方 BgAgentsBar 的浮出清单），
-    // 不经服务端。纯 UI 操作 busy 时也放行（同 /taskbar——恰恰是工人跑着、最需要看的时刻）。
-    // 正则字面量被 tests/busy-send-pills.test.ts 注册表↔HomeView 对齐测试锚定。
-    const bgAgentsCommand = /^\/bgagents(?:\s|$)/i.test(inputText)
-    if (bgAgentsCommand && !hasAttachments) {
-        if (chatInputRef.value) {
-            chatInputRef.value.inputText = ''
-        }
-        if (!bgAgentsState.togglePanel()) {
-            useToast().info(t('home.noBackgroundAgents'))
-        }
-        return
-    }
-
-    // /musicbar：客户端命令——切换音乐生成状态条（输入框上方 MusicBar 的逐曲清单），
-    // 不经服务端。纯 UI 操作 busy 时也放行（同 /bgagents——音乐在后台生成、恰恰是最
-    // 需要看进度的时刻）。正则字面量被注册表↔HomeView 对齐测试锚定。
-    const musicBarCommand = /^\/musicbar(?:\s|$)/i.test(inputText)
-    if (musicBarCommand && !hasAttachments) {
-        if (chatInputRef.value) {
-            chatInputRef.value.inputText = ''
-        }
-        if (!musicGenState.togglePanel()) {
-            useToast().info(t('home.noMusicTasks'))
-        }
-        return
-    }
-
-    // /videobar：客户端命令——切换视频生成状态条（输入框上方 VideoBar 的逐条清单），
-    // 不经服务端。纯 UI 操作 busy 时也放行（同 /musicbar——视频在后台生成、恰恰是
-    // 最需要看进度的时刻）。正则字面量被注册表↔HomeView 对齐测试锚定。
-    const videoBarCommand = /^\/videobar(?:\s|$)/i.test(inputText)
-    if (videoBarCommand && !hasAttachments) {
-        if (chatInputRef.value) {
-            chatInputRef.value.inputText = ''
-        }
-        if (!videoGenState.togglePanel()) {
-            useToast().info(t('home.noVideoTasks'))
-        }
-        return
     }
 
     // /compact 不在此拦截：与其它命令统一走 /chat 命令路径（服务端 streamCommandDeferred
     // 先开流发 compaction_start 驱动瞬态压缩行，完成后回执「会话已压缩」并持久化，
     // 展示与其它命令回执一致）。此前拦截到专用端点 + toast 反馈，交互不统一。
 
-    // 群会话命令守卫（v2）：prompt/skill 资源命令已在服务端 team-chat 端点展开
-    // 投递（与普通会话 /chat 命令路同语义）——放行；内置/扩展命令（/compact
-    // /model 等主会话语义，控制端点打向 hub 壳）仍拦下；未知 /xxx 透传（服务端
-    // 未命中原文投给成员，与普通会话透传语义一致）。上方纯 UI 客户端命令
-    // （tree/taskbar 等面板开关）不受影响。
-    if (currentGroupSessionId.value && inputText.startsWith('/') && !hasAttachments) {
+    // 通用会话能力门控（capabilities.builtinCommands === false）：放行 prompt/skill 资源命令，拦截内置/扩展命令
+    if (!currentSessionCaps.value.builtinCommands && inputText.startsWith('/') && !hasAttachments) {
         const head = (inputText.slice(1).split(/\s/)[0] ?? '').toLowerCase()
         const blocked = isLoaded.value && allCommands.value.some(cmd =>
             (cmd.source === 'builtin' || cmd.source === 'extension') && cmd.name.toLowerCase() === head)
         if (blocked) {
-            useToast().info(t('chat.groupCommandBlocked'), 3000)
+            useToast().info(t('chat.commandBlocked'), 3000)
             return
         }
     }
@@ -466,55 +391,57 @@ const handleSend = async (mode?: BusySendBehavior) => {
         chatInputRef.value.attachments = []
     }
 
-    // 群会话不走普通会话的 busy 双通道（M4）：steer/follow 控制端点打向 hub 壳
-    // 会话（消息黑洞），群空文本 abort 也无本地语义（停止走 GroupTurnBar 的 stop
-    // 端点）——POST 在途/排队等待期的再发由群分支自己排队（服务端 waiting 链
-    // 承载）。附件处理与 Case 3 同构：图片交群分支 toast 丢弃，文件内容 append
-    // 进文本；空文本空附件时群分支静默 return（与非 busy 路径行为一致）
-    if (currentGroupSessionId.value) {
-        let groupText = inputText
-        const groupImages: ChatAttachment[] = []
-        for (const att of rawAttachments) {
-            if (att.mimeType?.startsWith('image/')) groupImages.push(att)
-            else if (att.content) groupText += `\n=== File Content: ${att.name || 'attachment'} ===\n${att.content}\n==============================\n`
-        }
-        await chatState.sendMessage(groupText, [...groupImages])
-        // 与普通发送同款强制回底（messages watcher 只在非上翻态兑底，上翻中
-        // 发送也要跟到最新消息）
-        scrollToBottom(true)
-        return
-    }
-
     // Case 1: Busy + no text → abort
     if (isBusy.value && !inputText && !hasAttachments) {
         await chatState.abortChat()
         return
     }
 
-    // Case 2: Busy + has text
-    if (isBusy.value && inputText) {
+    // Case 2: Busy + has text or attachments
+    if (isBusy.value && (inputText || hasAttachments)) {
         // /follow-up /steer /abort：走控制 API，不经 /chat
-        if (await trySendDeliveryCommand(inputText, rawAttachments)) return
+        if (inputText && await trySendDeliveryCommand(inputText, rawAttachments)) return
 
         // 已知命令按命令表精确匹配首 token（未加载时保守回退为 startsWith）；未知的 /xxx
         // （如路径开头的消息）作为普通文本、! 开头均走 steer/follow-up。
         // busy 期仅资源命令（prompt 模板 / skill，如 /handoff）放行——落到下方 steer/follow-up
         // 同路径（服务端 /follow-up、/steer 两端点 resolveResourceInvocation 展开后排队或注入；
         // /chat busy 门禁对资源命令一律 409）；其余已知命令 busy 不可用。
-        if (inputText.startsWith('/') && isCommandInvocation(inputText, knownCommandNames) && !isBusyAllowedCommand(inputText)) {
+        if (inputText && inputText.startsWith('/') && isCommandInvocation(inputText, knownCommandNames) && !isBusyAllowedCommand(inputText)) {
             useToast().warning(t('home.commandNotAvailableWhileBusy'))
-            // 恢复输入框内容
+            // 恢复输入框内容与附件
             if (chatInputRef.value) {
                 chatInputRef.value.inputText = inputText
+                chatInputRef.value.attachments = rawAttachments
             }
             return
         }
         // 非命令文本 / 资源命令：显式 mode（busy 双通道按钮：插入/排队）优先；
-        // Enter 等无 mode 入口回落 busySendBehavior 设置默认
-        const sendMode = mode === 'steer' || mode === 'follow' ? mode : settingsStore.busySendBehavior
+        // Enter 等无 mode 入口回落 busySendBehavior 设置默认；若会话禁用 steer 则一律收敛为 follow
+        let busyPayloadText = inputText
+        let busyAppendedFiles = ''
+        for (const att of rawAttachments) {
+            if (!att.mimeType.startsWith('image/') && att.content) {
+                busyAppendedFiles += `\n=== File Content: ${att.name || 'attachment'} ===\n${att.content}\n==============================\n`
+            }
+        }
+        if (busyAppendedFiles) {
+            busyPayloadText = busyPayloadText ? `${busyPayloadText}\n${busyAppendedFiles}` : busyAppendedFiles.trim()
+        }
+        // 忙态下仅含纯图片附件且无文本时，steer/follow-up 不支持图片附件：恢复附件并提示，禁止穿透到 Case 3 撞 409
+        if (!busyPayloadText.trim()) {
+            if (chatInputRef.value) {
+                chatInputRef.value.inputText = inputText
+                chatInputRef.value.attachments = rawAttachments
+            }
+            useToast().warning(t('home.commandNotAvailableWhileBusy'))
+            return
+        }
+        const rawMode = mode === 'steer' || mode === 'follow' ? mode : settingsStore.busySendBehavior
+        const sendMode = currentSessionCaps.value.steer ? rawMode : 'follow'
         const sent = sendMode === 'follow'
-            ? await chatState.followMessage(inputText)
-            : await chatState.steerMessage(inputText)
+            ? await chatState.followMessage(busyPayloadText)
+            : await chatState.steerMessage(busyPayloadText)
         if (!sent) {
             // API 失败：恢复输入框文本与附件，方便修改后重发（消息未入队，不会静默丢失）
             if (chatInputRef.value) {
@@ -566,12 +493,6 @@ const handleSend = async (mode?: BusySendBehavior) => {
         // updateSessionLocal 是 Object.assign 合并，patch 只放有值的键，
         // 避免 undefined 覆盖服务端返回的默认值，也保证只选思考级别时同样回填
         chatOverrides = chatInputRef.value?.consumePendingOverrides()
-        // 创建期权限模式：本地立即落地（丢创建竞态 GET），随首条消息体由服务端
-        // 在 prompt 前落账——首轮 tool call 即读到所选档
-        const pendingMode = chatOverrides?.permissionMode
-        if (pendingMode) {
-            usePermissionMode().markAppliedMode(targetSessionKey, pendingMode as PermissionMode)
-        }
         const overridePatch: Partial<SessionRow> = {}
         const overrideSplit = chatOverrides?.model ? splitModelId(chatOverrides.model) : null
         if (overrideSplit) {
@@ -588,6 +509,12 @@ const handleSend = async (mode?: BusySendBehavior) => {
             // 首屏标签即为用户选择的模型/思考级别
             chatState.patchSessionRowEverywhere(targetSessionKey, overridePatch)
         }
+    }
+
+    // 统一在发消息前收集所有扩展注册的顶层 prompt 参数（覆盖新会话与已有会话，与 SDK 契约一致）
+    const extPromptOpts = collectExtensionPromptOptions()
+    if (Object.keys(extPromptOpts).length > 0) {
+        chatOverrides = { ...(chatOverrides ?? {}), ...extPromptOpts }
     }
 
     // 新会话首条消息：入口（上方统一记录）时 sessionKey 尚为空，此处创建会话后补记。
@@ -875,41 +802,18 @@ function handleWorkspaceShortcut(e: KeyboardEvent) {
 // - 需要已选中 agent（面板内容依赖 agent workspace）
 // - canShow 不含 isOpen：供移动端 drawer DOM 始终挂载，让 daisyUI drawer-toggle
 //   动画能走；isOpen 仅影响 PC 内联 panel 是否 mount。
-const canShowWorkspacePanel = computed(() => !!chatState.agentsSelectedId)
+const currentSessionCaps = computed(() => {
+    const key = chatState.sessionKey
+    const row = key ? sessionsState.findSessionLocal(key) : undefined
+    return getSessionCapabilities(row)
+})
+
+const canShowWorkspacePanel = computed(() =>
+    Boolean(chatState.agentsSelectedId) && currentSessionCaps.value.workspace,
+)
 const showWorkspacePanel = computed(() =>
     wsPanel.isOpen.value && canShowWorkspacePanel.value,
 )
-
-// 当前会话是群（行级身份判定：分类/agentId，非桶位置——归档群也前置群管理
-// tab）→ 右栏前置「群管理」tab（查看/管理群内各 bot）。非群会话不传（tab
-// 不渲染，群管理内容组件不挂载）
-const currentGroupSessionId = computed(() => {
-    const key = chatState.sessionKey
-    if (!key) return undefined
-    const row = useSessionsState().findSessionLocal(key)
-    return row && isGroupSessionRow(row) ? key : undefined
-})
-
-// 群回合等待态（当前会话是群且 queue 非空）：消息区尾部等待指示器 + 在飞成员进度数据源
-const groupTurnBusy = computed(() => {
-    if (!currentGroupSessionId.value) return false
-    const sd = chatState.sessionsMap.get(chatState.sessionKey)
-    return sd?.groupTurnBusy === true
-})
-const groupTurnProgressLabel = computed(() => {
-    if (!currentGroupSessionId.value) return ''
-    const p = chatState.sessionsMap.get(chatState.sessionKey)?.groupTurnProgress
-    if (!p || p.activeMemberNames.length === 0) return ''
-    const names = p.activeMemberNames.join(t('chat.groupTurnBar.nameSep'))
-    if (p.picks.length > 1) {
-        return t('chat.groupTurnBar.replyingProgress', {
-            names,
-            done: p.completedMemberKeys.length,
-            total: p.picks.length,
-        })
-    }
-    return t('chat.groupTurnBar.replying', { names })
-})
 
 // 移动端判断与 tailwind lg 断点一致（1024px）
 const isMobile = useMediaQuery('(max-width: 1023px)')
@@ -1137,18 +1041,14 @@ async function applyDefaultSessionBehavior() {
                             :get-branch-info="getBranchInfo" @copy="copyMessage" @read-aloud="readAloud"
                             @retry="retryMessage" @edit="editMessage"
                             @fork="forkMessage" @navigate-branch="navigateBranch" />
+                        <!-- 通用消息流底部扩展槽位（chat-message-footer，如群聊成员等待气泡） -->
+                        <template v-for="v in messageFooterViews" :key="`${v.extensionId}:${v.id}:${v.hash ?? ''}`">
+                            <ExtensionViewHost
+                                :entry="v"
+                                :view-props="{ sessionKey: chatState.sessionKey }"
+                            />
+                        </template>
                     </div>
-
-                    <!-- 群回合等待态：展示当前正在回复的成员与进度（若未到达具体进度帧则仅显打字点） -->
-                    <Transition name="fade-up">
-                        <div v-if="groupTurnBusy" class="mx-auto w-full px-2 py-1"
-                            :class="{ 'lg:pl-4': settingsStore.isSessionTreeRailVisible }">
-                            <div class="chat-bubble bg-base-200/80 px-4 py-2.5 rounded-xl w-fit flex items-center gap-2 text-xs text-base-content/70">
-                                <span class="loading loading-dots loading-sm text-base-content/60"></span>
-                                <span v-if="groupTurnProgressLabel">{{ groupTurnProgressLabel }}</span>
-                            </div>
-                        </div>
-                    </Transition>
 
                     <!-- Scroll to bottom FAB -->
                     <Transition name="fade-up">
@@ -1164,9 +1064,17 @@ async function applyDefaultSessionBehavior() {
             <!-- 输入框上方扩展 dock 区（各 widget 自决定显隐，新会话页不挂载） -->
             <ChatDockArea v-if="!isNewSessionPage && !isCreatingSession" />
 
+            <!-- 归属扩展已禁用时的通用只读提示条（零具体扩展特判） -->
+            <div v-if="!isNewSessionPage && !isCreatingSession && isOwnerExtensionDisabled"
+                class="mx-auto w-full max-w-3xl px-3 pb-1">
+                <div class="alert alert-warning text-xs py-2 px-3">
+                    <span>{{ $t('extensions.ownerDisabledBanner', { id: currentSessionOwner || '' }) }}</span>
+                </div>
+            </div>
+
             <!-- ChatInput：非新会话页固定在底部（新会话页的输入框居中展示在欢迎区）。viewer 打开时被覆盖 -->
             <ChatInput v-if="!isNewSessionPage && !isCreatingSession" ref="chatInputRef" :is-busy="isBusy"
-                :disabled="false" @send="handleSend" />
+                :disabled="isOwnerExtensionDisabled" @send="handleSend" />
 
             <!-- Workspace Viewer：全屏覆盖层（盖住 header/主区/输入框）。挂在 Chat Area 列上，
                  聊天区保持挂载、scrollTop 天然保留——从文件/diff 返回时不会卸载重建导致滚动跳动。
@@ -1178,21 +1086,15 @@ async function applyDefaultSessionBehavior() {
             <VoiceChatOverlay :is-open="isVoiceChatActive" :status="voiceStatus" :transcript="transcript"
                 :speaking-text="currentlySpeakingText" :is-waiting="isWaitingForAudio" @close="stopVoiceChat" />
 
-            <!-- Media Preview Overlay (shared image lightbox & file viewer) -->
-            <MediaPreviewOverlay />
+            <!-- MediaPreviewOverlay 已提升至 MainLayout 全局挂载，供任意路由与扩展弹层复用 -->
 
             <SessionTreeModal :open="showSessionTreeModal" :entries="chatState.sessionTree"
                 :leaf-id="chatState.sessionLeafId" :busy="sessionTreeBusy"
                 @close="showSessionTreeModal = false" @jump-to-entry="handleJumpToTreeEntry" />
-
-            <!-- 代理轨迹抽屉（全局状态驱动，ToolInvocation / BgAgentsBar / AgentGroupTasks 打开） -->
-            <AgentTraceDrawer />
         </div>
 
-        <!-- Workspace Panel (PC 右侧侧栏，可拖宽)。!isMobile：移动端由 drawer 实例负责，
-             避免 CSS 隐藏的 PC 实例与 drawer 实例同时挂载、双份拉数据。 -->
         <WorkspacePanel v-if="showWorkspacePanel && !isMobile" :agent-id="chatState.agentsSelectedId || ''"
-            :group-session-id="currentGroupSessionId" class="hidden lg:contents" />
+            class="hidden lg:contents" />
 
         <!-- Workspace Panel (移动端右侧 drawer，与 AppSidebar 左侧 drawer 的模式一致)
              drawer-end 让它从右侧滑出。canShow 不含 isOpen： DOM 常驻才能走 daisyUI 动画。
@@ -1207,7 +1109,7 @@ async function applyDefaultSessionBehavior() {
                 <!-- 90vw：四 tab（群/智能体/文件/Git）图标+文字在移动端不换行；500px 上限防平板过宽 -->
                 <div class="h-full bg-base-100" style="width: min(90vw, 500px)">
                     <WorkspacePanel v-if="mobilePanelMounted" :agent-id="chatState.agentsSelectedId || ''"
-                        :group-session-id="currentGroupSessionId" :mobile="true" />
+                        :mobile="true" />
                 </div>
             </div>
         </div>

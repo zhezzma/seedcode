@@ -59,36 +59,19 @@ test('ChatInput: busyCommandText 覆盖全部「mode 不消费」路径（服务
     assert.ok(!commandInvocationSource.includes('taskbar'), 'client command /taskbar must not leak into isCommandInvocation')
 })
 
-test('isClientInterceptedCommand: 语义与 HomeView 拦截分支逐字对齐（tree 精确区分大小写 / taskbar 前缀忽略大小写）', () => {
-    // /tree：HomeView isTreeCommand = inputText.trim() === '/tree'（区分大小写、无参数）
+test('isClientInterceptedCommand: 语义与 HomeView 拦截分支逐字对齐（tree 精确区分大小写）', () => {
     assert.equal(isClientInterceptedCommand('/tree'), true)
-    assert.equal(isClientInterceptedCommand('/tree '), true) // 调用方容忍未修剪文本（内部 trim）
+    assert.equal(isClientInterceptedCommand('/tree '), true)
     assert.equal(isClientInterceptedCommand('/tree extra'), false)
     assert.equal(isClientInterceptedCommand('/Tree'), false)
-    // /taskbar：HomeView taskBarCommand = /^\/taskbar(?:\s|$)/i（前缀、忽略大小写）
-    assert.equal(isClientInterceptedCommand('/taskbar'), true)
-    assert.equal(isClientInterceptedCommand('/taskbar xxx'), true)
-    assert.equal(isClientInterceptedCommand('/TASKBAR'), true)
-    assert.equal(isClientInterceptedCommand('/taskbarX'), false)
-    // /goalbar：同 taskbar 前缀语义（/goal 服务端命令不被误伤）
-    assert.equal(isClientInterceptedCommand('/goalbar'), true)
-    assert.equal(isClientInterceptedCommand('/goalbar xxx'), true)
-    assert.equal(isClientInterceptedCommand('/GoalBar'), true)
-    assert.equal(isClientInterceptedCommand('/goalbarX'), false)
     assert.equal(isClientInterceptedCommand('/goal resume'), false, '/goal 子命令必须透传服务端，不得被前缀误伤')
-    // /bgagents：同 taskbar/goalbar 前缀语义（面板切换无参数，参数被忽略）
-    assert.equal(isClientInterceptedCommand('/bgagents'), true)
-    assert.equal(isClientInterceptedCommand('/bgagents xxx'), true)
-    assert.equal(isClientInterceptedCommand('/BGAGENTS'), true)
-    assert.equal(isClientInterceptedCommand('/bgagentsX'), false)
-    // 服务端命令与非命令不命中
     assert.equal(isClientInterceptedCommand('/steer xxx'), false)
     assert.equal(isClientInterceptedCommand('/compact'), false)
     assert.equal(isClientInterceptedCommand('tree'), false)
     assert.equal(isClientInterceptedCommand(''), false)
 })
 
-test('注册表↔HomeView 对齐：每个标注 intercept 的客户端命令在 handleSend 中都有对应拦截分支', () => {
+test('注册表↔HomeView 对齐：每个标注 intercept 的核心客户端命令在 handleSend 中都有对应拦截分支', () => {
     for (const cmd of CLIENT_COMMANDS.filter(c => c.intercept)) {
         if (cmd.intercept === 'exact') {
             assert.match(homeViewSource, new RegExp(`=== '/${cmd.name}'`), `client command /${cmd.name} (exact) has no handleSend branch`)
@@ -97,7 +80,7 @@ test('注册表↔HomeView 对齐：每个标注 intercept 的客户端命令在
         }
     }
     assert.ok(CLIENT_COMMANDS.some(c => c.intercept === 'exact'), 'registry should have at least one exact command wired')
-    assert.ok(CLIENT_COMMANDS.some(c => c.intercept === 'prefix'), 'registry should have at least one prefix command wired')
+    assert.match(homeViewSource, /tryExecuteExtensionCommand/, 'HomeView must delegate dynamic extension commands')
 })
 
 test('ChatInput: 原 send/stop 按钮退为 v-else 分支（不再承担 busy+有文字 的发送）', () => {
@@ -111,16 +94,16 @@ test('ChatInput: 主色高亮跟随 busySendBehavior 设置（steer→warning / 
     const emphasized = extractFn(chatInputSource, 'busySteerEmphasized')
     assert.match(emphasized, /settingsStore\.busySendBehavior === 'steer'/)
     assert.match(chatInputSource, /busySteerEmphasized \? 'btn-warning/)
-    assert.match(chatInputSource, /!busySteerEmphasized \? 'btn-primary/)
+    assert.match(chatInputSource, /\(!busySteerEmphasized \|\| !sessionCapabilities\.steer\) \? 'btn-primary/)
 })
 
 test('HomeView: handleSend 显式 mode 优先，无 mode 回落 busySendBehavior（Enter 默认通道）', () => {
     const fn = extractFn(homeViewSource, 'handleSend')
     assert.match(fn, /mode\?: BusySendBehavior/)
     assert.match(fn, /mode === 'steer' \|\| mode === 'follow' \? mode : settingsStore\.busySendBehavior/)
-    // 回落逻辑驱动 steerMessage/followMessage 分流（与旧行为一致）
-    assert.match(fn, /sendMode === 'follow'\s*\n\s*\? await chatState\.followMessage\(inputText\)/)
-    assert.match(fn, /: await chatState\.steerMessage\(inputText\)/)
+    // 回落逻辑驱动 steerMessage/followMessage 分流（与旧行为一致，且携带追加后的非图片附件内容）
+    assert.match(fn, /sendMode === 'follow'\s*\n\s*\? await chatState\.followMessage\(busyPayloadText\)/)
+    assert.match(fn, /: await chatState\.steerMessage\(busyPayloadText\)/)
 })
 
 test('设置项保留：busySendBehavior 仍在 store 中作为发送键默认通道（未被误删）', () => {

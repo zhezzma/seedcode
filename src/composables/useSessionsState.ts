@@ -7,11 +7,46 @@ import {
     mergeSessionToRouteState,
     moveSessionToRouteState,
     normalizeSessionRouteState,
+    removeSessionFromExtensionBuckets,
     removeSessionFromResult,
     type SessionRouteState,
 } from './session-route-state'
+import { getExtensionViewsBySlot } from '../extensions/extension-registry'
+
+import type { SessionCapabilities, SessionDeleteActionMeta } from '../extensions/types.ts'
 
 // ==================== Types ====================
+export const DEFAULT_SESSION_CAPABILITIES: SessionCapabilities = {
+    branching: true,
+    steer: true,
+    modelConfig: true,
+    compaction: true,
+    builtinCommands: true,
+    workspace: true,
+    imageAttachments: true,
+    schedulable: true,
+    rename: true,
+    sessionInfo: true,
+}
+
+export function getSessionCapabilities(
+    row: { capabilities?: Partial<SessionCapabilities> } | null | undefined,
+): SessionCapabilities {
+    if (!row?.capabilities) return DEFAULT_SESSION_CAPABILITIES
+    return {
+        branching: row.capabilities.branching !== false,
+        steer: row.capabilities.steer !== false,
+        modelConfig: row.capabilities.modelConfig !== false,
+        compaction: row.capabilities.compaction !== false,
+        builtinCommands: row.capabilities.builtinCommands !== false,
+        workspace: row.capabilities.workspace !== false,
+        imageAttachments: row.capabilities.imageAttachments !== false,
+        schedulable: row.capabilities.schedulable !== false,
+        rename: row.capabilities.rename !== false,
+        sessionInfo: row.capabilities.sessionInfo !== false,
+    }
+}
+
 export interface SessionRow {
     id: string
     agentId?: string
@@ -28,6 +63,20 @@ export interface SessionRow {
     path?: string
     thinkingLevel?: string
     sessionCategory?: SessionCategory
+    /** 归属扩展 ID（由服务端 origin provider 声明，驱动扩展插槽按会话匹配） */
+    ownerExtensionId?: string
+    /** 归属扩展当前是否被全局或当前智能体禁用（由服务端 session-detail 统一计算） */
+    ownerDisabled?: boolean
+    /** 侧栏展示图标名（由服务端 origin provider 声明） */
+    icon?: string
+    /** 侧栏展示净化 SVG 图标（由服务端 session-detail 统一解析下发，零客户端图标名硬编码） */
+    iconSvg?: string
+    /** 侧栏分组显示名（由服务端 origin provider 声明） */
+    groupLabel?: string
+    /** 侧栏删除菜单文案与确认提示（由服务端 origin provider 声明） */
+    deleteAction?: SessionDeleteActionMeta
+    /** 会话能力矩阵（缺省全 true） */
+    capabilities?: SessionCapabilities
     archived?: boolean
     pinned?: boolean
     /** 软删（回收站桶标记；归档过再删的恢复后回归档桶，archived 独立保留） */
@@ -47,20 +96,31 @@ export interface SessionsResult {
 export interface SessionsState {
     /** 普通会话（侧栏「对话」tab 数据源） */
     sessionsResult: SessionsResult | null
-    /** 计划会话（侧栏「计划」tab + cron 执行目标候选） */
-    taskSessionsResult: SessionsResult | null
     /** 已归档会话（侧栏「归档」tab 数据源） */
     archivedSessionsResult: SessionsResult | null
     /** 回收站（侧栏「回收站」tab 数据源，软删会话） */
     deletedSessionsResult: SessionsResult | null
+    /** 扩展声明式会话桶（sidebar-session-bucket，按 bucketKey 索引） */
+    extensionBuckets: Record<string, SessionsResult | null>
 }
 
 const state = reactive<SessionsState>({
     sessionsResult: null,
-    taskSessionsResult: null,
     archivedSessionsResult: null,
     deletedSessionsResult: null,
+    extensionBuckets: {},
 })
+
+/** 从当前活跃扩展清单派生 category → bucketKey 映射（扩展热禁用后立即剔除，不留陈旧路由）。 */
+const resolveCategoryBuckets = (): Record<string, string> => {
+    const map: Record<string, string> = {}
+    for (const v of getExtensionViewsBySlot('sidebar-session-bucket')) {
+        if (v.mode === 'declarative' && v.category) {
+            map[v.category] = `ext:${v.extensionId}:${v.id}`
+        }
+    }
+    return map
+}
 
 // Session ID → SessionRow 的索引，用于 O(1) 快速查找
 const sessionsIndex = new Map<string, SessionRow>()
@@ -70,9 +130,11 @@ const sessionsIndex = new Map<string, SessionRow>()
 const rebuildIndex = () => {
     sessionsIndex.clear()
     state.sessionsResult?.sessions?.forEach(s => sessionsIndex.set(s.id, s))
-    state.taskSessionsResult?.sessions?.forEach(s => sessionsIndex.set(s.id, s))
     state.archivedSessionsResult?.sessions?.forEach(s => sessionsIndex.set(s.id, s))
     state.deletedSessionsResult?.sessions?.forEach(s => sessionsIndex.set(s.id, s))
+    for (const bucket of Object.values(state.extensionBuckets)) {
+        bucket?.sessions?.forEach(s => sessionsIndex.set(s.id, s))
+    }
 }
 
 
@@ -84,21 +146,27 @@ const upsertSessionByRouteState = (session: SessionRow, routeState?: SessionRout
     }
     // merge（按 modified 定位插入）而非 move（置顶）：单查回填不得改变列表排序
     //（排序权威在服务端；点击会话/冷启动回填跳到最前是 bug，见回收站点击跳序）
-    Object.assign(state, mergeSessionToRouteState(state, nextSession, normalized))
+    Object.assign(state, mergeSessionToRouteState(state, nextSession, normalized, resolveCategoryBuckets()))
     // 索引必须存桶里的同一个实例：mergeSessionToRouteState 内部会再展开一次生成
     // 桶行副本，若索引存 nextSession 本体，getSessionById 返回的行就会与列表行
     // 分叉（历史 bug：currentSession 与侧边栏各行其是，单侧写入"看起来没生效"）
     sessionsIndex.set(session.id, findSessionLocal(session.id) ?? nextSession)
 }
 
-const findSessionLocal = (id: string) =>
-    state.sessionsResult?.sessions?.find((s: SessionRow) => s.id === id)
-    || state.taskSessionsResult?.sessions?.find((s: SessionRow) => s.id === id)
-    || state.archivedSessionsResult?.sessions?.find((s: SessionRow) => s.id === id)
-    || state.deletedSessionsResult?.sessions?.find((s: SessionRow) => s.id === id)
+const findSessionLocal = (id: string) => {
+    const core = state.sessionsResult?.sessions?.find((s: SessionRow) => s.id === id)
+        || state.archivedSessionsResult?.sessions?.find((s: SessionRow) => s.id === id)
+        || state.deletedSessionsResult?.sessions?.find((s: SessionRow) => s.id === id)
+    if (core) return core
+    for (const bucket of Object.values(state.extensionBuckets)) {
+        const hit = bucket?.sessions?.find((s: SessionRow) => s.id === id)
+        if (hit) return hit
+    }
+    return undefined
+}
 
 // sessions 变更时自动重建索引（模块级全局 watcher）
-watch(() => [state.sessionsResult, state.taskSessionsResult, state.archivedSessionsResult, state.deletedSessionsResult], rebuildIndex, { immediate: true, deep: false })
+watch(() => [state.sessionsResult, state.archivedSessionsResult, state.deletedSessionsResult, state.extensionBuckets], rebuildIndex, { immediate: true, deep: false })
 
 const loadSessions = async (_opts?: any) => {
     const result = await apiGet<SessionsResult>('/api/sessions')
@@ -106,21 +174,50 @@ const loadSessions = async (_opts?: any) => {
 }
 
 // 懒加载请求序号：归档/取消归档会本地搬运桶内容，晚到的旧响应不得覆盖新状态
-let taskSessionsRequestId = 0
+const bucketRequestIds = new Map<string, number>()
 let archivedSessionsRequestId = 0
 let deletedSessionsRequestId = 0
 
-// 侧栏 tab 懒加载依赖返回值区分成败：失败返回 null（桶保持旧值），成功返回结果或空列表
-const loadTaskSessions = async (page = 1, pageSize = 50): Promise<SessionsResult | null> => {
-    const requestId = ++taskSessionsRequestId
+/** 裁剪已禁用/切网关失效的扩展会话桶，避免陈旧桶会话残留在 sessionsIndex / findSessionLocal 中。 */
+const pruneExtensionBuckets = (activeBucketKeys: Set<string>) => {
+    let changed = false
+    const nextBuckets: Record<string, SessionsResult | null> = {}
+    for (const [k, v] of Object.entries(state.extensionBuckets)) {
+        if (activeBucketKeys.has(k)) {
+            nextBuckets[k] = v
+        } else {
+            bucketRequestIds.delete(k)
+            changed = true
+        }
+    }
+    if (changed) {
+        state.extensionBuckets = nextBuckets
+    }
+}
+
+/** 通用声明式会话桶加载器（供 sidebar-session-bucket 插槽使用，endpoint 由服务端扩展 manifest 声明） */
+const loadExtensionBucketSessions = async (
+    bucketKey: string,
+    endpoint: string,
+    page = 1,
+    pageSize = 50,
+): Promise<SessionsResult | null> => {
+    const requestId = (bucketRequestIds.get(bucketKey) ?? 0) + 1
+    bucketRequestIds.set(bucketKey, requestId)
     try {
-        const result = await apiGet<SessionsResult>(`/api/extensions/scheduler/tasks?page=${page}&pageSize=${pageSize}`)
-        // 过期响应直接丢弃（内容可能不含期间发生的本地搬运），但按成功返回让 loadedTabs 正常落盘
-        if (requestId !== taskSessionsRequestId) return result || { sessions: [] }
-        state.taskSessionsResult = result || { sessions: [] }
-        return result || { sessions: [] }
+        const sep = endpoint.includes('?') ? '&' : '?'
+        const result = await apiGet<SessionsResult>(`${endpoint}${sep}page=${page}&pageSize=${pageSize}`)
+        if (bucketRequestIds.get(bucketKey) !== requestId) return result || { sessions: [] }
+        // 若在途期间该扩展桶被热禁用，放弃写回陈旧数据
+        const isActiveBucket = getExtensionViewsBySlot('sidebar-session-bucket').some(
+            (v) => v.mode === 'declarative' && `ext:${v.extensionId}:${v.id}` === bucketKey,
+        )
+        if (!isActiveBucket) return { sessions: [] }
+        const normalized = result || { sessions: [] }
+        state.extensionBuckets = { ...state.extensionBuckets, [bucketKey]: normalized }
+        return normalized
     } catch (error) {
-        console.error('Failed to load task sessions', error)
+        console.error('Failed to load extension bucket sessions:', bucketKey, error)
         return null
     }
 }
@@ -220,11 +317,11 @@ const archiveSession = async (id: string) => {
                 archived: true,
             }),
         }
-        Object.assign(state, moveSessionToRouteState(state, archivedSession, archivedSession))
+        Object.assign(state, moveSessionToRouteState(state, archivedSession, archivedSession, resolveCategoryBuckets()))
         sessionsIndex.set(id, findSessionLocal(id) ?? archivedSession)
     } else {
         state.sessionsResult = removeSessionFromResult(state.sessionsResult, id)
-        state.taskSessionsResult = removeSessionFromResult(state.taskSessionsResult, id)
+        state.extensionBuckets = removeSessionFromExtensionBuckets(state.extensionBuckets, id)
         state.archivedSessionsResult = removeSessionFromResult(state.archivedSessionsResult, id)
     }
 
@@ -243,11 +340,11 @@ const unarchiveSession = async (id: string) => {
                 archived: false,
             }),
         }
-        Object.assign(state, moveSessionToRouteState(state, restoredSession, restoredSession))
+        Object.assign(state, moveSessionToRouteState(state, restoredSession, restoredSession, resolveCategoryBuckets()))
         sessionsIndex.set(id, findSessionLocal(id) ?? restoredSession)
     } else {
         state.sessionsResult = removeSessionFromResult(state.sessionsResult, id)
-        state.taskSessionsResult = removeSessionFromResult(state.taskSessionsResult, id)
+        state.extensionBuckets = removeSessionFromExtensionBuckets(state.extensionBuckets, id)
         state.archivedSessionsResult = removeSessionFromResult(state.archivedSessionsResult, id)
     }
 
@@ -279,11 +376,11 @@ const relocateSessionToTrashLocal = (key: string) => {
                 deleted: true,
             }),
         }
-        Object.assign(state, moveSessionToRouteState(state, deletedSession, deletedSession))
+        Object.assign(state, moveSessionToRouteState(state, deletedSession, deletedSession, resolveCategoryBuckets()))
         sessionsIndex.set(key, findSessionLocal(key) ?? deletedSession)
     } else {
         state.sessionsResult = removeSessionFromResult(state.sessionsResult, key)
-        state.taskSessionsResult = removeSessionFromResult(state.taskSessionsResult, key)
+        state.extensionBuckets = removeSessionFromExtensionBuckets(state.extensionBuckets, key)
         state.archivedSessionsResult = removeSessionFromResult(state.archivedSessionsResult, key)
         state.deletedSessionsResult = removeSessionFromResult(state.deletedSessionsResult, key)
     }
@@ -312,7 +409,7 @@ const restoreSession = async (id: string) => {
                 deleted: false,
             }),
         }
-        Object.assign(state, moveSessionToRouteState(state, restoredSession, restoredSession))
+        Object.assign(state, moveSessionToRouteState(state, restoredSession, restoredSession, resolveCategoryBuckets()))
         sessionsIndex.set(id, findSessionLocal(id) ?? restoredSession)
     } else {
         state.deletedSessionsResult = removeSessionFromResult(state.deletedSessionsResult, id)
@@ -377,83 +474,10 @@ const getSessionById = async (
     }
 }
 
-// ── team-chat（群行随 /api/sessions 统一投影进对话桶；消息拉取/发送分流见 useChatState）──
-
-/** 群聊 hub agent 常量（两仓契约，服务端 HUB_AGENT_ID 同值）：hub 智能体身份判定
- *  （AgentDetail/WorkspacePanel 的 isHub、utils/team-member 的 HUB_AGENT_ID 等）。
- *  客户端唯一权威定义——其余消费处一律 import，不再本地重定义或内联字面量。 */
-export const TEAM_CHAT_HUB_AGENT = 'team-chat-hub'
-
-/** 行级群会话判定（单判 sessionCategory='group'——服务端 origin 分类是唯一权威，
- *  agentId=hub 不再兑底：hub 壳会话是普通会话，误判会让发送/分流走错端点）。
- *  归档桶/回收站回填的群行不在活跃列表也命中。全客户端唯一判定面
- *  ——ChatInput（@ 补全）、useChatInput（/ 补全群过滤）、useChatState（发送分流）、
- *  HomeView（命令守卫）统一调本 helper。 */
-export const isGroupSessionRow = (
-    row: { sessionCategory?: string | null } | null | undefined,
-): boolean =>
-    Boolean(row && row.sessionCategory === 'group')
-
-// ─── 两仓 WS 契约常量（服务端 turn-task.ts GROUP_STATE_EVENT/GROUP_REPORT_EVENT
-//     同值；改名须双仓同步——客户端消费面统一 import 此处常量，不内联字面量） ─────────────
-/** 群状态事件（busy 投影/回合起止；等待态关闭信号） */
-export const TEAM_STATE_EVENT = 'ext.team_state'
-/** 群消息事件（report 相回投后广播；客户端幂等拉新 /messages） */
-export const TEAM_REPORT_EVENT = 'ext.team_report'
-
-export type TeamGroupInlineSource = {
-    type: 'inline'
-    systemPrompt: string
-    /** 子代理级配置（全部可选；缺省逐项回退 team-chat 扩展默认/基线，与服务端 InlineMemberConfig 同构） */
-    provider?: string
-    model?: string
-    thinkingLevel?: string
-    disabledTools?: string[]
-    skills?: { type: 'inherit' } | { type: 'none' } | { type: 'custom'; disabledSkills?: string[] }
-    extensions?: string[]
-}
-
-export type TeamGroupExecutionMode = 'sequential' | 'parallel'
-
-export interface TeamGroupMemberInput {
-    /** 可选：沿用现有成员 key（编辑成员场景，保记忆连续；服务端 normalizeMembers
-     *  优先用传入 key，缺省按身份重算） */
-    key?: string
-    name: string
-    /** 可选：成员一句职责简介（供群主派活与 auto 路由参考） */
-    description?: string
-    source: { type: 'agent'; agentId: string } | TeamGroupInlineSource
-    persistent: boolean
-}
-
-/** 首建 hub 默认三件（透传 team-chat POST /groups：仅 hub 尚未创建时服务端
- *  消费，写为其 AgentConfig.defaultProvider/defaultModel/defaultThinkingLevel
- *  ——inline 成员「跟随群默认」的回退来源）。 */
-export interface TeamHubDefaults {
-    provider?: string
-    model?: string
-    thinkingLevel?: string
-}
-
-const createTeamGroup = async (input: { name: string; members: TeamGroupMemberInput[]; bulletin?: string; executionMode?: TeamGroupExecutionMode; hubDefaults?: TeamHubDefaults }) => {
-    const result = await apiPost<{ shellSessionId: string }>('/api/extensions/team-chat/groups', input)
-    // 群行随 /api/sessions 投影（建群即产壳会话行），刷新统一列表
-    await loadSessions()
-    return result
-}
-
-const deleteTeamGroup = async (shellSessionId: string) => {
-    await apiDelete(`/api/extensions/team-chat/groups/${encodeURIComponent(shellSessionId)}`)
-    // 解散=软删（对齐普通会话生命周期）：本地搬进回收站桶（恢复可回原桶；
-    // 物理清除=清空回收站时服务端 purge（成员子会话随 hub 库任务树连坐删））
-    relocateSessionToTrashLocal(shellSessionId)
-}
-
 const _sessionsState = Object.assign(state, {
     loadSessions,
-    loadTaskSessions,
-    createTeamGroup,
-    deleteTeamGroup,
+    loadExtensionBucketSessions,
+    pruneExtensionBuckets,
     loadArchivedSessions,
     loadDeletedSessions,
     patchSession,

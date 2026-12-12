@@ -137,7 +137,7 @@ test('useChatInput: 发送判定位于 handleKeydown 末段——补全面板与
     const fn = extractFn(read('src/composables/useChatInput.ts'), 'handleKeydown')
     const sendAt = fn.lastIndexOf('isSendShortcut(')
     assert.ok(sendAt > 0)
-    assert.ok(fn.indexOf('pathMentionVisible.value || memberPanelOpen') < sendAt, '#/@ 面板分支应先于发送')
+    assert.ok(fn.indexOf('pathMentionVisible.value || triggerPanelOpen') < sendAt, '补全面板分支应先于发送')
     assert.ok(fn.indexOf('if (commandSuggestionsVisible.value)') < sendAt, '命令建议分支应先于发送')
     assert.equal(fn.indexOf('onSend()', sendAt) > 0, true, '发送判定命中后调用 onSend')
 })
@@ -153,7 +153,7 @@ test('useChatInput: WebKit 下 IME 提交候选词的纯 Enter 以 isComposing=f
     // 3) 守卫在 handleKeydown 第一行，面板确认 / 命令建议 / 发送都在它之后
     const fn = extractFn(source, 'handleKeydown')
     const guardAt = fn.indexOf('isImeCommitEnter(')
-    assert.ok(guardAt > 0 && guardAt < fn.indexOf('pathMentionVisible.value || memberPanelOpen'), '守卫应先于面板分支')
+    assert.ok(guardAt > 0 && guardAt < fn.indexOf('pathMentionVisible.value || triggerPanelOpen'), '守卫应先于面板分支')
     assert.ok(guardAt < fn.lastIndexOf('isSendShortcut('), '守卫应先于发送判定')
     assert.match(fn.slice(guardAt, guardAt + 120), /^isImeCommitEnter\(e,\s*lastCompositionEndAt\.value\)\)\s*return/)
 })

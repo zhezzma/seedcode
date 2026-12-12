@@ -31,6 +31,7 @@ import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 import { writeClipboard } from '../utils/clipboard'
 import { localServer, restartLocalServer, switchGateway, gatewaySwitchBlockReason } from '../composables/local-server'
+import { clearExtensionEventCache } from '../composables/extension-events'
 import { parseGatewayShareQr } from '../utils/gateway-qr'
 import { normalizeSendShortcut } from '../utils/send-shortcut.ts'
 import QrScannerModal from '../components/QrScannerModal.vue'
@@ -338,6 +339,7 @@ const getTtsEngineLabel = (engine?: string) => {
 
 const logout = async () => {
     if (await confirm(t('settings.clearDataConfirm'), t('settings.confirmLogout'))) {
+        clearExtensionEventCache()
         configStore.clear()
         // 聊天/会话模块状态（sessionsMap、sseConnections、historyLoadedAt 等）不随路由
         // 清理，仅清配置不重载会让旧服务器数据驻留内存；重连另一台服务器时（durable 会话

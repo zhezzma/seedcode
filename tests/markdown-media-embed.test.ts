@@ -102,7 +102,7 @@ test('一次只播一个：新播放暂停会话内其他 markdown 媒体', () =
   // 共享，防三处各自维护漂移）：document 级查询 + 三个媒体面都在选择器里，缺一面即红
   const chatMediaSource = readSource('src/utils/chat-media.ts')
   assert.match(chatMediaSource, /document\.querySelectorAll<HTMLMediaElement>\(CHAT_MEDIA_SELECTOR\)/)
-  assert.match(chatMediaSource, /'\.markdown-body audio, \.markdown-body video, audio\[data-music-audio\], video\[data-video-report\]'/)
+  assert.match(chatMediaSource, /'\.markdown-body audio, \.markdown-body video, \[data-ext-exclusive-media\]'/)
 })
 
 test('流式重渲染播放器保活：v-html 重写前摘下 wrapper、新 DOM 升级后移植回来', () => {

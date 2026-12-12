@@ -11,7 +11,7 @@ import type { DisplayBlock } from '../composables/useChatMessages'
 
 /** rail 需要的最小消息形状（DisplayMessage 结构化子集） */
 export interface RailMessageLike {
-    role: 'user' | 'assistant'
+    role: 'user' | 'assistant' | 'system'
     entryId?: string
     timestamp?: number
     blocks: DisplayBlock[]

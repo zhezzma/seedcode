@@ -90,9 +90,9 @@ test('useChatState: steerMessage/followMessage 捕获服务端 entryId + queueRe
         // 旧实现的根因：POST 前就写 chatMessages → 失败留假气泡
         assert.ok(!fn.includes('chatMessages'), `${name} must not touch chatMessages`)
         assert.match(fn, /: Promise<boolean>/, `${name} must return boolean`)
-        // id/queueRev 来自服务端响应（账本签发）；未入队（id 缺失）不加排队气泡
-        assert.match(fn, /apiPost<\{ id\?: string \| null; queueRev\?: number \}>/)
-        assert.match(fn, /if \(!result\?\.id\) return true/)
+        // id/queueRev 来自服务端响应（账本签发）；未入队（id 缺失或 managedExternally）不加排队气泡
+        assert.match(fn, /apiPost<\{[\s\S]*?id\?: string \| null[\s\S]*?queueRev\?: number[\s\S]*?\}>/)
+        assert.match(fn, /if \((?:result\?\.managedExternally \|\| )?!result\?\.id\) return true/)
         assert.match(fn, new RegExp(`enqueuePendingItem\\(targetKey, result\\.id, message, '${mode}', result\\.queueRev\\)`))
         assert.match(fn, /return false/, `${name} must signal failure`)
     }
@@ -146,8 +146,8 @@ test('子代理报告排队条目：对话流不渲染为用户气泡 + 状态�
     assert.match(bar, /const isProtectedReceipt = \(item: PendingItem\) => item\.source === 'extension'/)
     // 删除钮仅用户条目渲染（子代理回执删除即永久丢失，服务端 deleteQueued 同步守卫）
     assert.match(bar, /v-if="!isProtectedReceipt\(item\)"/)
-    // 报告机器文本解析为人话预览（name + 状态 + 答案摘录）
-    assert.match(bar, /parseSubagentReport/)
+    // 报告条目优先展示服务端结构化 queuePreview，缺省原文
+    assert.match(bar, /item\.queuePreview \|\| item\.text/)
 })
 
 test('useChatState: attach message_state 走 applyAttachMessageState 应用快照', () => {
@@ -262,12 +262,8 @@ test('HomeView: 会话页输入框上方挂载 ChatDockArea（PendingQueueBar �
     assert.match(homeViewSource, /<ChatDockArea v-if="!isNewSessionPage && !isCreatingSession"/)
     assert.ok(!homeViewSource.includes('<PendingQueueBar'), 'HomeView must not mount PendingQueueBar directly')
     const dockAreaSource = read('src/components/chat/ChatDockArea.vue')
-    assert.match(dockAreaSource, /registerChatDockWidget\(\{ id: 'pending-queue', order: 10/, 'PendingQueueBar must register into chat dock')
-    // TaskBar 挂载完全依赖这一行注册：删掉不会有任何其他测试失败（Ruling T8 留给审查的口子）
-    assert.match(dockAreaSource, /registerChatDockWidget\(\{ id: 'taskbar', order: 20/, 'TaskBar must register into chat dock')
-    // order 语义守门：pending-queue 必须排在 taskbar 之前（字面量互不关联，顺序反转无现有断言）
-    const orderOf = (id: string) => Number(dockAreaSource.match(new RegExp(`id: '${id}', order: (\\d+)`))?.[1])
-    assert.ok(orderOf('pending-queue') < orderOf('taskbar'), 'pending-queue must render before taskbar in chat dock')
+    assert.match(dockAreaSource, /<PendingQueueBar\s*\/>/, 'ChatDockArea must render core PendingQueueBar')
+    assert.match(dockAreaSource, /getExtensionViewsBySlot\('chat-dock'/, 'ChatDockArea must render dynamic extension chat-dock views')
 })
 
 test('PendingQueueBar / MessageBubble: 排队可视化元素存在', () => {

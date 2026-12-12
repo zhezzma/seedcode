@@ -1,20 +1,26 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useAgentsState } from '../../composables/useAgentsState'
+import { useChatState } from '../../composables/useChatState'
 import { useI18n } from 'vue-i18n'
-import { PencilIcon, ArrowLeftIcon, Squares2X2Icon, WrenchIcon, PuzzlePieceIcon, UserGroupIcon, DocumentTextIcon, ChatBubbleLeftRightIcon } from '@heroicons/vue/24/outline'
+import { PencilIcon, ArrowLeftIcon, Squares2X2Icon, WrenchIcon, PuzzlePieceIcon, DocumentTextIcon } from '@heroicons/vue/24/outline'
 import ViewHeader from '../ViewHeader.vue'
 
 // Tab components
 import AgentOverview from './tabs/AgentOverview.vue'
 import AgentTools from './tabs/AgentTools.vue'
 import AgentSkills from './tabs/AgentSkills.vue'
-import AgentSubagents from './tabs/AgentSubagents.vue'
 import AgentPrompts from './tabs/AgentPrompts.vue'
 import AgentFormModal from './AgentFormModal.vue'
 import AgentAvatar from './AgentAvatar.vue'
-import AgentTeamGroups from './AgentTeamGroups.vue'
-import { TEAM_CHAT_HUB_AGENT } from '../../composables/useSessionsState'
+import {
+    fetchExtensionViewsForAgent,
+    getExtensionViewsBySlot,
+    manifestVersion,
+} from '../../extensions/extension-runtime'
+import { resolveLocalizedLabel, type ExtensionUiManifestEntry } from '../../extensions/types'
+import { useUiSettingsStore } from '../../stores/setting'
+import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
 
 const props = withDefaults(defineProps<{
     agentId: string
@@ -31,10 +37,9 @@ const emit = defineEmits<{
 }>()
 
 const agentsState = useAgentsState()
+const chatState = useChatState()
 const { t } = useI18n()
-
-/** hub agent 判定（契约常量）：tabs 追加群 tab + 渲染门控双用 */
-const isHub = computed(() => props.agentId === TEAM_CHAT_HUB_AGENT)
+const settingsStore = useUiSettingsStore()
 
 
 
@@ -61,19 +66,69 @@ const rawAgentData = computed(() => {
 // Tab navigation state
 const activeTab = ref('overview')
 
-const tabs = computed(() => [
+// 按当前编辑的 props.agentId 隔离拉取 agent-tab 清单，避免聊天页当前选中的 Agent A
+// 与智能体管理页正在编辑的 Agent B 启停扩展不同步时错显/误隐 tab。
+const agentScopedTabs = ref<ExtensionUiManifestEntry[] | null>(null)
+let agentTabsSeq = 0
+
+watch(
+    [() => props.agentId, () => chatState.agentsSelectedId, manifestVersion],
+    async ([targetAgentId, activeChatAgentId]) => {
+        const seq = ++agentTabsSeq
+        if (!targetAgentId || targetAgentId === activeChatAgentId) {
+            agentScopedTabs.value = null
+            return
+        }
+        try {
+            const views = await fetchExtensionViewsForAgent(targetAgentId, 'agent-tab')
+            if (seq !== agentTabsSeq) return
+            agentScopedTabs.value = views
+        } catch {
+            if (seq !== agentTabsSeq) return
+            agentScopedTabs.value = []
+        }
+    },
+    { immediate: true },
+)
+
+const extensionAgentTabs = computed(() =>
+    agentScopedTabs.value !== null ? agentScopedTabs.value : getExtensionViewsBySlot('agent-tab'),
+)
+
+const isAgentTabEntryActive = (entry: ExtensionUiManifestEntry) =>
+    extensionAgentTabs.value.some(
+        (v) => v.extensionId === entry.extensionId && v.id === entry.id && (v.hash ?? '') === (entry.hash ?? ''),
+    )
+
+const makeAgentTabActiveCheck = (entry: ExtensionUiManifestEntry) => () => isAgentTabEntryActive(entry)
+
+const tabs = computed<Array<{
+    id: string
+    label: string
+    icon?: any
+    iconSvg?: string
+    component?: any
+    extEntry?: ExtensionUiManifestEntry
+}>>(() => [
     { id: 'overview', label: t('agent.tab.overview'), icon: Squares2X2Icon, component: AgentOverview },
     { id: 'tools', label: t('agent.tab.tools'), icon: WrenchIcon, component: AgentTools },
     { id: 'skills', label: t('agent.tab.skills'), icon: PuzzlePieceIcon, component: AgentSkills },
-    { id: 'subagents', label: t('agent.tab.subagents'), icon: UserGroupIcon, component: AgentSubagents },
+    ...extensionAgentTabs.value.map((v) => ({
+        id: `ext:${v.extensionId}:${v.id}`,
+        label: resolveLocalizedLabel(v.label, settingsStore.language || 'zh-CN', v.id),
+        iconSvg: v.iconSvg,
+        extEntry: v,
+    })),
     { id: 'prompts', label: t('agent.tab.prompts'), icon: DocumentTextIcon, component: AgentPrompts },
-    // hub agent（team-chat-hub）＝普通 agent 配置面 + 群 tab（v7.4 去特殊化：
-    // 模型/思考/工具/技能与普通 agent 同面可改，bot 继承这些配置；群 tab=
-    // 群列表形态，点群进管理弹窗）
-    ...(isHub.value
-        ? [{ id: 'groups', label: t('agent.tab.groups'), icon: ChatBubbleLeftRightIcon, component: AgentTeamGroups }]
-        : []),
 ])
+
+const activeTabItem = computed(() => tabs.value.find((tab) => tab.id === activeTab.value) ?? tabs.value[0])
+
+watch(tabs, (nextTabs) => {
+    if (!nextTabs.some((tab) => tab.id === activeTab.value)) {
+        activeTab.value = 'overview'
+    }
+})
 
 // Edit modal state
 const showEditModal = ref(false)
@@ -154,7 +209,8 @@ const handleAgentSaved = async () => {
                                 @click="activeTab = tab.id"
                                 class="flex-1 min-w-0 flex items-center justify-center gap-1.5 py-2 rounded-full text-sm font-semibold transition-all duration-300 ease-out cursor-pointer select-none"
                                 :class="activeTab === tab.id ? 'bg-base-100 text-base-content shadow-sm scale-100' : 'text-base-content/55 hover:text-base-content'">
-                                <component :is="tab.icon" class="h-4 w-4 shrink-0" />
+                                <span v-if="tab.iconSvg" class="h-4 w-4 shrink-0 inline-flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4" v-html="tab.iconSvg"></span>
+                                <component v-else-if="tab.icon" :is="tab.icon" class="h-4 w-4 shrink-0" />
                                 <span class="hidden @sm:block truncate">{{ tab.label }}</span>
                             </a>
                         </div>
@@ -164,15 +220,17 @@ const handleAgentSaved = async () => {
                 <!-- Content Area -->
                 <div class="flex-1 bg-base-50/50 p-4 md:px-8 md:py-6">
                     <div class="w-full h-full max-w-6xl mx-auto">
-                        <!-- 群 tab（hub 专用）：单独分支不进 keep-alive（列表组件，
-                             切走销毁无损失）；不透传 :agent（AgentTeamGroups 不消费，
-                             避免 fallthrough 污染根元素）。hub 门控双保险：tabs
-                             computed 只在 hub 追加 groups 项，这里再校验一次，
-                             防 activeTab 残留（跨 agent remount 靠挂载点 :key） -->
-                        <AgentTeamGroups v-if="activeTab === 'groups' && isHub" :show-header="false"
-                            :compact="compact" />
+                        <!-- 扩展注册的 agent-tab 插槽视图，或内置 tab -->
+                        <ExtensionViewHost
+                            v-if="activeTabItem?.extEntry"
+                            :key="`${activeTabItem.id}:${agent.id}:${activeTabItem.extEntry.hash ?? ''}`"
+                            :entry="activeTabItem.extEntry"
+                            :is-active="makeAgentTabActiveCheck(activeTabItem.extEntry)"
+                            :isolated="agentScopedTabs !== null"
+                            :view-props="{ agentId: agent.id, agent, compact }"
+                        />
                         <keep-alive v-else>
-                            <component :is="tabs.find(t => t.id === activeTab)?.component" :agent="agent"
+                            <component :is="activeTabItem?.component" :agent="agent"
                                 :compact="compact" @deleted="$emit('back')" />
                         </keep-alive>
                     </div>

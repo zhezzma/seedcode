@@ -5,6 +5,7 @@ import { useRoute } from 'vue-router'
 
 import {
     CameraIcon,
+    PaperClipIcon,
     MicrophoneIcon,
     CheckIcon,
     PaperAirplaneIcon,
@@ -12,7 +13,6 @@ import {
     ChevronUpIcon,
     CommandLineIcon,
     CpuChipIcon,
-    ShieldCheckIcon,
     LightBulbIcon,
     BoltIcon,
     InboxArrowDownIcon,
@@ -23,12 +23,11 @@ import {
     UserCircleIcon,
 } from '@heroicons/vue/24/outline'
 import { useChatInput, COMMANDS, type CommandItem } from '../../composables/useChatInput'
-import { useReplySuggestion } from '../../composables/useReplySuggestion'
 import { useModelsState } from '../../composables/useModelsState'
+import { useAgentsState } from '../../composables/useAgentsState'
 import { useChatState, type ChatSendOverrides } from '../../composables/useChatState'
 import type { CommandInfo } from '../../composables/useCommandState'
-import { useSessionsState, isGroupSessionRow } from '../../composables/useSessionsState'
-import { apiGet } from '../../composables/api-client'
+import { useSessionsState, getSessionCapabilities } from '../../composables/useSessionsState'
 import { useUiSettingsStore, type BusySendBehavior } from '../../stores/setting'
 import { useCommandState } from '../../composables/useCommandState'
 import { isCommandInvocation } from '../../utils/command-invocation'
@@ -36,7 +35,12 @@ import { THINKING_LEVELS, type ThinkingLevel } from '../../utils/thinking-levels
 import { isClientInterceptedCommand } from '../../composables/clientCommands'
 import { computed } from 'vue'
 import { useMediaPreview } from '../../composables/useMediaPreview'
-import { usePermissionMode, type PermissionMode } from '../../composables/usePermissionMode'
+import {
+    clearExtensionGhostSuggestion,
+    getExtensionGhostSuggestion,
+    getExtensionViewsBySlot,
+} from '../../extensions/extension-runtime'
+import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
 import ModelSelectMenuContent from '../models/ModelSelectMenuContent.vue'
 import { isNewSession } from '../../utils/route-helpers'
 
@@ -51,6 +55,7 @@ const route = useRoute()
 const chatState = useChatState()
 const settingsStore = useUiSettingsStore()
 const { availableModels } = useModelsState()
+const agentsState = useAgentsState()
 const { t } = useI18n()
 // busy 单源：useChatMessages.ts 的 isBusy（发送中/运行中信号）经 HomeView props 传入。
 // 不在此本地重推——busy 语义变更（如纳入 compacting）只改 useChatMessages 一处
@@ -92,13 +97,13 @@ const {
     updatePathMention,
     confirmPathMention,
     closePathMention,
-    memberMentionVisible,
-    memberMentionEntries,
-    memberMentionIndex,
-    updateMemberMention,
-    confirmMemberMention,
-    closeMemberMention,
-    setGroupMembers,
+    triggerCompletionVisible,
+    triggerCompletionTitle,
+    triggerCompletionItems,
+    triggerCompletionIndex,
+    updateTriggerCompletion,
+    confirmTriggerCompletion,
+    closeTriggerCompletion,
     setTextareaResolver,
 } = useChatInput()
 
@@ -129,13 +134,15 @@ const busyCommandText = computed(() => {
         || isClientInterceptedCommand(text)
 })
 
-// 本地指令分区条目：注册表（ClientCommand）→ 下拉 CommandItem，供「命令」按钮下拉渲染；
-// 新增客户端命令只改 clientCommands.ts 注册表，这里与 / 补全自动跟随
-const clientCommandItems: CommandItem[] = clientCommands.map(cmd => ({
-    label: cmd.dropdownLabel || `/${cmd.name}`,
-    value: `/${cmd.name}`,
-    autoSend: cmd.autoSend,
-}))
+// 本地指令分区条目：响应式聚合核心本地命令与扩展动态注册命令，供「命令」按钮下拉渲染；
+// 扩展热启停时自动增删，与 / 补全实时一致
+const clientCommandItems = computed<CommandItem[]>(() =>
+    clientCommands.value.map(cmd => ({
+        label: cmd.dropdownLabel || `/${cmd.name}`,
+        value: `/${cmd.name}`,
+        autoSend: cmd.autoSend,
+    })),
+)
 
 // 新会话页(centered)：禁用 `/` 触发命令补全浮层。必须在状态源头关，
 // 否则内部 Enter 仍会走“确认补全”而非发送。两种输入框互斥挂载，各自 mount 时按 props 纠正全局开关。
@@ -170,38 +177,6 @@ const { openLightbox } = useMediaPreview()
 
 
 const thinkingDropdownOpen = ref(false)
-
-// 会话权限模式（第四下拉）：新会话页仅本地暂存、随首条消息一并提交
-// （服务端 prompt 前落账，首轮 tool call 即生效）；既有会话立即 POST 切档。
-// 显隐由 permAvailable 驱动：permission-gate 未启用（全局/agent 级禁用，
-// 或旧服务端无此扩展路由）时选择框整体隐藏；隐藏期间清掉创建期暂存档位，
-// 避免把失效覆盖随首条消息带给新会话。
-const permState = usePermissionMode()
-// 挂载即重探可用性：管理面开关扩展后返回聊天页，选择框显隐立即跟上
-// （watch 只在 agent/会话变化时触发，同会话往返不触发）
-permState.pokeAvailability()
-const permAvailable = permState.available
-const pendingPermissionMode = ref<PermissionMode | null>(null)
-const permissionMode = computed<PermissionMode>(() =>
-    isPendingMode.value ? (pendingPermissionMode.value ?? 'autonomous') : permState.mode.value,
-)
-const permDropdownOpen = ref(false)
-// 隐藏时清掉创建期暂存档位并收起下拉：不可用状态下不应残留失效覆盖
-watch(permAvailable, (visible) => {
-    if (!visible) {
-        pendingPermissionMode.value = null
-        permDropdownOpen.value = false
-    }
-})
-const PERM_MODES: PermissionMode[] = ['careful', 'autonomous', 'full']
-const selectPermissionMode = (m: PermissionMode) => {
-    permDropdownOpen.value = false
-    if (isPendingMode.value) {
-        pendingPermissionMode.value = m
-        return
-    }
-    void permState.setMode(m)
-}
 
 // 新会话（/new）：模型/思考选择不即时下发，只记录到本地，随首条消息一并提交
 const isPendingMode = computed(() => isNewSession(route))
@@ -306,37 +281,39 @@ const adjustHeight = () => {
     }
 }
 
-// textarea 输入事件：除自适应高度外，把光标位置交给补全解析（# 文件 / @ 群成员）。
-// agentId 每次从 chatState 现取（新会话页/会话页都能解析到当前 agent；不在
-// useChatInput 里 import useChatState，避免 useChatState→router→HomeView→useChatInput
-// 的模块环）。v-model 的 input 监听先于本回调，inputText 已是最新值。
-// 两面板互斥：updatePathMention 只认 '#'，updateMemberMention 只认 '@'（群会话且
-// 已注入成员清单时才有候选）。
+// 会话能力矩阵（由服务端 origin provider 声明，缺省全 true）
+const sessionsState = useSessionsState()
+const currentSessionRow = computed(() => {
+    const key = chatState.sessionKey
+    if (!key) return null
+    return sessionsState.findSessionLocal(key) ?? null
+})
+const sessionCapabilities = computed(() => getSessionCapabilities(currentSessionRow.value))
+const inputActionViews = computed(() =>
+    getExtensionViewsBySlot('chat-input-action', {
+        sessionOwner: currentSessionRow.value?.ownerExtensionId,
+    }),
+)
+
+// textarea 输入事件：除自适应高度外，把光标位置交给路径补全（按 capabilities.workspace 门控）
+// 与通用扩展触发补全引擎（TriggerCompletionEngine）。
 const onTextareaInput = (e: Event) => {
     adjustHeight()
     const el = e.target as HTMLTextAreaElement
-    updatePathMention(el.selectionStart, chatState.currentAgent?.id ?? null)
-    updateMemberMention(el.selectionStart)
+    if (sessionCapabilities.value.workspace) {
+        updatePathMention(el.selectionStart, chatState.currentAgent?.id ?? null)
+    } else {
+        closePathMention()
+    }
+    updateTriggerCompletion(el.selectionStart, {
+        sessionKey: chatState.sessionKey || undefined,
+        session: (currentSessionRow.value as any) ?? null,
+        agentId: chatState.currentAgent?.id ?? '',
+        isBusy: isBusy.value,
+        agents: (agentsState.agentsList ?? []) as any,
+        availableModels: availableModels.value,
+    })
 }
-
-// ——— 群成员清单注入（@ 补全数据源） ———
-// 当前会话是群（行级身份判定：分类/agentId，非桶位置——归档群也生效）→ 拉群
-// 详情注入；离开群/非群 → 清空（面板随收）
-const sessionsState = useSessionsState()
-const currentGroupSessionKey = computed(() => {
-    const key = chatState.sessionKey
-    if (!key) return ''
-    const row = sessionsState.findSessionLocal(key)
-    return row && isGroupSessionRow(row) ? key : ''
-})
-// 名册数据源（v7.4.3 评审 A-4.2）：复用 chatState.sessionData.groupMembers
-// （useChatState 开群/回合边界同源维护）——此前自管 GET，开群与
-// refreshGroupTurnState 并发双请求，且群管理增删成员后 @ 补全名册陈旧
-watch(() => {
-    const key = currentGroupSessionKey.value
-    if (!key) return [] as Array<{ key: string, name: string }>
-    return chatState.sessionsMap.get(key)?.groupMembers ?? []
-}, (members) => setGroupMembers(members ?? []), { immediate: true })
 
 // Watch input text changes to adjust height (handles clearing)
 watch(inputText, () => {
@@ -368,14 +345,14 @@ watch(pathMentionIndex, () => {
     })
 })
 
-// @ 群成员补全同款：键盘切高亮时滚到可视区
-const memberMentionPanelRef = ref<HTMLDivElement | null>(null)
-watch(memberMentionIndex, () => {
+// 通用触发补全同款：键盘切高亮时滚到可视区
+const triggerCompletionPanelRef = ref<HTMLDivElement | null>(null)
+watch(triggerCompletionIndex, () => {
     nextTick(() => {
-        const panel = memberMentionPanelRef.value
-        if (!panel || !memberMentionVisible.value) return
+        const panel = triggerCompletionPanelRef.value
+        if (!panel || !triggerCompletionVisible.value) return
 
-        const activeItem = panel.querySelector<HTMLElement>('[data-member-mention-active="true"]')
+        const activeItem = panel.querySelector<HTMLElement>('[data-trigger-completion-active="true"]')
         activeItem?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     })
 })
@@ -387,7 +364,7 @@ const triggerFileInput = () => {
 const handleFileChange = (e: Event) => {
     const target = e.target as HTMLInputElement
     if (target.files && target.files.length > 0) {
-        addAttachment(target.files[0])
+        addAttachment(target.files[0], { allowImages: sessionCapabilities.value.imageAttachments })
         // Reset input so same file can be selected again if needed
         target.value = ''
     }
@@ -412,11 +389,9 @@ const consumePendingOverrides = (): ChatSendOverrides => {
     const overrides: ChatSendOverrides = {
         model: pendingModel.value || undefined,
         thinkingLevel: pendingThinkingLevel.value || undefined,
-        permissionMode: pendingPermissionMode.value ?? undefined,
     }
     pendingModel.value = ''
     pendingThinkingLevel.value = null
-    pendingPermissionMode.value = null
     return overrides
 }
 
@@ -456,7 +431,7 @@ const handlePaste = (e: ClipboardEvent) => {
                 const ext = item.type.split('/')[1] || 'png'
                 const name = `clipboard-${Date.now()}.${ext}`
                 const file = new File([blob], name, { type: item.type })
-                addAttachment(file)
+                addAttachment(file, { allowImages: sessionCapabilities.value.imageAttachments })
             }
         }
     }
@@ -473,18 +448,18 @@ const handleInputKeydown = (e: KeyboardEvent) => {
     handleKeydown(e, onSend)
 }
 
-// ——— 回复预测 ghost 建议（reply-prediction 扩展，ext.reply_suggestion 事件驱动） ———
-// 可见条件：有建议 && 输入为空 && 会话空闲（busy 上升沿已在 composable 内清建议，
-// 此处 isBusy 双保险覆盖「busy 已真但建议迟到」的窄窗口）
-const { suggestion, fillSuggestion } = useReplySuggestion()
+// ——— 通用扩展幽灵建议（ctx.input.setGhostSuggestion 驱动） ———
 const ghostText = computed(() => {
     if (isBusy.value || inputText.value) return ''
-    return suggestion.value ?? ''
+    return getExtensionGhostSuggestion(chatState.sessionKey || undefined)
 })
 
 // 填入（Tab 与 sparkles 按钮共用）：填入 → 清状态 → 聚焦 → 光标到尾
 const applySuggestion = () => {
-    if (!fillSuggestion()) return
+    const text = ghostText.value
+    if (!text) return
+    clearExtensionGhostSuggestion(chatState.sessionKey || undefined)
+    inputText.value = text
     nextTick(() => {
         const el = textareaRef.value
         if (!el) return
@@ -497,18 +472,17 @@ const applySuggestion = () => {
 // Close dropdowns when clicking outside toolbar
 const handleToolbarClickOutside = (event: MouseEvent) => {
     const target = event.target as HTMLElement
-    if (!target.closest('.dropdown-top')) {
+    if (!target.closest('[data-host-dropdown="true"]')) {
         closeDropdowns()
         thinkingDropdownOpen.value = false
-        permDropdownOpen.value = false
     }
     // 点击外部时关闭命令补全浮层与 @ 路径补全浮层
     if (!target.closest('.command-suggestions-panel') && !target.closest('textarea')) {
         closeSuggestions()
     }
-    if (!target.closest('.path-mention-panel') && !target.closest('.member-mention-panel') && !target.closest('textarea')) {
+    if (!target.closest('.path-mention-panel') && !target.closest('.trigger-completion-panel') && !target.closest('textarea')) {
         closePathMention()
-        closeMemberMention()
+        closeTriggerCompletion()
     }
 }
 
@@ -617,23 +591,25 @@ defineExpose({
                 </div>
             </div>
 
-            <!-- @ 群成员补全浮层（仅群会话；与文件面板互斥：触发符 '@' 只归成员）。
-                 member-mention-panel 同款挂外层供点击外部关闭判定 -->
-            <div v-if="memberMentionVisible"
-                class="member-mention-panel absolute left-3 right-3 bottom-full mb-2 w-auto max-w-[calc(100vw-1.5rem)] sm:right-auto sm:w-72 sm:max-w-none max-h-64 bg-base-100 border border-base-300 rounded-xl shadow-xl z-[200] overflow-hidden flex flex-col">
-                <div
+            <!-- 通用扩展触发补全浮层（TriggerCompletionEngine：如扩展注册的 @ 提及等） -->
+            <div v-if="triggerCompletionVisible"
+                class="trigger-completion-panel absolute left-3 right-3 bottom-full mb-2 w-auto max-w-[calc(100vw-1.5rem)] sm:right-auto sm:w-80 sm:max-w-none max-h-64 bg-base-100 border border-base-300 rounded-xl shadow-xl z-[200] overflow-hidden flex flex-col">
+                <div v-if="triggerCompletionTitle"
                     class="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-base-content/40 border-b border-base-300 shrink-0">
-                    {{ $t('sidebar.memberMentionTitle') }}
+                    {{ triggerCompletionTitle }}
                 </div>
-                <div ref="memberMentionPanelRef"
+                <div ref="triggerCompletionPanelRef"
                     class="p-1 flex flex-col overflow-y-auto hover:scrollbar-thin scrollbar-thumb-base-300 scrollbar-track-transparent">
-                    <button v-for="(member, idx) in memberMentionEntries" :key="member.key"
-                        @mousedown.prevent="confirmMemberMention(member)" @mouseenter="memberMentionIndex = idx"
-                        :data-member-mention-active="idx === memberMentionIndex"
+                    <button v-for="(item, idx) in triggerCompletionItems" :key="item.id"
+                        @mousedown.prevent="confirmTriggerCompletion(item)" @mouseenter="triggerCompletionIndex = idx"
+                        :data-trigger-completion-active="idx === triggerCompletionIndex"
                         class="flex items-center gap-2 w-full overflow-hidden rounded-lg py-2 px-3 text-left transition-colors shrink-0"
-                        :class="idx === memberMentionIndex ? 'bg-primary/10 text-primary' : 'hover:bg-base-content/10'">
+                        :class="idx === triggerCompletionIndex ? 'bg-primary/10 text-primary' : 'hover:bg-base-content/10'">
                         <UserCircleIcon class="h-4 w-4 shrink-0 opacity-70" />
-                        <span class="text-sm whitespace-nowrap">@{{ member.name }}</span>
+                        <span class="text-sm font-medium whitespace-nowrap shrink-0">{{ item.label }}</span>
+                        <span v-if="item.description"
+                            class="text-xs opacity-55 truncate flex-1 min-w-0">{{ item.description }}</span>
+                        <span v-if="item.badge" class="badge badge-xs badge-ghost ml-auto shrink-0">{{ item.badge }}</span>
                     </button>
                 </div>
             </div>
@@ -650,20 +626,21 @@ defineExpose({
             <div class="flex items-center justify-between pb-1">
                 <!-- Left Actions -->
                 <div class="flex items-center gap-1 text-base-content/70">
-                    <!-- Attach -->
+                    <!-- Attach（图片能力由 capabilities.imageAttachments 门控，文本/代码附件通用保留） -->
                     <input type="file" ref="fileInputRef" class="hidden" @change="handleFileChange" />
                     <button @click="triggerFileInput"
                         class="btn btn-ghost btn-circle btn-sm hover:bg-base-300 hover:text-primary transition-colors"
                         :title="$t('chat.uploadAttachment')">
-                        <CameraIcon class="h-5 w-5" />
+                        <CameraIcon v-if="sessionCapabilities.imageAttachments" class="h-5 w-5" />
+                        <PaperClipIcon v-else class="h-5 w-5" />
                     </button>
 
                     <!-- Command（新会话页居中卡片不显示；群会话保留——下拉里服务端命令段
                          隐藏（群里不可用，见 useChatInput 群过滤），只列客户端面板命令） -->
-                    <div v-if="!centered" class="dropdown dropdown-top "
+                    <div v-if="!centered" data-host-dropdown="true" class="dropdown dropdown-top "
                         :class="{ 'dropdown-open': commandDropdownOpen }">
                         <button
-                            @click.stop="commandDropdownOpen = !commandDropdownOpen; modelDropdownOpen = false; thinkingDropdownOpen = false; permDropdownOpen = false"
+                            @click="commandDropdownOpen = !commandDropdownOpen; modelDropdownOpen = false; thinkingDropdownOpen = false"
                             class="btn btn-ghost btn-sm  gap-1 font-normal rounded-full border border-base-content/20 hover:border-base-content/40 hover:bg-base-300  transition-all"
                             :title="$t('chat.commands')">
                             <CommandLineIcon class="h-4 w-4 hidden sm:inline" />
@@ -672,7 +649,7 @@ defineExpose({
                         </button>
                         <ul v-if="commandDropdownOpen"
                             class="dropdown-content menu p-2 shadow-xl bg-base-100 rounded-box w-56 border border-base-300 mb-2 z-[100]">
-                            <template v-if="!currentGroupSessionKey">
+                            <template v-if="sessionCapabilities.builtinCommands">
                                 <li class="menu-title"><span>{{ $t('chat.commonCommands') }}</span></li>
                                 <li v-for="cmd in COMMANDS" :key="cmd.value">
                                     <a @click="handleCommandSelect(cmd)" class="rounded-lg">{{ cmd.label }}</a>
@@ -701,40 +678,19 @@ defineExpose({
                         </ul>
                     </div>
 
-                    <!-- Permission Mode（第四下拉：新会话页选创建期档位，既有会话即时切档；
-                         permission-gate 未启用时整体隐藏） -->
-                    <div v-if="permAvailable && !currentGroupSessionKey" class="dropdown dropdown-top hidden sm:block"
-                        :class="{ 'dropdown-open': permDropdownOpen }">
-                        <button
-                            @click.stop="permDropdownOpen = !permDropdownOpen; commandDropdownOpen = false; modelDropdownOpen = false; thinkingDropdownOpen = false"
-                            class="btn btn-ghost btn-sm gap-1 font-normal rounded-full border border-base-content/20 hover:border-base-content/40 hover:bg-base-300 transition-all"
-                            :title="$t('chat.permissionMode')">
-                            <ShieldCheckIcon class="h-4 w-4 hidden sm:inline" />
-                            <span class="sm:inline">{{ $t('chat.permissionMode') }}<span class="hidden sm:inline">({{ $t(`chat.permMode.${permissionMode}`) }})</span></span>
-                            <ChevronUpIcon class="h-3 w-3 ml-0.5 opacity-50" />
-                        </button>
-                        <ul v-if="permDropdownOpen"
-                            class="dropdown-content menu p-2 shadow-xl bg-base-100 rounded-box w-64 border border-base-300 mb-2 z-[100]">
-                            <li class="menu-title"><span>{{ $t('chat.permissionMode') }}</span></li>
-                            <li v-for="m in PERM_MODES" :key="m">
-                                <a @click="selectPermissionMode(m)" class="flex flex-col items-start gap-0.5 rounded-lg py-1.5"
-                                    :class="{ 'bg-primary/10 text-primary': permissionMode === m }">
-                                    <span class="flex w-full items-center gap-2">
-                                        <span class="flex-1 text-sm">{{ $t(`chat.permMode.${m}`) }}</span>
-                                        <CheckIcon v-if="permissionMode === m" class="h-4 w-4 shrink-0" />
-                                        <span v-else class="w-4 h-4 shrink-0"></span>
-                                    </span>
-                                    <span class="text-xs opacity-60">{{ $t(`chat.permMode.${m}Caption`) }}</span>
-                                </a>
-                            </li>
-                        </ul>
-                    </div>
+                    <!-- 动态扩展输入栏动作（chat-input-action 插槽） -->
+                    <template v-for="v in inputActionViews" :key="`${v.extensionId}:${v.id}:${v.hash ?? ''}`">
+                        <ExtensionViewHost
+                            class="contents"
+                            :entry="v"
+                            :view-props="{ sessionKey: chatState.sessionKey, isPendingMode, capabilities: sessionCapabilities }"
+                        />
+                    </template>
 
-
-                    <!-- Model（群会话隐藏：模型随成员/扩展默认，切会话模型无意义） -->
-                    <div v-if="!currentGroupSessionKey" class="dropdown dropdown-top" :class="{ 'dropdown-open': modelDropdownOpen }">
+                    <!-- Model（按 capabilities.modelConfig 门控） -->
+                    <div v-if="sessionCapabilities.modelConfig" data-host-dropdown="true" class="dropdown dropdown-top" :class="{ 'dropdown-open': modelDropdownOpen }">
                         <button
-                            @click.stop="() => { modelDropdownOpen = !modelDropdownOpen; commandDropdownOpen = false; thinkingDropdownOpen = false; permDropdownOpen = false }"
+                            @click="() => { modelDropdownOpen = !modelDropdownOpen; commandDropdownOpen = false; thinkingDropdownOpen = false }"
                             class="btn btn-ghost btn-sm gap-1 font-normal rounded-full border border-base-content/20 hover:border-base-content/40 hover:bg-base-300 transition-all"
                             :title="$t('chat.models')">
                             <CpuChipIcon class="h-4 w-4 hidden sm:inline" />
@@ -751,10 +707,10 @@ defineExpose({
 
 
 
-                    <!-- Thinking Level（群会话隐藏：思考随成员/扩展默认） -->
-                    <div v-if="!currentGroupSessionKey" class="dropdown dropdown-top" :class="{ 'dropdown-open': thinkingDropdownOpen }">
+                    <!-- Thinking Level（按 capabilities.modelConfig 门控） -->
+                    <div v-if="sessionCapabilities.modelConfig" data-host-dropdown="true" class="dropdown dropdown-top" :class="{ 'dropdown-open': thinkingDropdownOpen }">
                         <button
-                            @click.stop="thinkingDropdownOpen = !thinkingDropdownOpen; commandDropdownOpen = false; modelDropdownOpen = false; permDropdownOpen = false"
+                            @click="thinkingDropdownOpen = !thinkingDropdownOpen; commandDropdownOpen = false; modelDropdownOpen = false"
                             class="btn btn-sm gap-1 font-normal rounded-full transition-all duration-300 border-primary/20 btn-ghost hover:bg-base-300"
                             :title="$t('chat.thinkingLevel')">
                             <LightBulbIcon class="h-4 w-4 hidden sm:inline" />
@@ -804,7 +760,7 @@ defineExpose({
                          小屏（<sm）退化为纯图标。发送键（由设置决定）不携带 mode，默认通道由设置决定。
                          命令文本（/xxx）走既有命令分支，mode 不被消费 → 回退下方原发送按钮 -->
                     <template v-if="isBusy && inputText.trim() && !busyCommandText">
-                        <button @click="onSend('steer')"
+                        <button v-if="sessionCapabilities.steer" @click="onSend('steer')"
                             class="btn btn-sm rounded-full gap-1 font-normal transition-all hover:scale-105 active:scale-95 w-8 p-0 sm:w-auto sm:px-3"
                             :class="busySteerEmphasized ? 'btn-warning shadow-md hover:shadow-lg' : 'btn-ghost border border-base-content/20 hover:border-base-content/40 hover:bg-base-300'"
                             :disabled="disabled" :title="$t('chat.busySend.steerTitle')" :aria-label="$t('chat.busySend.steerTitle')">
@@ -813,7 +769,7 @@ defineExpose({
                         </button>
                         <button @click="onSend('follow')"
                             class="btn btn-sm rounded-full gap-1 font-normal transition-all hover:scale-105 active:scale-95 w-8 p-0 sm:w-auto sm:px-3"
-                            :class="!busySteerEmphasized ? 'btn-primary shadow-md hover:shadow-lg' : 'btn-ghost border border-base-content/20 hover:border-base-content/40 hover:bg-base-300'"
+                            :class="(!busySteerEmphasized || !sessionCapabilities.steer) ? 'btn-primary shadow-md hover:shadow-lg' : 'btn-ghost border border-base-content/20 hover:border-base-content/40 hover:bg-base-300'"
                             :disabled="disabled" :title="$t('chat.busySend.followTitle')" :aria-label="$t('chat.busySend.followTitle')">
                             <InboxArrowDownIcon class="h-4 w-4" />
                             <span class="hidden sm:inline">{{ $t('chat.busySend.follow') }}</span>

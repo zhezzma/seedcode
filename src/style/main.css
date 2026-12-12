@@ -1,3 +1,4 @@
+@layer properties, theme, base, components, utilities, ext-components, ext-utilities;
 @import "tailwindcss";
 @import "./github-markdown.css";
 @import "../../node_modules/katex/dist/katex.css";
