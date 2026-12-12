@@ -71,7 +71,7 @@ use windows::{
         },
         UI::{
             Notifications::{INotificationActivationCallback, INotificationActivationCallback_Impl, NOTIFICATION_USER_INPUT_DATA},
-            Shell::{IShellLinkW, PropertiesSystem::IPropertyStore, SHStrDupW, ShellLink},
+            Shell::{IShellLinkW, IsUserAnAdmin, PropertiesSystem::IPropertyStore, SHStrDupW, ShellLink},
         },
     },
 };
@@ -349,6 +349,15 @@ fn write_activation_registry(identifier: &str, clsid: GUID, executable: &Path) -
 /// debug 构建（tauri dev）整体跳过（见函数内注释）。
 /// 任何一步失败只记日志不阻断启动——缺失时应用其余功能全部正常，仅通知受限。
 pub fn setup(app: &AppHandle) {
+    // 提权运行诊断：seedcode 以管理员身份运行时，普通权限的系统通知组件无法唤起本进程
+    // 注册的 COM activator（非提权客户端 CoCreateInstance 会卡住），点击通知不会切回前台。
+    // 通知本身仍能弹出，所以症状隐蔽——启动时记一条警告便于排查。
+    if unsafe { IsUserAnAdmin() }.as_bool() {
+        log::warn!(
+            "[win_toast] running elevated (administrator): clicking a notification will NOT bring the window to foreground. Launch seedcode without administrator rights"
+        );
+    }
+
     // debug 构建（tauri dev）不落任何持久身份：无条件自愈会把开始菜单 lnk 与
     // LocalServer32 改写为 target\debug 的 exe，劫持生产入口——用户从开始菜单
     // 启动「release 版」实际拉起 dev 构建（console 子系统弹 cmd 窗口、前端指向
