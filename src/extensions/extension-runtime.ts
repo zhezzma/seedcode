@@ -39,6 +39,7 @@ import {
     pruneStaleGatewayBundles,
     resolveGatewayCacheKey,
 } from './bundle-cache'
+import { hasHostRouteActionsSlot, hasOpenNativeDialog } from './host-capabilities'
 import {
     areManifestViewsEqual,
     clearAllCachedManifests,
@@ -823,6 +824,10 @@ export function createHostContext(
                 if (lines.length === 0) delete connectionTooltipLines[k]
                 else connectionTooltipLines[k] = [...lines]
             },
+            // 只读探测：不 gate scope.disposed（查询无副作用，且 Escape 分层等场景
+            // 需要在弹层自身的 scope 存活期之外也能得到准确答案）
+            hasHeaderSlot: () => hasHostRouteActionsSlot(),
+            hasOpenDialog: () => hasOpenNativeDialog(),
             ...(opts?.closeSelf ? { closeSelf: opts.closeSelf } : {}),
         },
         commands: {

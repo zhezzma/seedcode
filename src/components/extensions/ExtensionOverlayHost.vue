@@ -16,6 +16,7 @@ import {
     activeTraceDrawer,
     createHostContext,
 } from '../../extensions/extension-runtime'
+import { hasOpenNativeDialog } from '../../extensions/host-capabilities'
 import ExtensionViewHost from './ExtensionViewHost.vue'
 import MessageBubble from '../chat/MessageBubble.vue'
 import { createContentConverter, type DisplayMessage } from '../../composables/useChatMessages'
@@ -431,8 +432,9 @@ function readAloudTraceMessage(msg: DisplayMessage) {
 
 const onGlobalKeydown = (e: KeyboardEvent) => {
     if (e.key !== 'Escape' || e.defaultPrevented) return
-    // 让位给更高层级的原生 <dialog open>（如 ConfirmPlugin）或媒体预览/文件查看弹层
-    if (document.querySelector('dialog[open]') || lightboxOpen.value || fileViewerOpen.value) return
+    // 让位给更高层级的原生 <dialog open>（如 ConfirmPlugin）或媒体预览/文件查看弹层；
+    // hasOpenNativeDialog 含扩展 shadowRoot 穿探，避免与隔离挂载扩展内的 dialog 双重关闭
+    if (hasOpenNativeDialog() || lightboxOpen.value || fileViewerOpen.value) return
     if (activeTraceDrawer.value) {
         activeTraceDrawer.value = null
         e.preventDefault()

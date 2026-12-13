@@ -5,6 +5,7 @@
 import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { activeDrawer, activeModal, activeTraceDrawer, findExtensionViewById } from '../../extensions/extension-runtime'
+import { hasOpenNativeDialog } from '../../extensions/host-capabilities'
 import { useMediaPreview } from '../../composables/useMediaPreview'
 import { resolveLocalizedLabel } from '../../extensions/types'
 import ExtensionViewHost from './ExtensionViewHost.vue'
@@ -33,7 +34,7 @@ const modalTitle = computed(() => {
 
 const onKeydown = (e: KeyboardEvent) => {
     if (e.key !== 'Escape' || e.defaultPrevented) return
-    if (document.querySelector('dialog[open]') || lightboxOpen.value || fileViewerOpen.value) return
+    if (hasOpenNativeDialog() || lightboxOpen.value || fileViewerOpen.value) return
     if (activeTraceDrawer.value || activeModal.value || activeDrawer.value) return
     e.preventDefault()
     e.stopImmediatePropagation()

@@ -275,6 +275,10 @@ export interface ExtensionHostContext {
         writeClipboard(text: string): Promise<boolean>
         bindExclusiveMedia(el: HTMLMediaElement): () => void
         setConnectionTooltipLines(sessionKey: string | undefined, lines: string[]): void
+        /** 探测宿主扩展路由页头部操作条是否存在（顶栏动作区 Teleport 目标）；代替扩展自行 getElementById 探测宿主内部 DOM */
+        hasHeaderSlot(): boolean
+        /** 探测当前是否有打开的原生 <dialog>（含扩展宿主 shadow root 内）；Escape 分层关闭时防止双重关闭 */
+        hasOpenDialog(): boolean
         closeSelf?: () => void
     }
     commands: {

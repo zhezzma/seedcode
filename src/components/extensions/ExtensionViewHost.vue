@@ -18,6 +18,7 @@ import {
     isExtensionViewActive,
 } from '../../extensions/extension-runtime'
 import { GLOBAL_VIEW_SLOTS } from '../../extensions/extension-registry'
+import { registerExtensionShadowRoot } from '../../extensions/host-capabilities'
 import { useUiSettingsStore } from '../../stores/setting'
 import type {
     ExtensionUiManifestEntry,
@@ -153,6 +154,8 @@ function doMount(mod: ExtensionViewModule<any>, extId: string, vId: string, useS
                 shadowRoot.adoptedStyleSheets = []
             }
             shadowRoot.innerHTML = ''
+            // 登记到宿主能力注册表：hasOpenNativeDialog 按 O(活跃数) 穿探，卸载时注销
+            instanceDisposers.add(registerExtensionShadowRoot(shadowRoot))
             const inner = document.createElement('div')
             inner.setAttribute('data-seed-ext-scope', extId)
             inner.setAttribute('data-theme', settingsStore.isDark ? 'dark' : 'light')
