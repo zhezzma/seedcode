@@ -122,7 +122,7 @@ onMounted(loadExtensions)
                                 :title="t('extensions.usage')" @click="usageTarget = item">
                                 <InformationCircleIcon class="h-5 w-5" />
                             </button>
-                            <button v-if="item.hasSettings" class="btn btn-ghost btn-sm btn-square"
+                            <button v-if="item.enabled && item.hasSettings" class="btn btn-ghost btn-sm btn-square"
                                 :title="t('extensions.settings')" @click="settingsTarget = item">
                                 <AdjustmentsHorizontalIcon class="h-5 w-5" />
                             </button>

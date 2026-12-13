@@ -17,6 +17,7 @@ import {
     getExtensionScopeEpoch,
     isExtensionViewActive,
 } from '../../extensions/extension-runtime'
+import { GLOBAL_VIEW_SLOTS } from '../../extensions/extension-registry'
 import { useUiSettingsStore } from '../../stores/setting'
 import type {
     ExtensionUiManifestEntry,
@@ -40,6 +41,8 @@ const props = defineProps<{
     isolated?: boolean
     /** 复用调用方已有的扩展作用域（如隔离作用域打开的 modal/drawer）。 */
     existingScopeRef?: object
+    /** 是否源自全局视图（用于切 Agent 时保住全局弹层不被误杀）。 */
+    fromGlobalView?: boolean
 }>()
 
 const settingsStore = useUiSettingsStore()
@@ -98,8 +101,10 @@ function snapshotPropsValue(value: unknown, depth: number): unknown {
     return value
 }
 
+const VIEW_PROPS_COMPARE_DEPTH = 4
+
 function snapshotViewProps(propsObj: Record<string, unknown>): Record<string, unknown> {
-    return snapshotPropsValue(propsObj, 2) as Record<string, unknown>
+    return snapshotPropsValue(propsObj, VIEW_PROPS_COMPARE_DEPTH) as Record<string, unknown>
 }
 
 function areViewPropsEqual(
@@ -108,7 +113,7 @@ function areViewPropsEqual(
 ): boolean {
     if (a === b) return true
     if (!a || !b) return false
-    return boundedPropsEqual(a, b, 2)
+    return boundedPropsEqual(a, b, VIEW_PROPS_COMPARE_DEPTH)
 }
 
 function cleanupMounted() {
@@ -162,15 +167,25 @@ function doMount(mod: ExtensionViewModule<any>, extId: string, vId: string, useS
             el.innerHTML = ''
         }
 
-        ensureViewStyleInjected(extId, vId, mod.__css, shadowRoot, isolated ? instanceDisposers : undefined)
+        const disposeStylesHere = isolated || Boolean(props.module)
+        ensureViewStyleInjected(extId, vId, mod.__css, shadowRoot, disposeStylesHere ? instanceDisposers : undefined)
+        const isGlobalView = Boolean(props.fromGlobalView || (props.entry && GLOBAL_VIEW_SLOTS.has(props.entry.slot)))
         const ctx = createHostContext(extId, {
             instanceDisposers,
             closeSelf: props.closeSelf,
             isolatedScope: isolated,
             existingScopeRef: props.existingScopeRef,
+            fromGlobalView: isGlobalView,
         })
 
-        if (!mod.mount) return
+        if (!mod.mount) {
+            if (mod.open) {
+                void Promise.resolve(mod.open(ctx)).catch((e: any) => {
+                    loadError.value = e?.message || String(e)
+                })
+            }
+            return
+        }
         const initialProps = props.viewProps ?? {}
         lastViewProps = snapshotViewProps(initialProps)
         const res = mod.mount(targetEl, ctx, initialProps)
@@ -252,13 +267,16 @@ watch(
             props.entry?.extensionId,
             props.entry?.id,
             props.entry?.hash,
+            props.entry?.slot,
             props.extensionId,
             props.viewId,
             props.module,
             props.isolated,
             props.existingScopeRef,
+            props.fromGlobalView,
             props.shadowDom,
-            props.isolated ? 0 : getExtensionScopeEpoch(extId),
+            props.entry?.shadowDom,
+            getExtensionScopeEpoch(extId),
         ]
     },
     () => {

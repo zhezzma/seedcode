@@ -7,7 +7,7 @@
 // ChatInput 下拉渲染「本地指令」分区；/tree 从静态 COMMANDS 移入注册表防重复。
 //
 // clientCommands.ts 是纯模块（仅 type 依赖 useCommandState），可直接单测；
-// useChatInput / ChatInput 依赖 vue，沿用 taskbar-restore-command.test.ts 的
+// useChatInput / ChatInput 依赖 vue，沿用 Vue composable 测试的
 // 源码结构断言模式。
 import test from 'node:test'
 import assert from 'node:assert/strict'

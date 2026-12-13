@@ -32,7 +32,7 @@ import { useAgentsState } from '../composables/useAgentsState'
 import { useNavActive } from '../composables/useNavActive'
 import { useUiSettingsStore } from '../stores/setting'
 import { useI18n } from 'vue-i18n'
-import { getExtensionViewsBySlot, invokeCreateActionView, manifestVersion } from '../extensions/extension-runtime'
+import { gatewayEpoch, getExtensionViewsBySlot, invokeCreateActionView } from '../extensions/extension-runtime'
 import {
     resolveLocalizedLabel,
     type ExtensionUiManifestEntry,
@@ -112,21 +112,46 @@ const loadedTabs = new Set<SidebarSessionTab>()
 const loadingTabs = reactive(new Set<SidebarSessionTab>())
 const tabLoading = computed(() => loadingTabs.has(sessionTab.value))
 
-watch(manifestVersion, () => {
-    const activeBucketKeys = new Set(
-        extensionBucketViews.value.map((v) => `ext:${v.extensionId}:${v.id}`),
-    )
+const extensionBucketEndpoints = computed(() => {
+    const map = new Map<SidebarSessionTab, string>()
+    for (const v of extensionBucketViews.value) {
+        map.set(`ext:${v.extensionId}:${v.id}` as SidebarSessionTab, v.endpoint!)
+    }
+    return map
+})
+
+const extensionBucketSignature = computed(() =>
+    [...extensionBucketEndpoints.value.entries()]
+        .map(([key, endpoint]) => `${key}\0${endpoint}`)
+        .join('\n'),
+)
+
+let lastBucketEndpoints = new Map(extensionBucketEndpoints.value)
+watch([gatewayEpoch, extensionBucketSignature], ([nextEpoch], [prevEpoch]) => {
+    const gatewaySwitched = nextEpoch !== prevEpoch
+    const nextEndpoints = extensionBucketEndpoints.value
+    const activeBucketKeys = new Set<string>(nextEndpoints.keys())
     sessionsState.pruneExtensionBuckets(activeBucketKeys)
+
+    let activeTabInvalidated = false
     for (const tab of [...loadedTabs]) {
-        if (tab.startsWith('ext:')) {
+        if (!tab.startsWith('ext:')) continue
+        const nextEndpoint = nextEndpoints.get(tab)
+        const endpointChanged = nextEndpoint !== lastBucketEndpoints.get(tab)
+        if (gatewaySwitched || !nextEndpoint || endpointChanged) {
             loadedTabs.delete(tab)
+            if (tab === sessionTab.value) {
+                activeTabInvalidated = true
+            }
         }
     }
+    lastBucketEndpoints = new Map(nextEndpoints)
+
     if (sessionTab.value.startsWith('ext:')) {
-        if (sessionTabs.value.some((tb) => tb.key === sessionTab.value)) {
-            void switchSessionTab(sessionTab.value)
-        } else {
+        if (!nextEndpoints.has(sessionTab.value)) {
             sessionTab.value = 'chats'
+        } else if (activeTabInvalidated) {
+            void switchSessionTab(sessionTab.value)
         }
     }
 })

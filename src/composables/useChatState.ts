@@ -1,6 +1,6 @@
 import { reactive, computed, type ComputedRef } from 'vue'
 
-import { SessionRow, useSessionsState } from './useSessionsState'
+import { SessionRow, getSessionCapabilities, useSessionsState } from './useSessionsState'
 import { apiGet, apiPost, apiDelete } from './api-client'
 import { startChatSSE, attachSessionSSE, startRetrySSE, startEditSSE, type ChatPromptBody, type SSEConnection, type SSEEventHandler } from './sse-client'
 import { AgentInfo, useAgentsState } from './useAgentsState'
@@ -1222,7 +1222,12 @@ const followMessage = async (message: string, sessionKey?: string): Promise<bool
             useToast().info(result.reason.trim(), 3000)
         }
         // 未入队（扩展命令被立即执行）或由扩展自有 UI 管理排队（managedExternally）：不重复登记核心 PendingQueueBar
-        if (result?.managedExternally || !result?.id) return true
+        if (result?.managedExternally) {
+            // 扩展接管排队时立即向后端同步一次消息流，确保刚提交的用户消息气泡即刻可见
+            void refreshSettledMessages(targetKey)
+            return true
+        }
+        if (!result?.id) return true
         enqueuePendingItem(targetKey, result.id, message, 'follow', result.queueRev)
     } catch (err: any) {
         console.error('Failed to follow-up:', err)
@@ -1692,9 +1697,18 @@ const fetchSessionTree = async (sessionKey?: string): Promise<SessionTreeEntry[]
     const targetKey = sessionKey || state.sessionKey
     if (!targetKey) return null
 
+    const sessionRow = useSessionsState().findSessionLocal(targetKey)
+    if (sessionRow && !getSessionCapabilities(sessionRow).branching) {
+        const sd = getSessionData(targetKey)
+        sd.sessionTree = null
+        sd.sessionLeafId = null
+        return null
+    }
+
     try {
         // 服务端返回轻量 flat entries；客户端分支导航只依赖 id / parentId / type。
-        const result = await apiGet<{ leafId?: string | null, entries?: SessionTreeEntry[] } | SessionTreeEntry[]>(`/api/chat/${targetKey}/entries`)
+        // silent=true：若会话不支持 branching（如深链进入前本地列表尚未就绪），403 静默回落空树，不弹错误 toast
+        const result = await apiGet<{ leafId?: string | null, entries?: SessionTreeEntry[] } | SessionTreeEntry[]>(`/api/chat/${targetKey}/entries`, true)
         const entries = Array.isArray(result)
             ? result
             : (Array.isArray(result?.entries) ? result.entries : null)

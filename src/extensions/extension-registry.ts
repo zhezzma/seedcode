@@ -23,6 +23,8 @@ export interface ActiveDrawerState {
     props: Record<string, unknown>
     /** 发起方的扩展作用域标识（隔离挂载时与原作用域绑定，防止跨作用域分裂或泄漏）。 */
     scopeRef?: object
+    isolated?: boolean
+    fromGlobalView?: boolean
 }
 
 export interface ActiveModalState {
@@ -33,12 +35,16 @@ export interface ActiveModalState {
     view: ExtensionViewModule<any>
     props: Record<string, unknown>
     scopeRef?: object
+    isolated?: boolean
+    fromGlobalView?: boolean
 }
 
 export interface ActiveTraceDrawerState {
     extensionId: string
     options: TraceDrawerOptions
     scopeRef?: object
+    isolated?: boolean
+    fromGlobalView?: boolean
 }
 
 /** 全局级插槽：归属网关全局启停语义，不应因当前聊天 Agent 禁用该扩展而在侧栏/管理面板中消失。 */
@@ -53,14 +59,21 @@ export const GLOBAL_VIEW_SLOTS = new Set<ExtensionViewSlot>([
 export const manifestViews = ref<ExtensionUiManifestEntry[]>([])
 export const globalManifestViews = ref<ExtensionUiManifestEntry[]>([])
 export const globalManifestLoaded = ref(false)
+export const globalManifestHydrated = ref(false)
 export const manifestLoaded = ref(false)
+export const manifestHydratedFromCache = ref(false)
 export const activeHostLocale = ref('zh-CN')
 
-/** 按结构化分段匹配缓存键的 extensionId（严格以 \0 分隔，免疫含冒号的 origin/id/viewId，避免跨扩展同名 viewId 误逐出）。 */
+function hasGlobalManifest(): boolean {
+    return globalManifestLoaded.value || globalManifestHydrated.value || globalManifestViews.value.length > 0
+}
+
+/** 按结构化分段匹配缓存键的 extensionId（兼容 3 段 slotKey 与 4 段含 hash 的 module/slotKey）。 */
 export function matchesExtensionCacheKey(key: string, extensionId: string, kind: 'module' | 'slot'): boolean {
     const parts = key.split('\0')
     const idxFromEnd = kind === 'module' ? 3 : 2
-    return parts.length > idxFromEnd && parts[parts.length - idxFromEnd] === extensionId
+    if (parts.length > idxFromEnd && parts[parts.length - idxFromEnd] === extensionId) return true
+    return kind === 'slot' && parts.length > 3 && parts[parts.length - 3] === extensionId
 }
 
 export const registeredExtensionCommands = ref<Array<HostCommandRegistration & { extensionId: string }>>([])
@@ -77,7 +90,7 @@ export function getExtensionViewsBySlot(
     slot: ExtensionViewSlot,
     opts?: { sessionOwner?: string },
 ): ExtensionUiManifestEntry[] {
-    const useGlobal = GLOBAL_VIEW_SLOTS.has(slot) && (globalManifestLoaded.value || globalManifestViews.value.length > 0)
+    const useGlobal = GLOBAL_VIEW_SLOTS.has(slot) && hasGlobalManifest()
     const source = useGlobal ? globalManifestViews.value : manifestViews.value
     return source.filter((v) => {
         if (v.slot !== slot) return false
@@ -92,7 +105,7 @@ export function findExtensionViewById(extensionId: string, viewId: string): Exte
     )
     if (inGlobal) return inGlobal
     const inAgent = manifestViews.value.find((v) => v.extensionId === extensionId && v.id === viewId)
-    if (inAgent && !(GLOBAL_VIEW_SLOTS.has(inAgent.slot) && globalManifestLoaded.value)) {
+    if (inAgent && !(GLOBAL_VIEW_SLOTS.has(inAgent.slot) && hasGlobalManifest())) {
         return inAgent
     }
     return undefined
@@ -106,14 +119,15 @@ export function isExtensionViewActive(
         v.extensionId === entry.extensionId &&
         v.id === entry.id &&
         (v.hash ?? '') === (entry.hash ?? '')
-    if (entry.slot && GLOBAL_VIEW_SLOTS.has(entry.slot) && (globalManifestLoaded.value || globalManifestViews.value.length > 0)) {
+    const hasGlobal = hasGlobalManifest()
+    if (entry.slot && GLOBAL_VIEW_SLOTS.has(entry.slot) && hasGlobal) {
         return globalManifestViews.value.some(matchEntry)
     }
     if (globalManifestViews.value.some((v) => GLOBAL_VIEW_SLOTS.has(v.slot) && matchEntry(v))) {
         return true
     }
     return manifestViews.value.some((v) => {
-        if (GLOBAL_VIEW_SLOTS.has(v.slot) && globalManifestLoaded.value) return false
+        if (GLOBAL_VIEW_SLOTS.has(v.slot) && hasGlobal) return false
         return matchEntry(v)
     })
 }

@@ -5,14 +5,14 @@
  * 静态预注册在 vue-router 中，解决桌面端冷启动 1~5s 窗口、冷刷新、Android 切后台
  * >60s reload() 与切网关时动态路由尚未就绪导致的白屏问题。
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
     findExtensionViewById,
     manifestError,
     refreshExtensionUiManifest,
-    waitForExtensionUiManifest,
 } from '../extensions/extension-runtime'
+import { manifestLoaded } from '../extensions/extension-registry'
 import { resolveLocalizedLabel } from '../extensions/types'
 import { useUiSettingsStore } from '../stores/setting'
 import { useChatState } from '../composables/useChatState'
@@ -25,7 +25,6 @@ const router = useRouter()
 const configStore = useUiSettingsStore()
 const chatState = useChatState()
 
-const ready = ref(false)
 const retrying = ref(false)
 
 const ROUTABLE_SLOTS = new Set(['sidebar-page', 'create-action'])
@@ -37,42 +36,31 @@ const entry = computed(() => {
     if (!found || found.mode !== 'bundle' || !ROUTABLE_SLOTS.has(found.slot)) return undefined
     return found
 })
+const ready = computed(() => Boolean(entry.value) || manifestLoaded.value)
 const pageTitle = computed(() =>
     entry.value
         ? resolveLocalizedLabel(entry.value.label, configStore.language || 'zh-CN', entry.value.id)
         : '',
 )
 
-async function ensureReady() {
-    ready.value = false
-    await waitForExtensionUiManifest()
-    ready.value = true
-    if (!entry.value && !manifestError.value) {
-        void router.replace(NEW_SESSION_PATH)
-    }
-}
-
 async function retryLoad() {
     retrying.value = true
     try {
-        await refreshExtensionUiManifest(chatState.agentsSelectedId || undefined)
-        if (!entry.value && !manifestError.value) {
-            void router.replace(NEW_SESSION_PATH)
-        }
+        await refreshExtensionUiManifest(chatState.agentsSelectedId || undefined, { forceGlobal: true })
     } finally {
         retrying.value = false
     }
 }
 
-onMounted(() => {
-    void ensureReady()
-})
-
-watch(() => [extId.value, viewId.value, entry.value, manifestError.value], () => {
-    if (ready.value && !entry.value && !manifestError.value) {
-        void router.replace(NEW_SESSION_PATH)
-    }
-})
+watch(
+    () => [extId.value, viewId.value, entry.value, manifestLoaded.value, manifestError.value],
+    () => {
+        if (manifestLoaded.value && !entry.value && !manifestError.value) {
+            void router.replace(NEW_SESSION_PATH)
+        }
+    },
+    { immediate: true },
+)
 </script>
 
 <template>

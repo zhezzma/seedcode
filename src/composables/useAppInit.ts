@@ -9,8 +9,7 @@ import { connectServer } from './notify-server-connection'
 import { ensureLocalServerLoaded, waitForLocalServerReady, isLocalServerBootFailed } from './local-server'
 import { useCommandState } from './useCommandState'
 import { isNewSession } from '../utils/route-helpers'
-import { manifestError, refreshExtensionUiManifest } from '../extensions/extension-runtime'
-import { manifestLoaded } from '../extensions/extension-registry'
+import { hydrateExtensionUiManifestFromCache, refreshExtensionUiManifest, resetExtensionUiManifestState } from '../extensions/extension-runtime'
 import { getCurrentScope, watch, type WatchStopHandle } from 'vue'
 
 /**
@@ -36,13 +35,25 @@ export function useAppInit() {
         // init() 在 App setup 里与路由守卫并发执行，若不等待，首启时 localStorage
         // 里残留的旧远程 apiBaseUrl 会被下面的数据加载抢先使用
         await ensureLocalServerLoaded()
+        if (!isLocalServerBootFailed()) {
+            const hasSessionRouteParam = typeof route.params.sessionkey === 'string' && route.params.sessionkey.trim().length > 0
+            if (hasSessionRouteParam && !chatState.agentsSelectedId) {
+                hydrateExtensionUiManifestFromCache(undefined, { globalOnly: true })
+            } else {
+                const requestedAgentHint = isNewSession(route) && typeof route.query.agent === 'string'
+                    ? route.query.agent
+                    : ''
+                const rememberedAgentHint = useUiSettingsStore().activeGateway?.lastNewSessionAgentId ?? ''
+                const hintAgentId = chatState.agentsSelectedId || requestedAgentHint || rememberedAgentHint || undefined
+                hydrateExtensionUiManifestFromCache(hintAgentId)
+            }
+        }
         // 再等内置服务端端口真正监听（node 冷启动 1~5s，Rust 侧 30s 超时转 failed）：
         // 窗口期内不发任何 API 请求，避免连接拒绝报错刷屏；启动画面由 App 门控展示。
         // 初始启动失败时跳过数据加载，由失败界面的「重启服务」（reload 重走本 init）接管
         await waitForLocalServerReady()
         if (isLocalServerBootFailed()) {
-            manifestError.value = 'Local server boot failed'
-            manifestLoaded.value = true
+            resetExtensionUiManifestState({ error: 'Local server boot failed', markLoaded: true })
             return
         }
 

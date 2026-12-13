@@ -49,11 +49,11 @@ const compactionModalOpen = ref(false)
 const isSession = computed(() => Boolean(chatState.sessionKey))
 
 const sessionsState = useSessionsState()
-const sessionCapabilities = computed(() => {
+const currentSessionRow = computed(() => {
     const key = chatState.sessionKey
-    const row = key ? sessionsState.findSessionLocal(key) : undefined
-    return getSessionCapabilities(row)
+    return key ? sessionsState.findSessionLocal(key) : undefined
 })
+const sessionCapabilities = computed(() => getSessionCapabilities(currentSessionRow.value))
 
 const createNewSession = () => {
     router.push({ name: NEW_SESSION_ROUTE_NAME })
@@ -75,8 +75,17 @@ const handleClickOutside = (event: MouseEvent) => {
 
 // ---- Agent icon + name（title 区，badge 从 id 换为 name）----
 
-/** agent 显示名：优先 name，未命名回退 id（AgentInfo.name 可选） */
-const agentDisplayName = computed(() => chatState.currentAgent?.name || chatState.agentsSelectedId || '')
+/** 顶栏身份显示名：优先会话投影的 groupLabel / agentName（如扩展托管的内部托管会话），再回落 currentAgent / id */
+const agentDisplayName = computed(() =>
+    currentSessionRow.value?.groupLabel
+    || currentSessionRow.value?.agentName
+    || chatState.currentAgent?.name
+    || chatState.agentsSelectedId
+    || '',
+)
+
+/** 服务端投影的净化 SVG 图标（当无自定义 agent 头像时渲染） */
+const sessionIconSvg = computed(() => currentSessionRow.value?.iconSvg || '')
 
 /** avatar 字段可能是 URL/base64（可作 img src）或 emoji 文字——判定同 MessageBubble.isAvatarUrl */
 const agentIconUrl = computed(() => {
@@ -131,9 +140,11 @@ defineExpose({
                         @keydown.enter.prevent.stop="showStatusTip = false; showTitleTip = !showTitleTip"
                         @keydown.space.prevent.stop="showStatusTip = false; showTitleTip = !showTitleTip"
                         @keydown.escape="showTitleTip = false">
-                        <!-- icon：URL/base64 用图，emoji 直接文字，空则默认 🤖 -->
+                        <!-- icon：URL/base64 用图，其次会话 SVG 图标，其次 emoji，空则默认 🤖 -->
                         <img v-if="agentIconUrl" :src="agentIconUrl" :alt="agentDisplayName"
                             class="w-6 h-6 rounded-full object-cover shrink-0" />
+                        <span v-else-if="sessionIconSvg" class="w-5 h-5 inline-flex items-center justify-center text-base-content/80 shrink-0 [&>svg]:w-5 [&>svg]:h-5"
+                            v-html="sessionIconSvg" />
                         <span v-else class="text-base leading-none shrink-0">{{ agentIconEmoji || '🤖' }}</span>
                         <span class="text-sm truncate max-w-[12ch]">{{ agentDisplayName }}</span>
                         <!-- 当前会话名 tooltip：PC hover + 移动端点击（同状态指示器模式），

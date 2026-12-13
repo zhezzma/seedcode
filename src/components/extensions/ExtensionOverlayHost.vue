@@ -7,7 +7,7 @@
  * 3. activeTraceDrawer：通用只读轨迹回放抽屉原语（零具体扩展知识，通过调用方注入的
  *    fetchEntries / subscribeDelta / headerView 驱动）。
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { XMarkIcon } from '@heroicons/vue/24/outline'
 import {
@@ -57,6 +57,7 @@ const traceErrorStatus = ref(0)
 const traceRawEntries = ref<any[]>([])
 const traceOffset = ref(0)
 const traceTabStatusOverride = ref<string | undefined>(undefined)
+const traceTabStatusMap = reactive<Record<string, string>>({})
 const traceTabTurnsOverride = ref<number | undefined>(undefined)
 const traceTabDone = ref(false)
 const traceScrollRef = ref<HTMLElement | null>(null)
@@ -75,7 +76,11 @@ const activeTraceTab = computed(() => {
     return opts.tabs.find((t) => t.id === activeTraceTabId.value) ?? opts.tabs[0]
 })
 
-const effectiveTraceStatus = computed(() => traceTabStatusOverride.value ?? activeTraceTab.value?.status)
+const effectiveTraceStatus = computed(() =>
+    traceTabStatusOverride.value
+    ?? (activeTraceTabId.value ? traceTabStatusMap[activeTraceTabId.value] : undefined)
+    ?? activeTraceTab.value?.status,
+)
 
 const traceActive = computed(() => {
     if (traceTabDone.value) return false
@@ -117,6 +122,7 @@ const showTraceSubHeader = computed(() =>
             activeTraceDrawer.value?.options.headerView
             || activeTraceStatusBadge.value
             || activeTraceTurns.value > 0
+            || activeTraceTab.value.subtitle
         ),
     ),
 )
@@ -162,13 +168,16 @@ function syncTraceReconcile() {
     }, RECONCILE_INTERVAL_MS)
 }
 
-function applyTraceMetaUpdate(meta: { status?: string; done?: boolean; turns?: number }): boolean {
+function applyTraceMetaUpdate(meta: { status?: string; done?: boolean; turns?: number }, tabId = activeTraceTabId.value): boolean {
     const wasActive = traceActive.value
     const prevStatus = traceTabStatusOverride.value
     const prevDone = traceTabDone.value
     const prevTurns = traceTabTurnsOverride.value
     if (typeof meta.status === 'string') {
-        traceTabStatusOverride.value = meta.status
+        if (tabId) traceTabStatusMap[tabId] = meta.status
+        if (tabId === activeTraceTabId.value) {
+            traceTabStatusOverride.value = meta.status
+        }
     }
     if (typeof meta.turns === 'number' && Number.isFinite(meta.turns)) {
         traceTabTurnsOverride.value = meta.turns
@@ -328,6 +337,7 @@ watch(
         traceLoading.value = false
         traceIncrementalInFlight = false
         traceDeltaPending = false
+        for (const k of Object.keys(traceTabStatusMap)) delete traceTabStatusMap[k]
         if (!next) {
             activeTraceTabId.value = ''
             traceRawEntries.value = []
@@ -339,6 +349,9 @@ watch(
             traceTabDone.value = false
             return
         }
+        for (const tab of next.options.tabs) {
+            if (tab.status) traceTabStatusMap[tab.id] = tab.status
+        }
         const firstTabId = next.options.activeTabId || next.options.tabs[0]?.id || ''
         activeTraceTabId.value = firstTabId
         if (firstTabId) void loadTraceEntries(firstTabId, true)
@@ -347,26 +360,52 @@ watch(
             const drawerCtx = createHostContext(next.extensionId, {
                 instanceDisposers: traceDrawerDisposers,
                 existingScopeRef: next.scopeRef,
+                isolatedScope: next.isolated,
+                fromGlobalView: next.fromGlobalView,
             })
             // 忽略注册瞬间同步重放的缓存事件（刚发出的 reset=true 全量拉取已覆盖 offset=0）
             let subscribing = true
-            traceUnsubDelta = next.options.subscribeDelta((tabId, delta) => {
-                if (subscribing) return
-                if (tabId !== activeTraceTabId.value) return
-                if (traceLoading.value || traceIncrementalInFlight) {
-                    if (delta) applyTraceMetaUpdate(delta)
-                    traceDeltaPending = true
-                    return
-                }
-                if (delta && applyPushedTraceDelta(tabId, delta)) {
-                    return
-                }
-                void loadTraceEntries(tabId, false)
-            }, drawerCtx)
+            try {
+                traceUnsubDelta = next.options.subscribeDelta((tabId, delta) => {
+                    if (subscribing) return
+                    if (typeof delta?.status === 'string') {
+                        traceTabStatusMap[tabId] = delta.status
+                    }
+                    if (tabId !== activeTraceTabId.value) return
+                    if (traceLoading.value || traceIncrementalInFlight) {
+                        if (delta) applyTraceMetaUpdate(delta, tabId)
+                        traceDeltaPending = true
+                        return
+                    }
+                    if (delta && applyPushedTraceDelta(tabId, delta)) {
+                        return
+                    }
+                    void loadTraceEntries(tabId, false)
+                }, drawerCtx)
+            } catch (e) {
+                console.warn('[ExtensionOverlayHost] subscribeDelta failed:', e)
+                cleanupTraceSubscription()
+            }
             subscribing = false
         }
     },
 )
+
+function tabStatusDotClass(tab: { id: string; status?: string }): string {
+    const st = traceTabStatusMap[tab.id] ?? tab.status
+    switch (st) {
+        case 'completed': return 'bg-success'
+        case 'error':
+        case 'failed':
+        case 'aborted': return 'bg-error'
+        case 'tool_running': return 'bg-warning animate-pulse'
+        case 'thinking':
+        case 'working':
+        case 'running':
+        case 'initializing': return 'bg-info animate-pulse'
+        default: return 'bg-base-content/30'
+    }
+}
 
 function selectTraceTab(tabId: string) {
     if (tabId === activeTraceTabId.value) return
@@ -437,6 +476,8 @@ onBeforeUnmount(() => {
                     :view-id="activeModal.id"
                     :view-props="activeModal.props"
                     :existing-scope-ref="activeModal.scopeRef"
+                    :isolated="Boolean(activeModal.isolated)"
+                    :from-global-view="Boolean(activeModal.fromGlobalView)"
                     :close-self="() => { activeModal = null }"
                 />
             </div>
@@ -462,6 +503,8 @@ onBeforeUnmount(() => {
                     :view-id="activeDrawer.id"
                     :view-props="activeDrawer.props"
                     :existing-scope-ref="activeDrawer.scopeRef"
+                    :isolated="Boolean(activeDrawer.isolated)"
+                    :from-global-view="Boolean(activeDrawer.fromGlobalView)"
                     :close-self="() => { activeDrawer = null }"
                 />
             </div>
@@ -507,14 +550,15 @@ onBeforeUnmount(() => {
                 <div v-if="activeTraceDrawer.options.tabs.length > 1"
                     class="flex items-center gap-1 px-3 py-2 border-b border-base-300 overflow-x-auto shrink-0">
                     <button v-for="tab in activeTraceDrawer.options.tabs" :key="tab.id" type="button"
-                        class="btn btn-xs shrink-0"
+                        class="btn btn-xs shrink-0 gap-1.5"
                         :class="tab.id === activeTraceTab?.id ? 'btn-primary' : 'btn-ghost'"
                         @click="selectTraceTab(tab.id)">
-                        {{ tab.label }}
+                        <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="tabStatusDotClass(tab)"></span>
+                        <span>{{ tab.label }}</span>
                     </button>
                 </div>
 
-                <!-- 通用次级头：扩展自定义头视图（前置，如运行配置）+ 通用状态徽标与轮次 -->
+                <!-- 通用次级头：扩展自定义头视图（前置，如运行配置）+ 通用状态徽标、轮次与任务摘要 -->
                 <div v-if="showTraceSubHeader"
                     class="relative z-20 flex flex-wrap items-center gap-2 px-4 py-2 border-b border-base-300 bg-base-200/50 text-xs shrink-0">
                     <ExtensionViewHost
@@ -525,12 +569,17 @@ onBeforeUnmount(() => {
                         view-id="trace-header"
                         :view-props="{ tab: activeTraceTab }"
                         :existing-scope-ref="activeTraceDrawer.scopeRef"
+                        :isolated="Boolean(activeTraceDrawer.isolated)"
+                        :from-global-view="Boolean(activeTraceDrawer.fromGlobalView)"
                     />
                     <span v-if="activeTraceStatusBadge" class="badge badge-sm" :class="activeTraceStatusBadge.cls">
                         {{ activeTraceStatusBadge.label }}
                     </span>
                     <span v-if="activeTraceTurns > 0" class="text-base-content/50">
                         Turn {{ activeTraceTurns }}
+                    </span>
+                    <span v-if="activeTraceTab?.subtitle" class="text-base-content/65 truncate max-w-full" :title="activeTraceTab.subtitle">
+                        {{ activeTraceTab.subtitle }}
                     </span>
                 </div>
 

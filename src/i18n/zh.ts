@@ -182,7 +182,7 @@ export default {
         maxTurns: '会话轮数上限',
         maxTurnsUnlimited: '不限',
         maxTurnsInvalid: '轮数上限需为正整数，留空表示不限',
-        maxTurnsHint: '单个 run 的工具轮数达到上限即结束（可 continue 续跑）；留空 = 不限；仅对新会话生效。与聊天目标的自动轮数封顶无关',
+        maxTurnsHint: '单个 run 的工具轮数达到上限即结束（可 continue 续跑）；留空 = 不限；仅对新会话生效。',
         toolExecution: '工具执行模式',
         toolExecutionParallel: '并行执行',
         toolExecutionSequential: '串行执行',
@@ -411,11 +411,11 @@ export default {
         type: {
             label: '模型类型',
             chat: '对话',
-            hint: '对话 = 会话模型；生图 = generateImages 协议；裁判 = classifier 决策协议（judge 工具消费）。后两类不支持会话对话。',
+            hint: '对话 = 会话模型；生图 = generateImages 协议；裁判 = classifier 决策协议（供判定类扩展消费）。后两类不支持会话对话。',
             image: '生图',
             imageDesc: '生图模型（generateImages 协议），不用于会话对话',
             classifier: '裁判',
-            classifierDesc: '结构化决策模型（classify 协议），供 judge 工具/goal 裁判使用，不用于会话对话',
+            classifierDesc: '结构化决策模型（classify 协议），供判定类扩展使用，不用于会话对话',
         },
         selectProviderHint: '请从左侧选择一个提供商',
         thinking: {

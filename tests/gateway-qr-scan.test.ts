@@ -109,7 +109,7 @@ test('parse: C1 控制区（%C2%85 NEL）拒收——虽属 Latin-1 但不可打
     assert.equal(parseGatewayShareQr('https://h.example.com/#token=abc%C2%85'), null)
 })
 
-test('isValidShareToken：可打印 ASCII 白名单（与 tunnel-hash 共用的单一实现）', () => {
+test('isValidShareToken：可打印 ASCII 白名单（与 gateway-hash 共用的单一实现）', () => {
     for (const ok of ['a', 'abc123+z/=', '0123456789abcdef', '~!#$%^&*()_+-', 'A'.repeat(200)]) {
         assert.equal(isValidShareToken(ok), true, `${JSON.stringify(ok)} 应通过`)
     }

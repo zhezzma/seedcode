@@ -5,7 +5,7 @@ import App from './App.vue'
 import router from './router'
 import { initializeMermaid } from "./utils/markdown/mermaid-render";
 import { i18n } from "./i18n";
-import { parseTunnelHash, applyTunnelBootstrap, stripHashFromUrl } from './utils/tunnel-hash'
+import { parseGatewayHashBootstrap, applyGatewayHashBootstrap, stripHashFromUrl } from './utils/gateway-hash'
 import { useUiSettingsStore } from './stores/setting'
 import { isTauri } from './composables/notify-server-connection'
 import { installNativeCopyInterceptor } from './utils/clipboard'
@@ -25,19 +25,19 @@ app.use(createPinia())
 // 仅浏览器环境执行：Tauri 客户端（桌面/Android）不会也不应被 #token 引导触碰
 //（否则 origin 是 tauri:// 伪协议，会写坏 apiBaseUrl）。
 try {
-    const bootstrap = !isTauri ? parseTunnelHash(window.location.hash) : null
+    const bootstrap = !isTauri ? parseGatewayHashBootstrap(window.location.hash) : null
     if (bootstrap) {
         // 先抹 hash 再写 settings：抹除是安全动作（令牌不留在地址栏/历史），
         // 独立成步——抹除失败仅告警，不得阻断 settings 写入
         try {
             history.replaceState(null, '', stripHashFromUrl(window.location.href))
         } catch (e) {
-            console.warn('[tunnel] strip hash failed:', e)
+            console.warn('[gateway] strip hash failed:', e)
         }
-        applyTunnelBootstrap(useUiSettingsStore(), window.location.origin, bootstrap)
+        applyGatewayHashBootstrap(useUiSettingsStore(), window.location.origin, bootstrap)
     }
 } catch (e) {
-    console.error('[tunnel] hash bootstrap failed:', e)
+    console.error('[gateway] hash bootstrap failed:', e)
 }
 
 app.use(router)

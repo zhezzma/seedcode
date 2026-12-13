@@ -1,7 +1,7 @@
 /**
- * 移动端隧道 hash 引导。
+ * 移动端网关 hash 引导。
  *
- * PC 端 tunnel 面板二维码内容：http://<vps-ip>:<port>/#token=<访问令牌>
+ * 远程分享链接二维码内容：http://<vps-ip>:<port>/#token=<访问令牌>
  * 手机扫码打开后，前端启动时（main.ts，早于任何 API 调用）解析 hash：
  *   - 有 token → upsert remote 网关条目并激活（apiBaseUrl = window.location.origin，同源服务端；
  *     注意 api-client.getBaseUrl() 在 apiBaseUrl 为空时直接 throw，必须先写入）
@@ -14,12 +14,12 @@ import { gatewayHostLabel } from './gateway-url.ts'
 import { isValidShareToken } from './gateway-qr.ts'
 import type { useUiSettingsStore } from '../stores/setting.ts'
 
-export interface TunnelHashBootstrap {
+export interface GatewayHashBootstrap {
     token: string
 }
 
 /**
- * 解析 hash 中的隧道引导参数。
+ * 解析 hash 中的网关引导参数。
  * 支持格式：#token=xxx（及未来可能的 & 其他参数）；token 为空或缺失返回 null。
  * 前后空白会被裁剪；URL 编码自动解码（URLSearchParams 语义）。
  *
@@ -28,7 +28,7 @@ export interface TunnelHashBootstrap {
  * 后会让这个网关的全部请求在 Headers 构造处 TypeError（表现为「网络错误」）。
  * 坏链接整体返回 null：不引导入、不写 settings，等用户拿正确链接重开。
  */
-export function parseTunnelHash(hash: string): TunnelHashBootstrap | null {
+export function parseGatewayHashBootstrap(hash: string): GatewayHashBootstrap | null {
     if (!hash.startsWith('#')) return null
     const params = new URLSearchParams(hash.slice(1))
     const token = params.get('token')?.trim()
@@ -49,10 +49,10 @@ type GatewaySettingsBridge = Pick<
  * 则仅更新 token），顶层 apiBaseUrl/token 由 setActiveGateway 同步写入——
  * api-client.getBaseUrl() 在 apiBaseUrl 为空时直接 throw，必须先写入。
  */
-export function applyTunnelBootstrap(
+export function applyGatewayHashBootstrap(
     settings: GatewaySettingsBridge,
     origin: string,
-    bootstrap: TunnelHashBootstrap,
+    bootstrap: GatewayHashBootstrap,
 ): void {
     const normalized = (url: string) => url.replace(/\/+$/, '')
     const existing = settings.gateways.find(

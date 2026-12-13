@@ -8,7 +8,7 @@
  * - 容错：IndexedDB 异常或 1.5s 无响应时静默穿透回内存 Map + 网络，绝不阻塞视图加载。
  */
 import { useUiSettingsStore } from '../stores/setting'
-import { effectiveGatewayMode, isLocalServerBooting, waitForLocalServerReady } from '../composables/local-server'
+import { effectiveGatewayMode, isLocalServerBootFailed, isLocalServerBooting, waitForLocalServerReady } from '../composables/local-server'
 import { matchesExtensionCacheKey } from './extension-registry'
 import type { ExtensionUiManifestEntry, ExtensionViewModule } from './types'
 
@@ -147,8 +147,34 @@ async function idbPut(record: CachedRecord): Promise<void> {
 
 const STALE_OTHER_GATEWAY_TTL_MS = 30 * 24 * 60 * 60 * 1000
 
+/** 清空全部内存与 IndexedDB bundle 缓存（登出/清数据时调用）。 */
+export async function clearAllBundleCache(): Promise<void> {
+    for (const extId of [...evictionEpochs.keys()]) {
+        evictionEpochs.set(extId, (evictionEpochs.get(extId) ?? 0) + 1)
+    }
+    memoryModuleCache.clear()
+    memoryCodeCache.clear()
+    inflightLoads.clear()
+    const db = await openDb()
+    if (!db) return
+    await withTimeout(
+        new Promise<void>((resolve) => {
+            try {
+                const tx = db.transaction(STORE_NAME, 'readwrite')
+                tx.objectStore(STORE_NAME).clear()
+                tx.oncomplete = () => resolve()
+                tx.onerror = () => resolve()
+            } catch {
+                resolve()
+            }
+        }),
+        undefined,
+    )
+}
+
 /** 清理 IndexedDB 中当前网关已删除视图/扩展的陈旧缓存，以及超过 30 天未访问的其他网关条目。
- *  注意：仅当传入全量全局清单（pruneMissingSlots=true）时才删缺失槽位，避免切 Agent 时反复逐出另一 Agent 的缓存。 */
+ *  注意：仅当传入全量全局清单（pruneMissingSlots=true）时才删缺失槽位；按 (gateway, extensionId, id, hash)
+ *  精确匹配，避免跨 Agent 覆盖同一扩展时误删另一 Agent 的版本缓存。 */
 export async function pruneStaleGatewayBundles(
     activeEntries: readonly ExtensionUiManifestEntry[],
     opts?: { pruneMissingSlots?: boolean },
@@ -157,10 +183,10 @@ export async function pruneStaleGatewayBundles(
     if (!db) return
     const pruneMissingSlots = opts?.pruneMissingSlots ?? true
     const gatewayPrefix = `${resolveGatewayCacheKey()}\0`
-    const activeSlotKeys = new Set(
+    const activeVersionKeys = new Set(
         activeEntries
-            .filter((e) => e.mode === 'bundle')
-            .map((e) => `${gatewayPrefix}${e.extensionId}\0${e.id}`),
+            .filter((e) => e.mode === 'bundle' && e.hash)
+            .map((e) => `${gatewayPrefix}${e.extensionId}\0${e.id}\0${e.hash}`),
     )
     const now = Date.now()
     await withTimeout(
@@ -179,7 +205,10 @@ export async function pruneStaleGatewayBundles(
                         !isCurrentGateway &&
                         typeof rec?.updatedAt === 'number' &&
                         now - rec.updatedAt > STALE_OTHER_GATEWAY_TTL_MS
-                    if ((pruneMissingSlots && isCurrentGateway && !activeSlotKeys.has(slotKey)) || expiredOtherGateway) {
+                    const isActiveVersion =
+                        activeVersionKeys.has(slotKey)
+                        || (typeof rec?.hash === 'string' && activeVersionKeys.has(`${slotKey}\0${rec.hash}`))
+                    if ((pruneMissingSlots && isCurrentGateway && !isActiveVersion) || expiredOtherGateway) {
                         cursor.delete()
                     }
                     cursor.continue()
@@ -213,21 +242,27 @@ function isSameOriginAsGateway(url: string, base: string): boolean {
     }
 }
 
-async function fetchBundleSource(path: string): Promise<string> {
+async function fetchBundleSource(path: string): Promise<{ code: string; etag: string | null }> {
+    if (!path.startsWith('/api/extensions/')) {
+        throw new Error(`Invalid extension UI bundle URL (must be relative /api/extensions/...): ${path}`)
+    }
     if (isLocalServerBooting()) await waitForLocalServerReady()
+    if (isLocalServerBootFailed()) {
+        throw new Error(`Local server boot failed; aborted fetching extension UI bundle: ${path}`)
+    }
     const settings = useUiSettingsStore()
     const base = (settings.apiBaseUrl?.trim() ?? '').replace(/\/+$/, '')
-    const isAbsolute = path.startsWith('http://') || path.startsWith('https://') || path.startsWith('//')
-    const url = isAbsolute ? path : `${base}${path}`
+    const url = `${base}${path}`
     const headers: Record<string, string> = {}
-    if (settings.token?.trim() && (!isAbsolute || isSameOriginAsGateway(url, base))) {
+    if (settings.token?.trim()) {
         headers['Authorization'] = `Bearer ${settings.token.trim()}`
     }
     const res = await fetch(url, { method: 'GET', headers })
     if (!res.ok) {
         throw new Error(`Failed to fetch extension UI bundle (${res.status}): ${path}`)
     }
-    return await res.text()
+    const etag = res.headers.get('etag')?.trim() || null
+    return { code: await res.text(), etag }
 }
 
 async function importCodeAsEsm(code: string, extId: string, viewId: string): Promise<ExtensionViewModule> {
@@ -300,8 +335,8 @@ export async function loadExtensionViewModule(entry: ExtensionUiManifestEntry): 
     const isStillCurrent = () => (evictionEpochs.get(entry.extensionId) ?? 0) === startEpoch
 
     const task = (async () => {
-        const slotKey = `${resolveGatewayCacheKey()}\0${entry.extensionId}\0${entry.id}`
         const wantHash = entry.hash!
+        const slotKey = `${resolveGatewayCacheKey()}\0${entry.extensionId}\0${entry.id}\0${wantHash}`
         let code: string | null = null
 
         // 1. 内存源码表
@@ -321,10 +356,13 @@ export async function loadExtensionViewModule(entry: ExtensionUiManifestEntry): 
             }
         }
 
-        // 3. 鉴权网络拉取 + 写回缓存
+        // 3. 鉴权网络拉取 + ETag 防哈希投毒校验后写回缓存
         if (code === null) {
-            code = await fetchBundleSource(entry.url!)
-            if (isStillCurrent()) {
+            const fetched = await fetchBundleSource(entry.url!)
+            code = fetched.code
+            const cleanEtag = fetched.etag?.replace(/^W\//i, '').replace(/^"|"$/g, '')
+            const hashVerified = !cleanEtag || cleanEtag === wantHash
+            if (isStillCurrent() && hashVerified) {
                 memoryCodeCache.set(slotKey, { hash: wantHash, code })
                 void idbPut({ slotKey, hash: wantHash, code, updatedAt: Date.now() })
             }

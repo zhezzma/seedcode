@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useAgentsState } from '../../composables/useAgentsState'
-import { useChatState } from '../../composables/useChatState'
 import { useI18n } from 'vue-i18n'
 import { PencilIcon, ArrowLeftIcon, Squares2X2Icon, WrenchIcon, PuzzlePieceIcon, DocumentTextIcon } from '@heroicons/vue/24/outline'
 import ViewHeader from '../ViewHeader.vue'
@@ -15,7 +14,6 @@ import AgentFormModal from './AgentFormModal.vue'
 import AgentAvatar from './AgentAvatar.vue'
 import {
     fetchExtensionViewsForAgent,
-    getExtensionViewsBySlot,
     manifestVersion,
 } from '../../extensions/extension-runtime'
 import { resolveLocalizedLabel, type ExtensionUiManifestEntry } from '../../extensions/types'
@@ -37,7 +35,6 @@ const emit = defineEmits<{
 }>()
 
 const agentsState = useAgentsState()
-const chatState = useChatState()
 const { t } = useI18n()
 const settingsStore = useUiSettingsStore()
 
@@ -66,17 +63,17 @@ const rawAgentData = computed(() => {
 // Tab navigation state
 const activeTab = ref('overview')
 
-// 按当前编辑的 props.agentId 隔离拉取 agent-tab 清单，避免聊天页当前选中的 Agent A
-// 与智能体管理页正在编辑的 Agent B 启停扩展不同步时错显/误隐 tab。
-const agentScopedTabs = ref<ExtensionUiManifestEntry[] | null>(null)
+// 按当前编辑的 props.agentId 独立拉取 agent-tab 清单并始终以隔离作用域挂载，
+// 避免聊天页切换 Agent 引发 agent-tab 重复拉取与整页卸载重建。
+const agentScopedTabs = ref<ExtensionUiManifestEntry[]>([])
 let agentTabsSeq = 0
 
 watch(
-    [() => props.agentId, () => chatState.agentsSelectedId, manifestVersion],
-    async ([targetAgentId, activeChatAgentId]) => {
+    [() => props.agentId, manifestVersion],
+    async ([targetAgentId]) => {
         const seq = ++agentTabsSeq
-        if (!targetAgentId || targetAgentId === activeChatAgentId) {
-            agentScopedTabs.value = null
+        if (!targetAgentId) {
+            agentScopedTabs.value = []
             return
         }
         try {
@@ -91,9 +88,7 @@ watch(
     { immediate: true },
 )
 
-const extensionAgentTabs = computed(() =>
-    agentScopedTabs.value !== null ? agentScopedTabs.value : getExtensionViewsBySlot('agent-tab'),
-)
+const extensionAgentTabs = computed(() => agentScopedTabs.value)
 
 const isAgentTabEntryActive = (entry: ExtensionUiManifestEntry) =>
     extensionAgentTabs.value.some(
@@ -226,7 +221,7 @@ const handleAgentSaved = async () => {
                             :key="`${activeTabItem.id}:${agent.id}:${activeTabItem.extEntry.hash ?? ''}`"
                             :entry="activeTabItem.extEntry"
                             :is-active="makeAgentTabActiveCheck(activeTabItem.extEntry)"
-                            :isolated="agentScopedTabs !== null"
+                            :isolated="true"
                             :view-props="{ agentId: agent.id, agent, compact }"
                         />
                         <keep-alive v-else>

@@ -125,6 +125,38 @@ test('toolResult 失败（isError 或 details.status=error）写入 toolState=er
     assert.deepEqual(t2.toolResult, [{ type: 'text', text: 'not found' }])
 })
 
+test('toolResult isError 且 content 为 ContentBlock[] 时提取可读文本到 toolError', () => {
+    const entries = [
+        {
+            kind: 'entry',
+            type: 'message',
+            message: {
+                role: 'assistant',
+                content: [{ type: 'toolCall', id: 'tc-arr-err', name: 'bash', arguments: { command: 'fail' } }],
+            },
+        },
+        {
+            kind: 'entry',
+            type: 'message',
+            message: {
+                role: 'toolResult',
+                toolCallId: 'tc-arr-err',
+                content: [
+                    { type: 'text', text: 'line1' },
+                    { type: 'text', text: 'line2' },
+                ],
+                isError: true,
+            },
+        },
+    ]
+
+    const msgs = projectTraceEntriesToMessages(entries, simpleConvert)
+    assert.equal(msgs.length, 1)
+    const block = msgs[0].blocks[0]
+    assert.equal(block.toolState, 'error')
+    assert.equal(block.toolError, 'line1\nline2')
+})
+
 test('assistant 带 errorMessage 时未完成工具收敛为 error 终态，非 abort 错误附带错误块', () => {
     const entries = [
         {

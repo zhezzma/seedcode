@@ -8,10 +8,10 @@
  * 3. 构造标准 ExtensionHostContext 供扩展前端视图调用宿主原语；
  * 4. 管理全局宿主弹层（openDrawer / openModal / openTraceDrawer）。
  */
-import { effectScope, nextTick, reactive, ref, watch, type Component } from 'vue'
+import { computed, effectScope, nextTick, reactive, ref, watch, type Component, type ComputedRef, type EffectScope } from 'vue'
 import router from '../router'
-import { apiDelete, apiGet, apiPatch, apiPost, apiPut, getApiUrl, getAuthToken } from '../composables/api-client'
-import { onExtensionEvent } from '../composables/extension-events'
+import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiPut, getApiUrl, getAuthToken } from '../composables/api-client'
+import { isExtensionEvent, onExtensionEvent } from '../composables/extension-events'
 import { onServerMessage } from '../composables/notify-server-connection'
 import { attachToSessionIfNeeded, useChatState } from '../composables/useChatState'
 import { useSessionsState } from '../composables/useSessionsState'
@@ -22,17 +22,8 @@ import { useToast } from '../composables/useToast'
 import { useConfirm } from '../composables/useConfirm'
 import { useMediaPreview } from '../composables/useMediaPreview'
 import { useWorkspaceViewer } from '../composables/useWorkspaceViewer'
-import { fetchRepos, fetchStatus, fetchTree } from '../composables/workspace-api'
-import {
-    findRepoFor,
-    isAbsolutePath,
-    isAssetUrl,
-    joinPath,
-    pickDiffMode,
-    toRepoRelative,
-    toSlash,
-    toWorkspaceRelative,
-} from '../utils/tool-file-paths'
+import { isAbsolutePath, isAssetUrl, toSlash } from '../utils/tool-file-paths'
+import { clearWorkspacePathCaches, openWorkspacePathWithDiff } from '../utils/open-workspace-path'
 import { useChatInput } from '../composables/useChatInput'
 import { localServer, isLocalServerBooting, waitForLocalServerReady } from '../composables/local-server'
 import { resolveMediaUrl } from '../utils/media-url'
@@ -41,13 +32,31 @@ import { writeClipboard } from '../utils/clipboard'
 import { pauseOtherChatMedia, registerExclusiveChatMedia } from '../utils/chat-media'
 import { isTauri } from '../composables/notify-server-connection'
 import {
+    clearAllBundleCache,
     evictExtensionModuleCache,
     getLoadedViewModule,
     loadExtensionViewModule,
     pruneStaleGatewayBundles,
     resolveGatewayCacheKey,
 } from './bundle-cache'
+import {
+    areManifestViewsEqual,
+    clearAllCachedManifests,
+    deleteCachedManifest,
+    deleteGatewayManifests,
+    extractViewIdFromActivatedKey,
+    makeActivatedViewKey,
+    readCachedManifest,
+    resolveManifestErrorAction,
+    shouldHydrateAgentOnSwitch,
+    writeCachedManifest,
+} from './manifest-cache'
 import { mountVueWithHostContext } from './shared-runtime'
+import {
+    assertExtensionApiPathAllowed as checkExtensionApiPathAllowed,
+    ensureLayeredExtensionCss,
+    isSameGatewayOrigin as checkSameGatewayOrigin,
+} from './extension-guards'
 import {
     activeDrawer,
     activeModal,
@@ -63,9 +72,11 @@ import {
     getExtensionViewsBySlot,
     ghostSuggestions,
     GLOBAL_VIEW_SLOTS,
+    globalManifestHydrated,
     globalManifestLoaded,
     globalManifestViews,
     isExtensionViewActive,
+    manifestHydratedFromCache,
     manifestLoaded,
     manifestViews,
     promptOptionsProviders,
@@ -85,6 +96,7 @@ export {
     getExtensionConnectionTooltipLines,
     getExtensionGhostSuggestion,
     getExtensionViewsBySlot,
+    manifestHydratedFromCache,
 }
 import {
     resolveLocalizedLabel,
@@ -104,23 +116,38 @@ const PRELOAD_SLOTS = new Set<ExtensionViewSlot>([
     'chat-input-action',
     'tool-card',
     'message-block',
+    'gateway-menu',
     'headless',
 ])
 
 const HOST_EXTENSION_UI_SDK_VERSION = 1
 
+interface ViewActivationRecord {
+    viewId: string
+    activeKey: string
+    isGlobal: boolean
+    disposers: Set<() => void>
+    effectScope: EffectScope
+}
+
 interface ExtensionDisposableScope {
     extensionId: string
     disposed: boolean
     activatedKeys: Set<string>
+    viewActivations: Map<string, ViewActivationRecord>
     disposers: Set<() => void>
     styleEls: Map<string, HTMLStyleElement>
     shared: Map<string, unknown>
 }
 
 let manifestRequestSeq = 0
-let lastLoadedAgentId: string | undefined
+let lastRequestedAgentId: string | undefined
+let lastNetworkVerifiedAgentId: string | undefined
+let lastHydratedAgentId: string | undefined
 let lastGatewayKey: string | null = null
+let pendingForceGlobal = false
+let pendingNotifyOtherAgents = false
+let seenInitialHelloOk = false
 
 /** 最近一次 ui-manifest 拉取错误（非空时路由宿主展示重试页而非误跳转首页）。 */
 export const manifestError = ref<string | null>(null)
@@ -144,6 +171,7 @@ function createScopeInstance(extensionId: string): ExtensionDisposableScope {
         extensionId,
         disposed: false,
         activatedKeys: new Set(),
+        viewActivations: new Map(),
         disposers: new Set(),
         styleEls: new Map(),
         shared: new Map(),
@@ -159,51 +187,39 @@ function getOrCreateScope(extensionId: string): ExtensionDisposableScope {
     return scope
 }
 
-function isSameGatewayOrigin(url: string): boolean {
+function resolveGatewayOrigin(): string {
+    const fallbackOrigin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost'
+    const base = (useUiSettingsStore().apiBaseUrl?.trim() ?? '').replace(/\/+$/, '')
     try {
-        const fallbackOrigin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost'
-        const base = (useUiSettingsStore().apiBaseUrl?.trim() ?? '').replace(/\/+$/, '')
-        const gatewayOrigin = new URL(base || fallbackOrigin, fallbackOrigin).origin
-        const targetOrigin = new URL(url, gatewayOrigin).origin
-        return targetOrigin === gatewayOrigin
+        return new URL(base || fallbackOrigin, fallbackOrigin).origin
     } catch {
-        return false
+        return fallbackOrigin
     }
 }
 
-/** 边界守卫：经 URL 规范化（消解 .. / // / 相对路径）后禁止任意扩展通过 ctx.api.* 跨界请求其他扩展专属路由（/api/extensions/<otherId>/*），放行全局目录 /api/extensions 与自身路由。 */
+function isSameGatewayOrigin(url: string): boolean {
+    return checkSameGatewayOrigin(url, resolveGatewayOrigin())
+}
+
+/** 边界守卫：委托纯函数 guard 对路径做 URL 规范化（含 // 协议相对路径）并拦截跨扩展调用。 */
 function assertExtensionApiPathAllowed(extensionId: string, rawPath: string): void {
-    const fallbackOrigin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost'
-    const base = (useUiSettingsStore().apiBaseUrl?.trim() ?? '').replace(/\/+$/, '')
-    let gatewayOrigin = fallbackOrigin
+    checkExtensionApiPathAllowed(extensionId, rawPath, resolveGatewayOrigin())
+}
+
+function disposeActivationRecord(act: ViewActivationRecord, extensionId: string): void {
     try {
-        gatewayOrigin = new URL(base || fallbackOrigin, fallbackOrigin).origin
-    } catch {
-        gatewayOrigin = fallbackOrigin
+        act.effectScope.stop()
+    } catch (e) {
+        console.warn('[extension-runtime] activation effectScope stop error:', extensionId, act.viewId, e)
     }
-    const isAbsolute = rawPath.startsWith('http://') || rawPath.startsWith('https://') || rawPath.startsWith('//')
-    if (isAbsolute && !isSameGatewayOrigin(rawPath)) return
-    let pathname = rawPath
-    try {
-        const normalizedInput = isAbsolute ? rawPath : (rawPath.startsWith('/') ? rawPath : `/${rawPath}`)
-        pathname = new URL(normalizedInput, gatewayOrigin).pathname
-    } catch {
-        throw new Error(`Extension "${extensionId}" provided an invalid API path`)
+    for (const fn of [...act.disposers].reverse()) {
+        try {
+            fn()
+        } catch (e) {
+            console.warn('[extension-runtime] activation disposer error:', extensionId, act.viewId, e)
+        }
     }
-    const collapsed = pathname.replace(/\/{2,}/g, '/')
-    const match = /^\/api\/extensions\/([^/]+)(?:\/|$)/i.exec(collapsed)
-    if (!match?.[1]) return
-    let targetSeg = match[1]
-    try {
-        targetSeg = decodeURIComponent(targetSeg)
-    } catch {
-        // 保持原始段名校验
-    }
-    const targetNorm = targetSeg.trim().toLowerCase()
-    const selfNorm = extensionId.trim().toLowerCase()
-    if (targetNorm && targetNorm !== selfNorm && targetNorm !== 'ui-manifest') {
-        throw new Error(`Extension "${extensionId}" is not allowed to call another extension's API ("${targetSeg}")`)
-    }
+    act.disposers.clear()
 }
 
 function teardownScopeInstance(scope: ExtensionDisposableScope): void {
@@ -212,6 +228,10 @@ function teardownScopeInstance(scope: ExtensionDisposableScope): void {
     if (activeDrawer.value?.scopeRef === scope) activeDrawer.value = null
     if (activeModal.value?.scopeRef === scope) activeModal.value = null
     if (activeTraceDrawer.value?.scopeRef === scope) activeTraceDrawer.value = null
+    for (const act of [...scope.viewActivations.values()].reverse()) {
+        disposeActivationRecord(act, scope.extensionId)
+    }
+    scope.viewActivations.clear()
     for (const fn of [...scope.disposers].reverse()) {
         try {
             fn()
@@ -228,23 +248,35 @@ function teardownScopeInstance(scope: ExtensionDisposableScope): void {
     scope.styleEls.clear()
 }
 
-function clearExtensionRegistrySideEffects(extensionId: string): void {
-    registeredExtensionCommands.value = registeredExtensionCommands.value.filter(
-        (c) => c.extensionId !== extensionId,
-    )
-    registeredTriggerProviders.value = registeredTriggerProviders.value.filter(
-        (p) => p.extensionId !== extensionId,
-    )
-    promptOptionsProviders.delete(extensionId)
+function clearExtensionRegistrySideEffects(
+    extensionId: string,
+    opts?: { preserveGlobalOverlays?: boolean },
+): void {
+    const preserveGlobal = Boolean(opts?.preserveGlobalOverlays)
+    if (!preserveGlobal) {
+        registeredExtensionCommands.value = registeredExtensionCommands.value.filter(
+            (c) => c.extensionId !== extensionId,
+        )
+        registeredTriggerProviders.value = registeredTriggerProviders.value.filter(
+            (p) => p.extensionId !== extensionId,
+        )
+        promptOptionsProviders.delete(extensionId)
+    }
     for (const k of Object.keys(ghostSuggestions)) {
         if (k.startsWith(`${extensionId}:`)) delete ghostSuggestions[k]
     }
     for (const k of Object.keys(connectionTooltipLines)) {
         if (k.startsWith(`${extensionId}:`)) delete connectionTooltipLines[k]
     }
-    if (activeDrawer.value?.extensionId === extensionId) activeDrawer.value = null
-    if (activeModal.value?.extensionId === extensionId) activeModal.value = null
-    if (activeTraceDrawer.value?.extensionId === extensionId) activeTraceDrawer.value = null
+    if (activeDrawer.value?.extensionId === extensionId && !(preserveGlobal && activeDrawer.value.fromGlobalView)) {
+        activeDrawer.value = null
+    }
+    if (activeModal.value?.extensionId === extensionId && !(preserveGlobal && activeModal.value.fromGlobalView)) {
+        activeModal.value = null
+    }
+    if (activeTraceDrawer.value?.extensionId === extensionId && !(preserveGlobal && activeTraceDrawer.value.fromGlobalView)) {
+        activeTraceDrawer.value = null
+    }
 }
 
 /** 原子回收某个扩展的全部运行时副作用（热禁用 / hash 变化 / 切网关时调用）。 */
@@ -257,26 +289,6 @@ export function disposeExtensionScope(extensionId: string): void {
     }
     clearExtensionRegistrySideEffects(extensionId)
     evictExtensionModuleCache(extensionId)
-}
-
-const FORBIDDEN_HOST_LAYER_RE = /@layer\s+(?:theme|base|components|utilities)\b/i
-
-/** 校验并规范化扩展 CSS：构建产物必须仅使用 properties / ext-components / ext-utilities 层并带扩展作用域；
- *  绝不因匹配到任意 @layer 就裸放行未隔离样式。 */
-function ensureLayeredExtensionCss(extensionId: string, css: string): string {
-    const scopeMarker = `[data-seed-ext-scope=${JSON.stringify(extensionId)}]`
-    if (/@layer\b/i.test(css)) {
-        if (FORBIDDEN_HOST_LAYER_RE.test(css)) {
-            console.warn(`[extension-runtime] Rejected unscoped host @layer CSS from extension "${extensionId}"`)
-            return ''
-        }
-        if (!css.includes(scopeMarker) && !/@layer\s+properties\b/i.test(css)) {
-            console.warn(`[extension-runtime] Rejected @layer CSS missing scope "${scopeMarker}" from extension "${extensionId}"`)
-            return ''
-        }
-        return css
-    }
-    return `@layer ext-components{:where(${scopeMarker}){${css}}}`
 }
 
 const isolatedStyleRefs = new Map<string, { el: HTMLStyleElement; count: number }>()
@@ -387,18 +399,70 @@ function readStateSnapshot(): HostStateSnapshot {
     }
 }
 
+/** 模块级共享 state.onChange 扇出中心：单一 computed 指纹 + 单一 watch 驱动全部订阅者，避免 N 处独立重复拼接全量模型清单。 */
+const stateChangeListeners = new Set<() => void>()
+let sharedStateFingerprint: ComputedRef<string> | null = null
+let stopSharedStateWatch: (() => void) | null = null
+
+function subscribeSharedStateChange(listener: () => void): () => void {
+    stateChangeListeners.add(listener)
+    if (!stopSharedStateWatch) {
+        if (!sharedStateFingerprint) {
+            sharedStateFingerprint = computed(() => {
+                const s = readStateSnapshot()
+                const sess = s.session
+                const caps = sess?.capabilities
+                const capsBits = caps
+                    ? `${caps.branching ? 1 : 0}${caps.steer ? 1 : 0}${caps.modelConfig ? 1 : 0}${caps.compaction ? 1 : 0}${caps.builtinCommands ? 1 : 0}${caps.workspace ? 1 : 0}${caps.imageAttachments ? 1 : 0}${caps.schedulable ? 1 : 0}${caps.rename === false ? 0 : 1}${caps.sessionInfo === false ? 0 : 1}`
+                    : ''
+                const sessKeyPart = sess
+                    ? `${sess.id}|${sess.agentId}|${sess.agentName ?? ''}|${sess.name ?? ''}|${sess.model ?? ''}|${sess.modelProvider ?? ''}|${sess.thinkingLevel ?? ''}|${sess.sessionCategory ?? ''}|${sess.ownerExtensionId ?? ''}|${sess.ownerDisabled ? 1 : 0}|${sess.icon ?? ''}|${sess.groupLabel ?? ''}|${sess.archived ? 1 : 0}|${sess.deleted ? 1 : 0}|${sess.pinned ? 1 : 0}|${capsBits}`
+                    : ''
+                const agentsPart = s.agents
+                    .map((a) => `${a.id}:${a.name}:${a.avatar ?? ''}:${a.description ?? ''}:${a.defaultProvider ?? ''}:${a.defaultModel ?? ''}:${a.defaultThinkingLevel ?? ''}`)
+                    .join(',')
+                const modelsPart = s.availableModels
+                    .map((g) => `${g.provider}:${g.id ?? ''}:${g.name ?? ''}:${g.custom ? 1 : 0}:${g.models.map((m) => `${m.id}:${m.name}:${m.provider ?? ''}:${m.reasoning ? 1 : 0}:${m.thinkingLevelMap ? Object.keys(m.thinkingLevelMap).join('/') : ''}`).join(';')}`)
+                    .join(',')
+                return `${s.sessionKey ?? ''}|${s.agentId}|${s.isBusy ? 1 : 0}|${sessKeyPart}|${agentsPart}|${modelsPart}`
+            })
+        }
+        stopSharedStateWatch = watch(sharedStateFingerprint, () => {
+            for (const fn of [...stateChangeListeners]) {
+                try {
+                    fn()
+                } catch (e) {
+                    console.warn('[extension-runtime] state.onChange listener error:', e)
+                }
+            }
+        })
+    }
+    return () => {
+        stateChangeListeners.delete(listener)
+        if (stateChangeListeners.size === 0 && stopSharedStateWatch) {
+            stopSharedStateWatch()
+            stopSharedStateWatch = null
+        }
+    }
+}
+
 /** 创建绑定到指定扩展（及可选实例清理集 / 隔离作用域）的 ExtensionHostContext。 */
 export function createHostContext(
     extensionId: string,
     opts?: {
         instanceDisposers?: Set<() => void>
+        activationDisposers?: Set<() => void>
         closeSelf?: () => void
         /** 为 true 时使用实例自有作用域（不进入全局聊天 agent 裁剪表，供 AgentDetail 跨 agent 视图使用）。 */
         isolatedScope?: boolean
         /** 复用已有的作用域实例（用于隔离作用域打开的 modal/drawer 共享同一 scope.shared 与生命周期）。 */
         existingScopeRef?: object
-        /** 内部使用：activate 期间追踪新增 disposers，失败时可整体回滚，同时真实写入 scope.disposers 避免退订泄漏。 */
+        /** 是否源自全局插槽（用于切 Agent 清理时保留全局弹层不被误杀）。 */
+        fromGlobalView?: boolean
+        /** 内部使用：activate 期间追踪新增 disposers，失败时可整体回滚。 */
         rollbackRecorder?: Set<() => void>
+        rollbackGhostKeys?: Set<string>
+        rollbackTooltipKeys?: Set<string>
     },
 ): ExtensionHostContext {
     let scope: ExtensionDisposableScope
@@ -410,8 +474,12 @@ export function createHostContext(
     } else {
         scope = getOrCreateScope(extensionId)
     }
+    const isIsolatedOverlay = Boolean(opts?.isolatedScope || (opts?.existingScopeRef && scopes.get(extensionId) !== scope))
+    const fromGlobalView = Boolean(opts?.fromGlobalView)
     const trackDisposer = (fn: () => void, instanceScoped = false): (() => void) => {
-        const target = instanceScoped && opts?.instanceDisposers ? opts.instanceDisposers : scope.disposers
+        const target = instanceScoped && opts?.instanceDisposers
+            ? opts.instanceDisposers
+            : (opts?.activationDisposers ?? scope.disposers)
         let done = false
         const wrapped = () => {
             if (done) return
@@ -421,7 +489,7 @@ export function createHostContext(
             fn()
         }
         target.add(wrapped)
-        if (target === scope.disposers) {
+        if (target === scope.disposers || target === opts?.activationDisposers) {
             opts?.rollbackRecorder?.add(wrapped)
         }
         return wrapped
@@ -493,7 +561,7 @@ export function createHostContext(
                 assertActive()
                 assertExtensionApiPathAllowed(extensionId, path)
                 if (isLocalServerBooting()) await waitForLocalServerReady()
-                const isAbsolute = path.startsWith('http://') || path.startsWith('https://')
+                const isAbsolute = path.startsWith('http://') || path.startsWith('https://') || path.startsWith('//')
                 const url = isAbsolute ? path : getApiUrl(path)
                 const headers = new Headers(init?.headers)
                 const token = getAuthToken()
@@ -508,6 +576,9 @@ export function createHostContext(
         events: {
             on: (eventName, fn) => {
                 if (scope.disposed) return () => {}
+                if (!isExtensionEvent(eventName)) {
+                    throw new Error(`Extension "${extensionId}" cannot subscribe to non-extension event "${eventName}"`)
+                }
                 const unsub = onExtensionEvent(eventName, (data, key) => {
                     if (!scope.disposed) fn(data as any, key)
                 })
@@ -529,30 +600,10 @@ export function createHostContext(
             get: () => readStateSnapshot(),
             onChange: (fn) => {
                 if (scope.disposed) return () => {}
-                const stop = watch(
-                    () => {
-                        const s = readStateSnapshot()
-                        const sess = s.session
-                        const caps = sess?.capabilities
-                        const capsBits = caps
-                            ? `${caps.branching ? 1 : 0}${caps.steer ? 1 : 0}${caps.modelConfig ? 1 : 0}${caps.compaction ? 1 : 0}${caps.builtinCommands ? 1 : 0}${caps.workspace ? 1 : 0}${caps.imageAttachments ? 1 : 0}${caps.schedulable ? 1 : 0}${caps.rename === false ? 0 : 1}${caps.sessionInfo === false ? 0 : 1}`
-                            : ''
-                        const sessKeyPart = sess
-                            ? `${sess.id}|${sess.agentId}|${sess.agentName ?? ''}|${sess.name ?? ''}|${sess.model ?? ''}|${sess.modelProvider ?? ''}|${sess.thinkingLevel ?? ''}|${sess.sessionCategory ?? ''}|${sess.ownerExtensionId ?? ''}|${sess.ownerDisabled ? 1 : 0}|${sess.icon ?? ''}|${sess.groupLabel ?? ''}|${sess.archived ? 1 : 0}|${sess.deleted ? 1 : 0}|${sess.pinned ? 1 : 0}|${capsBits}`
-                            : ''
-                        const agentsPart = s.agents
-                            .map((a) => `${a.id}:${a.name}:${a.avatar ?? ''}:${a.description ?? ''}:${a.defaultProvider ?? ''}:${a.defaultModel ?? ''}:${a.defaultThinkingLevel ?? ''}`)
-                            .join(',')
-                        const modelsPart = s.availableModels
-                            .map((g) => `${g.provider}:${g.id ?? ''}:${g.name ?? ''}:${g.custom ? 1 : 0}:${g.models.map((m) => `${m.id}:${m.name}:${m.provider ?? ''}:${m.reasoning ? 1 : 0}:${m.thinkingLevelMap ? Object.keys(m.thinkingLevelMap).join('/') : ''}`).join(';')}`)
-                            .join(',')
-                        return `${s.sessionKey ?? ''}|${s.agentId}|${s.isBusy ? 1 : 0}|${sessKeyPart}|${agentsPart}|${modelsPart}`
-                    },
-                    () => {
-                        if (!scope.disposed) fn(readStateSnapshot())
-                    },
-                )
-                return trackDisposer(stop, true)
+                const unsub = subscribeSharedStateChange(() => {
+                    if (!scope.disposed) fn(readStateSnapshot())
+                })
+                return trackDisposer(unsub, true)
             },
         },
         env: {
@@ -627,6 +678,8 @@ export function createHostContext(
                     view: o.view,
                     props: o.props ?? {},
                     scopeRef: scope,
+                    isolated: isIsolatedOverlay,
+                    fromGlobalView,
                 }
                 return () => {
                     if (activeDrawer.value?.id === o.id && activeDrawer.value?.extensionId === extensionId) {
@@ -644,6 +697,8 @@ export function createHostContext(
                     view: o.view,
                     props: o.props ?? {},
                     scopeRef: scope,
+                    isolated: isIsolatedOverlay,
+                    fromGlobalView,
                 }
                 return () => {
                     if (activeModal.value?.id === o.id && activeModal.value?.extensionId === extensionId) {
@@ -653,7 +708,13 @@ export function createHostContext(
             },
             openTraceDrawer: (options) => {
                 if (scope.disposed) return () => {}
-                activeTraceDrawer.value = { extensionId, options, scopeRef: scope }
+                activeTraceDrawer.value = {
+                    extensionId,
+                    options,
+                    scopeRef: scope,
+                    isolated: isIsolatedOverlay,
+                    fromGlobalView,
+                }
                 return () => {
                     if (activeTraceDrawer.value?.extensionId === extensionId) {
                         activeTraceDrawer.value = null
@@ -664,11 +725,10 @@ export function createHostContext(
                 if (scope.disposed) return
                 useMediaPreview().openLightbox(src)
             },
-            openWorkspaceFile: (path, opts) => {
+            openWorkspaceFile: (path, fileOpts) => {
                 if (scope.disposed) return
                 const viewer = useWorkspaceViewer()
-                const agentId = useChatState().agentsSelectedId || ''
-                if (!opts?.preferDiff) {
+                if (!fileOpts?.preferDiff) {
                     if (isAbsolutePath(path) || isAssetUrl(path)) {
                         viewer.openAbsolute(toSlash(path))
                     } else {
@@ -676,49 +736,7 @@ export function createHostContext(
                     }
                     return
                 }
-                if (isAssetUrl(path) || !agentId) {
-                    viewer.openAbsolute(toSlash(path))
-                    return
-                }
-                void (async () => {
-                    try {
-                        const [treeRes, reposRes] = await Promise.all([
-                            fetchTree(agentId, ''),
-                            fetchRepos(agentId),
-                        ])
-                        const root = treeRes.root
-                        const repos = reposRes.repos
-                        const abs = isAbsolutePath(path) ? toSlash(path) : joinPath(root, path)
-                        const wsRel = toWorkspaceRelative(root, abs)
-                        if (!wsRel) {
-                            viewer.openAbsolute(abs)
-                            return
-                        }
-                        const repo = findRepoFor(wsRel, repos)
-                        if (!repo) {
-                            viewer.openAbsolute(abs)
-                            return
-                        }
-                        const repoRel = toRepoRelative(repo, wsRel)
-                        const status = await fetchStatus(agentId, repo)
-                        const mode = pickDiffMode(status, repoRel)
-                        if (!mode) {
-                            viewer.openAbsolute(abs)
-                            return
-                        }
-                        const deleted =
-                            mode !== 'untracked' &&
-                            status[mode].some((c) => c.path === repoRel && c.status === 'D')
-                        if (useChatState().agentsSelectedId !== agentId) {
-                            viewer.openAbsolute(abs)
-                            return
-                        }
-                        viewer.openDiff({ repo, mode, file: repoRel, deleted })
-                    } catch {
-                        if (isAbsolutePath(path)) viewer.openAbsolute(toSlash(path))
-                        else if (useChatState().agentsSelectedId === agentId) viewer.openFile(toSlash(path))
-                    }
-                })()
+                void openWorkspacePathWithDiff(path, () => useChatState().agentsSelectedId || '', viewer)
             },
             openWorkspaceDiff: (o) => {
                 if (scope.disposed) return
@@ -801,6 +819,7 @@ export function createHostContext(
             setConnectionTooltipLines: (sessionKey, lines) => {
                 if (scope.disposed) return
                 const k = `${extensionId}:${sessionKey ?? '*'}`
+                opts?.rollbackTooltipKeys?.add(k)
                 if (lines.length === 0) delete connectionTooltipLines[k]
                 else connectionTooltipLines[k] = [...lines]
             },
@@ -845,6 +864,7 @@ export function createHostContext(
             setGhostSuggestion: (sessionKey, text) => {
                 if (scope.disposed) return
                 const k = `${extensionId}:${sessionKey ?? '*'}`
+                opts?.rollbackGhostKeys?.add(k)
                 if (!text) delete ghostSuggestions[k]
                 else ghostSuggestions[k] = text
             },
@@ -863,86 +883,366 @@ export function createHostContext(
     return ctx
 }
 
-/** 执行模块一次性 activate(ctx)（在独立 detached effectScope 中运行，失败时回滚已登记副作用，允许重试）。 */
+/** 执行模块一次性 activate(ctx)（按视图独立记录 effectScope 与 disposers，切 Agent 或失败时精确原子清理）。 */
 export function ensureViewActivated(entry: ExtensionUiManifestEntry, mod: ExtensionViewModule): void {
     if (!mod.activate) return
     const scope = getOrCreateScope(entry.extensionId)
-    const key = `${entry.id}:${entry.hash ?? 'nohash'}`
+    const key = makeActivatedViewKey(entry.id, entry.hash)
     if (scope.activatedKeys.has(key)) return
+    const viewDisposers = new Set<() => void>()
     const rollbackDisposers = new Set<() => void>()
+    const rollbackGhostKeys = new Set<string>()
+    const rollbackTooltipKeys = new Set<string>()
     const detachedEffectScope = effectScope(true)
+    const isGlobal = GLOBAL_VIEW_SLOTS.has(entry.slot)
     try {
-        const ctx = createHostContext(entry.extensionId, { rollbackRecorder: rollbackDisposers })
+        const ctx = createHostContext(entry.extensionId, {
+            activationDisposers: viewDisposers,
+            fromGlobalView: isGlobal,
+            rollbackRecorder: rollbackDisposers,
+            rollbackGhostKeys,
+            rollbackTooltipKeys,
+        })
         const cleanup = detachedEffectScope.run(() => mod.activate!(ctx))
         if (typeof cleanup === 'function') {
-            scope.disposers.add(cleanup)
+            viewDisposers.add(cleanup)
             rollbackDisposers.add(cleanup)
         }
-        scope.disposers.add(() => detachedEffectScope.stop())
+        scope.viewActivations.set(key, {
+            viewId: entry.id,
+            activeKey: key,
+            isGlobal,
+            disposers: viewDisposers,
+            effectScope: detachedEffectScope,
+        })
         scope.activatedKeys.add(key)
     } catch (e) {
         detachedEffectScope.stop()
-        for (const fn of [...rollbackDisposers]) {
+        for (const fn of [...rollbackDisposers].reverse()) {
             try {
                 fn()
             } catch {
                 // ignore rollback error
             }
         }
+        for (const k of rollbackGhostKeys) delete ghostSuggestions[k]
+        for (const k of rollbackTooltipKeys) delete connectionTooltipLines[k]
         console.error(`[extension-runtime] activate failed (${entry.extensionId}/${entry.id}):`, e)
     }
+}
+
+function preloadManifestBundles(views: readonly ExtensionUiManifestEntry[], seq: number): void {
+    const preloadTargets = views.filter((v) => v.mode === 'bundle' && PRELOAD_SLOTS.has(v.slot))
+    if (preloadTargets.length === 0) return
+    void Promise.allSettled(
+        preloadTargets.map(async (v) => {
+            try {
+                const mod = await loadExtensionViewModule(v)
+                if (seq !== manifestRequestSeq || !isExtensionViewActive(v)) return
+                ensureViewStyleInjected(v.extensionId, v.id, mod.__css, null)
+                ensureViewActivated(v, mod)
+            } catch (err) {
+                console.warn(`[extension-runtime] preload failed (${v.extensionId}/${v.id}):`, err)
+            }
+        }),
+    )
+}
+
+function commitManifestDiff(
+    nextViews: ExtensionUiManifestEntry[],
+    nextGlobalViews: ExtensionUiManifestEntry[],
+    opts?: { bumpVersionEvenIfUnchanged?: boolean },
+): { changed: boolean; detachedScopes: ExtensionDisposableScope[] } {
+    const agentChanged = !areManifestViewsEqual(manifestViews.value, nextViews)
+    const globalChanged = !areManifestViewsEqual(globalManifestViews.value, nextGlobalViews)
+    if (!agentChanged && !globalChanged) {
+        if (opts?.bumpVersionEvenIfUnchanged) {
+            manifestVersion.value += 1
+        }
+        return { changed: false, detachedScopes: [] }
+    }
+
+    // 区分全局槽位与 Agent 级槽位变更：
+    // 切到禁用了某扩展的 Agent 时，若该扩展的全局槽位（如 sidebar-page / extension-panel）仍全局启用且未变更，
+    // 仅清理其 Agent 级注册副作用与失效的聊天槽位激活键，绝不误杀整扩展作用域导致正在编辑的全局页与弹层被销毁。
+    const prevAgentMap = new Map<string, string>()
+    for (const v of manifestViews.value) {
+        if (!GLOBAL_VIEW_SLOTS.has(v.slot)) {
+            prevAgentMap.set(`${v.extensionId}\0${v.id}`, v.hash ?? '')
+        }
+    }
+    const nextAgentMap = new Map<string, string>()
+    for (const v of nextViews) {
+        if (!GLOBAL_VIEW_SLOTS.has(v.slot)) {
+            nextAgentMap.set(`${v.extensionId}\0${v.id}`, v.hash ?? '')
+        }
+    }
+    const prevGlobalMap = new Map<string, string>()
+    for (const v of globalManifestViews.value) {
+        if (GLOBAL_VIEW_SLOTS.has(v.slot)) {
+            prevGlobalMap.set(`${v.extensionId}\0${v.id}`, v.hash ?? '')
+        }
+    }
+    const nextGlobalMap = new Map<string, string>()
+    const nextGlobalExts = new Set<string>()
+    for (const v of nextGlobalViews) {
+        if (GLOBAL_VIEW_SLOTS.has(v.slot)) {
+            nextGlobalMap.set(`${v.extensionId}\0${v.id}`, v.hash ?? '')
+            nextGlobalExts.add(v.extensionId)
+        }
+    }
+    const nextExtIds = new Set<string>([
+        ...nextViews.map((v) => v.extensionId),
+        ...nextGlobalExts,
+    ])
+
+    const extsToDispose = new Set<string>()
+    const extsToClearAgentEffects = new Set<string>()
+    for (const extId of scopes.keys()) {
+        if (!nextExtIds.has(extId)) extsToDispose.add(extId)
+    }
+    // 全局视图消失或 hash 变更 → 整扩展回收
+    for (const [k, prevHash] of prevGlobalMap.entries()) {
+        const nextHash = nextGlobalMap.get(k)
+        if (nextHash === undefined || nextHash !== prevHash) {
+            extsToDispose.add(k.split('\0')[0])
+        }
+    }
+    // Agent 视图 hash 变更（热更新）或无活跃全局视图时视图消失 → 整扩展回收；
+    // 若仍有活跃且未变的全局视图，仅清理 Agent 级副作用（命令/补全/提示等）并移除失效激活键，保住全局页与弹层。
+    for (const [k, prevHash] of prevAgentMap.entries()) {
+        const extId = k.split('\0')[0]
+        const nextHash = nextAgentMap.get(k)
+        if (nextHash !== undefined && nextHash !== prevHash) {
+            extsToDispose.add(extId)
+        } else if (nextHash === undefined) {
+            if (nextGlobalExts.has(extId)) {
+                extsToClearAgentEffects.add(extId)
+            } else {
+                extsToDispose.add(extId)
+            }
+        }
+    }
+
+    // 先摘离旧作用域引用并逐出旧模块缓存，再更新响应式清单让 Vue 正常 unmount 旧组件，
+    // 待 nextTick 卸载完成后再销毁旧样式与 disposers，消除“先删样式/标 disposed 再卸载”的闪烁与抛错窗口。
+    const detachedScopes: ExtensionDisposableScope[] = []
+    for (const extId of extsToDispose) {
+        const oldScope = scopes.get(extId)
+        if (oldScope) {
+            scopes.delete(extId)
+            detachedScopes.push(oldScope)
+        }
+        clearExtensionRegistrySideEffects(extId)
+        evictExtensionModuleCache(extId)
+    }
+    for (const extId of extsToClearAgentEffects) {
+        if (extsToDispose.has(extId)) continue
+        clearExtensionRegistrySideEffects(extId, { preserveGlobalOverlays: true })
+        const scope = scopes.get(extId)
+        if (scope) {
+            for (const [activeKey, act] of [...scope.viewActivations.entries()]) {
+                if (!nextGlobalMap.has(`${extId}\0${act.viewId}`) && !nextAgentMap.has(`${extId}\0${act.viewId}`)) {
+                    disposeActivationRecord(act, extId)
+                    scope.viewActivations.delete(activeKey)
+                    scope.activatedKeys.delete(activeKey)
+                }
+            }
+            for (const activeKey of [...scope.activatedKeys]) {
+                const viewId = extractViewIdFromActivatedKey(activeKey)
+                if (!nextGlobalMap.has(`${extId}\0${viewId}`) && !nextAgentMap.has(`${extId}\0${viewId}`)) {
+                    scope.activatedKeys.delete(activeKey)
+                }
+            }
+        }
+    }
+
+    if (agentChanged) {
+        manifestViews.value = nextViews
+    }
+    if (globalChanged) {
+        globalManifestViews.value = nextGlobalViews
+    }
+    if (globalChanged || opts?.bumpVersionEvenIfUnchanged) {
+        manifestVersion.value += 1
+    }
+
+    return { changed: true, detachedScopes }
+}
+
+async function teardownDetachedScopes(detachedScopes: ExtensionDisposableScope[]): Promise<void> {
+    if (detachedScopes.length === 0) return
+    await nextTick()
+    for (const oldScope of detachedScopes) {
+        teardownScopeInstance(oldScope)
+        bumpExtensionScopeEpoch(oldScope.extensionId)
+    }
+}
+
+/** 原子重置扩展清单与运行时作用域（用于本地服务启动失败等终止路径）。 */
+export function resetExtensionUiManifestState(opts?: { error?: string; markLoaded?: boolean }): void {
+    manifestRequestSeq += 1
+    const allExtIds = new Set<string>([
+        ...scopes.keys(),
+        ...manifestViews.value.map((v) => v.extensionId),
+        ...globalManifestViews.value.map((v) => v.extensionId),
+    ])
+    for (const extId of allExtIds) {
+        const oldScope = scopes.get(extId)
+        if (oldScope) {
+            scopes.delete(extId)
+            teardownScopeInstance(oldScope)
+            bumpExtensionScopeEpoch(extId)
+        }
+        clearExtensionRegistrySideEffects(extId)
+        evictExtensionModuleCache(extId)
+    }
+    manifestViews.value = []
+    globalManifestViews.value = []
+    globalManifestLoaded.value = false
+    globalManifestHydrated.value = false
+    manifestHydratedFromCache.value = false
+    lastNetworkVerifiedAgentId = undefined
+    lastHydratedAgentId = undefined
+    pendingForceGlobal = false
+    pendingNotifyOtherAgents = false
+    manifestVersion.value += 1
+    if (opts?.error !== undefined) {
+        manifestError.value = opts.error
+    }
+    if (opts?.markLoaded) {
+        manifestLoaded.value = true
+    }
+}
+
+/** 从浏览器持久化缓存同步预水合扩展清单（0ms 渲染，并利用 IndexedDB 预加载已缓存 .mjs）。 */
+export function hydrateExtensionUiManifestFromCache(
+    agentId?: string,
+    opts?: { globalOnly?: boolean },
+): boolean {
+    const currentGatewayKey = resolveGatewayCacheKey()
+    const globalOnly = Boolean(opts?.globalOnly)
+    const cachedGlobal = readCachedManifest(currentGatewayKey, undefined, HOST_EXTENSION_UI_SDK_VERSION)
+    const cachedAgent = !globalOnly && agentId
+        ? readCachedManifest(currentGatewayKey, agentId, HOST_EXTENSION_UI_SDK_VERSION)
+        : null
+    if (!cachedGlobal && !cachedAgent) return false
+
+    if (cachedGlobal) {
+        globalManifestHydrated.value = true
+    }
+
+    const nextGlobalViews = cachedGlobal ? cachedGlobal.views : globalManifestViews.value
+    const nextViews = globalOnly
+        ? manifestViews.value
+        : agentId
+            ? (cachedAgent ? cachedAgent.views : manifestViews.value)
+            : (cachedGlobal ? cachedGlobal.views : manifestViews.value)
+
+    const { detachedScopes } = commitManifestDiff(nextViews, nextGlobalViews)
+    lastGatewayKey = currentGatewayKey
+    manifestHydratedFromCache.value = true
+    if (!globalOnly) {
+        lastRequestedAgentId = agentId
+        if (agentId && cachedAgent) {
+            lastHydratedAgentId = agentId
+        } else if (!agentId && cachedGlobal) {
+            lastHydratedAgentId = undefined
+        }
+    }
+    if (detachedScopes.length > 0) {
+        void teardownDetachedScopes(detachedScopes)
+    }
+    if (!globalOnly) {
+        preloadManifestBundles(manifestViews.value, manifestRequestSeq)
+    }
+    return true
 }
 
 /** 拉取/刷新 ui-manifest，并处理切网关 / 禁用 / 视图变更清理与聊天页高频插槽预加载。 */
 export async function refreshExtensionUiManifest(
     agentId?: string,
-    opts?: { forceGlobal?: boolean },
+    opts?: { forceGlobal?: boolean; notifyOtherAgents?: boolean },
 ): Promise<void> {
+    if (opts?.forceGlobal) pendingForceGlobal = true
+    if (opts?.notifyOtherAgents) pendingNotifyOtherAgents = true
     const seq = ++manifestRequestSeq
+    lastRequestedAgentId = agentId
     const currentGatewayKey = resolveGatewayCacheKey()
-    const gatewayChanged = lastGatewayKey !== null && lastGatewayKey !== currentGatewayKey
-    if (gatewayChanged) {
-        // 同步更新网关键防止并发刷新重复触发网关清理
-        lastGatewayKey = currentGatewayKey
-        globalManifestLoaded.value = false
-        // 切换网关时立即清空旧网关视图与作用域，避免新网关请求失败时旧网关扩展残留运行
-        const staleExts = new Set<string>([
-            ...scopes.keys(),
-            ...manifestViews.value.map((v) => v.extensionId),
-            ...globalManifestViews.value.map((v) => v.extensionId),
-        ])
-        const detachedOnSwitch: ExtensionDisposableScope[] = []
-        for (const extId of staleExts) {
-            const oldScope = scopes.get(extId)
-            if (oldScope) {
-                scopes.delete(extId)
-                detachedOnSwitch.push(oldScope)
+    try {
+        const gatewayChanged = lastGatewayKey !== null && lastGatewayKey !== currentGatewayKey
+        if (gatewayChanged) {
+            // 同步更新网关键防止并发刷新重复触发网关清理
+            lastGatewayKey = currentGatewayKey
+            globalManifestLoaded.value = false
+            globalManifestHydrated.value = false
+            manifestLoaded.value = false
+            manifestHydratedFromCache.value = false
+            lastNetworkVerifiedAgentId = undefined
+            lastHydratedAgentId = undefined
+            seenInitialHelloOk = false
+            pendingForceGlobal = true
+            clearWorkspacePathCaches()
+            // 切换网关时立即清空旧网关视图与作用域，避免新网关请求失败时旧网关扩展残留运行
+            const staleExts = new Set<string>([
+                ...scopes.keys(),
+                ...manifestViews.value.map((v) => v.extensionId),
+                ...globalManifestViews.value.map((v) => v.extensionId),
+            ])
+            const detachedOnSwitch: ExtensionDisposableScope[] = []
+            for (const extId of staleExts) {
+                const oldScope = scopes.get(extId)
+                if (oldScope) {
+                    scopes.delete(extId)
+                    detachedOnSwitch.push(oldScope)
+                }
+                clearExtensionRegistrySideEffects(extId)
+                evictExtensionModuleCache(extId)
             }
-            clearExtensionRegistrySideEffects(extId)
-            evictExtensionModuleCache(extId)
-        }
-        manifestViews.value = []
-        globalManifestViews.value = []
-        manifestVersion.value += 1
-        if (detachedOnSwitch.length > 0) {
-            await nextTick()
-            for (const oldScope of detachedOnSwitch) {
-                teardownScopeInstance(oldScope)
+            manifestViews.value = []
+            globalManifestViews.value = []
+            manifestVersion.value += 1
+            if (detachedOnSwitch.length > 0) {
+                await nextTick()
+                for (const oldScope of detachedOnSwitch) {
+                    teardownScopeInstance(oldScope)
+                }
             }
             gatewayEpoch.value += 1
+            if (seq !== manifestRequestSeq) return
+            hydrateExtensionUiManifestFromCache(agentId)
+        } else if (shouldHydrateAgentOnSwitch(agentId, lastHydratedAgentId)) {
+            const cachedForAgent = readCachedManifest(currentGatewayKey, agentId, HOST_EXTENSION_UI_SDK_VERSION)
+            if (cachedForAgent) {
+                const { detachedScopes } = commitManifestDiff(cachedForAgent.views, globalManifestViews.value)
+                lastHydratedAgentId = agentId
+                manifestHydratedFromCache.value = true
+                if (detachedScopes.length > 0) {
+                    void teardownDetachedScopes(detachedScopes)
+                }
+                preloadManifestBundles(cachedForAgent.views, seq)
+            }
         }
-        if (seq !== manifestRequestSeq) return
-    }
-    try {
-        const shouldFetchGlobal = Boolean(opts?.forceGlobal) || !globalManifestLoaded.value || gatewayChanged || !agentId
+        const shouldFetchGlobal = pendingForceGlobal || !globalManifestLoaded.value || gatewayChanged || !agentId
+        const shouldNotifyOtherAgents = pendingNotifyOtherAgents
         const query = agentId ? `?agentId=${encodeURIComponent(agentId)}` : ''
+        let globalFetchError: unknown = null
         const [res, globalRes] = await Promise.all([
             apiGet<ExtensionUiManifestResponse>(`/api/extensions/ui-manifest${query}`, true),
             shouldFetchGlobal && agentId
-                ? apiGet<ExtensionUiManifestResponse>('/api/extensions/ui-manifest', true).catch(() => null)
+                ? apiGet<ExtensionUiManifestResponse>('/api/extensions/ui-manifest', true).catch((err) => {
+                    globalFetchError = err
+                    return null
+                })
                 : Promise.resolve(null),
         ])
         if (seq !== manifestRequestSeq) return
+
+        if (shouldFetchGlobal && agentId && globalFetchError) {
+            if (globalFetchError instanceof ApiError && (globalFetchError.code === 401 || globalFetchError.code === 403)) {
+                throw globalFetchError
+            }
+        }
 
         if (typeof res?.sdkVersion === 'number' && res.sdkVersion !== HOST_EXTENSION_UI_SDK_VERSION) {
             console.warn(
@@ -950,154 +1250,91 @@ export async function refreshExtensionUiManifest(
             )
         }
 
-        manifestError.value = null
-        lastGatewayKey = currentGatewayKey
-        lastLoadedAgentId = agentId
-
         const nextViews = Array.isArray(res?.views) ? res.views : []
         const nextGlobalViews = !agentId
             ? nextViews
             : globalRes && Array.isArray(globalRes.views)
                 ? globalRes.views
                 : globalManifestViews.value
+
+        writeCachedManifest(currentGatewayKey, agentId, HOST_EXTENSION_UI_SDK_VERSION, nextViews)
+        if (agentId && globalRes && Array.isArray(globalRes.views)) {
+            writeCachedManifest(currentGatewayKey, undefined, HOST_EXTENSION_UI_SDK_VERSION, nextGlobalViews)
+        }
+
+        if (shouldFetchGlobal && agentId && globalFetchError && !globalManifestLoaded.value) {
+            manifestError.value = globalFetchError instanceof Error ? globalFetchError.message : String(globalFetchError)
+        } else {
+            manifestError.value = null
+        }
+        if (shouldFetchGlobal && !globalFetchError) {
+            pendingForceGlobal = false
+        } else if (shouldFetchGlobal && globalFetchError) {
+            console.warn('[extension-runtime] global ui-manifest refresh failed; keeping pendingForceGlobal:', globalFetchError)
+        }
+
+        lastGatewayKey = currentGatewayKey
+        lastNetworkVerifiedAgentId = agentId
+        lastHydratedAgentId = agentId
+        manifestHydratedFromCache.value = false
         if (!agentId || (globalRes && Array.isArray(globalRes.views))) {
             globalManifestLoaded.value = true
+            globalManifestHydrated.value = false
         }
 
-        // 区分全局槽位与 Agent 级槽位变更：
-        // 切到禁用了某扩展的 Agent 时，若该扩展的全局槽位（如 sidebar-page / extension-panel）仍全局启用且未变更，
-        // 仅清理其 Agent 级注册副作用与失效的聊天槽位激活键，绝不误杀整扩展作用域导致正在编辑的全局页与弹层被销毁。
-        const prevAgentMap = new Map<string, string>()
-        for (const v of manifestViews.value) {
-            if (!GLOBAL_VIEW_SLOTS.has(v.slot)) {
-                prevAgentMap.set(`${v.extensionId}\0${v.id}`, v.hash ?? '')
-            }
+        const { detachedScopes } = commitManifestDiff(nextViews, nextGlobalViews, {
+            bumpVersionEvenIfUnchanged: shouldNotifyOtherAgents,
+        })
+        if (shouldNotifyOtherAgents) {
+            pendingNotifyOtherAgents = false
         }
-        const nextAgentMap = new Map<string, string>()
-        for (const v of nextViews) {
-            if (!GLOBAL_VIEW_SLOTS.has(v.slot)) {
-                nextAgentMap.set(`${v.extensionId}\0${v.id}`, v.hash ?? '')
-            }
-        }
-        const prevGlobalMap = new Map<string, string>()
-        for (const v of globalManifestViews.value) {
-            if (GLOBAL_VIEW_SLOTS.has(v.slot)) {
-                prevGlobalMap.set(`${v.extensionId}\0${v.id}`, v.hash ?? '')
-            }
-        }
-        const nextGlobalMap = new Map<string, string>()
-        const nextGlobalExts = new Set<string>()
-        for (const v of nextGlobalViews) {
-            if (GLOBAL_VIEW_SLOTS.has(v.slot)) {
-                nextGlobalMap.set(`${v.extensionId}\0${v.id}`, v.hash ?? '')
-                nextGlobalExts.add(v.extensionId)
-            }
-        }
-        const nextExtIds = new Set<string>([
-            ...nextViews.map((v) => v.extensionId),
-            ...nextGlobalExts,
-        ])
-
-        const extsToDispose = new Set<string>()
-        const extsToClearAgentEffects = new Set<string>()
-        for (const extId of scopes.keys()) {
-            if (!nextExtIds.has(extId)) extsToDispose.add(extId)
-        }
-        // 全局视图消失或 hash 变更 → 整扩展回收
-        for (const [k, prevHash] of prevGlobalMap.entries()) {
-            const nextHash = nextGlobalMap.get(k)
-            if (nextHash === undefined || nextHash !== prevHash) {
-                extsToDispose.add(k.split('\0')[0])
-            }
-        }
-        // Agent 视图 hash 变更（热更新）或无活跃全局视图时视图消失 → 整扩展回收；
-        // 若仍有活跃且未变的全局视图，仅清理 Agent 级副作用（命令/补全/提示等）并移除失效激活键，保住全局页与弹层。
-        for (const [k, prevHash] of prevAgentMap.entries()) {
-            const extId = k.split('\0')[0]
-            const nextHash = nextAgentMap.get(k)
-            if (nextHash !== undefined && nextHash !== prevHash) {
-                extsToDispose.add(extId)
-            } else if (nextHash === undefined) {
-                if (nextGlobalExts.has(extId)) {
-                    extsToClearAgentEffects.add(extId)
-                } else {
-                    extsToDispose.add(extId)
-                }
-            }
-        }
-
-        // 先摘离旧作用域引用并逐出旧模块缓存，再更新响应式清单让 Vue 正常 unmount 旧组件，
-        // 待 nextTick 卸载完成后再销毁旧样式与 disposers，消除“先删样式/标 disposed 再卸载”的闪烁与抛错窗口。
-        const detachedScopes: ExtensionDisposableScope[] = []
-        for (const extId of extsToDispose) {
-            const oldScope = scopes.get(extId)
-            if (oldScope) {
-                scopes.delete(extId)
-                detachedScopes.push(oldScope)
-            }
-            clearExtensionRegistrySideEffects(extId)
-            evictExtensionModuleCache(extId)
-        }
-        for (const extId of extsToClearAgentEffects) {
-            if (extsToDispose.has(extId)) continue
-            clearExtensionRegistrySideEffects(extId)
-            const scope = scopes.get(extId)
-            if (scope) {
-                for (const activeKey of [...scope.activatedKeys]) {
-                    const viewPart = activeKey.slice(0, activeKey.lastIndexOf(':'))
-                    const viewId = viewPart.slice(extId.length + 1)
-                    if (!nextGlobalMap.has(`${extId}\0${viewId}`) && !nextAgentMap.has(`${extId}\0${viewId}`)) {
-                        scope.activatedKeys.delete(activeKey)
-                    }
-                }
-            }
-        }
-
-        manifestViews.value = nextViews
-        globalManifestViews.value = nextGlobalViews
-        manifestVersion.value += 1
 
         if (detachedScopes.length > 0) {
-            await nextTick()
-            for (const oldScope of detachedScopes) {
-                teardownScopeInstance(oldScope)
-                bumpExtensionScopeEpoch(oldScope.extensionId)
-            }
+            await teardownDetachedScopes(detachedScopes)
+            if (seq !== manifestRequestSeq) return
         }
-        if (seq !== manifestRequestSeq) return
 
-        // 异步清理 IndexedDB：仅在刷新全量全局清单时裁剪已移除槽位，切 Agent 不误逐出其他 Agent 的缓存
-        const unionForPrune = shouldFetchGlobal ? [...nextGlobalViews, ...nextViews] : nextViews
-        void pruneStaleGatewayBundles(unionForPrune, { pruneMissingSlots: shouldFetchGlobal })
+        // 异步清理 IndexedDB：仅在刷新全量全局清单成功时裁剪已移除槽位，切 Agent 不误逐出其他 Agent 的缓存
+        const pruneMissingSlots = Boolean(shouldFetchGlobal && !globalFetchError)
+        const unionForPrune = pruneMissingSlots ? [...nextGlobalViews, ...nextViews] : nextViews
+        void pruneStaleGatewayBundles(unionForPrune, { pruneMissingSlots })
 
         // 清单提交后在后台并行预加载高频插槽 + headless 扩展，不阻塞调用方建立 WS 对账连接
-        const preloadTargets = nextViews.filter((v) => v.mode === 'bundle' && PRELOAD_SLOTS.has(v.slot))
-        void Promise.allSettled(
-            preloadTargets.map(async (v) => {
-                try {
-                    const mod = await loadExtensionViewModule(v)
-                    if (seq !== manifestRequestSeq || !isExtensionViewActive(v)) return
-                    ensureViewStyleInjected(v.extensionId, v.id, mod.__css, null)
-                    ensureViewActivated(v, mod)
-                } catch (err) {
-                    console.warn(`[extension-runtime] preload failed (${v.extensionId}/${v.id}):`, err)
-                }
-            }),
-        )
+        preloadManifestBundles(nextViews, seq)
     } catch (e) {
         if (seq !== manifestRequestSeq) return
         manifestError.value = e instanceof Error ? e.message : String(e)
-        // 切换 Agent 拉取清单失败时 fail-closed：清空旧 Agent 视图与命令副作用，避免跨 Agent 残留脏视图
-        if (agentId !== lastLoadedAgentId) {
-            const prevAgentExts = new Set(
-                manifestViews.value.filter((v) => !GLOBAL_VIEW_SLOTS.has(v.slot)).map((v) => v.extensionId),
-            )
-            for (const extId of prevAgentExts) {
-                clearExtensionRegistrySideEffects(extId)
+        const statusCode = e instanceof ApiError ? e.code : undefined
+        const errAction = resolveManifestErrorAction({
+            statusCode,
+            agentId,
+            lastNetworkVerifiedAgentId,
+            lastHydratedAgentId,
+        })
+        if (errAction.deleteAgentCache && agentId) {
+            deleteCachedManifest(currentGatewayKey, agentId)
+        }
+        if (errAction.clearGlobal) {
+            deleteGatewayManifests(currentGatewayKey)
+        }
+        // 切换 Agent 或鉴权失败时 fail-closed：经 commitManifestDiff + teardownDetachedScopes
+        // 完整回收旧作用域与 activatedKeys，保证恢复后命令/补全器可重新 activate()。
+        if (errAction.clearAgent || errAction.clearGlobal) {
+            const nextErrViews = errAction.clearAgent ? [] : manifestViews.value
+            const nextErrGlobalViews = errAction.clearGlobal ? [] : globalManifestViews.value
+            if (errAction.clearGlobal) {
+                globalManifestLoaded.value = false
+                globalManifestHydrated.value = false
             }
-            manifestViews.value = []
-            lastLoadedAgentId = agentId
-            manifestVersion.value += 1
+            const { detachedScopes } = commitManifestDiff(nextErrViews, nextErrGlobalViews)
+            if (errAction.clearAgent) {
+                lastHydratedAgentId = undefined
+                lastNetworkVerifiedAgentId = undefined
+            }
+            manifestHydratedFromCache.value = false
+            if (detachedScopes.length > 0) {
+                void teardownDetachedScopes(detachedScopes)
+            }
         }
         console.warn('[extension-runtime] failed to load ui-manifest:', e)
     } finally {
@@ -1134,7 +1371,15 @@ export async function fetchExtensionViewsForAgent(
     const query = agentId ? `?agentId=${encodeURIComponent(agentId)}` : ''
     const res = await apiGet<ExtensionUiManifestResponse>(`/api/extensions/ui-manifest${query}`, true)
     const views = Array.isArray(res?.views) ? res.views : []
+    writeCachedManifest(resolveGatewayCacheKey(), agentId || undefined, HOST_EXTENSION_UI_SDK_VERSION, views)
     return slot ? views.filter((v) => v.slot === slot) : views
+}
+
+/** 清空全部扩展本地缓存（manifest + IndexedDB bundle + workspace 路径缓存），供登出/清数据调用。 */
+export async function clearAllExtensionCaches(): Promise<void> {
+    clearAllCachedManifests()
+    clearWorkspacePathCaches()
+    await clearAllBundleCache()
 }
 
 /** 触发 create-action 类型视图的点击逻辑（按需加载 bundle 后调用 open(ctx) 或打开 modal）。 */
@@ -1144,7 +1389,9 @@ export async function invokeCreateActionView(entry: ExtensionUiManifestEntry): P
     if (!isExtensionViewActive(entry)) return
     ensureViewStyleInjected(entry.extensionId, entry.id, mod.__css, null)
     ensureViewActivated(entry, mod)
-    const ctx = createHostContext(entry.extensionId)
+    const ctx = createHostContext(entry.extensionId, {
+        fromGlobalView: GLOBAL_VIEW_SLOTS.has(entry.slot),
+    })
     if (mod.open) {
         await mod.open(ctx)
     } else if (mod.mount) {
@@ -1161,9 +1408,15 @@ export async function invokeCreateActionView(entry: ExtensionUiManifestEntry): P
 // ── 全局 WS 监听：扩展热启停实时同步 + WS 重连后对账 ui-manifest ───────────
 onServerMessage((msg: any) => {
     if (msg?.type === 'event' && msg.event === 'extensions_ui_changed') {
-        void refreshExtensionUiManifest(lastLoadedAgentId, { forceGlobal: true })
-    } else if (msg?.type === 'event' && msg.event === 'hello_ok' && manifestLoaded.value) {
-        // 断线期间可能错过了 extensions_ui_changed，重连握手后刷新清单以收敛被禁用/更新的扩展面
-        void refreshExtensionUiManifest(lastLoadedAgentId, { forceGlobal: true })
+        void refreshExtensionUiManifest(lastRequestedAgentId, { forceGlobal: true, notifyOtherAgents: true })
+    } else if (msg?.type === 'event' && msg.event === 'hello_ok') {
+        if (!seenInitialHelloOk) {
+            seenInitialHelloOk = true
+            if (!manifestError.value && globalManifestLoaded.value) return
+        }
+        if (manifestLoaded.value || manifestError.value) {
+            // 首拉失败恢复或断线重连握手后刷新清单以收敛最新扩展面
+            void refreshExtensionUiManifest(lastRequestedAgentId, { forceGlobal: true, notifyOtherAgents: true })
+        }
     }
 })

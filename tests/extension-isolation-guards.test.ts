@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { assertExtensionApiPathAllowed, ensureLayeredExtensionCss } from '../src/extensions/extension-guards.ts'
 import {
     clearExtensionGhostSuggestion,
     connectionTooltipLines,
@@ -168,4 +169,54 @@ test('when globalManifestLoaded is true and globalManifestViews is empty, global
         globalManifestViews.value = prevGlobal
         globalManifestLoaded.value = prevLoaded
     }
+})
+
+test('static isolation scan: seedcode/src/ contains zero hardcoded extension IDs or ext.* event literals', () => {
+    const srcRoot = resolve('src')
+    const walk = (dir: string): string[] => {
+        const out: string[] = []
+        for (const entry of readdirSync(dir)) {
+            const full = join(dir, entry)
+            const st = statSync(full)
+            if (st.isDirectory()) out.push(...walk(full))
+            else if (/\.(ts|mts|js|mjs|vue)$/.test(entry)) out.push(full)
+        }
+        return out
+    }
+    const concreteExtApiRe = /\/api\/extensions\/(?!ui-manifest\b)[a-z][a-z0-9-]+/
+    const concreteExtEventRe = /(?:['`]ext\.[a-z][a-z0-9_]+['`]|"ext\.[a-z0-9]+_[a-z0-9_]+")/
+    const violations: string[] = []
+    for (const file of walk(srcRoot)) {
+        const text = readFileSync(file, 'utf-8')
+        if (concreteExtApiRe.test(text)) violations.push(`${file}: concrete /api/extensions/<id> literal`)
+        if (concreteExtEventRe.test(text)) violations.push(`${file}: concrete ext.<event> literal`)
+    }
+    assert.deepEqual(violations, [])
+})
+
+test('assertExtensionApiPathAllowed enforces strict cross-extension boundary (including //, .., and decoding)', () => {
+    const gw = 'https://gw.example.com:8443'
+    assert.doesNotThrow(() => assertExtensionApiPathAllowed('tunnel', '/api/extensions/tunnel/status', gw))
+    assert.doesNotThrow(() => assertExtensionApiPathAllowed('tunnel', '/api/extensions/ui-manifest', gw))
+    assert.doesNotThrow(() => assertExtensionApiPathAllowed('tunnel', '/api/sessions', gw))
+    assert.doesNotThrow(() => assertExtensionApiPathAllowed('tunnel', 'https://other-host.example/api/extensions/goal/x', gw))
+
+    assert.throws(() => assertExtensionApiPathAllowed('tunnel', '/api/extensions/goal/clear', gw), /not allowed/)
+    assert.throws(() => assertExtensionApiPathAllowed('tunnel', '//gw.example.com:8443/api/extensions/goal/clear', gw), /not allowed/)
+    assert.throws(() => assertExtensionApiPathAllowed('tunnel', '/api/extensions/tunnel/../goal/clear', gw), /not allowed/)
+    assert.throws(() => assertExtensionApiPathAllowed('tunnel', '/api/extensions//%67oal/clear', gw), /not allowed/)
+})
+
+test('ensureLayeredExtensionCss isolates extension styles and rejects unguarded or host-layer CSS', () => {
+    const scope = '[data-seed-ext-scope="demo"]'
+    assert.equal(ensureLayeredExtensionCss('demo', '.foo{color:red}'), `@layer ext-components{:where(${scope}){.foo{color:red}}}`)
+    assert.equal(ensureLayeredExtensionCss('demo', `@layer ext-components{${scope} .a{color:red}}`), `@layer ext-components{${scope} .a{color:red}}`)
+    assert.equal(ensureLayeredExtensionCss('demo', '@layer properties{--x:1}'), '@layer properties{--x:1}')
+    assert.equal(ensureLayeredExtensionCss('demo', `@layer base{${scope} body{color:red}}`), '')
+    assert.equal(ensureLayeredExtensionCss('demo', '@layer custom{.a{color:red}}'), '')
+})
+
+test('extsToClearAgentEffects clears agent effects while preserving global overlays', () => {
+    const runtimeSrc = readFileSync(resolve('src/extensions/extension-runtime.ts'), 'utf-8')
+    assert.match(runtimeSrc, /extsToClearAgentEffects[\s\S]*clearExtensionRegistrySideEffects\(extId,\s*\{\s*preserveGlobalOverlays:\s*true\s*\}/)
 })

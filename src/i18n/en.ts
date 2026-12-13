@@ -182,7 +182,7 @@ export default {
         maxTurns: 'Session Turn Limit (maxTurns)',
         maxTurnsUnlimited: 'Unlimited',
         maxTurnsInvalid: 'Turn limit must be a positive integer; leave empty for unlimited',
-        maxTurnsHint: 'Ends a run once its tool turns hit the limit (continue can resume); empty = unlimited; new sessions only. Unrelated to the chat goal auto-turn cap.',
+        maxTurnsHint: 'Ends a run once its tool turns hit the limit (continue can resume); empty = unlimited; new sessions only.',
         toolExecution: 'Tool Execution Mode',
         toolExecutionParallel: 'Parallel (parallel)',
         toolExecutionSequential: 'Sequential (sequential)',
@@ -411,11 +411,11 @@ export default {
         type: {
             label: 'Model Type',
             chat: 'Chat',
-            hint: 'Chat = conversation model; Image = generateImages protocol; Judge = classifier decision protocol (consumed by the judge tool). The latter two cannot do conversation.',
+            hint: 'Chat = conversation model; Image = generateImages protocol; Judge = classifier decision protocol (consumed by evaluation extensions). The latter two cannot do conversation.',
             image: 'Image Gen',
             imageDesc: 'Image generation model (generateImages protocol), not usable for conversation',
             classifier: 'Judge',
-            classifierDesc: 'Structured decision model (classify protocol) for the judge tool / goal referee, not usable for conversation',
+            classifierDesc: 'Structured decision model (classify protocol) for evaluation extensions, not usable for conversation',
         },
         selectProviderHint: 'Please select a provider from the left sidebar',
         thinking: {

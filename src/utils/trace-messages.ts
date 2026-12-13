@@ -1,5 +1,6 @@
 import type { DisplayBlock, DisplayMessage } from '../composables/useChatMessages'
 import { isAbortErrorMessage, markErroredToolBlocks } from './chatMessageRender.ts'
+import { toolResultText } from './tool-result-media.ts'
 
 /**
  * 将只读轨迹抽屉拉取的原始 entries（subagents / team-chat / acp-agents 同契约）
@@ -33,9 +34,14 @@ export function projectTraceEntriesToMessages(
                 const isError = Boolean(entry.isError) || entry.details?.status === 'error'
                 if (isError) {
                     target.toolState = 'error'
-                    target.toolError = entry.isError
-                        ? (typeof entry.content === 'string' ? entry.content : JSON.stringify(entry.content))
-                        : (entry.details?.error || 'Unknown error')
+                    if (entry.isError) {
+                        const extracted = toolResultText(entry.content)
+                        target.toolError = extracted !== null
+                            ? extracted
+                            : (typeof entry.content === 'string' ? entry.content : JSON.stringify(entry.content))
+                    } else {
+                        target.toolError = entry.details?.error || 'Unknown error'
+                    }
                 } else {
                     target.toolState = 'success'
                 }

@@ -87,7 +87,7 @@ const scrollContainerRef = ref<HTMLElement | null>(null)
 
 onMounted(() => {
     // 用 requestAnimationFrame 而非 nextTick：等待父组件动态 maxHeight 样式应用后再读取布局，
-    // 避免 AgentSubagents 等用 nextTick 延迟设置面板高度时出现时序竞争导致首次滚动失效。
+    // 避免异步面板用 nextTick 延迟设置高度时出现时序竞争导致首次滚动失效。
     requestAnimationFrame(() => {
         const container = scrollContainerRef.value
         if (!container) return

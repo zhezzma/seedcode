@@ -1,7 +1,7 @@
 /**
  * 服务器分享二维码解析。
  *
- * 生成端协议见 TunnelProviderSection.vue 的 shareUrl：`${apiBaseUrl}/#token=<urlencoded>`。
+ * 生成端协议为分享链接格式：`${apiBaseUrl}/#token=<urlencoded>`。
  * 解析策略刻意宽松：
  * - URL 部分必填（非 http(s) 一律拒收，避免把无关二维码/恶意协议填进网关表单）；
  * - `#token=` 前缀大小写不敏感（手工生成的码可能写成 #Token=），可缺省——裸地址二维码
@@ -21,7 +21,7 @@ export interface GatewayShareInfo {
 const TOKEN_HASH_PREFIX = '#token='
 
 /**
- * 令牌合法字符白名单——单一实现，手机侧 utils/tunnel-hash.ts 的 parseTunnelHash 同样消费。
+ * 令牌合法字符白名单——单一实现，手机侧 utils/gateway-hash.ts 的 parseGatewayHashBootstrap 同样消费。
  *
  * token 会进 Authorization 请求头，而 fetch 的 Headers 按 ByteString 校验：控制字符与
  * 非 Latin-1 字符（中文、C1 控制区等）都会让构造直接抛 TypeError——该网关的全站请求

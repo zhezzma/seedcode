@@ -1,11 +1,3 @@
-<script lang="ts">
-// 模块级缓存：跨所有 ToolInvocation 卡片共享（<script setup> 顶层是每实例的，
-// 长对话每张卡会各自拉一遍 fetchTree/fetchRepos）。值为 Promise 兼做并发去重；
-// 失败即从缓存删除，下次点击可重试。status 不缓存（diff 模式判定要新鲜数据）。
-const wsRootCache = new Map<string, Promise<string>>()
-const reposCache = new Map<string, Promise<{ path: string }[]>>()
-</script>
-
 <script setup lang="ts">
 import { ref, computed, watch, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -19,18 +11,9 @@ import {
 } from '@heroicons/vue/24/outline'
 import { useWorkspaceViewer } from '../../composables/useWorkspaceViewer'
 import { useChatState } from '../../composables/useChatState'
-import { fetchRawFile, fetchRepos, fetchStatus, fetchTree } from '../../composables/workspace-api.ts'
-import {
-    extractArgsPaths,
-    findRepoFor,
-    isAbsolutePath,
-    isAssetUrl,
-    joinPath,
-    pickDiffMode,
-    toRepoRelative,
-    toSlash,
-    toWorkspaceRelative,
-} from '../../utils/tool-file-paths.ts'
+import { fetchRawFile } from '../../composables/workspace-api.ts'
+import { extractArgsPaths } from '../../utils/tool-file-paths.ts'
+import { openWorkspacePathWithDiff } from '../../utils/open-workspace-path.ts'
 import {
     diffEdits,
     extractEdits,
@@ -219,81 +202,8 @@ function openFilePath(path: string) {
 
 // ─── args 路径 → git diff 优先打开 ─────────────────────────
 
-function ensureWorkspaceRoot(agentId: string): Promise<string> {
-    let p = wsRootCache.get(agentId)
-    if (!p) {
-        p = fetchTree(agentId, '').then(t => {
-            const root = t.root || ''
-            if (!root) throw new Error('workspace root unavailable')
-            return root
-        })
-        wsRootCache.set(agentId, p)
-        p.catch(() => wsRootCache.delete(agentId))
-    }
-    return p
-}
-
-function ensureRepos(agentId: string): Promise<{ path: string }[]> {
-    let p = reposCache.get(agentId)
-    if (!p) {
-        p = fetchRepos(agentId).then(r => r.repos || [])
-        reposCache.set(agentId, p)
-        p.catch(() => reposCache.delete(agentId))
-    }
-    return p
-}
-
-/**
- * 点击 args 路径按钮：优先打开该文件的 git 工作区 diff（agent 改了什么）；
- * 不可 diff（/assets URL / 在 workspace 外 / 不在任何 repo / 文件干净）或接口失败时回退直接打开。
- */
-async function openPathWithDiff(rawPath: string) {
-    const agentId = chatState.agentsSelectedId || ''
-    // /assets/... 是公开静态 URL（generate_image 产物），不是 workspace 文件
-    if (isAssetUrl(rawPath) || !agentId) {
-        wsViewer.openAbsolute(rawPath)
-        return
-    }
-    try {
-        // tree 与 repos 互不依赖：并行取（各有页面级缓存，仅页面加载后首次点击付 RTT）。
-        // repos 接口默认不 fetch 远程（fetch 只在 git 面板显式 refresh=1 时发生），
-        // 所以这条点击链路全程不碰网络 git 操作。
-        const [root, repos] = await Promise.all([ensureWorkspaceRoot(agentId), ensureRepos(agentId)])
-        const abs = isAbsolutePath(rawPath) ? toSlash(rawPath) : joinPath(root, rawPath)
-        const wsRel = toWorkspaceRelative(root, abs)
-        if (!wsRel) {
-            wsViewer.openAbsolute(abs) // workspace 外
-            return
-        }
-        const repo = findRepoFor(wsRel, repos)
-        if (!repo) {
-            wsViewer.openAbsolute(abs) // 不在任何 git 仓库
-            return
-        }
-        const repoRel = toRepoRelative(repo, wsRel)
-        const status = await fetchStatus(agentId, repo)
-        const mode = pickDiffMode(status, repoRel)
-        if (!mode) {
-            wsViewer.openAbsolute(abs) // 文件干净，无 diff 可看
-            return
-        }
-        // 删除态按选中组查（staged-D 且文件仍留在盘上时 git 会另列 untracked 行，
-        // 该组不该算删除）；untracked 组不可能是 D
-        const deleted = mode !== 'untracked'
-            && status[mode].some((c) => c.path === repoRel && c.status === 'D')
-        // 多次 await 期间用户可能已切到别的 agent：diff 视图按当前选中 agent 的 workspace
-        // 解析 repo/file，旧 agent 的解析结果会张冠李戴 → 回退 agent 无关的直接打开
-        if (chatState.agentsSelectedId !== agentId) {
-            wsViewer.openAbsolute(abs)
-            return
-        }
-        wsViewer.openDiff({ repo, mode, file: repoRel, deleted })
-    } catch {
-        // 接口失败回退：绝对路径直接打开；相对路径退 workspace 作用域打开
-        // （此时 agent 已切换则放弃 —— openFile 按当前 agent 的 workspace 解析会错位）
-        if (isAbsolutePath(rawPath)) wsViewer.openAbsolute(toSlash(rawPath))
-        else if (chatState.agentsSelectedId === agentId) wsViewer.openFile(toSlash(rawPath))
-    }
+function openPathWithDiff(rawPath: string) {
+    void openWorkspacePathWithDiff(rawPath, () => chatState.agentsSelectedId || '', wsViewer)
 }
 
 /** 预览内容 — 全屏只读展示（复用 WorkspaceViewer 的 text 模式，与打开文件体验一致）*/

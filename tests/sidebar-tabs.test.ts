@@ -155,3 +155,8 @@ test('session row menu uses unified lifecycle actions (pin/archive/delete) with 
     assert.doesNotMatch(sidebarSource, /key: 'dissolve'/)
     assert.doesNotMatch(sidebarSource, /sessionTab\.value === 'groups'/)
 })
+
+test('extension session buckets do not reload on unrelated manifestVersion bumps across agent switches', () => {
+    assert.doesNotMatch(sidebarSource, /watch\(manifestVersion/)
+    assert.match(sidebarSource, /watch\(\[gatewayEpoch, extensionBucketSignature\]/)
+})
