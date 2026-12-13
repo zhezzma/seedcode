@@ -26,7 +26,7 @@ import { computeBlockKeys } from '../../utils/blockKeys'
 import type { DisplayMessage } from '../../composables/useChatMessages'
 import { useMediaQuery } from '@vueuse/core'
 import { findMessageBlockView } from '../../extensions/extension-runtime'
-import { resolveLocalizedLabel } from '../../extensions/types'
+import { resolveLocalizedLabel, type ExtensionUiManifestEntry } from '../../extensions/types'
 import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
 
 export interface BranchInfo {
@@ -301,6 +301,18 @@ const { openLightbox, openFileViewer, downloadImage } = useMediaPreview()
 // 会平移导致状态子组件（ThinkingBlock 展开/ToolInvocation 开合）丢失状态，
 // 故用纯数据推导的稳定键（详见 utils/blockKeys.ts）。computed 缓存，仅 blocks 变化时重算。
 const assistantBlockKeys = computed(() => computeBlockKeys(assistantParsedBlocks.value))
+
+// 预索引当前消息中出现的 ext-block 视图条目，避免模板内对同一 customType 双次线性查找
+const extBlockViewMap = computed(() => {
+    const map = new Map<string, ExtensionUiManifestEntry>()
+    for (const block of assistantParsedBlocks.value) {
+        if (block.type === 'ext-block' && block.extCustomType && !map.has(block.extCustomType)) {
+            const view = findMessageBlockView(block.extCustomType)
+            if (view) map.set(block.extCustomType, view)
+        }
+    }
+    return map
+})
 </script>
 
 <template>
@@ -596,8 +608,8 @@ const assistantBlockKeys = computed(() => computeBlockKeys(assistantParsedBlocks
                         <span>{{ $t('chat.contextCompacting') }}</span>
                     </div>
                     <ExtensionViewHost
-                        v-else-if="block.type === 'ext-block' && block.extCustomType && findMessageBlockView(block.extCustomType)"
-                        :entry="findMessageBlockView(block.extCustomType)"
+                        v-else-if="block.type === 'ext-block' && block.extCustomType && extBlockViewMap.has(block.extCustomType)"
+                        :entry="extBlockViewMap.get(block.extCustomType)"
                         :view-props="{ customType: block.extCustomType, data: block.extPayload, content: block.extPayload, entryId: message.entryId, isLastMessage }"
                     />
                     <div v-else-if="block.type === 'unknown'" class="alert alert-warning text-xs p-2 my-1">

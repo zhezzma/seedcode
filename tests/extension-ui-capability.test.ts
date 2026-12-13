@@ -23,16 +23,6 @@ const stripComments = (src: string) => src
     .replace(/(^|[^:])\/\/[^\n]*/g, '$1')
 const runtimeCode = stripComments(runtimeSource)
 
-/** 模拟真实结构：外层 [data-seed-ext-host]（无 shadowRoot）→ 内层 [data-seed-ext-scope] 挂 shadowRoot。 */
-const realHostNode = (hasOpenDialog: boolean) => ({
-    shadowRoot: null,
-    querySelector: (sel: string) => (
-        sel === '[data-seed-ext-scope]'
-            ? { shadowRoot: { querySelector: (s: string) => (s === 'dialog[open]' && hasOpenDialog ? { tag: 'dialog' } : null) } }
-            : null
-    ),
-})
-
 test('hasHostRouteActionsSlot: 目标插槽存在为 true，缺失/无 DOM 为 false', () => {
     const withSlot = { getElementById: (id: string) => (id === 'seed-ext-route-actions' ? { tag: 'div' } : null) }
     const withoutSlot = { getElementById: () => null }
@@ -61,27 +51,38 @@ test('hasOpenNativeDialog: 顶层 dialog[open] 命中', () => {
     assert.equal(hasOpenNativeDialog(closed as unknown as Document), false)
 })
 
-test('hasOpenNativeDialog: 按 ExtensionViewHost 真实结构穿探（外层标记→内层 [data-seed-ext-scope] 的 shadowRoot）', () => {
+test('hasOpenNativeDialog: 忽略 isConnected === false 的断连宿主且不再调用 doc.querySelectorAll', () => {
+    let querySelectorAllCalled = false
     const doc = {
         querySelector: () => null,
-        querySelectorAll: (sel: string) => (sel === '[data-seed-ext-host]' ? [realHostNode(true)] : []),
+        querySelectorAll: () => {
+            querySelectorAllCalled = true
+            return []
+        },
     }
-    assert.equal(hasOpenNativeDialog(doc as unknown as Document), true)
+    const disconnectedSr = {
+        host: { isConnected: false },
+        querySelector: (s: string) => (s === 'dialog[open]' ? { tag: 'dialog' } : null),
+    } as unknown as ShadowRoot
+    const connectedSr = {
+        host: { isConnected: true },
+        querySelector: (s: string) => (s === 'dialog[open]' ? { tag: 'dialog' } : null),
+    } as unknown as ShadowRoot
 
-    const noDialog = {
-        querySelector: () => null,
-        querySelectorAll: (sel: string) => (sel === '[data-seed-ext-host]' ? [realHostNode(false)] : []),
+    const offDisconnected = registerExtensionShadowRoot(disconnectedSr)
+    try {
+        assert.equal(hasOpenNativeDialog(doc as unknown as Document), false)
+        assert.equal(querySelectorAllCalled, false)
+        const offConnected = registerExtensionShadowRoot(connectedSr)
+        try {
+            assert.equal(hasOpenNativeDialog(doc as unknown as Document), true)
+            assert.equal(querySelectorAllCalled, false)
+        } finally {
+            offConnected()
+        }
+    } finally {
+        offDisconnected()
     }
-    assert.equal(hasOpenNativeDialog(noDialog as unknown as Document), false)
-
-    // 内层 scope 元素缺失/无 shadowRoot 不命中
-    const bare = {
-        querySelector: () => null,
-        querySelectorAll: (sel: string) => (sel === '[data-seed-ext-host]'
-            ? [{ shadowRoot: null, querySelector: () => null }]
-            : []),
-    }
-    assert.equal(hasOpenNativeDialog(bare as unknown as Document), false)
 })
 
 test('hasOpenNativeDialog: 注册表路径（doMount 注册 / 卸载注销，O(活跃数) 查询）', () => {

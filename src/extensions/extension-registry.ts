@@ -68,12 +68,10 @@ function hasGlobalManifest(): boolean {
     return globalManifestLoaded.value || globalManifestHydrated.value || globalManifestViews.value.length > 0
 }
 
-/** 按结构化分段匹配缓存键的 extensionId（兼容 3 段 slotKey 与 4 段含 hash 的 module/slotKey）。 */
-export function matchesExtensionCacheKey(key: string, extensionId: string, kind: 'module' | 'slot'): boolean {
+/** 按结构化 4 段缓存键（gatewayKey\0extensionId\0viewId\0hash）严格匹配 extensionId，避免跨扩展同名 viewId 误匹配。 */
+export function matchesExtensionCacheKey(key: string, extensionId: string): boolean {
     const parts = key.split('\0')
-    const idxFromEnd = kind === 'module' ? 3 : 2
-    if (parts.length > idxFromEnd && parts[parts.length - idxFromEnd] === extensionId) return true
-    return kind === 'slot' && parts.length > 3 && parts[parts.length - 3] === extensionId
+    return parts.length === 4 && parts[1] === extensionId
 }
 
 export const registeredExtensionCommands = ref<Array<HostCommandRegistration & { extensionId: string }>>([])

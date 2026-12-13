@@ -15,6 +15,7 @@ import SessionCompactionModal from './SessionCompactionModal.vue'
 import { useChatState } from '../../composables/useChatState'
 import { useSessionsState, getSessionCapabilities } from '../../composables/useSessionsState'
 import { getExtensionConnectionTooltipLines, getExtensionViewsBySlot } from '../../extensions/extension-runtime'
+import { sanitizeExtensionSvg } from '../../extensions/extension-guards'
 import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
 
 defineProps<{
@@ -70,7 +71,7 @@ const agentDisplayName = computed(() =>
 )
 
 /** 服务端投影的净化 SVG 图标（当无自定义 agent 头像时渲染） */
-const sessionIconSvg = computed(() => currentSessionRow.value?.iconSvg || '')
+const sessionIconSvg = computed(() => sanitizeExtensionSvg(currentSessionRow.value?.iconSvg) || '')
 
 /** avatar 字段可能是 URL/base64（可作 img src）或 emoji 文字——判定同 MessageBubble.isAvatarUrl */
 const agentIconUrl = computed(() => {

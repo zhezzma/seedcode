@@ -104,16 +104,20 @@ function Test-IsElevated {
 }
 
 # 以普通权限（非提权）启动 exe，即使当前脚本自身是提权运行的。
-# 提权的父进程直接 Start-Process 会让子进程继承管理员令牌；计划任务 /rl LIMITED
-# 由任务计划服务以登录用户的普通令牌拉起，是最可靠的降权途径。
-function Start-ProcessUnelevated([string]$Exe, [string]$ExpectedPath, [int]$TimeoutSec = 15) {
+# 提权的父进程直接 Start-Process 会让子进程继承管理员令牌；通过 ScheduledTasks
+# 创建 RunLevel=Limited 的交互式一次性计划任务由任务计划服务以登录用户的普通令牌拉起，
+# 同时显式设置 WorkingDirectory，是最可靠的降权途径。
+function Start-ProcessUnelevated([string]$Exe, [string]$WorkingDir, [string]$ExpectedPath, [int]$TimeoutSec = 15) {
     $taskName = "seedcode-launch-$(New-Guid)"
-    $escaped = $Exe.Replace('"', '\"')
     try {
-        schtasks /create /tn $taskName /tr "`"$escaped`"" /sc once /st 23:59 /rl limited /f 2>&1 | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "schtasks /create failed ($LASTEXITCODE)" }
-        schtasks /run /tn $taskName 2>&1 | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "schtasks /run failed ($LASTEXITCODE)" }
+        $action = New-ScheduledTaskAction -Execute $Exe -WorkingDirectory $WorkingDir
+        $principal = New-ScheduledTaskPrincipal `
+            -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) `
+            -LogonType Interactive `
+            -RunLevel Limited
+        $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Settings $settings -Force | Out-Null
+        Start-ScheduledTask -TaskName $taskName
         # 等新进程真正起来再删任务（任务实例结束后进程不受影响；过早删除可能连带终止）
         $deadline = (Get-Date).AddSeconds($TimeoutSec)
         do {
@@ -124,7 +128,7 @@ function Start-ProcessUnelevated([string]$Exe, [string]$ExpectedPath, [int]$Time
         if (-not $proc) { throw "process did not start within ${TimeoutSec}s" }
         return $proc
     } finally {
-        schtasks /delete /tn $taskName /f 2>&1 | Out-Null
+        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
     }
 }
 
@@ -143,7 +147,7 @@ function Start-DeployedApp {
     if (Test-IsElevated) {
         Write-Warning "this script is running as admin — launching seedcode unelevated so that clicking notifications can bring it to foreground"
         try {
-            $proc = Start-ProcessUnelevated -Exe $exe -ExpectedPath $exe
+            $proc = Start-ProcessUnelevated -Exe $exe -WorkingDir $script:DeployDir -ExpectedPath $exe
             Write-Host "==> launched unelevated (script is running as admin): $exe (pid $($proc.Id))"
         } catch {
             Write-Warning "unelevated launch failed: $_ — falling back to Start-Process (inherits admin token; toast click-to-foreground will NOT work)"

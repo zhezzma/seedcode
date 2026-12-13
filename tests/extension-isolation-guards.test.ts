@@ -6,6 +6,7 @@ import {
     assertExtensionApiPathAllowed,
     ensureLayeredExtensionCss,
     isSafeApiEndpoint,
+    resolveExtensionApiPath,
     sanitizeExtensionSvg,
 } from '../src/extensions/extension-guards.ts'
 import {
@@ -76,14 +77,17 @@ test('extension-runtime, ExtensionViewHost, and bundle-cache enforce async resur
     assert.doesNotMatch(hostSrc, /return String\(Date\.now\(\)\)/)
 })
 
-test('matchesExtensionCacheKey matches only extensionId segment without cross-extension viewId collision', () => {
+test('matchesExtensionCacheKey strictly matches 4-segment key without cross-extension viewId collision or legacy 3-segment match', () => {
     const originWithPort = 'https://gw.example.com:8443'
-    assert.equal(matchesExtensionCacheKey(`${originWithPort}\0tunnel\0panel\0abc123`, 'tunnel', 'module'), true)
-    assert.equal(matchesExtensionCacheKey(`${originWithPort}\0other-ext\0tunnel\0abc123`, 'tunnel', 'module'), false)
-    assert.equal(matchesExtensionCacheKey(`${originWithPort}\0tunnel\0panel`, 'tunnel', 'slot'), true)
-    assert.equal(matchesExtensionCacheKey(`${originWithPort}\0other-ext\0tunnel`, 'tunnel', 'slot'), false)
+    assert.equal(matchesExtensionCacheKey(`${originWithPort}\0tunnel\0panel\0abc123`, 'tunnel'), true)
+    // 4 段跨扩展同名 viewId 不误匹配
+    assert.equal(matchesExtensionCacheKey(`${originWithPort}\0other-ext\0tunnel\0abc123`, 'tunnel'), false)
+    assert.equal(matchesExtensionCacheKey(`${originWithPort}\0other-ext\0panel\0abc123`, 'tunnel'), false)
+    // 旧 3 段键返回 false
+    assert.equal(matchesExtensionCacheKey(`${originWithPort}\0tunnel\0panel`, 'tunnel'), false)
+    assert.equal(matchesExtensionCacheKey(`${originWithPort}\0other-ext\0tunnel`, 'tunnel'), false)
     // 严格 \0 分隔：拒绝旧式冒号分隔键
-    assert.equal(matchesExtensionCacheKey(`${originWithPort}:tunnel:panel:abc123`, 'tunnel', 'module'), false)
+    assert.equal(matchesExtensionCacheKey(`${originWithPort}:tunnel:panel:abc123`, 'tunnel'), false)
 })
 
 test('ghost suggestions & tooltip lines strictly match full sessionKey without suffix bleed and honor wildcard', () => {
@@ -256,6 +260,42 @@ test('assertExtensionApiPathAllowed enforces strict cross-extension boundary (in
     assert.throws(() => assertExtensionApiPathAllowed('tunnel', '/api/extensions/%E0%A4%A/clear', gw), /malformed percent-encoding/i)
 })
 
+test('resolveExtensionApiPath distinguishes fast relative path, slow normalized path, and rejects cross-extension access', () => {
+    const gw = 'https://gw.example.com:8443'
+    // 快路径：纯安全相对路径原样返回 isRelative=true, sameOrigin=true（零 new URL()）
+    assert.deepEqual(
+        resolveExtensionApiPath('tunnel', ' /api/extensions/tunnel/status?x=1 ', gw),
+        { target: '/api/extensions/tunnel/status?x=1', isRelative: true, sameOrigin: true },
+    )
+    assert.deepEqual(
+        resolveExtensionApiPath('tunnel', '/api/sessions', gw),
+        { target: '/api/sessions', isRelative: true, sameOrigin: true },
+    )
+    assert.deepEqual(
+        resolveExtensionApiPath('tunnel', '/api/extensions/ui-manifest', gw),
+        { target: '/api/extensions/ui-manifest', isRelative: true, sameOrigin: true },
+    )
+
+    // 慢路径：含 % 编码、..、同源绝对 URL、跨源绝对 URL
+    assert.deepEqual(
+        resolveExtensionApiPath('tunnel', '/api/extensions/tunnel/items/%61?k=1', gw),
+        { target: 'https://gw.example.com:8443/api/extensions/tunnel/items/%61?k=1', isRelative: false, sameOrigin: true },
+    )
+    assert.deepEqual(
+        resolveExtensionApiPath('tunnel', 'HTTPS://GW.EXAMPLE.COM:8443/api/sessions', gw),
+        { target: 'https://gw.example.com:8443/api/sessions', isRelative: false, sameOrigin: true },
+    )
+    assert.deepEqual(
+        resolveExtensionApiPath('tunnel', 'https://other-host.example/api/extensions/goal/x', gw),
+        { target: 'https://other-host.example/api/extensions/goal/x', isRelative: false, sameOrigin: false },
+    )
+
+    // 快路径与慢路径均拒绝跨扩展访问
+    assert.throws(() => resolveExtensionApiPath('tunnel', '/api/extensions/goal/clear', gw), /not allowed/)
+    assert.throws(() => resolveExtensionApiPath('tunnel', '/api/extensions/tunnel/../goal/clear', gw), /not allowed/)
+    assert.throws(() => resolveExtensionApiPath('tunnel', '//gw.example.com:8443/api/extensions/goal/clear', gw), /not allowed/)
+})
+
 test('isSafeApiEndpoint validates strict /api/ prefix without traversal, repeated slashes, or schemes', () => {
     assert.equal(isSafeApiEndpoint('/api/extensions/demo/items'), true)
     assert.equal(isSafeApiEndpoint('/api/sessions/custom?type=1'), true)
@@ -375,4 +415,10 @@ test('sanitizeExtensionSvg fails closed without DOMParser and strips active/exte
 test('extsToClearAgentEffects clears agent effects while preserving global overlays', () => {
     const runtimeSrc = readFileSync(resolve('src/extensions/extension-runtime.ts'), 'utf-8')
     assert.match(runtimeSrc, /extsToClearAgentEffects[\s\S]*clearExtensionRegistrySideEffects\(extId,\s*\{\s*preserveGlobalOverlays:\s*true\s*\}/)
+})
+
+test('shared env/state fan-out watches run in detached effectScope(true) so subscriber teardown cannot kill global fan-out', () => {
+    const runtimeSrc = readFileSync(resolve('src/extensions/extension-runtime.ts'), 'utf-8')
+    assert.match(runtimeSrc, /function subscribeSharedEnvChange[\s\S]*const sharedEnvScope = effectScope\(true\)[\s\S]*sharedEnvScope\.run\([\s\S]*sharedEnvScope\.stop\(\)/)
+    assert.match(runtimeSrc, /function subscribeSharedStateChange[\s\S]*const sharedStateScope = effectScope\(true\)[\s\S]*sharedStateScope\.run\([\s\S]*sharedStateScope\.stop\(\)/)
 })

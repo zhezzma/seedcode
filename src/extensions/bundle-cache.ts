@@ -27,7 +27,6 @@ interface CachedRecord {
     updatedAt: number
 }
 
-const memoryCodeCache = new Map<string, { hash: string; code: string }>()
 const memoryModuleCache = new Map<string, ExtensionViewModule>()
 const inflightLoads = new Map<string, Promise<ExtensionViewModule>>()
 /** 按扩展维度递增的逐出代际：防止在飞任务在 evict 之后回写脏缓存。 */
@@ -157,7 +156,6 @@ export async function clearAllBundleCache(): Promise<void> {
         evictionEpochs.set(extId, (evictionEpochs.get(extId) ?? 0) + 1)
     }
     memoryModuleCache.clear()
-    memoryCodeCache.clear()
     inflightLoads.clear()
     const db = await openDb()
     if (!db) return
@@ -209,9 +207,7 @@ export async function pruneStaleGatewayBundles(
                         !isCurrentGateway &&
                         typeof rec?.updatedAt === 'number' &&
                         now - rec.updatedAt > STALE_OTHER_GATEWAY_TTL_MS
-                    const isActiveVersion =
-                        activeVersionKeys.has(slotKey)
-                        || (typeof rec?.hash === 'string' && activeVersionKeys.has(`${slotKey}\0${rec.hash}`))
+                    const isActiveVersion = activeVersionKeys.has(slotKey)
                     if ((pruneMissingSlots && isCurrentGateway && !isActiveVersion) || expiredOtherGateway) {
                         cursor.delete()
                     }
@@ -299,13 +295,10 @@ export function getLoadedViewModule(entry: Pick<ExtensionUiManifestEntry, 'exten
 export function evictExtensionModuleCache(extensionId: string): void {
     evictionEpochs.set(extensionId, (evictionEpochs.get(extensionId) ?? 0) + 1)
     for (const k of [...memoryModuleCache.keys()]) {
-        if (matchesExtensionCacheKey(k, extensionId, 'module')) memoryModuleCache.delete(k)
-    }
-    for (const k of [...memoryCodeCache.keys()]) {
-        if (matchesExtensionCacheKey(k, extensionId, 'slot')) memoryCodeCache.delete(k)
+        if (matchesExtensionCacheKey(k, extensionId)) memoryModuleCache.delete(k)
     }
     for (const k of [...inflightLoads.keys()]) {
-        if (matchesExtensionCacheKey(k, extensionId, 'module')) inflightLoads.delete(k)
+        if (matchesExtensionCacheKey(k, extensionId)) inflightLoads.delete(k)
     }
 }
 
@@ -336,31 +329,19 @@ export async function loadExtensionViewModule(entry: ExtensionUiManifestEntry): 
         let code: string | null = null
         let hashVerified = true
 
-        // 1. 内存源码表
-        const memCode = memoryCodeCache.get(slotKey)
-        if (memCode && memCode.hash === wantHash) {
-            code = memCode.code
+        // 1. IndexedDB 持久化缓存（Android 后台重载/弱网秒开）
+        const stored = await idbGet(slotKey)
+        if (stored && stored.hash === wantHash && typeof stored.code === 'string') {
+            code = stored.code
         }
 
-        // 2. IndexedDB 持久化缓存（Android 后台重载/弱网秒开）
-        if (code === null) {
-            const stored = await idbGet(slotKey)
-            if (stored && stored.hash === wantHash && typeof stored.code === 'string') {
-                code = stored.code
-                if (isStillCurrent()) {
-                    memoryCodeCache.set(slotKey, { hash: wantHash, code })
-                }
-            }
-        }
-
-        // 3. 鉴权网络拉取 + ETag 防哈希投毒校验后写回缓存
+        // 2. 鉴权网络拉取 + ETag 防哈希投毒校验后写回缓存
         if (code === null) {
             const fetched = await fetchBundleSource(entry.url!)
             code = fetched.code
             const cleanEtag = fetched.etag?.replace(/^W\//i, '').replace(/^"|"$/g, '')
             hashVerified = !cleanEtag || cleanEtag === wantHash
             if (isStillCurrent() && hashVerified) {
-                memoryCodeCache.set(slotKey, { hash: wantHash, code })
                 void idbPut({ slotKey, hash: wantHash, code, updatedAt: Date.now() })
             }
         }

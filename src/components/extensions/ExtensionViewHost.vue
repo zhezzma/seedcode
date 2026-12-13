@@ -14,6 +14,7 @@ import {
     createHostContext,
     ensureViewActivated,
     ensureViewStyleInjected,
+    gatewayEpoch,
     getExtensionScopeEpoch,
     isExtensionViewActive,
 } from '../../extensions/extension-runtime'
@@ -304,7 +305,7 @@ watch(
             props.fromGlobalView,
             props.shadowDom,
             props.entry?.shadowDom,
-            getExtensionScopeEpoch(extId),
+            props.isolated ? gatewayEpoch.value : getExtensionScopeEpoch(extId),
         ]
     },
     () => {

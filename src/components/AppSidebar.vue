@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
     PlusIcon,
@@ -30,6 +30,7 @@ import { useNavActive } from '../composables/useNavActive'
 import { useUiSettingsStore } from '../stores/setting'
 import { useI18n } from 'vue-i18n'
 import { gatewayEpoch, getExtensionViewsBySlot, invokeCreateActionView } from '../extensions/extension-runtime'
+import { sanitizeExtensionSvg } from '../extensions/extension-guards'
 import {
     resolveLocalizedLabel,
     type ExtensionUiManifestEntry,
@@ -378,7 +379,7 @@ const toSessionItem = (session: DisplaySession): SessionRowItem => ({
     pinned: session.pinned,
     archived: session.archived,
     referencedBy: session.referencedBy,
-    iconSvg: session.iconSvg,
+    iconSvg: sanitizeExtensionSvg(session.iconSvg),
     ownerExtensionId: session.ownerExtensionId,
     capabilities: session.capabilities,
     deleteAction: session.deleteAction,
@@ -502,18 +503,33 @@ const onCreateMenuViewportChange = () => {
     if (createMenuOpen.value) updateCreateMenuPosition()
 }
 
-onMounted(() => {
+let createMenuListenersAttached = false
+
+const attachCreateMenuListeners = () => {
+    if (createMenuListenersAttached) return
+    createMenuListenersAttached = true
     document.addEventListener('click', onCreateMenuDocClick)
     document.addEventListener('keydown', onCreateMenuKeydown)
-    window.addEventListener('resize', onCreateMenuViewportChange)
-    window.addEventListener('scroll', onCreateMenuViewportChange, true)
-})
+    window.addEventListener('resize', onCreateMenuViewportChange, { passive: true })
+    window.addEventListener('scroll', onCreateMenuViewportChange, { capture: true, passive: true })
+}
 
-onBeforeUnmount(() => {
+const detachCreateMenuListeners = () => {
+    if (!createMenuListenersAttached) return
+    createMenuListenersAttached = false
     document.removeEventListener('click', onCreateMenuDocClick)
     document.removeEventListener('keydown', onCreateMenuKeydown)
     window.removeEventListener('resize', onCreateMenuViewportChange)
     window.removeEventListener('scroll', onCreateMenuViewportChange, true)
+}
+
+watch(createMenuOpen, (open) => {
+    if (open) attachCreateMenuListeners()
+    else detachCreateMenuListeners()
+})
+
+onBeforeUnmount(() => {
+    detachCreateMenuListeners()
 })
 
 watch([isCollapsed, () => route.fullPath, hasMultipleCreateActions], () => {

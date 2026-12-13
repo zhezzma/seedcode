@@ -8,7 +8,7 @@
  * 3. 构造标准 ExtensionHostContext 供扩展前端视图调用宿主原语；
  * 4. 管理全局宿主弹层（openDrawer / openModal / openTraceDrawer）。
  */
-import { computed, effectScope, nextTick, reactive, ref, watch, type Component, type ComputedRef, type EffectScope } from 'vue'
+import { computed, effectScope, nextTick, reactive, ref, watch, type Component, type EffectScope } from 'vue'
 import router from '../router'
 import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiPut, getAuthToken } from '../composables/api-client'
 import { clearExtensionEventCache, isExtensionEvent, onExtensionEvent } from '../composables/extension-events'
@@ -48,6 +48,7 @@ import {
     extractViewIdFromActivatedKey,
     makeActivatedViewKey,
     readCachedManifest,
+    readCachedManifestPair,
     resolveManifestErrorAction,
     sanitizeManifestViews,
     shouldHydrateAgentOnSwitch,
@@ -55,9 +56,9 @@ import {
 } from './manifest-cache'
 import { mountVueWithHostContext } from './shared-runtime'
 import {
-    assertExtensionApiPathAllowed as checkExtensionApiPathAllowed,
     ensureLayeredExtensionCss,
-    isSameGatewayOrigin as checkSameGatewayOrigin,
+    resolveExtensionApiPath as checkResolveExtensionApiPath,
+    type ResolvedExtensionApiPath,
 } from './extension-guards'
 import {
     activeDrawer,
@@ -206,13 +207,9 @@ function resolveGatewayBaseUrl(): string {
     }
 }
 
-function isSameGatewayOrigin(url: string): boolean {
-    return checkSameGatewayOrigin(url, resolveGatewayBaseUrl())
-}
-
-/** 边界守卫：委托纯函数 guard 对路径做 URL 规范化（含反代子路径与 // 协议相对路径）并返回规范化 URL。 */
-function assertExtensionApiPathAllowed(extensionId: string, rawPath: string): string {
-    return checkExtensionApiPathAllowed(extensionId, rawPath, resolveGatewayBaseUrl())
+/** 边界守卫解析器：快路径零 new URL() 返回相对路径激活 api-client 快路径，慢路径走完整 URL 规范化。 */
+function resolveExtensionApiTarget(extensionId: string, rawPath: string): ResolvedExtensionApiPath {
+    return checkResolveExtensionApiPath(extensionId, rawPath, resolveGatewayBaseUrl())
 }
 
 function disposeActivationRecord(act: ViewActivationRecord, extensionId: string): void {
@@ -270,6 +267,7 @@ function clearExtensionRegistrySideEffects(
             (p) => p.extensionId !== extensionId,
         )
         promptOptionsProviders.delete(extensionId)
+        shadowStyleSheetCache.delete(extensionId)
     }
     for (const k of Object.keys(ghostSuggestions)) {
         if (k.startsWith(`${extensionId}:`)) delete ghostSuggestions[k]
@@ -301,6 +299,7 @@ export function disposeExtensionScope(extensionId: string): void {
 }
 
 const isolatedStyleRefs = new Map<string, { el: HTMLStyleElement; count: number }>()
+const shadowStyleSheetCache = new Map<string, Map<string, CSSStyleSheet>>()
 const playingMediaByHost = new WeakMap<Element, Set<HTMLMediaElement>>()
 
 /** 注入扩展样式：常规挂载入全局扩展作用域并按内容去重常驻至禁用/hash 变化；隔离挂载（如 AgentDetail 跨 agent 视图）按内容引用计数去重并随实例回收。 */
@@ -317,11 +316,23 @@ export function ensureViewStyleInjected(
     if (shadowRoot) {
         const shadowCss = `@layer properties, ext-components, ext-utilities;\n${layeredCss}`
         try {
-            const sheet = new CSSStyleSheet()
-            sheet.replaceSync(shadowCss)
-            shadowRoot.adoptedStyleSheets = [...shadowRoot.adoptedStyleSheets, sheet]
+            let extSheets = shadowStyleSheetCache.get(extensionId)
+            let sheet = extSheets?.get(layeredCss)
+            if (!sheet) {
+                sheet = new CSSStyleSheet()
+                sheet.replaceSync(shadowCss)
+                if (!extSheets) {
+                    extSheets = new Map()
+                    shadowStyleSheetCache.set(extensionId, extSheets)
+                }
+                extSheets.set(layeredCss, sheet)
+            }
+            if (!shadowRoot.adoptedStyleSheets.includes(sheet)) {
+                shadowRoot.adoptedStyleSheets = [...shadowRoot.adoptedStyleSheets, sheet]
+            }
+            const boundSheet = sheet
             instanceDisposers?.add(() => {
-                shadowRoot.adoptedStyleSheets = shadowRoot.adoptedStyleSheets.filter((s) => s !== sheet)
+                shadowRoot.adoptedStyleSheets = shadowRoot.adoptedStyleSheets.filter((s) => s !== boundSheet)
             })
             return
         } catch {
@@ -371,9 +382,11 @@ export function ensureViewStyleInjected(
     scope.styleEls.set(styleKey, el)
 }
 
+const IS_MOBILE_UA = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+
 function detectPlatform(): HostPlatform {
     if (!isTauri) return 'web'
-    if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) return 'android'
+    if (IS_MOBILE_UA) return 'android'
     return effectiveGatewayMode() === 'local' ? 'desktop-bundled' : 'desktop-remote'
 }
 
@@ -381,13 +394,68 @@ function readEnvSnapshot(): HostEnvSnapshot {
     const settings = useUiSettingsStore()
     const isMobile =
         typeof window !== 'undefined'
-            ? window.innerWidth < 1024 || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+            ? window.innerWidth < 1024 || IS_MOBILE_UA
             : false
     return {
         platform: detectPlatform(),
         isMobile,
         theme: settings.isDark ? 'dark' : 'light',
         locale: settings.language || 'zh-CN',
+    }
+}
+
+/** 模块级共享 env.onChange 扇出中心：独立 detached effectScope + 单一 Vue watch + 单一 matchMedia 监听，归零自动注销。 */
+const envChangeListeners = new Set<() => void>()
+let stopSharedEnvWatch: (() => void) | null = null
+
+function subscribeSharedEnvChange(listener: () => void): () => void {
+    envChangeListeners.add(listener)
+    if (!stopSharedEnvWatch) {
+        const settings = useUiSettingsStore()
+        const notifyEnvChange = () => {
+            for (const fn of [...envChangeListeners]) {
+                try {
+                    fn()
+                } catch (e) {
+                    console.warn('[extension-runtime] env.onChange listener error:', e)
+                }
+            }
+        }
+        // 使用独立 detached effectScope，防止首个订阅者所在组件/扩展卸载时连带销毁全应用共享 watch
+        const sharedEnvScope = effectScope(true)
+        sharedEnvScope.run(() => {
+            watch(() => [settings.isDark, settings.language, detectPlatform()], notifyEnvChange)
+        })
+        let stopMediaQuery: (() => void) | null = null
+        if (!IS_MOBILE_UA && typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+            const mql = window.matchMedia('(max-width: 1023px)')
+            let lastMobile = readEnvSnapshot().isMobile
+            const onMediaChange = () => {
+                const nextMobile = readEnvSnapshot().isMobile
+                if (nextMobile !== lastMobile) {
+                    lastMobile = nextMobile
+                    notifyEnvChange()
+                }
+            }
+            if (typeof mql.addEventListener === 'function') {
+                mql.addEventListener('change', onMediaChange)
+                stopMediaQuery = () => mql.removeEventListener('change', onMediaChange)
+            } else if (typeof mql.addListener === 'function') {
+                mql.addListener(onMediaChange)
+                stopMediaQuery = () => mql.removeListener(onMediaChange)
+            }
+        }
+        stopSharedEnvWatch = () => {
+            sharedEnvScope.stop()
+            stopMediaQuery?.()
+        }
+    }
+    return () => {
+        envChangeListeners.delete(listener)
+        if (envChangeListeners.size === 0 && stopSharedEnvWatch) {
+            stopSharedEnvWatch()
+            stopSharedEnvWatch = null
+        }
     }
 }
 
@@ -408,33 +476,34 @@ export function readStateSnapshot(): HostStateSnapshot {
     }
 }
 
-/** 模块级共享 state.onChange 扇出中心：单一 computed 指纹 + 单一 watch 驱动全部订阅者，避免 N 处独立重复拼接全量模型清单。 */
-const stateChangeListeners = new Set<() => void>()
-let sharedStateFingerprint: ComputedRef<string> | null = null
-let stopSharedStateWatch: (() => void) | null = null
+function avatarFingerprint(avatar: string | null | undefined): string {
+    if (!avatar) return ''
+    if (avatar.length <= 48) return avatar
+    const mid = avatar.length >> 1
+    return `${avatar.length}:${avatar.slice(0, 16)}:${avatar.slice(mid, mid + 16)}:${avatar.slice(-16)}`
+}
 
-let sharedAgentsFingerprint: ComputedRef<string> | null = null
-let sharedModelsFingerprint: ComputedRef<string> | null = null
+/** 模块级共享 state.onChange 扇出中心：独立 detached effectScope 托管三分片 computed + 单一数组 watch，归零自动清理。 */
+const stateChangeListeners = new Set<() => void>()
+let stopSharedStateWatch: (() => void) | null = null
 
 function subscribeSharedStateChange(listener: () => void): () => void {
     stateChangeListeners.add(listener)
     if (!stopSharedStateWatch) {
-        if (!sharedAgentsFingerprint) {
-            sharedAgentsFingerprint = computed(() =>
+        // 使用独立 detached effectScope，避免首个订阅者卸载时连带停止共享 computed 与 watch
+        const sharedStateScope = effectScope(true)
+        sharedStateScope.run(() => {
+            const sharedAgentsFingerprint = computed(() =>
                 ((useAgentsState().agentsList ?? []) as unknown as HostStateSnapshot['agents'])
-                    .map((a) => `${a.id}:${a.name}:${a.avatar ?? ''}:${a.description ?? ''}:${a.defaultProvider ?? ''}:${a.defaultModel ?? ''}:${a.defaultThinkingLevel ?? ''}`)
+                    .map((a) => `${a.id}:${a.name}:${avatarFingerprint(a.avatar)}:${a.description ?? ''}:${a.defaultProvider ?? ''}:${a.defaultModel ?? ''}:${a.defaultThinkingLevel ?? ''}`)
                     .join(','),
             )
-        }
-        if (!sharedModelsFingerprint) {
-            sharedModelsFingerprint = computed(() =>
+            const sharedModelsFingerprint = computed(() =>
                 ((useModelsState().availableModels?.value ?? []) as HostStateSnapshot['availableModels'])
                     .map((g) => `${g.provider}:${g.id ?? ''}:${g.name ?? ''}:${g.custom ? 1 : 0}:${g.models.map((m) => `${m.id}:${m.name}:${m.provider ?? ''}:${m.reasoning ? 1 : 0}:${m.thinkingLevelMap ? Object.keys(m.thinkingLevelMap).join('/') : ''}`).join(';')}`)
                     .join(','),
             )
-        }
-        if (!sharedStateFingerprint) {
-            sharedStateFingerprint = computed(() => {
+            const sharedSessionFingerprint = computed(() => {
                 const chatState = useChatState()
                 const sessionsState = useSessionsState()
                 const key = chatState.sessionKey || undefined
@@ -448,18 +517,24 @@ function subscribeSharedStateChange(listener: () => void): () => void {
                     : ''
                 const agentId = chatState.agentsSelectedId || ''
                 const isBusy = Boolean(chatState.chatSending || chatState.chatRunId)
-                return `${key ?? ''}|${agentId}|${isBusy ? 1 : 0}|${sessKeyPart}|${sharedAgentsFingerprint!.value}|${sharedModelsFingerprint!.value}`
+                return `${key ?? ''}|${agentId}|${isBusy ? 1 : 0}|${sessKeyPart}`
             })
-        }
-        stopSharedStateWatch = watch(sharedStateFingerprint, () => {
-            for (const fn of [...stateChangeListeners]) {
-                try {
-                    fn()
-                } catch (e) {
-                    console.warn('[extension-runtime] state.onChange listener error:', e)
-                }
-            }
+            watch(
+                [sharedSessionFingerprint, sharedAgentsFingerprint, sharedModelsFingerprint],
+                () => {
+                    for (const fn of [...stateChangeListeners]) {
+                        try {
+                            fn()
+                        } catch (e) {
+                            console.warn('[extension-runtime] state.onChange listener error:', e)
+                        }
+                    }
+                },
+            )
         })
+        stopSharedStateWatch = () => {
+            sharedStateScope.stop()
+        }
     }
     return () => {
         stateChangeListeners.delete(listener)
@@ -540,27 +615,27 @@ export function createHostContext(
         api: {
             get: (rawPath, o) => {
                 assertActive()
-                const path = assertExtensionApiPathAllowed(extensionId, rawPath)
+                const path = resolveExtensionApiTarget(extensionId, rawPath).target
                 return apiGet(path, o?.silent)
             },
             post: (rawPath, body, o) => {
                 assertActive()
-                const path = assertExtensionApiPathAllowed(extensionId, rawPath)
+                const path = resolveExtensionApiTarget(extensionId, rawPath).target
                 return apiPost(path, body, o?.silent)
             },
             put: (rawPath, body, o) => {
                 assertActive()
-                const path = assertExtensionApiPathAllowed(extensionId, rawPath)
+                const path = resolveExtensionApiTarget(extensionId, rawPath).target
                 return apiPut(path, body, o?.silent)
             },
             patch: (rawPath, body, o) => {
                 assertActive()
-                const path = assertExtensionApiPathAllowed(extensionId, rawPath)
+                const path = resolveExtensionApiTarget(extensionId, rawPath).target
                 return apiPatch(path, body, o?.silent)
             },
             delete: (rawPath, o) => {
                 assertActive()
-                const path = assertExtensionApiPathAllowed(extensionId, rawPath)
+                const path = resolveExtensionApiTarget(extensionId, rawPath).target
                 return apiDelete(path, o?.silent)
             },
             ext: (subPath, init) => {
@@ -574,7 +649,7 @@ export function createHostContext(
                                 ? subPath
                                 : `/${subPath}`
                 const full = `/api/extensions/${encodeURIComponent(extensionId)}${normalizedSub}`
-                const path = assertExtensionApiPathAllowed(extensionId, full)
+                const path = resolveExtensionApiTarget(extensionId, full).target
                 const method = init?.method ?? 'GET'
                 const silent = init?.silent
                 if (method === 'POST') return apiPost(path, init?.body, silent)
@@ -585,13 +660,15 @@ export function createHostContext(
             },
             fetch: async (rawPath, init) => {
                 assertActive()
-                const url = assertExtensionApiPathAllowed(extensionId, rawPath)
+                const base = resolveGatewayBaseUrl()
+                const { target, isRelative, sameOrigin } = checkResolveExtensionApiPath(extensionId, rawPath, base)
                 if (isLocalServerBooting()) await waitForLocalServerReady()
                 const headers = new Headers(init?.headers)
                 const token = getAuthToken()
-                if (token && !headers.has('Authorization') && isSameGatewayOrigin(url)) {
+                if (token && !headers.has('Authorization') && sameOrigin) {
                     headers.set('Authorization', `Bearer ${token}`)
                 }
+                const url = isRelative ? `${base}${target}` : target
                 return fetch(url, { ...init, headers })
             },
             resolveMediaUrl: (url) => resolveMediaUrl(url, useUiSettingsStore().apiBaseUrl) ?? url,
@@ -634,31 +711,10 @@ export function createHostContext(
             get: () => readEnvSnapshot(),
             onChange: (fn) => {
                 if (scope.disposed) return () => {}
-                const settings = useUiSettingsStore()
-                let lastMobile = readEnvSnapshot().isMobile
-                const stop = watch(
-                    () => [settings.isDark, settings.language, detectPlatform()],
-                    () => {
-                        if (!scope.disposed) fn(readEnvSnapshot())
-                    },
-                )
-                const onResize = () => {
-                    if (scope.disposed) return
-                    const snap = readEnvSnapshot()
-                    if (snap.isMobile !== lastMobile) {
-                        lastMobile = snap.isMobile
-                        fn(snap)
-                    }
-                }
-                if (typeof window !== 'undefined') {
-                    window.addEventListener('resize', onResize, { passive: true })
-                }
-                return trackDisposer(() => {
-                    stop()
-                    if (typeof window !== 'undefined') {
-                        window.removeEventListener('resize', onResize)
-                    }
-                }, true)
+                const unsub = subscribeSharedEnvChange(() => {
+                    if (!scope.disposed) fn(readEnvSnapshot())
+                })
+                return trackDisposer(unsub, true)
             },
         },
         ui: {
@@ -1167,6 +1223,7 @@ export function resetExtensionUiManifestState(opts?: { error?: string; markLoade
         clearExtensionRegistrySideEffects(extId)
         evictExtensionModuleCache(extId)
     }
+    shadowStyleSheetCache.clear()
     manifestViews.value = []
     globalManifestViews.value = []
     globalManifestLoaded.value = false
@@ -1192,10 +1249,11 @@ export function hydrateExtensionUiManifestFromCache(
 ): boolean {
     const currentGatewayKey = resolveGatewayCacheKey()
     const globalOnly = Boolean(opts?.globalOnly)
-    const cachedGlobal = readCachedManifest(currentGatewayKey, undefined, HOST_EXTENSION_UI_SDK_VERSION)
-    const cachedAgent = !globalOnly && agentId
-        ? readCachedManifest(currentGatewayKey, agentId, HOST_EXTENSION_UI_SDK_VERSION)
-        : null
+    const { global: cachedGlobal, agent: cachedAgent } = readCachedManifestPair(
+        currentGatewayKey,
+        globalOnly ? undefined : agentId,
+        HOST_EXTENSION_UI_SDK_VERSION,
+    )
     if (!cachedGlobal && !cachedAgent) return false
 
     if (cachedGlobal) {
@@ -1273,6 +1331,7 @@ export async function refreshExtensionUiManifest(
                 clearExtensionRegistrySideEffects(extId)
                 evictExtensionModuleCache(extId)
             }
+            shadowStyleSheetCache.clear()
             manifestViews.value = []
             globalManifestViews.value = []
             manifestVersion.value += 1
@@ -1440,6 +1499,16 @@ export function waitForExtensionUiManifest(): Promise<void> {
 /** 扩展 UI 清单变更计数：每次刷新或收到 extensions_ui_changed 时递增，供按 agent 独立拉取清单的页面联动刷新。 */
 export const manifestVersion = ref(0)
 
+/** 同步读取指定 agentId 的本地缓存扩展视图清单（供智能体详情页切换 Agent 时零闪烁预填）。 */
+export function readCachedExtensionViewsForAgent(
+    agentId: string,
+    slot?: ExtensionViewSlot,
+): ExtensionUiManifestEntry[] {
+    const cached = readCachedManifest(resolveGatewayCacheKey(), agentId || undefined, HOST_EXTENSION_UI_SDK_VERSION)
+    if (!cached) return []
+    return slot ? cached.views.filter((v) => v.slot === slot) : cached.views
+}
+
 /** 按指定 agentId 独立查询扩展视图清单（不改写全局聊天 agent 视图缓存，供智能体详情页 agent-tab 使用）。 */
 export async function fetchExtensionViewsForAgent(
     agentId: string,
@@ -1492,7 +1561,7 @@ onServerMessage((msg: any) => {
     } else if (msg?.type === 'event' && msg.event === 'hello_ok') {
         if (!seenInitialHelloOk) {
             seenInitialHelloOk = true
-            if (!manifestError.value && globalManifestLoaded.value) return
+            if (!manifestError.value && (globalManifestLoaded.value || manifestRefreshing.value)) return
         }
         if (manifestLoaded.value || manifestError.value) {
             // 首拉失败恢复或断线重连握手后刷新清单以收敛最新扩展面

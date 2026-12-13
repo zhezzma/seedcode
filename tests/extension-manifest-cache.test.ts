@@ -15,6 +15,7 @@ import {
     isValidManifestEntry,
     makeActivatedViewKey,
     readCachedManifest,
+    readCachedManifestPair,
     resolveManifestErrorAction,
     sanitizeManifestViews,
     shouldHydrateAgentOnSwitch,
@@ -139,6 +140,25 @@ test('readCachedManifest / writeCachedManifest / deleteCachedManifest isolate ga
 
     assert.deepEqual(readCachedManifest('https://gw-a', undefined, 1, { storage: mem.storage, now })?.views, globalViews)
     assert.deepEqual(readCachedManifest('https://gw-a', 'agent-1', 1, { storage: mem.storage, now })?.views, agentViews)
+
+    // readCachedManifestPair 单次反序列化同时返回 global 与 agent
+    let getCalls = 0
+    const countingStorage: StorageLike = {
+        getItem(k) {
+            getCalls++
+            return mem.storage.getItem(k)
+        },
+        setItem(k, v) {
+            mem.storage.setItem(k, v)
+        },
+        removeItem(k) {
+            mem.storage.removeItem(k)
+        },
+    }
+    const pair = readCachedManifestPair('https://gw-a', 'agent-1', 1, { storage: countingStorage, now })
+    assert.equal(getCalls, 1)
+    assert.deepEqual(pair.global?.views, globalViews)
+    assert.deepEqual(pair.agent?.views, agentViews)
 
     assert.equal(readCachedManifest('https://gw-b', undefined, 1, { storage: mem.storage, now }), null)
     assert.equal(readCachedManifest('https://gw-a', 'agent-2', 1, { storage: mem.storage, now }), null)
@@ -430,11 +450,12 @@ test('SWR wiring guards in useAppInit, ExtensionRouteHostView, bundle-cache, and
     assert.ok(gwBlock.includes('gatewayEpoch.value += 1'))
     assert.doesNotMatch(gwBlock, /if \(seq === manifestRequestSeq\) \{\s*gatewayEpoch\.value \+= 1/)
 
-    // B15: ExtensionViewHost remount watch tracks fromGlobalView and entry.slot
+    // B15 + A2: ExtensionViewHost remount watch tracks fromGlobalView, entry.slot, and isolates gatewayEpoch for isolated hosts
     const viewHostSrc = readFileSync(resolve('src/components/extensions/ExtensionViewHost.vue'), 'utf-8')
     const remountWatch = /watch\(\s*\(\) => \{[\s\S]*?getExtensionScopeEpoch\(extId\),\s*\]\s*\}/.exec(viewHostSrc)?.[0] ?? ''
     assert.ok(remountWatch.includes('props.fromGlobalView'))
     assert.ok(remountWatch.includes('props.entry?.slot'))
+    assert.ok(remountWatch.includes('props.isolated ? gatewayEpoch.value : getExtensionScopeEpoch(extId)'))
 
     // AgentDetail & manifestVersion isolation: switching chat agent does not bump manifestVersion or remount AgentDetail
     const commitDiffFn = /function commitManifestDiff\([\s\S]*?\n\}/.exec(runtimeSrc)?.[0] ?? ''

@@ -124,3 +124,14 @@ export function clearSurfacesByPrefix(prefix: string): void {
     }
   }
 }
+
+/**
+ * 清理不带指定命名空间前缀的 Surface（如主聊天切换会话时保留全局 TraceDrawer 的 trace: 条目）
+ */
+export function clearSurfacesExceptPrefix(prefix: string): void {
+  for (const key of surfaces.keys()) {
+    if (!key.startsWith(prefix)) {
+      surfaces.delete(key)
+    }
+  }
+}

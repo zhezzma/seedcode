@@ -43,25 +43,16 @@ export function registerExtensionShadowRoot(shadowRoot: ShadowRoot): () => void 
 }
 
 /**
- * 当前文档或任一扩展宿主内是否存在打开的原生 <dialog>。三条路径：
+ * 当前文档或任一活跃扩展宿主内是否存在打开的原生 <dialog>。两条路径：
  * 1. 顶层 document（如 ConfirmPlugin 等宿主弹层）；
- * 2. shadowRoot 注册表（ExtensionViewHost attachShadow 时登记）；
- * 3. DOM 兜底：外层 [data-seed-ext-host] 标记 → 内层 [data-seed-ext-scope] 元素的
- *    shadowRoot（覆盖未走注册表的宿主实例）。注意 shadowRoot 挂在内层 hostEl 上，
- *    外层标记节点自身的 shadowRoot 恒为 null。
+ * 2. shadowRoot 注册表（ExtensionViewHost attachShadow 时登记、卸载时注销；跳过已离屏断连宿主防误报）。
  */
 export function hasOpenNativeDialog(doc: Document | undefined = defaultDocument()): boolean {
     if (typeof doc?.querySelector !== 'function') return false
     if (doc.querySelector('dialog[open]')) return true
     for (const sr of activeShadowRoots.keys()) {
+        if (sr.host && sr.host.isConnected === false) continue
         if (sr.querySelector('dialog[open]')) return true
-    }
-    if (typeof doc.querySelectorAll !== 'function') return false
-    for (const host of doc.querySelectorAll('[data-seed-ext-host]')) {
-        const sr = host.shadowRoot
-            ?? host.querySelector('[data-seed-ext-scope]')?.shadowRoot
-            ?? null
-        if (sr?.querySelector('dialog[open]')) return true
     }
     return false
 }

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { setByPath } from '../src/utils/json-pointer.ts'
-import { updateSurfaceDataModel, getSurface } from '../src/composables/useA2UISurfaces.ts'
+import { updateSurfaceDataModel, getSurface, clearSurfacesExceptPrefix } from '../src/composables/useA2UISurfaces.ts'
 
 /**
  * A2UI 数据模型原型污染回归测试（代码审核 #2）。
@@ -65,4 +65,19 @@ test('live path updateSurfaceDataModel still writes normal values', () => {
 
     // 幂等去重：相同内容第二次不再执行
     assert.equal(updateSurfaceDataModel('t-ok', '/user/name', 'alice'), false)
+})
+
+test('clearSurfacesExceptPrefix preserves trace: surfaces while clearing regular chat surfaces', () => {
+    updateSurfaceDataModel('trace:run-1:s1', '/status', 'running')
+    updateSurfaceDataModel('chat-surface-1', '/step', 1)
+    updateSurfaceDataModel('chat-surface-2', '/step', 2)
+
+    clearSurfacesExceptPrefix('trace:')
+
+    assert.equal(getSurface('trace:run-1:s1')?.dataModel.status, 'running')
+    assert.equal(getSurface('chat-surface-1'), undefined)
+    assert.equal(getSurface('chat-surface-2'), undefined)
+
+    // 清理测试残留
+    clearSurfacesExceptPrefix('__nonexistent__')
 })

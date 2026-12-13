@@ -259,6 +259,25 @@ function findOldestEvictableKey(
     return oldestKey
 }
 
+function extractValidRecord(
+    entries: Record<string, CachedManifestRecord>,
+    key: string,
+    expectedSdkVersion: number,
+    now: number,
+): CachedManifestRecord | null {
+    if (!Object.hasOwn(entries, key)) return null
+    const rec = entries[key]
+    if (!rec || typeof rec !== 'object') return null
+    if (rec.sdkVersion !== expectedSdkVersion) return null
+    if (!isTimestampValid(rec.updatedAt, now)) return null
+    if (!Array.isArray(rec.views) || !rec.views.every(isValidManifestEntry)) return null
+    return {
+        sdkVersion: rec.sdkVersion,
+        views: rec.views.map(sanitizeManifestEntry),
+        updatedAt: rec.updatedAt,
+    }
+}
+
 /** 同步读取本地持久化清单缓存；不存在、过期、时钟异常、损坏或 sdkVersion 不匹配时返回 null。 */
 export function readCachedManifest(
     gatewayKey: string,
@@ -271,17 +290,26 @@ export function readCachedManifest(
     const now = opts?.now ?? Date.now()
     const env = readEnvelope(storage)
     const key = makeManifestCacheKey(gatewayKey, agentId)
-    if (!Object.hasOwn(env.entries, key)) return null
-    const rec = env.entries[key]
-    if (!rec || typeof rec !== 'object') return null
-    if (rec.sdkVersion !== expectedSdkVersion) return null
-    if (!isTimestampValid(rec.updatedAt, now)) return null
-    if (!Array.isArray(rec.views) || !rec.views.every(isValidManifestEntry)) return null
-    return {
-        sdkVersion: rec.sdkVersion,
-        views: rec.views.map(sanitizeManifestEntry),
-        updatedAt: rec.updatedAt,
-    }
+    return extractValidRecord(env.entries, key, expectedSdkVersion, now)
+}
+
+/** 单次反序列化同时读取当前网关的 global 与可选 agentId 清单缓存（消除首屏双次 JSON.parse）。 */
+export function readCachedManifestPair(
+    gatewayKey: string,
+    agentId: string | undefined,
+    expectedSdkVersion: number,
+    opts?: { storage?: StorageLike | null; now?: number },
+): { global: CachedManifestRecord | null; agent: CachedManifestRecord | null } {
+    const storage = opts?.storage !== undefined ? opts.storage : resolveDefaultStorage()
+    if (!storage) return { global: null, agent: null }
+    const now = opts?.now ?? Date.now()
+    const env = readEnvelope(storage)
+    const global = extractValidRecord(env.entries, makeManifestCacheKey(gatewayKey, undefined), expectedSdkVersion, now)
+    const trimmedAgent = agentId?.trim()
+    const agent = trimmedAgent
+        ? extractValidRecord(env.entries, makeManifestCacheKey(gatewayKey, trimmedAgent), expectedSdkVersion, now)
+        : null
+    return { global, agent }
 }
 
 /** 写入本地持久化清单缓存；内容一致且未回拨时钟且距上次落盘不足 1 小时时跳过重复写入；配额满时自动淘汰最旧条目。 */
@@ -299,7 +327,6 @@ export function writeCachedManifest(
     pruneExpiredEntries(env.entries, now)
 
     const key = makeManifestCacheKey(gatewayKey, agentId)
-    if (UNSAFE_OBJECT_KEYS.has(key)) return false
     const existing = Object.hasOwn(env.entries, key) ? env.entries[key] : undefined
     if (
         existing &&

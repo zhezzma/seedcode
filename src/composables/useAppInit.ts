@@ -108,10 +108,10 @@ export function useAppInit() {
             )
         stopAgentManifestWatch = callerScope ? (callerScope.run(registerWatch) ?? null) : registerWatch()
 
-        // 加载扩展 UI 清单并预加载聊天页高频插槽（支持 agent 级四级覆盖与禁用）
-        await refreshExtensionUiManifest(chatState.agentsSelectedId || undefined, { forceGlobal: true })
-
+        // 并行发起扩展 UI 清单拉取与 WS 连接，避免首屏 WS 握手被清单 HTTP 请求串行阻塞
+        const manifestPromise = refreshExtensionUiManifest(chatState.agentsSelectedId || undefined, { forceGlobal: true })
         connectServer()
+        await manifestPromise
     }
 
     return {

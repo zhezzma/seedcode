@@ -33,15 +33,15 @@ const RECONNECT_DELAY = 5000 // 5 seconds
  */
 export function getWsUrl(): string {
     const settings = useUiSettingsStore()
-    const inTauri = typeof window !== 'undefined' && (Boolean((window as any).__TAURI_INTERNALS__) || Boolean((window as any).__TAURI__))
     const rawBase = settings.apiBaseUrl?.trim()
-    const windowOrigin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : ''
-    const effectiveBase = rawBase || (!inTauri ? windowOrigin : '')
-    if (!effectiveBase) return ''
+    if (!rawBase) return ''
 
     try {
-        const fallbackOrigin = windowOrigin || 'http://localhost'
-        const url = new URL(effectiveBase, fallbackOrigin)
+        const fallbackOrigin =
+            typeof window !== 'undefined' && window.location?.origin
+                ? window.location.origin
+                : 'http://localhost'
+        const url = new URL(rawBase, fallbackOrigin)
         if (url.protocol === 'https:') {
             url.protocol = 'wss:'
         } else if (url.protocol === 'http:') {

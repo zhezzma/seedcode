@@ -24,13 +24,11 @@ export type ExtensionEventListener = (data: unknown, sessionKey?: string) => voi
 interface CachedExtensionEvent {
     data: unknown
     sessionKey?: string
-    seq: number
 }
 
 const MAX_CACHED_SESSIONS_PER_EVENT = 64
 const GLOBAL_CACHE_KEY = '__global__'
 
-let eventSeq = 0
 const listeners = new Map<string, Set<ExtensionEventListener>>()
 const latestEvents = new Map<string, Map<string, CachedExtensionEvent>>()
 
@@ -50,8 +48,8 @@ export function onExtensionEvent(
     if (options?.replay !== false) {
         const cached = latestEvents.get(name)
         if (cached && cached.size > 0) {
-            const ordered = [...cached.values()].sort((a, b) => a.seq - b.seq)
-            for (const entry of ordered) {
+            // Map 插入序即为最近写入序；浅拷贝防止回调重入修改 Map
+            for (const entry of [...cached.values()]) {
                 try {
                     fn(entry.data, entry.sessionKey)
                 } catch (e) {
@@ -78,7 +76,7 @@ export function emitExtensionEvent(name: string, data: unknown, sessionKey?: str
     }
     const cacheKey = sessionKey ?? GLOBAL_CACHE_KEY
     bySession.delete(cacheKey)
-    bySession.set(cacheKey, { data, sessionKey, seq: ++eventSeq })
+    bySession.set(cacheKey, { data, sessionKey })
     if (bySession.size > MAX_CACHED_SESSIONS_PER_EVENT) {
         const oldestKey = bySession.keys().next().value
         if (oldestKey !== undefined) bySession.delete(oldestKey)
@@ -93,18 +91,6 @@ export function emitExtensionEvent(name: string, data: unknown, sessionKey?: str
             console.error('[extension-events] listener failed:', name, e)
         }
     }
-}
-
-/** 清除指定事件名（及可选 sessionKey）的晚订阅重放缓存。 */
-export function clearExtensionEvent(name: string, sessionKey?: string): void {
-    const bySession = latestEvents.get(name)
-    if (!bySession) return
-    if (sessionKey === undefined) {
-        latestEvents.delete(name)
-        return
-    }
-    bySession.delete(sessionKey)
-    if (bySession.size === 0) latestEvents.delete(name)
 }
 
 /** 清空晚订阅重放缓存（切换网关/登出时调用）。 */

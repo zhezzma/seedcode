@@ -44,11 +44,22 @@ export function installSeedSharedRuntime(app: App): void {
     ;(globalThis as unknown as { __SEED_SHARED__: SeedSharedRuntime }).__SEED_SHARED__ = shared
 }
 
-function componentDeclaresCtxProp(comp: Component): boolean {
-    if (typeof comp !== 'object' || !comp || !('props' in comp)) return false
-    const declared = (comp as { props?: unknown }).props
-    if (Array.isArray(declared)) return declared.includes('ctx')
-    if (declared && typeof declared === 'object') return Object.prototype.hasOwnProperty.call(declared, 'ctx')
+function componentDeclaresCtxProp(comp: unknown, visited = new Set<unknown>()): boolean {
+    if (!comp || (typeof comp !== 'object' && typeof comp !== 'function')) return false
+    if (visited.has(comp)) return false
+    visited.add(comp)
+    const c = comp as { props?: unknown; extends?: unknown; mixins?: unknown[] }
+    const declared = c.props
+    if (Array.isArray(declared) && declared.includes('ctx')) return true
+    if (declared && typeof declared === 'object' && Object.prototype.hasOwnProperty.call(declared, 'ctx')) {
+        return true
+    }
+    if (c.extends && componentDeclaresCtxProp(c.extends, visited)) return true
+    if (Array.isArray(c.mixins)) {
+        for (const mixin of c.mixins) {
+            if (componentDeclaresCtxProp(mixin, visited)) return true
+        }
+    }
     return false
 }
 
@@ -57,11 +68,12 @@ const ExtensionContextProvider = defineComponent({
     name: 'ExtensionContextProvider',
     props: {
         ctx: { type: Object as () => ExtensionHostContext, required: true },
-        comp: { type: Object as () => Component, required: true },
+        comp: { type: [Object, Function] as unknown as () => Component, required: true },
         compProps: { type: Object as () => Record<string, unknown>, required: true },
     },
     setup(props) {
         provide(EXTENSION_HOST_CONTEXT_KEY, props.ctx)
+        const declaresCtxProp = componentDeclaresCtxProp(props.comp)
         const capturedError = ref<string | null>(null)
         onErrorCaptured((err) => {
             const msg = err instanceof Error ? err.message : String(err)
@@ -75,7 +87,7 @@ const ExtensionContextProvider = defineComponent({
                     h('span', capturedError.value),
                 ])
             }
-            const passProps = componentDeclaresCtxProp(props.comp)
+            const passProps = declaresCtxProp
                 ? { ...props.compProps, ctx: props.ctx }
                 : { ...props.compProps }
             return h(props.comp, passProps)

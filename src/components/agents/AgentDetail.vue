@@ -15,7 +15,9 @@ import AgentAvatar from './AgentAvatar.vue'
 import {
     fetchExtensionViewsForAgent,
     manifestVersion,
+    readCachedExtensionViewsForAgent,
 } from '../../extensions/extension-runtime'
+import { areManifestViewsEqual } from '../../extensions/manifest-cache'
 import { resolveLocalizedLabel, type ExtensionUiManifestEntry } from '../../extensions/types'
 import { useUiSettingsStore } from '../../stores/setting'
 import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
@@ -73,18 +75,23 @@ watch(
     [() => props.agentId, manifestVersion],
     async ([targetAgentId]) => {
         const seq = ++agentTabsSeq
-        if (targetAgentId !== loadedForAgentId) {
+        if (!targetAgentId) {
             agentScopedTabs.value = []
             loadedForAgentId = ''
-        }
-        if (!targetAgentId) {
             return
+        }
+        if (targetAgentId !== loadedForAgentId) {
+            // 切换 Agent 时先同步读缓存预填，避免扩展 Tab 闪烁消失后再出现
+            agentScopedTabs.value = readCachedExtensionViewsForAgent(targetAgentId, 'agent-tab')
+            loadedForAgentId = ''
         }
         try {
             const views = await fetchExtensionViewsForAgent(targetAgentId, 'agent-tab')
             if (seq !== agentTabsSeq) return
             loadedForAgentId = targetAgentId
-            agentScopedTabs.value = views
+            if (!areManifestViewsEqual(agentScopedTabs.value, views)) {
+                agentScopedTabs.value = views
+            }
         } catch {
             if (seq !== agentTabsSeq) return
             loadedForAgentId = ''

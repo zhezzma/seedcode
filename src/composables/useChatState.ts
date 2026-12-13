@@ -10,7 +10,7 @@ import { findToolBlockInMessages } from '../utils/tool-event-target'
 import { isAbortErrorMessage } from '../utils/chatMessageRender'
 import { type KnownApi } from './useModelsState'
 import { useToast } from './useToast'
-import { clearAllSurfaces } from './useA2UISurfaces'
+import { clearSurfacesExceptPrefix } from './useA2UISurfaces'
 import { createRuntimeId } from '../utils/runtime-id.ts'
 import { emitExtensionEvent, isExtensionEvent } from './extension-events'
 import { onServerMessage } from './notify-server-connection'
@@ -1123,8 +1123,8 @@ const setSessionKey = async (key: string) => {
     // 因为设置 sessionKey 后，UI 会通过 getter 读取数据，自动创建 sessionsMap entry
     const needsLoad = !state.sessionsMap.has(key)
 
-    // 切换会话时清空 A2UI Surface 注册表（防止跨会话数据泄漏）
-    clearAllSurfaces()
+    // 切换会话时清空主聊天 A2UI Surface（保留 trace: 命名空间，防止误伤全局打开的 TraceDrawer）
+    clearSurfacesExceptPrefix('trace:')
 
     state.sessionKey = key
 
@@ -1167,13 +1167,6 @@ const selectAgent = (agentId: string) => {
     state.agentsSelectedId = agentId
 }
 
-function createControlRequestId(): string {
-    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-        return crypto.randomUUID()
-    }
-    return `req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
-}
-
 const steerMessage = async (message: string, sessionKey?: string): Promise<boolean> => {
     const targetKey = sessionKey || state.sessionKey
     if (!targetKey) {
@@ -1186,7 +1179,7 @@ const steerMessage = async (message: string, sessionKey?: string): Promise<boole
         // 入队成功返回服务端账本签发的 entryId（凭它做单条删除/对账）
         const result = await apiPost<{ id?: string | null; queueRev?: number }>(`/api/chat/${targetKey}/steer`, {
             text: message,
-            requestId: createControlRequestId(),
+            requestId: createRuntimeId('req'),
         })
         if (!result?.id) return true // 未入队（扩展命令被立即执行）：无排队气泡，消息已生效
         enqueuePendingItem(targetKey, result.id, message, 'steer', result.queueRev)
@@ -1219,7 +1212,7 @@ const followMessage = async (message: string, sessionKey?: string): Promise<bool
             reason?: string
         }>(`/api/chat/${targetKey}/follow-up`, {
             text: message,
-            requestId: createControlRequestId(),
+            requestId: createRuntimeId('req'),
         })
         if (typeof result?.reason === 'string' && result.reason.trim()) {
             useToast().info(result.reason.trim(), 3000)
