@@ -4,13 +4,10 @@ import { useRoute, useRouter } from 'vue-router'
 import {
     PlusIcon,
     ChevronDownIcon,
-    ChevronDoubleLeftIcon,
-    ChevronDoubleRightIcon,
     TrashIcon,
     HashtagIcon,
     FolderOpenIcon,
     SparklesIcon,
-    PuzzlePieceIcon,
     ArrowLeftStartOnRectangleIcon,
     ArrowRightStartOnRectangleIcon,
 } from '@heroicons/vue/24/outline'
@@ -110,6 +107,7 @@ watch(sessionTabs, (tabs) => {
 const loadedTabs = new Set<SidebarSessionTab>()
 // 在途懒加载的 tab 集合：spinner 跟随当前显示 tab 的在途状态
 const loadingTabs = reactive(new Set<SidebarSessionTab>())
+const tabLoadSeq = new Map<SidebarSessionTab, number>()
 const tabLoading = computed(() => loadingTabs.has(sessionTab.value))
 
 const extensionBucketEndpoints = computed(() => {
@@ -134,25 +132,36 @@ watch([gatewayEpoch, extensionBucketSignature], ([nextEpoch], [prevEpoch]) => {
     sessionsState.pruneExtensionBuckets(activeBucketKeys)
 
     let activeTabInvalidated = false
-    for (const tab of [...loadedTabs]) {
-        if (!tab.startsWith('ext:')) continue
-        const nextEndpoint = nextEndpoints.get(tab)
-        const endpointChanged = nextEndpoint !== lastBucketEndpoints.get(tab)
-        if (gatewaySwitched || !nextEndpoint || endpointChanged) {
-            loadedTabs.delete(tab)
-            if (tab === sessionTab.value) {
-                activeTabInvalidated = true
+    if (gatewaySwitched) {
+        if (sessionTab.value !== 'chats' && loadedTabs.has(sessionTab.value)) {
+            activeTabInvalidated = true
+        }
+        loadedTabs.clear()
+        loadingTabs.clear()
+        for (const [k, seq] of [...tabLoadSeq.entries()]) {
+            tabLoadSeq.set(k, seq + 1)
+        }
+    } else {
+        for (const tab of [...loadedTabs]) {
+            if (!tab.startsWith('ext:')) continue
+            const nextEndpoint = nextEndpoints.get(tab)
+            const endpointChanged = nextEndpoint !== lastBucketEndpoints.get(tab)
+            if (!nextEndpoint || endpointChanged) {
+                loadedTabs.delete(tab)
+                tabLoadSeq.set(tab, (tabLoadSeq.get(tab) ?? 0) + 1)
+                loadingTabs.delete(tab)
+                if (tab === sessionTab.value) {
+                    activeTabInvalidated = true
+                }
             }
         }
     }
     lastBucketEndpoints = new Map(nextEndpoints)
 
-    if (sessionTab.value.startsWith('ext:')) {
-        if (!nextEndpoints.has(sessionTab.value)) {
-            sessionTab.value = 'chats'
-        } else if (activeTabInvalidated) {
-            void switchSessionTab(sessionTab.value)
-        }
+    if (sessionTab.value.startsWith('ext:') && !nextEndpoints.has(sessionTab.value)) {
+        sessionTab.value = 'chats'
+    } else if (activeTabInvalidated) {
+        void switchSessionTab(sessionTab.value)
     }
 })
 
@@ -169,16 +178,18 @@ const loadTabBucket = async (tab: SidebarSessionTab): Promise<unknown> => {
 const switchSessionTab = async (tab: SidebarSessionTab) => {
     sessionTab.value = tab
     if (tab === 'chats' || loadedTabs.has(tab)) return
+    const seq = (tabLoadSeq.get(tab) ?? 0) + 1
+    tabLoadSeq.set(tab, seq)
     loadedTabs.add(tab)
     loadingTabs.add(tab)
     try {
         if (await loadTabBucket(tab) == null) {
-            loadedTabs.delete(tab)
+            if (tabLoadSeq.get(tab) === seq) loadedTabs.delete(tab)
         }
     } catch {
-        loadedTabs.delete(tab)
+        if (tabLoadSeq.get(tab) === seq) loadedTabs.delete(tab)
     } finally {
-        loadingTabs.delete(tab)
+        if (tabLoadSeq.get(tab) === seq) loadingTabs.delete(tab)
     }
 }
 
@@ -226,7 +237,11 @@ const sessionTabOfKey = (key: string): SidebarSessionTab | null => {
 let followedKey: string | null = null
 watch([activeSessionKey, () => sessionsState.sessionsResult, () => sessionsState.extensionBuckets, () => sessionsState.archivedSessionsResult, () => sessionsState.deletedSessionsResult], () => {
     const key = activeSessionKey.value
-    if (!key || followedKey === key) return
+    if (!key) {
+        followedKey = null
+        return
+    }
+    if (followedKey === key) return
     const tab = sessionTabOfKey(key)
     if (!tab) return
     followedKey = key

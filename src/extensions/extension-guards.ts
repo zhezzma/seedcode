@@ -1,9 +1,12 @@
-export const FORBIDDEN_HOST_LAYER_RE = /@layer\s+(?:theme|base|components|utilities)\b/i
+export const FORBIDDEN_HOST_LAYER_RE =
+    /@layer\b[^{;]*?(?:[\s,])(?:theme|base|components|utilities)(?=$|[\s,;{])/i
 
-/** 判断请求目标与当前网关是否同源（支持协议相对 URL `//host/path`）。 */
-export function isSameGatewayOrigin(url: string, gatewayOrigin: string): boolean {
+const ABSOLUTE_URL_RE = /^(?:https?:)?\/\//i
+
+/** 判断请求目标与当前网关是否同源（支持协议相对 URL `//host/path` 与带反代子路径的 gatewayBaseUrl）。 */
+export function isSameGatewayOrigin(url: string, gatewayBaseUrl: string): boolean {
     try {
-        const origin = new URL(gatewayOrigin, 'http://localhost').origin
+        const origin = new URL(gatewayBaseUrl || 'http://localhost', 'http://localhost').origin
         const targetOrigin = new URL(url, origin).origin
         return targetOrigin === origin
     } catch {
@@ -12,65 +15,319 @@ export function isSameGatewayOrigin(url: string, gatewayOrigin: string): boolean
 }
 
 /**
- * 边界守卫：经 URL 规范化（消解 .. / // / 相对路径 / 协议相对 URL）后，
- * 禁止任意扩展通过 ctx.api.* 跨界请求其他扩展专属路由（/api/extensions/<otherId>/*），
- * 放行全局目录 /api/extensions 与自身路由。
+ * 校验声明式端点（如 sidebar-session-bucket 的 endpoint）：
+ * 必须严格以 `/api/` 开头，且不得包含 `..`、`.` 路径穿越段、`//`、反斜杠、非法 `%` 编码或任何 URI scheme。
+ */
+export function isSafeApiEndpoint(endpoint: unknown): endpoint is string {
+    if (typeof endpoint !== 'string') return false
+    const trimmed = endpoint.trim()
+    if (!trimmed || trimmed !== endpoint) return false
+    if (!trimmed.startsWith('/api/')) return false
+    if (trimmed.includes('//') || trimmed.includes('\\') || /^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+        return false
+    }
+    const pathOnly = trimmed.split(/[?#]/, 1)[0]
+    for (const seg of pathOnly.split('/')) {
+        if (!seg) continue
+        let decoded: string
+        try {
+            decoded = decodeURIComponent(seg)
+        } catch {
+            return false
+        }
+        if (decoded === '..' || decoded === '.' || decoded.includes('/') || decoded.includes('\\')) {
+            return false
+        }
+    }
+    return true
+}
+
+function normalizeAndDecodePathname(pathname: string): string {
+    const resolved: string[] = []
+    for (const rawSeg of pathname.split('/')) {
+        if (!rawSeg) continue
+        let decoded: string
+        try {
+            decoded = decodeURIComponent(rawSeg)
+        } catch {
+            throw new Error(`Malformed percent-encoding in API path segment "${rawSeg}"`)
+        }
+        for (const part of decoded.split(/[\\/]+/)) {
+            if (!part || part === '.') continue
+            if (part === '..') {
+                resolved.pop()
+            } else {
+                resolved.push(part)
+            }
+        }
+    }
+    return `/${resolved.join('/')}`
+}
+
+/**
+ * 边界守卫：经 URL 规范化（支持反代子路径前缀、大小写不敏感绝对 URL、逐段安全 percent-decode、
+ * 消解 .. / // / %2f）后，拒绝非 `/` 开头的相对路径与畸形 `%` 编码，并禁止任意扩展通过
+ * ctx.api.* 跨界请求其他扩展专属路由（/api/extensions/<otherId>/*）；放行 /api/extensions/ui-manifest 与自身路由。
+ *
+ * 返回规范化后的完整请求 URL 字符串，供调用方直接透传给 fetch / api-client（消除守卫与请求间解析分叉）。
  */
 export function assertExtensionApiPathAllowed(
     extensionId: string,
     rawPath: string,
-    gatewayOrigin = 'http://localhost',
-): void {
-    let normalizedOrigin = 'http://localhost'
-    try {
-        normalizedOrigin = new URL(gatewayOrigin || 'http://localhost', 'http://localhost').origin
-    } catch {
-        normalizedOrigin = 'http://localhost'
-    }
-    const isAbsolute = rawPath.startsWith('http://') || rawPath.startsWith('https://') || rawPath.startsWith('//')
-    if (isAbsolute && !isSameGatewayOrigin(rawPath, normalizedOrigin)) return
-
-    let pathname = rawPath
-    try {
-        const normalizedInput = isAbsolute ? rawPath : (rawPath.startsWith('/') ? rawPath : `/${rawPath}`)
-        pathname = new URL(normalizedInput, normalizedOrigin).pathname
-    } catch {
-        throw new Error(`Extension "${extensionId}" provided an invalid API path`)
+    apiBaseUrl = 'http://localhost',
+): string {
+    const trimmed = typeof rawPath === 'string' ? rawPath.trim() : ''
+    if (!trimmed) {
+        throw new Error(`Extension "${extensionId}" provided an empty API path`)
     }
 
-    const collapsed = pathname.replace(/\/{2,}/g, '/')
-    const match = /^\/api\/extensions\/([^/]+)(?:\/|$)/i.exec(collapsed)
-    if (!match?.[1]) return
-
-    let targetSeg = match[1]
+    const fallbackOrigin =
+        typeof window !== 'undefined' && window.location?.origin
+            ? window.location.origin
+            : 'http://localhost'
+    let baseUrlObj: URL
     try {
-        targetSeg = decodeURIComponent(targetSeg)
+        const baseInput = (apiBaseUrl || fallbackOrigin).trim() || fallbackOrigin
+        baseUrlObj = new URL(baseInput, fallbackOrigin)
     } catch {
-        // 保持原始段名校验
+        baseUrlObj = new URL('http://localhost')
     }
-    const targetNorm = targetSeg.trim().toLowerCase()
-    const selfNorm = extensionId.trim().toLowerCase()
-    if (targetNorm && targetNorm !== selfNorm && targetNorm !== 'ui-manifest') {
-        throw new Error(`Extension "${extensionId}" is not allowed to call another extension's API ("${targetSeg}")`)
+    const baseOrigin = baseUrlObj.origin
+    const basePath = baseUrlObj.pathname.replace(/\/+$/, '')
+
+    const isAbsolute = ABSOLUTE_URL_RE.test(trimmed)
+    let targetUrl: URL
+    if (isAbsolute) {
+        try {
+            targetUrl = new URL(trimmed, baseOrigin)
+        } catch {
+            throw new Error(`Extension "${extensionId}" provided an invalid API URL`)
+        }
+        if (targetUrl.origin !== baseOrigin) {
+            return targetUrl.toString()
+        }
+    } else {
+        if (!trimmed.startsWith('/') || trimmed.startsWith('/\\')) {
+            throw new Error(`Extension "${extensionId}" relative API path must start with "/"`)
+        }
+        try {
+            targetUrl = new URL(`${baseOrigin}${basePath}${trimmed}`)
+        } catch {
+            throw new Error(`Extension "${extensionId}" provided an invalid API path`)
+        }
+        if (targetUrl.origin !== baseOrigin) {
+            throw new Error(`Extension "${extensionId}" relative API path escaped gateway origin`)
+        }
     }
+
+    let decodedFullPath: string
+    try {
+        decodedFullPath = normalizeAndDecodePathname(targetUrl.pathname)
+    } catch {
+        throw new Error(`Extension "${extensionId}" provided an API path with malformed percent-encoding`)
+    }
+
+    const decodedBasePath = basePath ? normalizeAndDecodePathname(basePath) : ''
+    let effectivePath = decodedFullPath
+    if (
+        decodedBasePath &&
+        decodedBasePath !== '/' &&
+        (decodedFullPath === decodedBasePath || decodedFullPath.startsWith(`${decodedBasePath}/`))
+    ) {
+        effectivePath = decodedFullPath.slice(decodedBasePath.length) || '/'
+    }
+
+    const match = /^\/api\/extensions\/([^/]+)(?:\/|$)/i.exec(effectivePath)
+    if (match?.[1]) {
+        const targetSeg = match[1]
+        const targetNorm = targetSeg.trim().toLowerCase()
+        const selfNorm = extensionId.trim().toLowerCase()
+        if (targetNorm && targetNorm !== selfNorm && targetNorm !== 'ui-manifest') {
+            throw new Error(`Extension "${extensionId}" is not allowed to call another extension's API ("${targetSeg}")`)
+        }
+    }
+
+    return targetUrl.toString()
 }
 
 /**
- * 校验并规范化扩展 CSS：构建产物必须仅使用 properties / ext-components / ext-utilities 层
- * 并带扩展作用域；绝不因匹配到任意 @layer 就裸放行未隔离样式。
+ * 规范化扩展 CSS 的样式隔离工程护栏：
+ * - 拒绝误声明宿主保留层（theme / base / components / utilities）；
+ * - 含 `@layer` 时要求非纯 `@layer properties` 的样式表必须携带当前扩展作用域 `[data-seed-ext-scope="<id>"]`；
+ * - 未包层的纯 CSS 自动包裹到 `@layer ext-components{:where([data-seed-ext-scope="<id>"]){...}}`。
  */
 export function ensureLayeredExtensionCss(extensionId: string, css: string): string {
+    const stripped = css.replace(/\/\*[\s\S]*?\*\//g, ' ')
     const scopeMarker = `[data-seed-ext-scope=${JSON.stringify(extensionId)}]`
-    if (/@layer\b/i.test(css)) {
-        if (FORBIDDEN_HOST_LAYER_RE.test(css)) {
+    if (/@layer\b/i.test(stripped)) {
+        if (FORBIDDEN_HOST_LAYER_RE.test(stripped)) {
             console.warn(`[extension-runtime] Rejected unscoped host @layer CSS from extension "${extensionId}"`)
             return ''
         }
-        if (!css.includes(scopeMarker) && !/@layer\s+properties\b/i.test(css)) {
+        const isPropertiesOnly = /^\s*(?:@layer\s+properties\s*(?:\{[^{}]*\}|;)\s*)+$/i.test(stripped)
+        if (!isPropertiesOnly && !stripped.includes(scopeMarker)) {
             console.warn(`[extension-runtime] Rejected @layer CSS missing scope "${scopeMarker}" from extension "${extensionId}"`)
             return ''
         }
         return css
     }
     return `@layer ext-components{:where(${scopeMarker}){${css}}}`
+}
+
+const ALLOWED_SVG_TAGS = new Set([
+    'svg',
+    'g',
+    'path',
+    'circle',
+    'ellipse',
+    'rect',
+    'line',
+    'polyline',
+    'polygon',
+    'defs',
+    'lineargradient',
+    'radialgradient',
+    'stop',
+    'clippath',
+    'mask',
+    'title',
+    'desc',
+    'symbol',
+    'use',
+])
+
+const ALLOWED_SVG_ATTRS = new Set([
+    'xmlns',
+    'viewbox',
+    'width',
+    'height',
+    'fill',
+    'stroke',
+    'stroke-width',
+    'stroke-linecap',
+    'stroke-linejoin',
+    'stroke-dasharray',
+    'stroke-dashoffset',
+    'stroke-miterlimit',
+    'stroke-opacity',
+    'fill-opacity',
+    'fill-rule',
+    'clip-rule',
+    'opacity',
+    'transform',
+    'd',
+    'cx',
+    'cy',
+    'r',
+    'rx',
+    'ry',
+    'x',
+    'y',
+    'x1',
+    'y1',
+    'x2',
+    'y2',
+    'points',
+    'offset',
+    'stop-color',
+    'stop-opacity',
+    'gradientunits',
+    'gradienttransform',
+    'id',
+    'class',
+    'aria-hidden',
+    'aria-label',
+    'role',
+    'preserveaspectratio',
+    'focusable',
+    'clip-path',
+    'mask',
+    'href',
+    'xlink:href',
+])
+
+const LOCAL_FRAGMENT_RE = /^#[A-Za-z_][\w-]*$/
+
+function decodeNumericHtmlEntities(input: string): string {
+    return input
+        .replace(/&#(\d+);?/g, (_, dec) => {
+            const cp = Number.parseInt(dec, 10)
+            return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ''
+        })
+        .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => {
+            const cp = Number.parseInt(hex, 16)
+            return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ''
+        })
+}
+
+function isSafeSvgAttrValue(nameLower: string, rawValue: string): boolean {
+    const decoded = decodeNumericHtmlEntities(rawValue).trim()
+    const compact = decoded.replace(/[\s\u0000-\u001f]+/g, '').toLowerCase()
+    if (compact.includes('javascript:') || compact.includes('vbscript:') || compact.includes('data:')) {
+        return false
+    }
+    if (nameLower === 'href' || nameLower === 'xlink:href') {
+        return LOCAL_FRAGMENT_RE.test(decoded)
+    }
+    if (/url\s*\(/i.test(decoded)) {
+        const matches = [...decoded.matchAll(/url\s*\(\s*(['"]?)([^)'"]*)\1\s*\)/gi)]
+        if (matches.length === 0) return false
+        return matches.every((m) => LOCAL_FRAGMENT_RE.test((m[2] ?? '').trim()))
+    }
+    return true
+}
+
+function sanitizeSvgWithDomParser(raw: string): string | undefined {
+    try {
+        const doc = new DOMParser().parseFromString(raw, 'image/svg+xml')
+        if (doc.querySelector('parsererror')) return undefined
+        const root = doc.documentElement
+        if (!root || root.tagName.toLowerCase() !== 'svg') return undefined
+
+        const walk = (el: Element) => {
+            for (const attr of [...el.attributes]) {
+                const nameLower = attr.name.toLowerCase()
+                if (
+                    nameLower.startsWith('on') ||
+                    !ALLOWED_SVG_ATTRS.has(nameLower) ||
+                    !isSafeSvgAttrValue(nameLower, attr.value)
+                ) {
+                    el.removeAttribute(attr.name)
+                }
+            }
+            for (const child of [...el.childNodes]) {
+                if (child.nodeType === 1) {
+                    const childEl = child as Element
+                    if (!ALLOWED_SVG_TAGS.has(childEl.tagName.toLowerCase())) {
+                        childEl.remove()
+                    } else {
+                        walk(childEl)
+                    }
+                } else if (child.nodeType !== 3) {
+                    // 移除注释 / ProcessingInstruction / CDATA 等非文本节点
+                    child.remove()
+                }
+            }
+        }
+
+        walk(root)
+        return new XMLSerializer().serializeToString(root)
+    } catch {
+        return undefined
+    }
+}
+
+/**
+ * 客户端 SVG 净化器：仅放行安全内联 `<svg>` 图标（基于浏览器原生 DOMParser + 白名单标签与属性），
+ * 彻底剥离 `<script>` / `<foreignObject>` / `<iframe>` / `on*=` 事件 / `javascript:` / `data:` / 外部 `href`；
+ * 无 DOMParser 环境直接 fail-closed 返回 undefined（避免脆弱的正则 XML 净化器）。
+ */
+export function sanitizeExtensionSvg(raw: unknown): string | undefined {
+    if (typeof raw !== 'string') return undefined
+    const trimmed = raw.trim()
+    if (!trimmed || !/^<svg(?:\s|\/|>)/i.test(trimmed)) return undefined
+    if (typeof DOMParser === 'undefined' || typeof XMLSerializer === 'undefined') {
+        return undefined
+    }
+    return sanitizeSvgWithDomParser(trimmed)
 }

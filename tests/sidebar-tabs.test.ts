@@ -81,14 +81,15 @@ test('sidebar tab switch lazily loads the matching data bucket and retries on fa
     assert.match(sidebarSource, /if \(tab === 'trash'\) return sessionsState\.loadDeletedSessions\(\)/)
     assert.match(sidebarSource, /sessionsState\.loadExtensionBucketSessions\(tab, def\.endpoint\)/)
     assert.match(sidebarSource, /const loadedTabs = new Set<SidebarSessionTab>\(\)/)
-    assert.match(sidebarSource, /if \(await loadTabBucket\(tab\) == null\) \{\s*loadedTabs\.delete\(tab\)/)
+    assert.match(sidebarSource, /const tabLoadSeq = new Map<SidebarSessionTab, number>\(\)/)
+    assert.match(sidebarSource, /if \(await loadTabBucket\(tab\) == null\) \{\s*if \(tabLoadSeq\.get\(tab\) === seq\) loadedTabs\.delete\(tab\)/)
     assert.match(sidebarSource, /\} catch \{[\s\S]*?loadedTabs\.delete\(tab\)/)
 })
 
 test('sidebar tab loading state is per-tab, safe under concurrent tab switches', () => {
     assert.match(sidebarSource, /const loadingTabs = reactive\(new Set<SidebarSessionTab>\(\)\)/)
     assert.match(sidebarSource, /const tabLoading = computed\(\(\) => loadingTabs\.has\(sessionTab\.value\)\)/)
-    assert.match(sidebarSource, /finally \{\s*loadingTabs\.delete\(tab\)\s*\}/)
+    assert.match(sidebarSource, /finally \{\s*if \(tabLoadSeq\.get\(tab\) === seq\) loadingTabs\.delete\(tab\)\s*\}/)
     assert.doesNotMatch(sidebarSource, /tabLoading\.value = /)
 })
 
@@ -123,7 +124,7 @@ test('sidebar tab follows the active session bucket after navigation', () => {
     assert.match(sidebarSource, /const sessionTabOfKey = \(key: string\): SidebarSessionTab \| null => \{[\s\S]*?sessionsResult\?\.sessions\?\.some\(s => s\.id === key\)\) return 'chats'[\s\S]*?archivedSessionsResult\?\.sessions\?\.some\(s => s\.id === key\)\) return 'archived'[\s\S]*?deletedSessionsResult\?\.sessions\?\.some\(s => s\.id === key\)\) return 'trash'[\s\S]*?return null/)
     assert.doesNotMatch(sidebarSource, /groupSessionsResult|taskSessionsResult/)
     assert.match(sidebarSource, /watch\(\[activeSessionKey, \(\) => sessionsState\.sessionsResult, \(\) => sessionsState\.extensionBuckets, \(\) => sessionsState\.archivedSessionsResult, \(\) => sessionsState\.deletedSessionsResult\]/)
-    assert.match(sidebarSource, /if \(!key \|\| followedKey === key\) return/)
+    assert.match(sidebarSource, /if \(!key\) \{\s*followedKey = null\s*return\s*\}\s*if \(followedKey === key\) return/)
     assert.match(sidebarSource, /followedKey = key/)
     assert.match(sidebarSource, /if \(!tab\) return/)
     assert.match(sidebarSource, /if \(tab !== sessionTab\.value\) void switchSessionTab\(tab\)/)

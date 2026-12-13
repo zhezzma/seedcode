@@ -59,11 +59,11 @@ test('ChatInput: busyCommandText 覆盖全部「mode 不消费」路径（服务
     assert.ok(!commandInvocationSource.includes('taskbar'), 'client command /taskbar must not leak into isCommandInvocation')
 })
 
-test('isClientInterceptedCommand: 语义与 HomeView 拦截分支逐字对齐（tree 精确区分大小写）', () => {
+test('isClientInterceptedCommand: 语义与 HomeView 拦截分支对齐（exact/prefix 均大小写不敏感）', () => {
     assert.equal(isClientInterceptedCommand('/tree'), true)
     assert.equal(isClientInterceptedCommand('/tree '), true)
     assert.equal(isClientInterceptedCommand('/tree extra'), false)
-    assert.equal(isClientInterceptedCommand('/Tree'), false)
+    assert.equal(isClientInterceptedCommand('/Tree'), true)
     assert.equal(isClientInterceptedCommand('/goal resume'), false, '/goal 子命令必须透传服务端，不得被前缀误伤')
     assert.equal(isClientInterceptedCommand('/steer xxx'), false)
     assert.equal(isClientInterceptedCommand('/compact'), false)

@@ -24,7 +24,6 @@ import {
 } from '@heroicons/vue/24/outline'
 import { useChatInput, COMMANDS, type CommandItem } from '../../composables/useChatInput'
 import { useModelsState } from '../../composables/useModelsState'
-import { useAgentsState } from '../../composables/useAgentsState'
 import { useChatState, type ChatSendOverrides } from '../../composables/useChatState'
 import type { CommandInfo } from '../../composables/useCommandState'
 import { useSessionsState, getSessionCapabilities } from '../../composables/useSessionsState'
@@ -39,6 +38,7 @@ import {
     clearExtensionGhostSuggestion,
     getExtensionGhostSuggestion,
     getExtensionViewsBySlot,
+    readStateSnapshot,
 } from '../../extensions/extension-runtime'
 import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
 import ModelSelectMenuContent from '../models/ModelSelectMenuContent.vue'
@@ -55,7 +55,6 @@ const route = useRoute()
 const chatState = useChatState()
 const settingsStore = useUiSettingsStore()
 const { availableModels } = useModelsState()
-const agentsState = useAgentsState()
 const { t } = useI18n()
 // busy 单源：useChatMessages.ts 的 isBusy（发送中/运行中信号）经 HomeView props 传入。
 // 不在此本地重推——busy 语义变更（如纳入 compacting）只改 useChatMessages 一处
@@ -145,12 +144,15 @@ const clientCommandItems = computed<CommandItem[]>(() =>
 )
 
 // 新会话页(centered)：禁用 `/` 触发命令补全浮层。必须在状态源头关，
-// 否则内部 Enter 仍会走“确认补全”而非发送。两种输入框互斥挂载，各自 mount 时按 props 纠正全局开关。
-// 群会话不整体禁用（客户端面板命令在群里可用——服务端命令在 useChatInput
-// 按群过滤，建议只剩客户端命令）。
-commandSuggestionsEnabled.value = !props.centered
-// 开关只阻止“打开”，不复位已开的浮层：从会话页带着打开的面板切到 /new 时补一行保险
-if (!commandSuggestionsEnabled.value) closeSuggestions()
+// 否则内部 Enter 仍会走“确认补全”而非发送。响应式跟随 props.centered 变更，防止原地复用时状态滞后。
+watch(
+    () => props.centered,
+    (isCentered) => {
+        commandSuggestionsEnabled.value = !isCentered
+        if (!commandSuggestionsEnabled.value) closeSuggestions()
+    },
+    { immediate: true },
+)
 
 // 命令来源徽章：类名与文案集中在这张表，模板只消费——
 // 避免 class/label 两处平行三元链各自演化、分支漂移；未知来源回退扩展样式
@@ -305,14 +307,7 @@ const onTextareaInput = (e: Event) => {
     } else {
         closePathMention()
     }
-    updateTriggerCompletion(el.selectionStart, {
-        sessionKey: chatState.sessionKey || undefined,
-        session: (currentSessionRow.value as any) ?? null,
-        agentId: chatState.currentAgent?.id ?? '',
-        isBusy: isBusy.value,
-        agents: (agentsState.agentsList ?? []) as any,
-        availableModels: availableModels.value,
-    })
+    updateTriggerCompletion(el.selectionStart, readStateSnapshot())
 }
 
 // Watch input text changes to adjust height (handles clearing)

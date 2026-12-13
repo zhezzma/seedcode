@@ -16,6 +16,7 @@ import {
     makeActivatedViewKey,
     readCachedManifest,
     resolveManifestErrorAction,
+    sanitizeManifestViews,
     shouldHydrateAgentOnSwitch,
     writeCachedManifest,
     type StorageLike,
@@ -126,8 +127,12 @@ test('canonicalSerialize and areManifestViewsEqual handle property order, undefi
 test('readCachedManifest / writeCachedManifest / deleteCachedManifest isolate gateways & agents and enforce TTL & sdkVersion', () => {
     const mem = createMemoryStorage()
     const now = 1_700_000_000_000
-    const globalViews = [makeView()]
-    const agentViews = [makeView({ slot: 'chat-dock', id: 'dock', extensionId: 'goal' })]
+    const withoutIcon = (v: ExtensionUiManifestEntry): ExtensionUiManifestEntry => {
+        const { iconSvg: _icon, ...rest } = v
+        return rest
+    }
+    const globalViews = [withoutIcon(makeView())]
+    const agentViews = [withoutIcon(makeView({ slot: 'chat-dock', id: 'dock', extensionId: 'goal' }))]
 
     assert.equal(writeCachedManifest('https://gw-a', undefined, 1, globalViews, { storage: mem.storage, now }), true)
     assert.equal(writeCachedManifest('https://gw-a', 'agent-1', 1, agentViews, { storage: mem.storage, now }), true)
@@ -216,6 +221,55 @@ test('isValidManifestEntry and prototype pollution resilience reject malformed e
     assert.equal(isValidManifestEntry(makeView({ mode: 'bundle', hash: '' })), false)
     assert.equal(isValidManifestEntry(makeView({ match: { toolNames: 'cron' as any } })), false)
     assert.equal(isValidManifestEntry(makeView({ match: { customTypes: [123 as any] } })), false)
+    // Declarative sidebar-session-bucket endpoint validation
+    assert.equal(
+        isValidManifestEntry(makeView({ slot: 'sidebar-session-bucket', mode: 'declarative', url: undefined, hash: undefined, endpoint: '/api/extensions/scheduler/plans' })),
+        true,
+    )
+    assert.equal(
+        isValidManifestEntry(makeView({ slot: 'sidebar-session-bucket', mode: 'declarative', url: undefined, hash: undefined, endpoint: 'https://evil.com/api/plans' })),
+        false,
+    )
+    assert.equal(
+        isValidManifestEntry(makeView({ slot: 'sidebar-session-bucket', mode: 'declarative', url: undefined, hash: undefined, endpoint: '//evil.com/api/plans' })),
+        false,
+    )
+    assert.equal(
+        isValidManifestEntry(makeView({ slot: 'sidebar-session-bucket', mode: 'declarative', url: undefined, hash: undefined, endpoint: '/api/../admin' })),
+        false,
+    )
+    assert.equal(
+        isValidManifestEntry(makeView({ slot: 'sidebar-session-bucket', mode: 'declarative', url: undefined, hash: undefined, endpoint: undefined })),
+        false,
+    )
+
+    // iconSvg sanitization on both live ingestion and cache hydration (fails closed without DOMParser)
+    const dirtySvgView = makeView({
+        iconSvg: '<svg viewBox="0 0 24 24" onload="alert(1)"><script>evil()</script><path d="M1 1"/></svg>',
+    })
+    const liveClean = sanitizeManifestViews([dirtySvgView, makeView({ endpoint: '//evil.com/x' })])
+    assert.equal(liveClean.length, 1)
+    assert.equal(liveClean[0].iconSvg, undefined)
+
+    const svgMem = createMemoryStorage()
+    const svgNow = 1_700_000_000_000
+    svgMem.data.set(
+        MANIFEST_CACHE_STORAGE_KEY,
+        JSON.stringify({
+            version: 1,
+            entries: {
+                'gw\0global': {
+                    sdkVersion: 1,
+                    updatedAt: svgNow,
+                    views: [dirtySvgView, makeView({ id: 'bad-svg', iconSvg: '<img src=x onerror=alert(1)>' })],
+                },
+            },
+        }),
+    )
+    const hydratedSvg = readCachedManifest('gw', undefined, 1, { storage: svgMem.storage, now: svgNow })
+    assert.ok(hydratedSvg)
+    assert.equal(hydratedSvg.views[0].iconSvg, undefined)
+    assert.equal(hydratedSvg.views[1].iconSvg, undefined)
 
     const mem = createMemoryStorage()
     const now = 1_700_000_000_000

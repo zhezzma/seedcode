@@ -157,6 +157,8 @@ function abortSessionSSE(targetKey: string) {
     if (sse) {
         sse.abort()
         sseConnections.delete(targetKey)
+        const sd = state.sessionsMap.get(targetKey)
+        if (sd) resetStreamState(sd)
     }
 }
 
@@ -1130,6 +1132,7 @@ const setSessionKey = async (key: string) => {
     // currentSession 由 computed 从列表行推导，无需在此赋值。
     const sessionsState = useSessionsState()
     const session = await sessionsState.getSessionById(key)
+    if (state.sessionKey !== key) return
     if (session?.agentId) {
         state.agentsSelectedId = session.agentId
     }
@@ -1752,7 +1755,7 @@ const navigateBranch = async (targetEntryId: string, sessionKey?: string): Promi
         sd.sessionLeafId = targetEntryId
         if (Array.isArray(result.extensionEvents)) {
             for (const ev of result.extensionEvents) {
-                if (ev?.event && ev.event.startsWith('ext.')) {
+                if (ev?.event && isExtensionEvent(ev.event)) {
                     emitExtensionEvent(ev.event, ev.data, targetKey)
                 }
             }

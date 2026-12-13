@@ -33,14 +33,30 @@ const RECONNECT_DELAY = 5000 // 5 seconds
  */
 export function getWsUrl(): string {
     const settings = useUiSettingsStore()
-    const baseUrl = settings.apiBaseUrl?.trim().replace(/\/+$/, '')
-    if (!baseUrl) return ''
+    const inTauri = typeof window !== 'undefined' && (Boolean((window as any).__TAURI_INTERNALS__) || Boolean((window as any).__TAURI__))
+    const rawBase = settings.apiBaseUrl?.trim()
+    const windowOrigin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : ''
+    const effectiveBase = rawBase || (!inTauri ? windowOrigin : '')
+    if (!effectiveBase) return ''
 
-    const wsUrl = baseUrl
-        .replace(/^https:\/\//, 'wss://')
-        .replace(/^http:\/\//, 'ws://')
-
-    return `${wsUrl}/ws`
+    try {
+        const fallbackOrigin = windowOrigin || 'http://localhost'
+        const url = new URL(effectiveBase, fallbackOrigin)
+        if (url.protocol === 'https:') {
+            url.protocol = 'wss:'
+        } else if (url.protocol === 'http:') {
+            url.protocol = 'ws:'
+        } else if (url.protocol !== 'ws:' && url.protocol !== 'wss:') {
+            return ''
+        }
+        const basePath = url.pathname.replace(/\/+$/, '')
+        url.pathname = `${basePath}/ws`
+        url.search = ''
+        url.hash = ''
+        return url.toString()
+    } catch {
+        return ''
+    }
 }
 
 // ==================== Core ====================

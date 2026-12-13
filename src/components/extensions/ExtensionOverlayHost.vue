@@ -7,7 +7,7 @@
  * 3. activeTraceDrawer：通用只读轨迹回放抽屉原语（零具体扩展知识，通过调用方注入的
  *    fetchEntries / subscribeDelta / headerView 驱动）。
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { XMarkIcon } from '@heroicons/vue/24/outline'
 import {
@@ -20,6 +20,7 @@ import { hasOpenNativeDialog } from '../../extensions/host-capabilities'
 import ExtensionViewHost from './ExtensionViewHost.vue'
 import MessageBubble from '../chat/MessageBubble.vue'
 import { createContentConverter, type DisplayMessage } from '../../composables/useChatMessages'
+import { clearSurfacesByPrefix } from '../../composables/useA2UISurfaces'
 import { useTTS } from '../../composables/useTTS'
 import { useMediaPreview } from '../../composables/useMediaPreview'
 import { writeClipboard } from '../../utils/clipboard'
@@ -55,11 +56,12 @@ const activeTraceTabId = ref('')
 const traceLoading = ref(false)
 const traceLoadError = ref('')
 const traceErrorStatus = ref(0)
-const traceRawEntries = ref<any[]>([])
+const traceRawEntries = shallowRef<any[]>([])
 const traceOffset = ref(0)
 const traceTabStatusOverride = ref<string | undefined>(undefined)
 const traceTabStatusMap = reactive<Record<string, string>>({})
 const traceTabTurnsOverride = ref<number | undefined>(undefined)
+const traceTabTurnsMap = reactive<Record<string, number>>({})
 const traceTabDone = ref(false)
 const traceScrollRef = ref<HTMLElement | null>(null)
 const traceFollowTail = ref(true)
@@ -70,6 +72,8 @@ let traceReconcileTimer: ReturnType<typeof setInterval> | null = null
 let traceFetchSeq = 0
 let traceIncrementalInFlight = false
 let traceDeltaPending = false
+const traceLiveStatusSeq = new Map<string, number>()
+const traceLiveTurnsSeq = new Map<string, number>()
 
 const activeTraceTab = computed(() => {
     const opts = activeTraceDrawer.value?.options
@@ -82,6 +86,18 @@ const effectiveTraceStatus = computed(() =>
     ?? (activeTraceTabId.value ? traceTabStatusMap[activeTraceTabId.value] : undefined)
     ?? activeTraceTab.value?.status,
 )
+
+const effectiveTraceTab = computed(() => {
+    const tab = activeTraceTab.value
+    if (!tab) return null
+    const status = effectiveTraceStatus.value
+    const turns = traceTabTurnsOverride.value ?? traceTabTurnsMap[tab.id] ?? tab.turns
+    return {
+        ...tab,
+        ...(status !== undefined ? { status } : {}),
+        ...(turns !== undefined ? { turns } : {}),
+    }
+})
 
 const traceActive = computed(() => {
     if (traceTabDone.value) return false
@@ -113,7 +129,9 @@ const activeTraceStatusBadge = computed<{ label: string; cls: string } | null>((
 })
 
 const activeTraceTurns = computed(() => {
-    const raw = traceTabTurnsOverride.value ?? activeTraceTab.value?.turns
+    const raw = traceTabTurnsOverride.value
+        ?? (activeTraceTabId.value ? traceTabTurnsMap[activeTraceTabId.value] : undefined)
+        ?? activeTraceTab.value?.turns
     return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : 0
 })
 
@@ -130,7 +148,7 @@ const showTraceSubHeader = computed(() =>
 
 const traceMessages = computed<DisplayMessage[]>(() => {
     const renderedSurfaces = new Set<string>()
-    const convert = createContentConverter(renderedSurfaces)
+    const convert = createContentConverter(renderedSurfaces, { namespacePrefix: 'trace:' })
     return projectTraceEntriesToMessages(traceRawEntries.value, convert)
 })
 
@@ -181,7 +199,10 @@ function applyTraceMetaUpdate(meta: { status?: string; done?: boolean; turns?: n
         }
     }
     if (typeof meta.turns === 'number' && Number.isFinite(meta.turns)) {
-        traceTabTurnsOverride.value = meta.turns
+        if (tabId) traceTabTurnsMap[tabId] = meta.turns
+        if (tabId === activeTraceTabId.value) {
+            traceTabTurnsOverride.value = meta.turns
+        }
     }
     if (meta.done === true) {
         traceTabDone.value = true
@@ -253,6 +274,8 @@ async function loadTraceEntries(tabId: string, reset: boolean) {
     }
     const seq = ++traceFetchSeq
     const reqOffset = reset ? 0 : traceOffset.value
+    const startStatusSeq = traceLiveStatusSeq.get(tabId) ?? 0
+    const startTurnsSeq = traceLiveTurnsSeq.get(tabId) ?? 0
     if (reset) {
         stopTraceReconcile()
         traceIncrementalInFlight = false
@@ -274,7 +297,18 @@ async function loadTraceEntries(tabId: string, reset: boolean) {
         if (seq !== traceFetchSeq) return
         traceLoadError.value = ''
         traceErrorStatus.value = 0
-        applyTraceMetaUpdate({ status: res?.status, done: res?.done, turns: res?.turns })
+        // 避免陈旧的 fetchEntries 响应覆盖在途期间已到达的实时 subscribeDelta 状态/终态/轮次
+        const metaPatch: { status?: string; done?: boolean; turns?: number } = {}
+        if ((traceLiveStatusSeq.get(tabId) ?? 0) === startStatusSeq) {
+            if (res?.status !== undefined) metaPatch.status = res.status
+            if (res?.done !== undefined) metaPatch.done = res.done
+        }
+        if ((traceLiveTurnsSeq.get(tabId) ?? 0) === startTurnsSeq) {
+            if (res?.turns !== undefined) metaPatch.turns = res.turns
+        }
+        if (metaPatch.status !== undefined || metaPatch.done !== undefined || metaPatch.turns !== undefined) {
+            applyTraceMetaUpdate(metaPatch, tabId)
+        }
         if (!reset && typeof res?.total === 'number' && res.total < reqOffset) {
             // total 收缩（如 compaction）：全量重拉以重新对齐游标
             traceIncrementalInFlight = false
@@ -284,6 +318,7 @@ async function loadTraceEntries(tabId: string, reset: boolean) {
         const incoming = Array.isArray(res?.entries) ? res.entries : []
         const reportedTotal = typeof res?.total === 'number' ? res.total : reqOffset + incoming.length
         if (reset) {
+            clearSurfacesByPrefix('trace:')
             traceRawEntries.value = incoming
             traceOffset.value = typeof res?.total === 'number' ? res.total : incoming.length
             if (incoming.length > 0) scrollTraceToBottom()
@@ -324,6 +359,7 @@ function cleanupTraceSubscription() {
     stopTraceReconcile()
     traceUnsubDelta?.()
     traceUnsubDelta = null
+    clearSurfacesByPrefix('trace:')
     for (const fn of [...traceDrawerDisposers]) {
         try { fn() } catch { /* ignore */ }
     }
@@ -339,6 +375,9 @@ watch(
         traceIncrementalInFlight = false
         traceDeltaPending = false
         for (const k of Object.keys(traceTabStatusMap)) delete traceTabStatusMap[k]
+        for (const k of Object.keys(traceTabTurnsMap)) delete traceTabTurnsMap[k]
+        traceLiveStatusSeq.clear()
+        traceLiveTurnsSeq.clear()
         if (!next) {
             activeTraceTabId.value = ''
             traceRawEntries.value = []
@@ -352,6 +391,7 @@ watch(
         }
         for (const tab of next.options.tabs) {
             if (tab.status) traceTabStatusMap[tab.id] = tab.status
+            if (typeof tab.turns === 'number' && Number.isFinite(tab.turns)) traceTabTurnsMap[tab.id] = tab.turns
         }
         const firstTabId = next.options.activeTabId || next.options.tabs[0]?.id || ''
         activeTraceTabId.value = firstTabId
@@ -369,8 +409,15 @@ watch(
             try {
                 traceUnsubDelta = next.options.subscribeDelta((tabId, delta) => {
                     if (subscribing) return
+                    if (typeof delta?.status === 'string' || typeof delta?.done === 'boolean') {
+                        traceLiveStatusSeq.set(tabId, (traceLiveStatusSeq.get(tabId) ?? 0) + 1)
+                    }
                     if (typeof delta?.status === 'string') {
                         traceTabStatusMap[tabId] = delta.status
+                    }
+                    if (typeof delta?.turns === 'number' && Number.isFinite(delta.turns)) {
+                        traceLiveTurnsSeq.set(tabId, (traceLiveTurnsSeq.get(tabId) ?? 0) + 1)
+                        traceTabTurnsMap[tabId] = delta.turns
                     }
                     if (tabId !== activeTraceTabId.value) return
                     if (traceLoading.value || traceIncrementalInFlight) {
@@ -564,12 +611,12 @@ onBeforeUnmount(() => {
                 <div v-if="showTraceSubHeader"
                     class="relative z-20 flex flex-wrap items-center gap-2 px-4 py-2 border-b border-base-300 bg-base-200/50 text-xs shrink-0">
                     <ExtensionViewHost
-                        v-if="activeTraceDrawer.options.headerView && activeTraceTab"
+                        v-if="activeTraceDrawer.options.headerView && effectiveTraceTab"
                         class="contents"
                         :module="activeTraceDrawer.options.headerView"
                         :extension-id="activeTraceDrawer.extensionId"
                         view-id="trace-header"
-                        :view-props="{ tab: activeTraceTab }"
+                        :view-props="{ tab: effectiveTraceTab }"
                         :existing-scope-ref="activeTraceDrawer.scopeRef"
                         :isolated="Boolean(activeTraceDrawer.isolated)"
                         :from-global-view="Boolean(activeTraceDrawer.fromGlobalView)"

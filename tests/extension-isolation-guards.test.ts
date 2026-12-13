@@ -2,7 +2,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { assertExtensionApiPathAllowed, ensureLayeredExtensionCss } from '../src/extensions/extension-guards.ts'
+import {
+    assertExtensionApiPathAllowed,
+    ensureLayeredExtensionCss,
+    isSafeApiEndpoint,
+    sanitizeExtensionSvg,
+} from '../src/extensions/extension-guards.ts'
 import {
     clearExtensionGhostSuggestion,
     connectionTooltipLines,
@@ -55,7 +60,11 @@ test('extension-runtime, ExtensionViewHost, and bundle-cache enforce async resur
     assert.match(hostSrc, /seq !== mountSeq \|\| !entryActive\(\)/)
     assert.match(cacheSrc, /evictionEpochs\.set\(extensionId/)
     assert.match(cacheSrc, /for \(const k of \[\.\.\.inflightLoads\.keys\(\)\]\)/)
-    assert.match(cacheSrc, /if \(isStillCurrent\(\)\) \{\s*memoryModuleCache\.set\(modKey, mod\)/)
+    assert.match(cacheSrc, /let globalCacheEpoch = 0/)
+    assert.match(cacheSrc, /globalCacheEpoch \+= 1/)
+    assert.match(cacheSrc, /globalCacheEpoch === startGlobalEpoch/)
+    assert.match(cacheSrc, /if \(isStillCurrent\(\)\) \{\s*if \(hashVerified\) \{\s*memoryModuleCache\.set\(modKey, mod\)/)
+    assert.doesNotMatch(cacheSrc, /function isSameOriginAsGateway/)
     assert.match(cacheSrc, /export \{ matchesExtensionCacheKey \}/)
     assert.match(runtimeSrc, /state:\s*\{[\s\S]*onChange:[\s\S]*if \(!scope\.disposed\) fn\(readStateSnapshot\(\)\)/)
     assert.match(runtimeSrc, /env:\s*\{[\s\S]*onChange:[\s\S]*if \(!scope\.disposed\) fn\(readEnvSnapshot\(\)\)/)
@@ -194,26 +203,173 @@ test('static isolation scan: seedcode/src/ contains zero hardcoded extension IDs
     assert.deepEqual(violations, [])
 })
 
-test('assertExtensionApiPathAllowed enforces strict cross-extension boundary (including //, .., and decoding)', () => {
+test('assertExtensionApiPathAllowed enforces strict cross-extension boundary (including //, .., reverse-proxy subpath, malformed %, and non-slash relative)', () => {
     const gw = 'https://gw.example.com:8443'
-    assert.doesNotThrow(() => assertExtensionApiPathAllowed('tunnel', '/api/extensions/tunnel/status', gw))
-    assert.doesNotThrow(() => assertExtensionApiPathAllowed('tunnel', '/api/extensions/ui-manifest', gw))
-    assert.doesNotThrow(() => assertExtensionApiPathAllowed('tunnel', '/api/sessions', gw))
-    assert.doesNotThrow(() => assertExtensionApiPathAllowed('tunnel', 'https://other-host.example/api/extensions/goal/x', gw))
+    assert.equal(
+        assertExtensionApiPathAllowed('tunnel', ' /api/extensions/tunnel/status ', gw),
+        'https://gw.example.com:8443/api/extensions/tunnel/status',
+    )
+    assert.equal(
+        assertExtensionApiPathAllowed('tunnel', '/api/extensions/ui-manifest', gw),
+        'https://gw.example.com:8443/api/extensions/ui-manifest',
+    )
+    assert.equal(
+        assertExtensionApiPathAllowed('tunnel', '/api/sessions', gw),
+        'https://gw.example.com:8443/api/sessions',
+    )
+    assert.equal(
+        assertExtensionApiPathAllowed('tunnel', 'HTTPS://other-host.example/api/extensions/goal/x', gw),
+        'https://other-host.example/api/extensions/goal/x',
+    )
 
+    // Reverse-proxy subpath preservation & stripping before cross-extension check
+    const proxiedGw = 'https://example.com/seedagent'
+    assert.equal(
+        assertExtensionApiPathAllowed('tunnel', '/api/extensions/tunnel/status?x=1', proxiedGw),
+        'https://example.com/seedagent/api/extensions/tunnel/status?x=1',
+    )
+    assert.throws(() => assertExtensionApiPathAllowed('tunnel', '/api/extensions/goal/clear', proxiedGw), /not allowed/)
+    assert.throws(
+        () => assertExtensionApiPathAllowed('tunnel', 'https://example.com/seedagent/api/extensions/goal/clear', proxiedGw),
+        /not allowed/,
+    )
+    assert.throws(
+        () => assertExtensionApiPathAllowed('tunnel', '/../api/extensions/goal/clear', proxiedGw),
+        /not allowed/,
+    )
+
+    // Reject authority-like relative paths (no silent '/' prepend) & backslash paths
+    assert.throws(() => assertExtensionApiPathAllowed('tunnel', '.evil.com/leak', gw), /must start with "\/"/)
+    assert.throws(() => assertExtensionApiPathAllowed('tunnel', '@evil.com/leak', gw), /must start with "\/"/)
+    assert.throws(() => assertExtensionApiPathAllowed('tunnel', 'api/extensions/tunnel/status', gw), /must start with "\/"/)
+    assert.throws(() => assertExtensionApiPathAllowed('tunnel', '/\\evil.com/leak', gw), /must start with "\/"/)
+
+    // Cross-extension & encoding bypass attempts
     assert.throws(() => assertExtensionApiPathAllowed('tunnel', '/api/extensions/goal/clear', gw), /not allowed/)
     assert.throws(() => assertExtensionApiPathAllowed('tunnel', '//gw.example.com:8443/api/extensions/goal/clear', gw), /not allowed/)
+    assert.throws(() => assertExtensionApiPathAllowed('tunnel', 'HTTPS://GW.EXAMPLE.COM:8443/api/extensions/goal/clear', gw), /not allowed/)
     assert.throws(() => assertExtensionApiPathAllowed('tunnel', '/api/extensions/tunnel/../goal/clear', gw), /not allowed/)
+    assert.throws(() => assertExtensionApiPathAllowed('tunnel', '/api/extensions/tunnel/%2e%2e/goal/clear', gw), /not allowed/)
+    assert.throws(() => assertExtensionApiPathAllowed('tunnel', '/api/extensions/tunnel%2f..%2fgoal/clear', gw), /not allowed/)
     assert.throws(() => assertExtensionApiPathAllowed('tunnel', '/api/extensions//%67oal/clear', gw), /not allowed/)
+    assert.throws(() => assertExtensionApiPathAllowed('tunnel', '/api/extensions/%ZZ/clear', gw), /malformed percent-encoding/i)
+    assert.throws(() => assertExtensionApiPathAllowed('tunnel', '/api/extensions/%E0%A4%A/clear', gw), /malformed percent-encoding/i)
 })
 
-test('ensureLayeredExtensionCss isolates extension styles and rejects unguarded or host-layer CSS', () => {
+test('isSafeApiEndpoint validates strict /api/ prefix without traversal, repeated slashes, or schemes', () => {
+    assert.equal(isSafeApiEndpoint('/api/extensions/demo/items'), true)
+    assert.equal(isSafeApiEndpoint('/api/sessions/custom?type=1'), true)
+    assert.equal(isSafeApiEndpoint('.evil.com/api/x'), false)
+    assert.equal(isSafeApiEndpoint('//evil.com/api/x'), false)
+    assert.equal(isSafeApiEndpoint('https://evil.com/api/x'), false)
+    assert.equal(isSafeApiEndpoint('/api/../admin'), false)
+    assert.equal(isSafeApiEndpoint('/api/%2e%2e/admin'), false)
+    assert.equal(isSafeApiEndpoint('/api//foo'), false)
+    assert.equal(isSafeApiEndpoint('/api/%ZZ'), false)
+    assert.equal(isSafeApiEndpoint('/other/path'), false)
+})
+
+test('ensureLayeredExtensionCss isolates extension styles and rejects unscoped host layers', () => {
     const scope = '[data-seed-ext-scope="demo"]'
     assert.equal(ensureLayeredExtensionCss('demo', '.foo{color:red}'), `@layer ext-components{:where(${scope}){.foo{color:red}}}`)
+    const twEscaped = `.after\\:content-\\[\\'it\\'s\\'\\]{content:"it's"} .w-\\[\\{x\\}\\]{width:1px}`
+    assert.equal(ensureLayeredExtensionCss('demo', twEscaped), `@layer ext-components{:where(${scope}){${twEscaped}}}`)
     assert.equal(ensureLayeredExtensionCss('demo', `@layer ext-components{${scope} .a{color:red}}`), `@layer ext-components{${scope} .a{color:red}}`)
     assert.equal(ensureLayeredExtensionCss('demo', '@layer properties{--x:1}'), '@layer properties{--x:1}')
+    assert.equal(
+        ensureLayeredExtensionCss('demo', `@layer properties{--x:1} @layer ext-components{${scope} .a{color:red}}`),
+        `@layer properties{--x:1} @layer ext-components{${scope} .a{color:red}}`,
+    )
     assert.equal(ensureLayeredExtensionCss('demo', `@layer base{${scope} body{color:red}}`), '')
+    assert.equal(ensureLayeredExtensionCss('demo', `@layer/*x*/utilities{${scope} .a{color:red}}`), '')
+    assert.equal(ensureLayeredExtensionCss('demo', `@layer ext-components, utilities{${scope} .a{color:red}}`), '')
     assert.equal(ensureLayeredExtensionCss('demo', '@layer custom{.a{color:red}}'), '')
+    assert.equal(ensureLayeredExtensionCss('demo', '@layer properties{--x:1} body{color:red}'), '')
+})
+
+test('sanitizeExtensionSvg fails closed without DOMParser and strips active/external XSS vectors via DOMParser', () => {
+    // Pure Node environment without DOMParser must fail closed (no fragile regex XML sanitizer)
+    assert.equal(sanitizeExtensionSvg('<svg viewBox="0 0 24 24"><path d="M0 0"/></svg>'), undefined)
+    assert.equal(sanitizeExtensionSvg('<div>not svg</div>'), undefined)
+    assert.equal(sanitizeExtensionSvg(''), undefined)
+
+    // Verify DOMParser + XMLSerializer path strips disallowed tags/attributes while keeping safe nodes
+    type FakeNode = {
+        nodeType: number
+        tagName?: string
+        attributes?: Array<{ name: string; value: string }>
+        childNodes?: FakeNode[]
+        parent?: FakeNode | null
+        text?: string
+        removeAttribute?: (name: string) => void
+        remove?: () => void
+    }
+    const makeEl = (tagName: string, attrs: Record<string, string>, children: FakeNode[] = []): FakeNode => {
+        const el: FakeNode = {
+            nodeType: 1,
+            tagName,
+            attributes: Object.entries(attrs).map(([name, value]) => ({ name, value })),
+            childNodes: [],
+            parent: null,
+            removeAttribute(name: string) {
+                el.attributes = (el.attributes ?? []).filter((a) => a.name !== name)
+            },
+            remove() {
+                if (el.parent?.childNodes) {
+                    el.parent.childNodes = el.parent.childNodes.filter((c) => c !== el)
+                }
+            },
+        }
+        for (const c of children) {
+            c.parent = el
+            el.childNodes!.push(c)
+        }
+        return el
+    }
+    const serialize = (node: FakeNode): string => {
+        if (node.nodeType === 3) return node.text ?? ''
+        const attrStr = (node.attributes ?? []).map((a) => ` ${a.name}="${a.value}"`).join('')
+        const kids = (node.childNodes ?? []).map(serialize).join('')
+        return kids ? `<${node.tagName}${attrStr}>${kids}</${node.tagName}>` : `<${node.tagName}${attrStr}/>`
+    }
+
+    const origDomParser = (globalThis as any).DOMParser
+    const origXmlSerializer = (globalThis as any).XMLSerializer
+    try {
+        ;(globalThis as any).DOMParser = class {
+            parseFromString(raw: string) {
+                if (raw.includes('broken')) {
+                    return { querySelector: () => ({}), documentElement: null }
+                }
+                const root = makeEl('svg', { viewBox: '0 0 24 24', onload: 'alert(1)' }, [
+                    makeEl('script', {}, [{ nodeType: 3, text: 'alert(1)' }]),
+                    makeEl('foreignObject', {}, [makeEl('div', {})]),
+                    makeEl('use', { href: '#icon-1', 'xlink:href': 'javascript:alert(1)' }),
+                    makeEl('path', { d: 'M0 0', onclick: 'evil()', fill: 'url(#grad1)', style: 'background:url(javascript:alert(1))' }),
+                    makeEl('path', { d: 'M1 1', fill: 'url(https://evil.com/x)' }),
+                ])
+                return { querySelector: () => null, documentElement: root }
+            }
+        }
+        ;(globalThis as any).XMLSerializer = class {
+            serializeToString(node: FakeNode) {
+                return serialize(node)
+            }
+        }
+
+        assert.equal(sanitizeExtensionSvg('<svg>broken'), undefined)
+        const clean = sanitizeExtensionSvg('<svg viewBox="0 0 24 24"/>')
+        assert.ok(clean)
+        assert.doesNotMatch(clean, /script|foreignObject|onload|onclick|javascript:|evil\.com|style=/i)
+        assert.match(clean, /<use href="#icon-1"\/>/)
+        assert.match(clean, /<path d="M0 0" fill="url\(#grad1\)"\/>/)
+        assert.match(clean, /<path d="M1 1"\/>/)
+    } finally {
+        if (origDomParser === undefined) delete (globalThis as any).DOMParser
+        else (globalThis as any).DOMParser = origDomParser
+        if (origXmlSerializer === undefined) delete (globalThis as any).XMLSerializer
+        else (globalThis as any).XMLSerializer = origXmlSerializer
+    }
 })
 
 test('extsToClearAgentEffects clears agent effects while preserving global overlays', () => {

@@ -37,10 +37,37 @@ function getBaseUrl(): string {
     return url.replace(/\/+$/, '')
 }
 
-function getHeaders(contentType?: string): Record<string, string> {
+function normalizeApiPath(path: string): string {
+    const trimmed = path.trim()
+    if (/^https?:\/\//i.test(trimmed)) {
+        return trimmed
+    }
+    if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.startsWith('/\\')) {
+        throw new ApiError(`Invalid API path: ${path}`, 400)
+    }
+    return trimmed
+}
+
+function resolveRequestUrl(path: string): { url: string; sameOrigin: boolean } {
+    const normalized = normalizeApiPath(path)
+    const base = getBaseUrl()
+    // 普通相对路径（已由 normalizeApiPath 排除 // 与 /\）：直接拼接免双重 new URL() 开销
+    if (!/^https?:\/\//i.test(normalized)) {
+        return { url: `${base}${normalized}`, sameOrigin: true }
+    }
+    const fallbackOrigin =
+        typeof window !== 'undefined' && window.location?.origin
+            ? window.location.origin
+            : 'http://localhost'
+    const baseOrigin = new URL(base, fallbackOrigin).origin
+    const parsed = new URL(normalized)
+    return { url: parsed.toString(), sameOrigin: parsed.origin === baseOrigin }
+}
+
+function getHeaders(contentType?: string, includeAuth = true): Record<string, string> {
     const settings = useUiSettingsStore()
     const headers: Record<string, string> = {}
-    if (settings.token?.trim()) {
+    if (includeAuth && settings.token?.trim()) {
         headers['Authorization'] = `Bearer ${settings.token.trim()}`
     }
     if (contentType) {
@@ -101,50 +128,50 @@ async function handleResponse<T>(response: Response, silent = false): Promise<T>
 
 /** silent=true 时错误不弹全局 toast（轮询场景由调用方内联处理） */
 export async function apiGet<T = any>(path: string, silent = false): Promise<T> {
-    const url = `${getBaseUrl()}${path}`
+    const { url, sameOrigin } = resolveRequestUrl(path)
     const response = await fetchWithToast(url, {
         method: 'GET',
-        headers: getHeaders(),
+        headers: getHeaders(undefined, sameOrigin),
     }, silent)
     return handleResponse<T>(response, silent)
 }
 
 /** silent=true 时不弹全局错误 toast（后台自动命名等预期失败自回滚场景） */
 export async function apiPost<T = any>(path: string, body?: any, silent = false): Promise<T> {
-    const url = `${getBaseUrl()}${path}`
+    const { url, sameOrigin } = resolveRequestUrl(path)
     const response = await fetchWithToast(url, {
         method: 'POST',
-        headers: getHeaders('application/json'),
+        headers: getHeaders('application/json', sameOrigin),
         body: body !== undefined ? JSON.stringify(body) : undefined,
     }, silent)
     return handleResponse<T>(response, silent)
 }
 
 export async function apiPut<T = any>(path: string, body?: any, silent = false): Promise<T> {
-    const url = `${getBaseUrl()}${path}`
+    const { url, sameOrigin } = resolveRequestUrl(path)
     const response = await fetchWithToast(url, {
         method: 'PUT',
-        headers: getHeaders('application/json'),
+        headers: getHeaders('application/json', sameOrigin),
         body: body !== undefined ? JSON.stringify(body) : undefined,
     }, silent)
     return handleResponse<T>(response, silent)
 }
 
 export async function apiPatch<T = any>(path: string, body?: any, silent = false): Promise<T> {
-    const url = `${getBaseUrl()}${path}`
+    const { url, sameOrigin } = resolveRequestUrl(path)
     const response = await fetchWithToast(url, {
         method: 'PATCH',
-        headers: getHeaders('application/json'),
+        headers: getHeaders('application/json', sameOrigin),
         body: body !== undefined ? JSON.stringify(body) : undefined,
     }, silent)
     return handleResponse<T>(response, silent)
 }
 
 export async function apiDelete<T = any>(path: string, silent = false): Promise<T> {
-    const url = `${getBaseUrl()}${path}`
+    const { url, sameOrigin } = resolveRequestUrl(path)
     const response = await fetchWithToast(url, {
         method: 'DELETE',
-        headers: getHeaders(),
+        headers: getHeaders(undefined, sameOrigin),
     }, silent)
     return handleResponse<T>(response, silent)
 }
@@ -153,10 +180,10 @@ export async function apiDelete<T = any>(path: string, silent = false): Promise<
  * Upload a file via multipart/form-data
  */
 export async function apiUpload<T = any>(path: string, formData: FormData): Promise<T> {
-    const url = `${getBaseUrl()}${path}`
+    const { url, sameOrigin } = resolveRequestUrl(path)
     const settings = useUiSettingsStore()
     const headers: Record<string, string> = {}
-    if (settings.token?.trim()) {
+    if (sameOrigin && settings.token?.trim()) {
         headers['Authorization'] = `Bearer ${settings.token.trim()}`
     }
     // Do NOT set Content-Type — browser sets it with boundary for multipart
@@ -172,10 +199,10 @@ export async function apiUpload<T = any>(path: string, formData: FormData): Prom
  * Update a resource via multipart/form-data using PATCH
  */
 export async function apiPatchMultipart<T = any>(path: string, formData: FormData): Promise<T> {
-    const url = `${getBaseUrl()}${path}`
+    const { url, sameOrigin } = resolveRequestUrl(path)
     const settings = useUiSettingsStore()
     const headers: Record<string, string> = {}
-    if (settings.token?.trim()) {
+    if (sameOrigin && settings.token?.trim()) {
         headers['Authorization'] = `Bearer ${settings.token.trim()}`
     }
     const response = await fetchWithToast(url, {
@@ -190,7 +217,7 @@ export async function apiPatchMultipart<T = any>(path: string, formData: FormDat
  * Get the full URL for a path (useful for SSE connections, etc.)
  */
 export function getApiUrl(path: string): string {
-    return `${getBaseUrl()}${path}`
+    return resolveRequestUrl(path).url
 }
 
 /**

@@ -42,7 +42,7 @@ export function getAllClientCommands(): ClientCommand[] {
 
 function matchesCommand(trimmed: string, name: string, intercept?: 'exact' | 'prefix'): boolean {
     if (!intercept) return false
-    if (intercept === 'exact') return trimmed === `/${name}`
+    if (intercept === 'exact') return trimmed.toLowerCase() === `/${name.toLowerCase()}`
     const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     return new RegExp(`^\\/${escaped}(?:\\s|$)`, 'i').test(trimmed)
 }

@@ -341,7 +341,7 @@ const handleSend = async (mode?: BusySendBehavior) => {
     // /tree：客户端命令——打开会话树弹窗，不经服务端。
     // 纯 UI（只读）操作在 busy 时也放行（同 /taskbar）；若要跳转节点，
     // handleJumpToTreeEntry 内部已有独立的 busy/分支守卫，不会误切运行中的会话。
-    const isTreeCommand = inputText.trim() === '/tree'
+    const isTreeCommand = inputText.trim().toLowerCase() === '/tree'
     if (isTreeCommand && !hasAttachments) {
         if (chatInputRef.value) {
             chatInputRef.value.inputText = ''
@@ -350,12 +350,17 @@ const handleSend = async (mode?: BusySendBehavior) => {
         return
     }
 
-    // 扩展动态注册的本地斜杠命令（通过 ctx.commands.register 注册，如 /goalbar /taskbar /bgagents /musicbar /videobar）
+    // 扩展动态注册的本地斜杠命令（通过 ctx.commands.register 注册）
     if (!hasAttachments && inputText.trim().startsWith('/')) {
-        if (await tryExecuteExtensionCommand(inputText)) {
-            if (chatInputRef.value) {
-                chatInputRef.value.inputText = ''
+        try {
+            if (await tryExecuteExtensionCommand(inputText)) {
+                if (chatInputRef.value) {
+                    chatInputRef.value.inputText = ''
+                }
+                return
             }
+        } catch (err: any) {
+            useToast().error(err?.message || String(err))
             return
         }
     }
@@ -914,6 +919,7 @@ watch(() => [route.params.sessionkey, route.path, route.query.agent], async ([se
             chatState.selectAgent(targetAgentId)
             setCurrentAgent(targetAgentId)
             await loadCommands(targetAgentId)
+            if (!isNewSession(route)) return
         }
         await chatState.createNewSession()
         // 恢复 /new 页遗留的输入草稿
@@ -930,6 +936,7 @@ watch(() => [route.params.sessionkey, route.path, route.query.agent], async ([se
             return
         }
         await chatState.setSessionKey(sessionkey)
+        if (chatState.sessionKey !== sessionkey) return
         // 恢复该会话的输入草稿
         restoreSessionDraft()
         setCurrentAgent(chatState.agentsSelectedId || undefined)

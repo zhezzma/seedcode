@@ -162,6 +162,7 @@ const updatePathMention = (caret: number, agentId: string | null) => {
                 closePathMention()
                 return
             }
+            closeTriggerCompletion()
             pathMentionEntries.value = entries
             pathMentionIndex.value = 0
             pathMentionVisible.value = true
@@ -243,6 +244,7 @@ const updateTriggerCompletion = (caret: number, stateSnapshot: HostStateSnapshot
                     closeTriggerCompletion()
                     return
                 }
+                closePathMention()
                 triggerStart = token.start
                 triggerEnd = token.end
                 triggerCompletionTitle.value = resolveLocalizedLabel(provider.title, activeHostLocale.value, '')

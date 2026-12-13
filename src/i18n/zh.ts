@@ -735,6 +735,7 @@ export default {
         noOpenClaw: '还没有 OpenClaw？',
         learnMore: '了解更多',
         gatewayUrlHint: 'WebSocket 地址，例如: ws://192.168.1.100:18789',
+        unknown: '未知',
         steps: {
             connect: '连接',
             model: '模型',
@@ -866,7 +867,6 @@ export default {
         ai: 'AI',
         startChat: '开始和 OpenClaw 对话吧！',
         chatHint: '发送文本消息，服务器会返回语音响应 🎤',
-        playingAudio: '正在播放语音...',
         inputPlaceholder: '输入消息...',
         send: '发送',
         sending: '发送中...',

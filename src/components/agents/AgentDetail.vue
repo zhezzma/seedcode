@@ -66,22 +66,28 @@ const activeTab = ref('overview')
 // 按当前编辑的 props.agentId 独立拉取 agent-tab 清单并始终以隔离作用域挂载，
 // 避免聊天页切换 Agent 引发 agent-tab 重复拉取与整页卸载重建。
 const agentScopedTabs = ref<ExtensionUiManifestEntry[]>([])
+let loadedForAgentId = ''
 let agentTabsSeq = 0
 
 watch(
     [() => props.agentId, manifestVersion],
     async ([targetAgentId]) => {
         const seq = ++agentTabsSeq
-        if (!targetAgentId) {
+        if (targetAgentId !== loadedForAgentId) {
             agentScopedTabs.value = []
+            loadedForAgentId = ''
+        }
+        if (!targetAgentId) {
             return
         }
         try {
             const views = await fetchExtensionViewsForAgent(targetAgentId, 'agent-tab')
             if (seq !== agentTabsSeq) return
+            loadedForAgentId = targetAgentId
             agentScopedTabs.value = views
         } catch {
             if (seq !== agentTabsSeq) return
+            loadedForAgentId = ''
             agentScopedTabs.value = []
         }
     },

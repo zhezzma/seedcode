@@ -8,6 +8,7 @@ import { localServer, switchGateway, gatewaySwitchBlockReason } from '../composa
 import { useToast } from '../composables/useToast'
 import { gatewayHostLabel } from '../utils/gateway-url'
 import { getExtensionViewsBySlot } from '../extensions/extension-runtime'
+import { hasOpenNativeDialog } from '../extensions/host-capabilities'
 import ExtensionViewHost from './extensions/ExtensionViewHost.vue'
 
 defineProps<{ collapsed: boolean }>()
@@ -92,9 +93,10 @@ const toggleMenu = () => {
     else void openMenu()
 }
 
-// 点击菜单外/按 Esc 关闭（浏览器在触屏设备上合成 mousedown，监听它即可同时覆盖鼠标/触摸）
+// 点击菜单外/按 Esc 关闭（浏览器在触屏设备上合成 mousedown，监听它即可同时覆盖鼠标/触摸）；
+// 若存在已打开的原生 <dialog>（如 gateway-menu 扩展弹出的模态框），忽略外部 mousedown 防止误关
 const onDocumentMouseDown = (e: MouseEvent) => {
-    if (!isOpen.value) return
+    if (!isOpen.value || hasOpenNativeDialog()) return
     const target = e.target as Node | null
     if (target && rootRef.value?.contains(target)) return
     dismissMenu()

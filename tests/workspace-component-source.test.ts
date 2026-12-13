@@ -531,7 +531,7 @@ test('RepoSelector: 嵌套仓库（不在 /repos 列表）合成仅名字的展�
 test('WorkspacePanel: Git tab 空白右键菜单三个批量动作复用 useGitBulkActions', () => {
     const src = read('src/components/workspace/WorkspacePanel.vue')
     // git tab 分支下追加：暂存所有 / 取消所有暂存 / 丢弃所有
-    assert.match(src, /panel\.activeTab\.value === 'git'/, 'git-tab branch must add bulk actions to the blank-area menu')
+    assert.match(src, /panelTab\.value === 'git'/, 'git-tab branch must add bulk actions to the blank-area menu')
     assert.match(src, /useGitBulkActions/, 'must reuse the shared bulk-actions factory (not raw git API calls)')
     assert.match(src, /agentId: \(\) => props\.agentId/, 'must wire live agent getter')
     assert.match(src, /repo: \(\) => panel\.getRepoForAgent\(props\.agentId\)/, 'must read the selected repo at action time')

@@ -8,6 +8,7 @@
  * - 严格入口校验 + 原型污染防御（Object.create(null) + 不安全键过滤）。
  */
 import type { ExtensionUiManifestEntry } from './types.ts'
+import { isSafeApiEndpoint, sanitizeExtensionSvg } from './extension-guards.ts'
 
 export const MANIFEST_CACHE_SCHEMA_VERSION = 1
 export const MANIFEST_CACHE_STORAGE_KEY = 'seed-ext-ui-manifest-cache:v1'
@@ -146,8 +147,17 @@ export function isValidManifestEntry(v: unknown): v is ExtensionUiManifestEntry 
     if (typeof rec.slot !== 'string' || rec.slot.length === 0) return false
     if (typeof rec.mode !== 'string' || !VALID_VIEW_MODES.has(rec.mode)) return false
     if (rec.mode === 'bundle') {
-        if (typeof rec.url !== 'string' || !rec.url.startsWith('/api/extensions/')) return false
+        if (typeof rec.url !== 'string' || !rec.url.startsWith('/api/extensions/') || !isSafeApiEndpoint(rec.url)) return false
         if (typeof rec.hash !== 'string' || rec.hash.length === 0) return false
+    }
+    if (rec.endpoint !== undefined && !isSafeApiEndpoint(rec.endpoint)) {
+        return false
+    }
+    if (rec.slot === 'sidebar-session-bucket' && rec.mode === 'declarative' && !isSafeApiEndpoint(rec.endpoint)) {
+        return false
+    }
+    if (rec.iconSvg !== undefined && typeof rec.iconSvg !== 'string') {
+        return false
     }
     if (rec.match !== undefined) {
         if (!rec.match || typeof rec.match !== 'object' || Array.isArray(rec.match)) return false
@@ -159,6 +169,28 @@ export function isValidManifestEntry(v: unknown): v is ExtensionUiManifestEntry 
         if (m.detailsKey !== undefined && typeof m.detailsKey !== 'string') return false
     }
     return true
+}
+
+/** 规范化并净化单条 manifest 视图（对 iconSvg 执行严格 SVG 白名单净化）。 */
+export function sanitizeManifestEntry(entry: ExtensionUiManifestEntry): ExtensionUiManifestEntry {
+    if (entry.iconSvg === undefined) return entry
+    const cleanSvg = sanitizeExtensionSvg(entry.iconSvg)
+    if (cleanSvg === entry.iconSvg) return entry
+    if (cleanSvg === undefined) {
+        const { iconSvg: _dropped, ...rest } = entry
+        return rest
+    }
+    return { ...entry, iconSvg: cleanSvg }
+}
+
+/** 过滤非法条目并对每条 manifest 视图执行客户端安全规范化（用于缓存水合与实时清单入库）。 */
+export function sanitizeManifestViews(views: readonly unknown[]): ExtensionUiManifestEntry[] {
+    const out: ExtensionUiManifestEntry[] = []
+    for (const item of views) {
+        if (!isValidManifestEntry(item)) continue
+        out.push(sanitizeManifestEntry(item))
+    }
+    return out
 }
 
 function isTimestampValid(updatedAt: unknown, now: number): updatedAt is number {
@@ -247,7 +279,7 @@ export function readCachedManifest(
     if (!Array.isArray(rec.views) || !rec.views.every(isValidManifestEntry)) return null
     return {
         sdkVersion: rec.sdkVersion,
-        views: rec.views,
+        views: rec.views.map(sanitizeManifestEntry),
         updatedAt: rec.updatedAt,
     }
 }

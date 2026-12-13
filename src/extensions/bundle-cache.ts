@@ -10,6 +10,7 @@
 import { useUiSettingsStore } from '../stores/setting'
 import { effectiveGatewayMode, isLocalServerBootFailed, isLocalServerBooting, waitForLocalServerReady } from '../composables/local-server'
 import { matchesExtensionCacheKey } from './extension-registry'
+import { isSafeApiEndpoint } from './extension-guards'
 import type { ExtensionUiManifestEntry, ExtensionViewModule } from './types'
 
 export { matchesExtensionCacheKey }
@@ -31,6 +32,8 @@ const memoryModuleCache = new Map<string, ExtensionViewModule>()
 const inflightLoads = new Map<string, Promise<ExtensionViewModule>>()
 /** 按扩展维度递增的逐出代际：防止在飞任务在 evict 之后回写脏缓存。 */
 const evictionEpochs = new Map<string, number>()
+/** 全局缓存清空代际：clearAllBundleCache() 时单调递增，防止全量清空前发起的在飞任务回写脏缓存。 */
+let globalCacheEpoch = 0
 
 let dbPromise: Promise<IDBDatabase | null> | null = null
 
@@ -149,6 +152,7 @@ const STALE_OTHER_GATEWAY_TTL_MS = 30 * 24 * 60 * 60 * 1000
 
 /** 清空全部内存与 IndexedDB bundle 缓存（登出/清数据时调用）。 */
 export async function clearAllBundleCache(): Promise<void> {
+    globalCacheEpoch += 1
     for (const extId of [...evictionEpochs.keys()]) {
         evictionEpochs.set(extId, (evictionEpochs.get(extId) ?? 0) + 1)
     }
@@ -231,19 +235,8 @@ export function resolveGatewayCacheKey(): string {
     return base.replace(/\/+$/, '')
 }
 
-function isSameOriginAsGateway(url: string, base: string): boolean {
-    try {
-        const fallbackOrigin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost'
-        const gatewayOrigin = new URL(base || fallbackOrigin, fallbackOrigin).origin
-        const targetOrigin = new URL(url, gatewayOrigin).origin
-        return targetOrigin === gatewayOrigin
-    } catch {
-        return false
-    }
-}
-
 async function fetchBundleSource(path: string): Promise<{ code: string; etag: string | null }> {
-    if (!path.startsWith('/api/extensions/')) {
+    if (!path.startsWith('/api/extensions/') || !isSafeApiEndpoint(path)) {
         throw new Error(`Invalid extension UI bundle URL (must be relative /api/extensions/...): ${path}`)
     }
     if (isLocalServerBooting()) await waitForLocalServerReady()
@@ -331,13 +324,17 @@ export async function loadExtensionViewModule(entry: ExtensionUiManifestEntry): 
     const inflight = inflightLoads.get(modKey)
     if (inflight) return inflight
 
+    const startGlobalEpoch = globalCacheEpoch
     const startEpoch = evictionEpochs.get(entry.extensionId) ?? 0
-    const isStillCurrent = () => (evictionEpochs.get(entry.extensionId) ?? 0) === startEpoch
+    const isStillCurrent = () =>
+        globalCacheEpoch === startGlobalEpoch &&
+        (evictionEpochs.get(entry.extensionId) ?? 0) === startEpoch
 
     const task = (async () => {
         const wantHash = entry.hash!
         const slotKey = `${resolveGatewayCacheKey()}\0${entry.extensionId}\0${entry.id}\0${wantHash}`
         let code: string | null = null
+        let hashVerified = true
 
         // 1. 内存源码表
         const memCode = memoryCodeCache.get(slotKey)
@@ -361,7 +358,7 @@ export async function loadExtensionViewModule(entry: ExtensionUiManifestEntry): 
             const fetched = await fetchBundleSource(entry.url!)
             code = fetched.code
             const cleanEtag = fetched.etag?.replace(/^W\//i, '').replace(/^"|"$/g, '')
-            const hashVerified = !cleanEtag || cleanEtag === wantHash
+            hashVerified = !cleanEtag || cleanEtag === wantHash
             if (isStillCurrent() && hashVerified) {
                 memoryCodeCache.set(slotKey, { hash: wantHash, code })
                 void idbPut({ slotKey, hash: wantHash, code, updatedAt: Date.now() })
@@ -373,7 +370,9 @@ export async function loadExtensionViewModule(entry: ExtensionUiManifestEntry): 
         }
         const mod = await importCodeAsEsm(code, entry.extensionId, entry.id)
         if (isStillCurrent()) {
-            memoryModuleCache.set(modKey, mod)
+            if (hashVerified) {
+                memoryModuleCache.set(modKey, mod)
+            }
             return mod
         }
         throw new Error(`Extension bundle "${entry.extensionId}/${entry.id}" was evicted during evaluation`)

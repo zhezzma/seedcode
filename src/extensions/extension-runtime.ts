@@ -10,8 +10,8 @@
  */
 import { computed, effectScope, nextTick, reactive, ref, watch, type Component, type ComputedRef, type EffectScope } from 'vue'
 import router from '../router'
-import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiPut, getApiUrl, getAuthToken } from '../composables/api-client'
-import { isExtensionEvent, onExtensionEvent } from '../composables/extension-events'
+import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiPut, getAuthToken } from '../composables/api-client'
+import { clearExtensionEventCache, isExtensionEvent, onExtensionEvent } from '../composables/extension-events'
 import { onServerMessage } from '../composables/notify-server-connection'
 import { attachToSessionIfNeeded, useChatState } from '../composables/useChatState'
 import { useSessionsState } from '../composables/useSessionsState'
@@ -25,7 +25,7 @@ import { useWorkspaceViewer } from '../composables/useWorkspaceViewer'
 import { isAbsolutePath, isAssetUrl, toSlash } from '../utils/tool-file-paths'
 import { clearWorkspacePathCaches, openWorkspacePathWithDiff } from '../utils/open-workspace-path'
 import { useChatInput } from '../composables/useChatInput'
-import { localServer, isLocalServerBooting, waitForLocalServerReady } from '../composables/local-server'
+import { effectiveGatewayMode, isLocalServerBooting, waitForLocalServerReady } from '../composables/local-server'
 import { resolveMediaUrl } from '../utils/media-url'
 import { openExternalLink } from '../utils/external-link'
 import { writeClipboard } from '../utils/clipboard'
@@ -49,6 +49,7 @@ import {
     makeActivatedViewKey,
     readCachedManifest,
     resolveManifestErrorAction,
+    sanitizeManifestViews,
     shouldHydrateAgentOnSwitch,
     writeCachedManifest,
 } from './manifest-cache'
@@ -152,6 +153,8 @@ let seenInitialHelloOk = false
 
 /** 最近一次 ui-manifest 拉取错误（非空时路由宿主展示重试页而非误跳转首页）。 */
 export const manifestError = ref<string | null>(null)
+/** ui-manifest 是否正在后台/切网关刷新中（用于路由宿主避免在刷新窗口内误跳转首页）。 */
+export const manifestRefreshing = ref(false)
 /** 按扩展隔离的作用域回收代数：仅递增被回收的 extensionId，避免单扩展热启停引发全应用无关扩展卸载重建。 */
 export const scopeEpochs = reactive<Record<string, number>>({})
 /** 切网关全局代数：仅在网关切换时递增。 */
@@ -188,23 +191,28 @@ function getOrCreateScope(extensionId: string): ExtensionDisposableScope {
     return scope
 }
 
-function resolveGatewayOrigin(): string {
-    const fallbackOrigin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost'
+function resolveGatewayBaseUrl(): string {
     const base = (useUiSettingsStore().apiBaseUrl?.trim() ?? '').replace(/\/+$/, '')
+    if (/^https?:\/\//i.test(base)) return base
+    const fallbackOrigin =
+        typeof window !== 'undefined' && window.location?.origin
+            ? window.location.origin
+            : 'http://localhost'
+    if (!base) return fallbackOrigin
     try {
-        return new URL(base || fallbackOrigin, fallbackOrigin).origin
+        return new URL(base, fallbackOrigin).toString().replace(/\/+$/, '')
     } catch {
         return fallbackOrigin
     }
 }
 
 function isSameGatewayOrigin(url: string): boolean {
-    return checkSameGatewayOrigin(url, resolveGatewayOrigin())
+    return checkSameGatewayOrigin(url, resolveGatewayBaseUrl())
 }
 
-/** 边界守卫：委托纯函数 guard 对路径做 URL 规范化（含 // 协议相对路径）并拦截跨扩展调用。 */
-function assertExtensionApiPathAllowed(extensionId: string, rawPath: string): void {
-    checkExtensionApiPathAllowed(extensionId, rawPath, resolveGatewayOrigin())
+/** 边界守卫：委托纯函数 guard 对路径做 URL 规范化（含反代子路径与 // 协议相对路径）并返回规范化 URL。 */
+function assertExtensionApiPathAllowed(extensionId: string, rawPath: string): string {
+    return checkExtensionApiPathAllowed(extensionId, rawPath, resolveGatewayBaseUrl())
 }
 
 function disposeActivationRecord(act: ViewActivationRecord, extensionId: string): void {
@@ -366,7 +374,7 @@ export function ensureViewStyleInjected(
 function detectPlatform(): HostPlatform {
     if (!isTauri) return 'web'
     if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) return 'android'
-    return localServer.bundled ? 'desktop-bundled' : 'desktop-remote'
+    return effectiveGatewayMode() === 'local' ? 'desktop-bundled' : 'desktop-remote'
 }
 
 function readEnvSnapshot(): HostEnvSnapshot {
@@ -383,7 +391,7 @@ function readEnvSnapshot(): HostEnvSnapshot {
     }
 }
 
-function readStateSnapshot(): HostStateSnapshot {
+export function readStateSnapshot(): HostStateSnapshot {
     const chatState = useChatState()
     const sessionsState = useSessionsState()
     const agentsState = useAgentsState()
@@ -405,13 +413,32 @@ const stateChangeListeners = new Set<() => void>()
 let sharedStateFingerprint: ComputedRef<string> | null = null
 let stopSharedStateWatch: (() => void) | null = null
 
+let sharedAgentsFingerprint: ComputedRef<string> | null = null
+let sharedModelsFingerprint: ComputedRef<string> | null = null
+
 function subscribeSharedStateChange(listener: () => void): () => void {
     stateChangeListeners.add(listener)
     if (!stopSharedStateWatch) {
+        if (!sharedAgentsFingerprint) {
+            sharedAgentsFingerprint = computed(() =>
+                ((useAgentsState().agentsList ?? []) as unknown as HostStateSnapshot['agents'])
+                    .map((a) => `${a.id}:${a.name}:${a.avatar ?? ''}:${a.description ?? ''}:${a.defaultProvider ?? ''}:${a.defaultModel ?? ''}:${a.defaultThinkingLevel ?? ''}`)
+                    .join(','),
+            )
+        }
+        if (!sharedModelsFingerprint) {
+            sharedModelsFingerprint = computed(() =>
+                ((useModelsState().availableModels?.value ?? []) as HostStateSnapshot['availableModels'])
+                    .map((g) => `${g.provider}:${g.id ?? ''}:${g.name ?? ''}:${g.custom ? 1 : 0}:${g.models.map((m) => `${m.id}:${m.name}:${m.provider ?? ''}:${m.reasoning ? 1 : 0}:${m.thinkingLevelMap ? Object.keys(m.thinkingLevelMap).join('/') : ''}`).join(';')}`)
+                    .join(','),
+            )
+        }
         if (!sharedStateFingerprint) {
             sharedStateFingerprint = computed(() => {
-                const s = readStateSnapshot()
-                const sess = s.session
+                const chatState = useChatState()
+                const sessionsState = useSessionsState()
+                const key = chatState.sessionKey || undefined
+                const sess = (key ? sessionsState.findSessionLocal(key) : null) as unknown as HostStateSnapshot['session']
                 const caps = sess?.capabilities
                 const capsBits = caps
                     ? `${caps.branching ? 1 : 0}${caps.steer ? 1 : 0}${caps.modelConfig ? 1 : 0}${caps.compaction ? 1 : 0}${caps.builtinCommands ? 1 : 0}${caps.workspace ? 1 : 0}${caps.imageAttachments ? 1 : 0}${caps.schedulable ? 1 : 0}${caps.rename === false ? 0 : 1}${caps.sessionInfo === false ? 0 : 1}`
@@ -419,13 +446,9 @@ function subscribeSharedStateChange(listener: () => void): () => void {
                 const sessKeyPart = sess
                     ? `${sess.id}|${sess.agentId}|${sess.agentName ?? ''}|${sess.name ?? ''}|${sess.model ?? ''}|${sess.modelProvider ?? ''}|${sess.thinkingLevel ?? ''}|${sess.sessionCategory ?? ''}|${sess.ownerExtensionId ?? ''}|${sess.ownerDisabled ? 1 : 0}|${sess.icon ?? ''}|${sess.groupLabel ?? ''}|${sess.archived ? 1 : 0}|${sess.deleted ? 1 : 0}|${sess.pinned ? 1 : 0}|${capsBits}`
                     : ''
-                const agentsPart = s.agents
-                    .map((a) => `${a.id}:${a.name}:${a.avatar ?? ''}:${a.description ?? ''}:${a.defaultProvider ?? ''}:${a.defaultModel ?? ''}:${a.defaultThinkingLevel ?? ''}`)
-                    .join(',')
-                const modelsPart = s.availableModels
-                    .map((g) => `${g.provider}:${g.id ?? ''}:${g.name ?? ''}:${g.custom ? 1 : 0}:${g.models.map((m) => `${m.id}:${m.name}:${m.provider ?? ''}:${m.reasoning ? 1 : 0}:${m.thinkingLevelMap ? Object.keys(m.thinkingLevelMap).join('/') : ''}`).join(';')}`)
-                    .join(',')
-                return `${s.sessionKey ?? ''}|${s.agentId}|${s.isBusy ? 1 : 0}|${sessKeyPart}|${agentsPart}|${modelsPart}`
+                const agentId = chatState.agentsSelectedId || ''
+                const isBusy = Boolean(chatState.chatSending || chatState.chatRunId)
+                return `${key ?? ''}|${agentId}|${isBusy ? 1 : 0}|${sessKeyPart}|${sharedAgentsFingerprint!.value}|${sharedModelsFingerprint!.value}`
             })
         }
         stopSharedStateWatch = watch(sharedStateFingerprint, () => {
@@ -460,7 +483,8 @@ export function createHostContext(
         existingScopeRef?: object
         /** 是否源自全局插槽（用于切 Agent 清理时保留全局弹层不被误杀）。 */
         fromGlobalView?: boolean
-        /** 内部使用：activate 期间追踪新增 disposers，失败时可整体回滚。 */
+        /** 内部使用：activate 期间追踪新增 disposers，成功激活后关闭录制并清空，失败时整体回滚。 */
+        rollbackActive?: { value: boolean }
         rollbackRecorder?: Set<() => void>
         rollbackGhostKeys?: Set<string>
         rollbackTooltipKeys?: Set<string>
@@ -477,6 +501,7 @@ export function createHostContext(
     }
     const isIsolatedOverlay = Boolean(opts?.isolatedScope || (opts?.existingScopeRef && scopes.get(extensionId) !== scope))
     const fromGlobalView = Boolean(opts?.fromGlobalView)
+    const isRecordingRollback = () => (opts?.rollbackActive ? opts.rollbackActive.value : true)
     const trackDisposer = (fn: () => void, instanceScoped = false): (() => void) => {
         const target = instanceScoped && opts?.instanceDisposers
             ? opts.instanceDisposers
@@ -490,7 +515,7 @@ export function createHostContext(
             fn()
         }
         target.add(wrapped)
-        if (target === scope.disposers || target === opts?.activationDisposers) {
+        if ((target === scope.disposers || target === opts?.activationDisposers) && isRecordingRollback()) {
             opts?.rollbackRecorder?.add(wrapped)
         }
         return wrapped
@@ -513,29 +538,29 @@ export function createHostContext(
             return { key: s.sessionKey, agentId: s.agentId }
         },
         api: {
-            get: (path, o) => {
+            get: (rawPath, o) => {
                 assertActive()
-                assertExtensionApiPathAllowed(extensionId, path)
+                const path = assertExtensionApiPathAllowed(extensionId, rawPath)
                 return apiGet(path, o?.silent)
             },
-            post: (path, body, o) => {
+            post: (rawPath, body, o) => {
                 assertActive()
-                assertExtensionApiPathAllowed(extensionId, path)
+                const path = assertExtensionApiPathAllowed(extensionId, rawPath)
                 return apiPost(path, body, o?.silent)
             },
-            put: (path, body, o) => {
+            put: (rawPath, body, o) => {
                 assertActive()
-                assertExtensionApiPathAllowed(extensionId, path)
+                const path = assertExtensionApiPathAllowed(extensionId, rawPath)
                 return apiPut(path, body, o?.silent)
             },
-            patch: (path, body, o) => {
+            patch: (rawPath, body, o) => {
                 assertActive()
-                assertExtensionApiPathAllowed(extensionId, path)
+                const path = assertExtensionApiPathAllowed(extensionId, rawPath)
                 return apiPatch(path, body, o?.silent)
             },
-            delete: (path, o) => {
+            delete: (rawPath, o) => {
                 assertActive()
-                assertExtensionApiPathAllowed(extensionId, path)
+                const path = assertExtensionApiPathAllowed(extensionId, rawPath)
                 return apiDelete(path, o?.silent)
             },
             ext: (subPath, init) => {
@@ -549,24 +574,22 @@ export function createHostContext(
                                 ? subPath
                                 : `/${subPath}`
                 const full = `/api/extensions/${encodeURIComponent(extensionId)}${normalizedSub}`
-                assertExtensionApiPathAllowed(extensionId, full)
+                const path = assertExtensionApiPathAllowed(extensionId, full)
                 const method = init?.method ?? 'GET'
                 const silent = init?.silent
-                if (method === 'POST') return apiPost(full, init?.body, silent)
-                if (method === 'PUT') return apiPut(full, init?.body, silent)
-                if (method === 'PATCH') return apiPatch(full, init?.body, silent)
-                if (method === 'DELETE') return apiDelete(full, silent)
-                return apiGet(full, silent)
+                if (method === 'POST') return apiPost(path, init?.body, silent)
+                if (method === 'PUT') return apiPut(path, init?.body, silent)
+                if (method === 'PATCH') return apiPatch(path, init?.body, silent)
+                if (method === 'DELETE') return apiDelete(path, silent)
+                return apiGet(path, silent)
             },
-            fetch: async (path, init) => {
+            fetch: async (rawPath, init) => {
                 assertActive()
-                assertExtensionApiPathAllowed(extensionId, path)
+                const url = assertExtensionApiPathAllowed(extensionId, rawPath)
                 if (isLocalServerBooting()) await waitForLocalServerReady()
-                const isAbsolute = path.startsWith('http://') || path.startsWith('https://') || path.startsWith('//')
-                const url = isAbsolute ? path : getApiUrl(path)
                 const headers = new Headers(init?.headers)
                 const token = getAuthToken()
-                if (token && !headers.has('Authorization') && (!isAbsolute || isSameGatewayOrigin(url))) {
+                if (token && !headers.has('Authorization') && isSameGatewayOrigin(url)) {
                     headers.set('Authorization', `Bearer ${token}`)
                 }
                 return fetch(url, { ...init, headers })
@@ -614,7 +637,7 @@ export function createHostContext(
                 const settings = useUiSettingsStore()
                 let lastMobile = readEnvSnapshot().isMobile
                 const stop = watch(
-                    () => [settings.isDark, settings.language],
+                    () => [settings.isDark, settings.language, detectPlatform()],
                     () => {
                         if (!scope.disposed) fn(readEnvSnapshot())
                     },
@@ -671,7 +694,7 @@ export function createHostContext(
             },
             openDrawer: (o) => {
                 if (scope.disposed) return () => {}
-                activeDrawer.value = {
+                const entry = {
                     id: o.id,
                     extensionId,
                     title: o.title,
@@ -682,15 +705,16 @@ export function createHostContext(
                     isolated: isIsolatedOverlay,
                     fromGlobalView,
                 }
+                activeDrawer.value = entry
                 return () => {
-                    if (activeDrawer.value?.id === o.id && activeDrawer.value?.extensionId === extensionId) {
+                    if (activeDrawer.value === entry) {
                         activeDrawer.value = null
                     }
                 }
             },
             openModal: (o) => {
                 if (scope.disposed) return () => {}
-                activeModal.value = {
+                const entry = {
                     id: o.id,
                     extensionId,
                     title: o.title,
@@ -701,23 +725,25 @@ export function createHostContext(
                     isolated: isIsolatedOverlay,
                     fromGlobalView,
                 }
+                activeModal.value = entry
                 return () => {
-                    if (activeModal.value?.id === o.id && activeModal.value?.extensionId === extensionId) {
+                    if (activeModal.value === entry) {
                         activeModal.value = null
                     }
                 }
             },
             openTraceDrawer: (options) => {
                 if (scope.disposed) return () => {}
-                activeTraceDrawer.value = {
+                const entry = {
                     extensionId,
                     options,
                     scopeRef: scope,
                     isolated: isIsolatedOverlay,
                     fromGlobalView,
                 }
+                activeTraceDrawer.value = entry
                 return () => {
-                    if (activeTraceDrawer.value?.extensionId === extensionId) {
+                    if (activeTraceDrawer.value === entry) {
                         activeTraceDrawer.value = null
                     }
                 }
@@ -808,10 +834,15 @@ export function createHostContext(
                 el.addEventListener('play', onPlay)
                 el.addEventListener('pause', onStop)
                 el.addEventListener('ended', onStop)
+                el.addEventListener('emptied', onStop)
+                el.addEventListener('error', onStop)
+                if (!el.paused) onPlay()
                 return trackDisposer(() => {
                     el.removeEventListener('play', onPlay)
                     el.removeEventListener('pause', onStop)
                     el.removeEventListener('ended', onStop)
+                    el.removeEventListener('emptied', onStop)
+                    el.removeEventListener('error', onStop)
                     el.removeAttribute('data-ext-exclusive-media')
                     unregisterMedia()
                     onStop()
@@ -820,7 +851,7 @@ export function createHostContext(
             setConnectionTooltipLines: (sessionKey, lines) => {
                 if (scope.disposed) return
                 const k = `${extensionId}:${sessionKey ?? '*'}`
-                opts?.rollbackTooltipKeys?.add(k)
+                if (isRecordingRollback()) opts?.rollbackTooltipKeys?.add(k)
                 if (lines.length === 0) delete connectionTooltipLines[k]
                 else connectionTooltipLines[k] = [...lines]
             },
@@ -869,7 +900,7 @@ export function createHostContext(
             setGhostSuggestion: (sessionKey, text) => {
                 if (scope.disposed) return
                 const k = `${extensionId}:${sessionKey ?? '*'}`
-                opts?.rollbackGhostKeys?.add(k)
+                if (isRecordingRollback()) opts?.rollbackGhostKeys?.add(k)
                 if (!text) delete ghostSuggestions[k]
                 else ghostSuggestions[k] = text
             },
@@ -895,6 +926,7 @@ export function ensureViewActivated(entry: ExtensionUiManifestEntry, mod: Extens
     const key = makeActivatedViewKey(entry.id, entry.hash)
     if (scope.activatedKeys.has(key)) return
     const viewDisposers = new Set<() => void>()
+    const rollbackActive = { value: true }
     const rollbackDisposers = new Set<() => void>()
     const rollbackGhostKeys = new Set<string>()
     const rollbackTooltipKeys = new Set<string>()
@@ -904,6 +936,7 @@ export function ensureViewActivated(entry: ExtensionUiManifestEntry, mod: Extens
         const ctx = createHostContext(entry.extensionId, {
             activationDisposers: viewDisposers,
             fromGlobalView: isGlobal,
+            rollbackActive,
             rollbackRecorder: rollbackDisposers,
             rollbackGhostKeys,
             rollbackTooltipKeys,
@@ -911,8 +944,11 @@ export function ensureViewActivated(entry: ExtensionUiManifestEntry, mod: Extens
         const cleanup = detachedEffectScope.run(() => mod.activate!(ctx))
         if (typeof cleanup === 'function') {
             viewDisposers.add(cleanup)
-            rollbackDisposers.add(cleanup)
         }
+        rollbackActive.value = false
+        rollbackDisposers.clear()
+        rollbackGhostKeys.clear()
+        rollbackTooltipKeys.clear()
         scope.viewActivations.set(key, {
             viewId: entry.id,
             activeKey: key,
@@ -922,6 +958,7 @@ export function ensureViewActivated(entry: ExtensionUiManifestEntry, mod: Extens
         })
         scope.activatedKeys.add(key)
     } catch (e) {
+        rollbackActive.value = false
         detachedEffectScope.stop()
         for (const fn of [...rollbackDisposers].reverse()) {
             try {
@@ -932,8 +969,33 @@ export function ensureViewActivated(entry: ExtensionUiManifestEntry, mod: Extens
         }
         for (const k of rollbackGhostKeys) delete ghostSuggestions[k]
         for (const k of rollbackTooltipKeys) delete connectionTooltipLines[k]
+        rollbackDisposers.clear()
+        rollbackGhostKeys.clear()
+        rollbackTooltipKeys.clear()
         console.error(`[extension-runtime] activate failed (${entry.extensionId}/${entry.id}):`, e)
     }
+}
+
+function collectPreloadViews(
+    agentViews: readonly ExtensionUiManifestEntry[],
+    globalViews: readonly ExtensionUiManifestEntry[],
+): ExtensionUiManifestEntry[] {
+    const seen = new Set<string>()
+    const out: ExtensionUiManifestEntry[] = []
+    const add = (v: ExtensionUiManifestEntry) => {
+        if (v.mode !== 'bundle' || !PRELOAD_SLOTS.has(v.slot)) return
+        const key = `${v.extensionId}\0${v.id}\0${v.hash ?? ''}`
+        if (seen.has(key)) return
+        seen.add(key)
+        out.push(v)
+    }
+    for (const v of globalViews) {
+        if (GLOBAL_VIEW_SLOTS.has(v.slot)) add(v)
+    }
+    for (const v of agentViews) {
+        add(v)
+    }
+    return out
 }
 
 function preloadManifestBundles(views: readonly ExtensionUiManifestEntry[], seq: number): void {
@@ -944,7 +1006,9 @@ function preloadManifestBundles(views: readonly ExtensionUiManifestEntry[], seq:
             try {
                 const mod = await loadExtensionViewModule(v)
                 if (seq !== manifestRequestSeq || !isExtensionViewActive(v)) return
-                ensureViewStyleInjected(v.extensionId, v.id, mod.__css, null)
+                if (!v.shadowDom) {
+                    ensureViewStyleInjected(v.extensionId, v.id, mod.__css, null)
+                }
                 ensureViewActivated(v, mod)
             } catch (err) {
                 console.warn(`[extension-runtime] preload failed (${v.extensionId}/${v.id}):`, err)
@@ -1029,14 +1093,15 @@ function commitManifestDiff(
         }
     }
 
-    // 先摘离旧作用域引用并逐出旧模块缓存，再更新响应式清单让 Vue 正常 unmount 旧组件，
-    // 待 nextTick 卸载完成后再销毁旧样式与 disposers，消除“先删样式/标 disposed 再卸载”的闪烁与抛错窗口。
+    // 先摘离旧作用域引用、逐出旧模块缓存并同步推进 scopeEpochs，再更新响应式清单让 Vue 在单次 flush 内完成卸载与新挂载，
+    // 待 nextTick 卸载完成后再销毁旧样式与 disposers，消除“先删样式/标 disposed 再卸载”的闪烁与热更新二次重挂。
     const detachedScopes: ExtensionDisposableScope[] = []
     for (const extId of extsToDispose) {
         const oldScope = scopes.get(extId)
         if (oldScope) {
             scopes.delete(extId)
             detachedScopes.push(oldScope)
+            bumpExtensionScopeEpoch(extId)
         }
         clearExtensionRegistrySideEffects(extId)
         evictExtensionModuleCache(extId)
@@ -1080,13 +1145,13 @@ async function teardownDetachedScopes(detachedScopes: ExtensionDisposableScope[]
     await nextTick()
     for (const oldScope of detachedScopes) {
         teardownScopeInstance(oldScope)
-        bumpExtensionScopeEpoch(oldScope.extensionId)
     }
 }
 
 /** 原子重置扩展清单与运行时作用域（用于本地服务启动失败等终止路径）。 */
 export function resetExtensionUiManifestState(opts?: { error?: string; markLoaded?: boolean }): void {
     manifestRequestSeq += 1
+    manifestRefreshing.value = false
     const allExtIds = new Set<string>([
         ...scopes.keys(),
         ...manifestViews.value.map((v) => v.extensionId),
@@ -1158,8 +1223,10 @@ export function hydrateExtensionUiManifestFromCache(
     if (detachedScopes.length > 0) {
         void teardownDetachedScopes(detachedScopes)
     }
-    if (!globalOnly) {
-        preloadManifestBundles(manifestViews.value, manifestRequestSeq)
+    if (globalOnly) {
+        preloadManifestBundles(collectPreloadViews([], globalManifestViews.value), manifestRequestSeq)
+    } else {
+        preloadManifestBundles(collectPreloadViews(manifestViews.value, globalManifestViews.value), manifestRequestSeq)
     }
     return true
 }
@@ -1172,6 +1239,7 @@ export async function refreshExtensionUiManifest(
     if (opts?.forceGlobal) pendingForceGlobal = true
     if (opts?.notifyOtherAgents) pendingNotifyOtherAgents = true
     const seq = ++manifestRequestSeq
+    manifestRefreshing.value = true
     lastRequestedAgentId = agentId
     const currentGatewayKey = resolveGatewayCacheKey()
     try {
@@ -1188,6 +1256,7 @@ export async function refreshExtensionUiManifest(
             seenInitialHelloOk = false
             pendingForceGlobal = true
             clearWorkspacePathCaches()
+            clearExtensionEventCache()
             // 切换网关时立即清空旧网关视图与作用域，避免新网关请求失败时旧网关扩展残留运行
             const staleExts = new Set<string>([
                 ...scopes.keys(),
@@ -1225,7 +1294,7 @@ export async function refreshExtensionUiManifest(
                 if (detachedScopes.length > 0) {
                     void teardownDetachedScopes(detachedScopes)
                 }
-                preloadManifestBundles(cachedForAgent.views, seq)
+                preloadManifestBundles(collectPreloadViews(cachedForAgent.views, globalManifestViews.value), seq)
             }
         }
         const shouldFetchGlobal = pendingForceGlobal || !globalManifestLoaded.value || gatewayChanged || !agentId
@@ -1255,11 +1324,11 @@ export async function refreshExtensionUiManifest(
             )
         }
 
-        const nextViews = Array.isArray(res?.views) ? res.views : []
+        const nextViews = Array.isArray(res?.views) ? sanitizeManifestViews(res.views) : []
         const nextGlobalViews = !agentId
             ? nextViews
             : globalRes && Array.isArray(globalRes.views)
-                ? globalRes.views
+                ? sanitizeManifestViews(globalRes.views)
                 : globalManifestViews.value
 
         writeCachedManifest(currentGatewayKey, agentId, HOST_EXTENSION_UI_SDK_VERSION, nextViews)
@@ -1304,8 +1373,8 @@ export async function refreshExtensionUiManifest(
         const unionForPrune = pruneMissingSlots ? [...nextGlobalViews, ...nextViews] : nextViews
         void pruneStaleGatewayBundles(unionForPrune, { pruneMissingSlots })
 
-        // 清单提交后在后台并行预加载高频插槽 + headless 扩展，不阻塞调用方建立 WS 对账连接
-        preloadManifestBundles(nextViews, seq)
+        // 清单提交后在后台并行预加载高频插槽（含全局 PRELOAD_SLOTS 如 gateway-menu）+ headless 扩展，不阻塞调用方建立 WS 对账连接
+        preloadManifestBundles(collectPreloadViews(nextViews, nextGlobalViews), seq)
     } catch (e) {
         if (seq !== manifestRequestSeq) return
         manifestError.value = e instanceof Error ? e.message : String(e)
@@ -1343,8 +1412,11 @@ export async function refreshExtensionUiManifest(
         }
         console.warn('[extension-runtime] failed to load ui-manifest:', e)
     } finally {
-        if (seq === manifestRequestSeq && !manifestLoaded.value) {
-            manifestLoaded.value = true
+        if (seq === manifestRequestSeq) {
+            manifestRefreshing.value = false
+            if (!manifestLoaded.value) {
+                manifestLoaded.value = true
+            }
         }
     }
 }
@@ -1375,15 +1447,16 @@ export async function fetchExtensionViewsForAgent(
 ): Promise<ExtensionUiManifestEntry[]> {
     const query = agentId ? `?agentId=${encodeURIComponent(agentId)}` : ''
     const res = await apiGet<ExtensionUiManifestResponse>(`/api/extensions/ui-manifest${query}`, true)
-    const views = Array.isArray(res?.views) ? res.views : []
+    const views = Array.isArray(res?.views) ? sanitizeManifestViews(res.views) : []
     writeCachedManifest(resolveGatewayCacheKey(), agentId || undefined, HOST_EXTENSION_UI_SDK_VERSION, views)
     return slot ? views.filter((v) => v.slot === slot) : views
 }
 
-/** 清空全部扩展本地缓存（manifest + IndexedDB bundle + workspace 路径缓存），供登出/清数据调用。 */
+/** 清空全部扩展本地缓存（manifest + IndexedDB bundle + workspace 路径缓存 + 扩展事件重放缓存），供登出/清数据调用。 */
 export async function clearAllExtensionCaches(): Promise<void> {
     clearAllCachedManifests()
     clearWorkspacePathCaches()
+    clearExtensionEventCache()
     await clearAllBundleCache()
 }
 
@@ -1392,7 +1465,9 @@ export async function invokeCreateActionView(entry: ExtensionUiManifestEntry): P
     if (!isExtensionViewActive(entry)) return
     const mod = getLoadedViewModule(entry) ?? (await loadExtensionViewModule(entry))
     if (!isExtensionViewActive(entry)) return
-    ensureViewStyleInjected(entry.extensionId, entry.id, mod.__css, null)
+    if (!entry.shadowDom) {
+        ensureViewStyleInjected(entry.extensionId, entry.id, mod.__css, null)
+    }
     ensureViewActivated(entry, mod)
     const ctx = createHostContext(entry.extensionId, {
         fromGlobalView: GLOBAL_VIEW_SLOTS.has(entry.slot),

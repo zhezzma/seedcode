@@ -144,7 +144,7 @@ function onPanelContextMenu(e: MouseEvent) {
         icon: ArrowPathIcon,
         action: () => refreshAll(props.agentId, () => props.agentId),
     }]
-    if (panel.activeTab.value === 'files') {
+    if (panelTab.value === 'files') {
         // 空白处即 workspace 根：终端直接开在根目录；root 未加载时禁用（无法拼绝对路径）。
         // 与文件行菜单同一 gating（buildFileMenuItems 的 showLocalOpen）：仅 Tauri 桌面 + local
         // 网关展示——remote/浏览器下 root 是远端机器的路径，开本地终端无意义且必然报错。
@@ -184,7 +184,7 @@ function onPanelContextMenu(e: MouseEvent) {
                 }),
             },
         )
-    } else if (panel.activeTab.value === 'git') {
+    } else if (panelTab.value === 'git') {
         items.push(
             {
                 label: t('workspace.git.stageAll'),
@@ -223,7 +223,7 @@ function onPanelContextMenu(e: MouseEvent) {
             :class="mobile ? 'flex-1 w-full' : 'border-l border-base-300'"
             :style="mobile ? undefined : { width: effectiveWidth + 'px' }"
             @contextmenu="onPanelContextMenu">
-            <!-- header: tabs（hub 变体：群管理/文件/git；普通：智能体/文件/git）。
+            <!-- header: tabs（智能体/文件/git）。
                  桌面右侧留白给悬浮窗口键（deep 拖拽使头部空白可拖动窗口/双击最大化）；
                  移动端 drawer 保留刷新/关闭按钮 -->
             <div class="flex items-center justify-between border-b border-base-300 px-2 py-2 shrink-0"

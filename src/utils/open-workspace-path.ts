@@ -34,7 +34,9 @@ function ensureWorkspaceRoot(agentId: string): Promise<string> {
             return root
         })
         wsRootCache.set(agentId, p)
-        p.catch(() => wsRootCache.delete(agentId))
+        p.catch(() => {
+            if (wsRootCache.get(agentId) === p) wsRootCache.delete(agentId)
+        })
     }
     return p
 }
@@ -44,7 +46,9 @@ function ensureRepos(agentId: string): Promise<{ path: string }[]> {
     if (!p) {
         p = fetchRepos(agentId).then((r) => r.repos || [])
         reposCache.set(agentId, p)
-        p.catch(() => reposCache.delete(agentId))
+        p.catch(() => {
+            if (reposCache.get(agentId) === p) reposCache.delete(agentId)
+        })
     }
     return p
 }
@@ -65,6 +69,7 @@ export async function openWorkspacePathWithDiff(
     }
     try {
         const [root, repos] = await Promise.all([ensureWorkspaceRoot(agentId), ensureRepos(agentId)])
+        if (getActiveAgentId() !== agentId) return
         const abs = isAbsolutePath(rawPath) ? toSlash(rawPath) : joinPath(root, rawPath)
         const wsRel = toWorkspaceRelative(root, abs)
         if (!wsRel) {
@@ -78,6 +83,7 @@ export async function openWorkspacePathWithDiff(
         }
         const repoRel = toRepoRelative(repo, wsRel)
         const status = await fetchStatus(agentId, repo)
+        if (getActiveAgentId() !== agentId) return
         const mode = pickDiffMode(status, repoRel)
         if (!mode) {
             viewer.openAbsolute(abs)
@@ -86,13 +92,10 @@ export async function openWorkspacePathWithDiff(
         const deleted =
             mode !== 'untracked' &&
             status[mode].some((c) => c.path === repoRel && c.status === 'D')
-        if (getActiveAgentId() !== agentId) {
-            viewer.openAbsolute(abs)
-            return
-        }
         viewer.openDiff({ repo, mode, file: repoRel, deleted })
     } catch {
+        if (getActiveAgentId() !== agentId) return
         if (isAbsolutePath(rawPath)) viewer.openAbsolute(toSlash(rawPath))
-        else if (getActiveAgentId() === agentId) viewer.openFile(toSlash(rawPath))
+        else viewer.openFile(toSlash(rawPath))
     }
 }

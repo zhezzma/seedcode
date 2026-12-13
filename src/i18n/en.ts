@@ -667,6 +667,7 @@ export default {
         clearDataConfirm: 'Are you sure you want to clear all data and exit? This will clear local cache.',
         confirmLogout: 'Confirm Exit',
         gatewayUrl: 'Gateway URL',
+        gatewayUrlHint: 'WebSocket URL, e.g. ws://192.168.1.100:18789',
         token: 'Access Token',
         baseUrl: 'Base URL',
         engineToken: 'Token',
@@ -811,6 +812,7 @@ export default {
         extensionNoRootSkillHint: 'No identity skill; toggle it in the Extensions page',
         extensionToggleHint: 'Toggles the whole extension (all skills)',
         extensionRootSkill: 'Launcher',
+        customSelection: 'Custom Selection',
         sort: {
             downloads: 'Downloads',
             installs: 'Installs',

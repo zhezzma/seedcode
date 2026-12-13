@@ -9,7 +9,7 @@
  *    完整继承宿主的 vue-i18n / Pinia / vue-router 上下文。
  */
 import * as VueRuntime from 'vue'
-import { defineComponent, h, provide, render, shallowReactive, type App, type Component, type InjectionKey } from 'vue'
+import { defineComponent, h, onErrorCaptured, provide, ref, render, shallowReactive, type App, type Component, type InjectionKey } from 'vue'
 import MarkdownRenderer from '../components/chat/MarkdownRenderer.vue'
 import { A2UIRenderer } from '../components/a2ui'
 import ToolDiffView from '../components/chat/ToolDiffView.vue'
@@ -44,7 +44,15 @@ export function installSeedSharedRuntime(app: App): void {
     ;(globalThis as unknown as { __SEED_SHARED__: SeedSharedRuntime }).__SEED_SHARED__ = shared
 }
 
-/** 轻量上下文注入壳：让扩展子组件树内任意层级均可直接调用 useHostContext()。 */
+function componentDeclaresCtxProp(comp: Component): boolean {
+    if (typeof comp !== 'object' || !comp || !('props' in comp)) return false
+    const declared = (comp as { props?: unknown }).props
+    if (Array.isArray(declared)) return declared.includes('ctx')
+    if (declared && typeof declared === 'object') return Object.prototype.hasOwnProperty.call(declared, 'ctx')
+    return false
+}
+
+/** 轻量上下文注入壳：让扩展子组件树内任意层级均可直接调用 useHostContext()，并隔离捕获子树异常避免击穿宿主。 */
 const ExtensionContextProvider = defineComponent({
     name: 'ExtensionContextProvider',
     props: {
@@ -54,7 +62,24 @@ const ExtensionContextProvider = defineComponent({
     },
     setup(props) {
         provide(EXTENSION_HOST_CONTEXT_KEY, props.ctx)
-        return () => h(props.comp, { ...props.compProps, ctx: props.ctx })
+        const capturedError = ref<string | null>(null)
+        onErrorCaptured((err) => {
+            const msg = err instanceof Error ? err.message : String(err)
+            console.error(`[extension-runtime] Unhandled error in extension "${props.ctx.extensionId}" view:`, err)
+            capturedError.value = msg
+            return false
+        })
+        return () => {
+            if (capturedError.value) {
+                return h('div', { class: 'alert alert-error text-xs py-2 px-3 my-1' }, [
+                    h('span', capturedError.value),
+                ])
+            }
+            const passProps = componentDeclaresCtxProp(props.comp)
+                ? { ...props.compProps, ctx: props.ctx }
+                : { ...props.compProps }
+            return h(props.comp, passProps)
+        }
     },
 })
 

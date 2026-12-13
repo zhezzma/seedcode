@@ -89,7 +89,14 @@ export interface ChatStateShape {
  * renderedSurfaceIds 由调用方持有：主会话每次列表重算新建（原语义），
  * 抽屉整个生命周期持有一个（轨迹只读重放，surface 幂等更新）。
  */
-export function createContentConverter(renderedSurfaceIds: Set<string>) {
+export function createContentConverter(
+    renderedSurfaceIds: Set<string>,
+    options?: { namespacePrefix?: string },
+) {
+    const nsPrefix = options?.namespacePrefix ?? ''
+    const scopeSurfaceId = (rawId: string | undefined): string | undefined =>
+        rawId ? `${nsPrefix}${rawId}` : undefined
+
     // 辅助函数：将API返回的内容项转换为显示 Block
     /**
      * 解析文本中的 <a2ui> 标签，将其拆分为文本 block 和 a2ui block
@@ -159,7 +166,7 @@ export function createContentConverter(renderedSurfaceIds: Set<string>) {
                                 continue
                             }
                             // 注册 Surface
-                            surfaceId = msg.createSurface.surfaceId
+                            surfaceId = scopeSurfaceId(msg.createSurface.surfaceId)
                             if (surfaceId) getOrCreateSurface(surfaceId)
                             // v1.0：createSurface 可内联 components / 初始 dataModel（单消息整面 UI）
                             if (Array.isArray(msg.createSurface.components)) {
@@ -174,7 +181,7 @@ export function createContentConverter(renderedSurfaceIds: Set<string>) {
                                 updateSurfaceDataModel(surfaceId, '/', msg.createSurface.dataModel)
                             }
                         } else if (msg.updateComponents) {
-                            surfaceId = surfaceId || msg.updateComponents.surfaceId
+                            surfaceId = surfaceId || scopeSurfaceId(msg.updateComponents.surfaceId)
                             const comps = msg.updateComponents.components
                             let collected: A2UIComponent[] = []
                             if (Array.isArray(comps)) {
@@ -188,7 +195,7 @@ export function createContentConverter(renderedSurfaceIds: Set<string>) {
                                 else console.error('[A2UI] dropped component with unknown catalogId:', comp?.id)
                             }
                         } else if (msg.updateDataModel) {
-                            const targetId = msg.updateDataModel.surfaceId || surfaceId
+                            const targetId = scopeSurfaceId(msg.updateDataModel.surfaceId) || surfaceId
                             if (targetId) {
                                 // 通过 Surface 注册表更新数据模型（reactive，跨消息生效）
                                 updateSurfaceDataModel(
@@ -198,7 +205,8 @@ export function createContentConverter(renderedSurfaceIds: Set<string>) {
                                 )
                             }
                         } else if (msg.deleteSurface) {
-                            deleteSurface(msg.deleteSurface.surfaceId)
+                            const targetId = scopeSurfaceId(msg.deleteSurface.surfaceId)
+                            if (targetId) deleteSurface(targetId)
                         } else if (msg.callRendererFunction || msg.agentFunctionResponse) {
                             // v1.0 双向 RPC 消息：当前无 agent 侧发起方/挂起方，可见性告警后丢弃
                             console.warn('[A2UI] chat-stream RPC message without handler:', Object.keys(msg)[1] ?? 'unknown')

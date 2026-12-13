@@ -1,12 +1,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import { useRouter } from 'vue-router'
 import {
     Bars3Icon,
-    SunIcon,
-    MoonIcon,
-    PlusIcon,
-    PhoneIcon,
     ArrowPathIcon,
     ArrowsPointingInIcon,
     RectangleGroupIcon,
@@ -17,7 +12,6 @@ import { useWorkspacePanel } from '../../composables/useWorkspacePanel'
 
 import ViewHeader from '../ViewHeader.vue'
 import SessionCompactionModal from './SessionCompactionModal.vue'
-import { NEW_SESSION_ROUTE_NAME } from '../../utils/route-helpers'
 import { useChatState } from '../../composables/useChatState'
 import { useSessionsState, getSessionCapabilities } from '../../composables/useSessionsState'
 import { getExtensionConnectionTooltipLines, getExtensionViewsBySlot } from '../../extensions/extension-runtime'
@@ -35,7 +29,6 @@ const emit = defineEmits<{
     (e: 'open-session-tree'): void
 }>()
 
-const router = useRouter()
 const chatState = useChatState()
 const panel = useWorkspacePanel()
 
@@ -54,14 +47,6 @@ const currentSessionRow = computed(() => {
     return key ? sessionsState.findSessionLocal(key) : undefined
 })
 const sessionCapabilities = computed(() => getSessionCapabilities(currentSessionRow.value))
-
-const createNewSession = () => {
-    router.push({ name: NEW_SESSION_ROUTE_NAME })
-}
-
-const startVoiceChat = () => {
-    emit('start-voice-chat')
-}
 
 const refreshPage = () => {
     window.location.reload()

@@ -10,6 +10,7 @@ import { useRoute, useRouter } from 'vue-router'
 import {
     findExtensionViewById,
     manifestError,
+    manifestRefreshing,
     refreshExtensionUiManifest,
 } from '../extensions/extension-runtime'
 import { manifestLoaded } from '../extensions/extension-registry'
@@ -53,8 +54,9 @@ async function retryLoad() {
 }
 
 watch(
-    () => [extId.value, viewId.value, entry.value, manifestLoaded.value, manifestError.value],
+    () => [extId.value, viewId.value, entry.value, manifestLoaded.value, manifestRefreshing.value, manifestError.value],
     () => {
+        if (manifestRefreshing.value) return
         if (manifestLoaded.value && !entry.value && !manifestError.value) {
             void router.replace(NEW_SESSION_PATH)
         }
@@ -70,7 +72,7 @@ watch(
                 <div id="seed-ext-route-actions" class="flex items-center gap-3"></div>
             </template>
         </ViewHeader>
-        <div v-if="!ready" class="flex-1 flex items-center justify-center">
+        <div v-if="!ready || (!entry && manifestRefreshing)" class="flex-1 flex items-center justify-center">
             <span class="loading loading-spinner loading-lg text-primary"></span>
         </div>
         <div v-else-if="!entry && manifestError" class="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-center">

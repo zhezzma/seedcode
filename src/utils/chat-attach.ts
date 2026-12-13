@@ -198,7 +198,11 @@ export function applyAttachMessageState(sessionData: ChatSessionData, state: Att
         sessionData.compacting = state.compacting
     }
     if (typeof state.isStreaming === 'boolean') {
-        sessionData.chatSending = state.isStreaming || state.compacting === true
+        const isBusy = state.isStreaming || state.compacting === true
+        sessionData.chatSending = isBusy
+        if (!isBusy) {
+            sessionData.chatRunId = null
+        }
     }
 
     // 2.5 排队队列：服务端权威快照（queueRev 门禁防乱序；全量/delta 快照均携带，无则保持本地不变）

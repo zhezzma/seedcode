@@ -1,4 +1,4 @@
-import { reactive, ref, watch } from 'vue'
+import { computed, reactive } from 'vue'
 
 import { ApiError, apiGet, apiPost, apiDelete } from './api-client'
 import { useInputHistoryStore } from '../stores/inputHistory'
@@ -12,6 +12,7 @@ import {
     type SessionRouteState,
 } from './session-route-state'
 import { getExtensionViewsBySlot } from '../extensions/extension-registry'
+import { isSafeApiEndpoint } from '../extensions/extension-guards'
 
 import type { SessionCapabilities, SessionDeleteActionMeta } from '../extensions/types.ts'
 
@@ -122,21 +123,19 @@ const resolveCategoryBuckets = (): Record<string, string> => {
     return map
 }
 
-// Session ID → SessionRow 的索引，用于 O(1) 快速查找
-const sessionsIndex = new Map<string, SessionRow>()
+// Session ID → SessionRow 的派生索引（同步 computed Map，消除异步 watch 延迟导致的刚 loadSessions 完读到陈旧项）
+const sessionsIndex = computed(() => {
+    const map = new Map<string, SessionRow>()
+    state.sessionsResult?.sessions?.forEach(s => map.set(s.id, s))
+    state.archivedSessionsResult?.sessions?.forEach(s => map.set(s.id, s))
+    state.deletedSessionsResult?.sessions?.forEach(s => map.set(s.id, s))
+    for (const bucket of Object.values(state.extensionBuckets)) {
+        bucket?.sessions?.forEach(s => map.set(s.id, s))
+    }
+    return map
+})
 
 // ==================== Actions ====================
-
-const rebuildIndex = () => {
-    sessionsIndex.clear()
-    state.sessionsResult?.sessions?.forEach(s => sessionsIndex.set(s.id, s))
-    state.archivedSessionsResult?.sessions?.forEach(s => sessionsIndex.set(s.id, s))
-    state.deletedSessionsResult?.sessions?.forEach(s => sessionsIndex.set(s.id, s))
-    for (const bucket of Object.values(state.extensionBuckets)) {
-        bucket?.sessions?.forEach(s => sessionsIndex.set(s.id, s))
-    }
-}
-
 
 const upsertSessionByRouteState = (session: SessionRow, routeState?: SessionRouteState) => {
     const normalized = normalizeSessionRouteState(routeState ?? session)
@@ -147,36 +146,29 @@ const upsertSessionByRouteState = (session: SessionRow, routeState?: SessionRout
     // merge（按 modified 定位插入）而非 move（置顶）：单查回填不得改变列表排序
     //（排序权威在服务端；点击会话/冷启动回填跳到最前是 bug，见回收站点击跳序）
     Object.assign(state, mergeSessionToRouteState(state, nextSession, normalized, resolveCategoryBuckets()))
-    // 索引必须存桶里的同一个实例：mergeSessionToRouteState 内部会再展开一次生成
-    // 桶行副本，若索引存 nextSession 本体，getSessionById 返回的行就会与列表行
-    // 分叉（历史 bug：currentSession 与侧边栏各行其是，单侧写入"看起来没生效"）
-    sessionsIndex.set(session.id, findSessionLocal(session.id) ?? nextSession)
 }
 
 const findSessionLocal = (id: string) => {
-    const core = state.sessionsResult?.sessions?.find((s: SessionRow) => s.id === id)
-        || state.archivedSessionsResult?.sessions?.find((s: SessionRow) => s.id === id)
-        || state.deletedSessionsResult?.sessions?.find((s: SessionRow) => s.id === id)
-    if (core) return core
-    for (const bucket of Object.values(state.extensionBuckets)) {
-        const hit = bucket?.sessions?.find((s: SessionRow) => s.id === id)
-        if (hit) return hit
-    }
-    return undefined
+    return sessionsIndex.value.get(id)
 }
-
-// sessions 变更时自动重建索引（模块级全局 watcher）
-watch(() => [state.sessionsResult, state.archivedSessionsResult, state.deletedSessionsResult, state.extensionBuckets], rebuildIndex, { immediate: true, deep: false })
 
 const loadSessions = async (_opts?: any) => {
     const result = await apiGet<SessionsResult>('/api/sessions')
     state.sessionsResult = result || { sessions: [] }
 }
 
-// 懒加载请求序号：归档/取消归档会本地搬运桶内容，晚到的旧响应不得覆盖新状态
+// 懒加载请求序号：本地桶搬迁时递增全部序号，防止晚到的懒加载旧响应覆写新状态
 const bucketRequestIds = new Map<string, number>()
 let archivedSessionsRequestId = 0
 let deletedSessionsRequestId = 0
+
+const invalidateLazyBucketRequests = () => {
+    archivedSessionsRequestId++
+    deletedSessionsRequestId++
+    for (const key of [...bucketRequestIds.keys()]) {
+        bucketRequestIds.set(key, (bucketRequestIds.get(key) ?? 0) + 1)
+    }
+}
 
 /** 裁剪已禁用/切网关失效的扩展会话桶，避免陈旧桶会话残留在 sessionsIndex / findSessionLocal 中。 */
 const pruneExtensionBuckets = (activeBucketKeys: Set<string>) => {
@@ -202,6 +194,10 @@ const loadExtensionBucketSessions = async (
     page = 1,
     pageSize = 50,
 ): Promise<SessionsResult | null> => {
+    if (!isSafeApiEndpoint(endpoint)) {
+        console.warn('[useSessionsState] Rejected unsafe extension bucket endpoint:', bucketKey, endpoint)
+        return null
+    }
     const requestId = (bucketRequestIds.get(bucketKey) ?? 0) + 1
     bucketRequestIds.set(bucketKey, requestId)
     try {
@@ -305,6 +301,7 @@ const triggerSessionRename = async (targetKey: string) => {
 
 const archiveSession = async (id: string) => {
     await apiPost(`/api/sessions/${encodeURIComponent(id)}/archive`)
+    invalidateLazyBucketRequests()
 
     const known = findSessionLocal(id)
     if (known) {
@@ -318,7 +315,6 @@ const archiveSession = async (id: string) => {
             }),
         }
         Object.assign(state, moveSessionToRouteState(state, archivedSession, archivedSession, resolveCategoryBuckets()))
-        sessionsIndex.set(id, findSessionLocal(id) ?? archivedSession)
     } else {
         state.sessionsResult = removeSessionFromResult(state.sessionsResult, id)
         state.extensionBuckets = removeSessionFromExtensionBuckets(state.extensionBuckets, id)
@@ -330,6 +326,7 @@ const archiveSession = async (id: string) => {
 
 const unarchiveSession = async (id: string) => {
     await apiPost(`/api/sessions/${encodeURIComponent(id)}/unarchive`)
+    invalidateLazyBucketRequests()
 
     const known = findSessionLocal(id)
     if (known) {
@@ -341,7 +338,6 @@ const unarchiveSession = async (id: string) => {
             }),
         }
         Object.assign(state, moveSessionToRouteState(state, restoredSession, restoredSession, resolveCategoryBuckets()))
-        sessionsIndex.set(id, findSessionLocal(id) ?? restoredSession)
     } else {
         state.sessionsResult = removeSessionFromResult(state.sessionsResult, id)
         state.extensionBuckets = removeSessionFromExtensionBuckets(state.extensionBuckets, id)
@@ -366,6 +362,7 @@ const unpinSession = async (id: string) => {
  *  deleteSession（普通删除）与 deleteTeamGroup（解散群）共用——行为对齐
  *  普通删除（含输入历史清理）。 */
 const relocateSessionToTrashLocal = (key: string) => {
+    invalidateLazyBucketRequests()
     const known = findSessionLocal(key)
     if (known) {
         const deletedSession = {
@@ -377,7 +374,6 @@ const relocateSessionToTrashLocal = (key: string) => {
             }),
         }
         Object.assign(state, moveSessionToRouteState(state, deletedSession, deletedSession, resolveCategoryBuckets()))
-        sessionsIndex.set(key, findSessionLocal(key) ?? deletedSession)
     } else {
         state.sessionsResult = removeSessionFromResult(state.sessionsResult, key)
         state.extensionBuckets = removeSessionFromExtensionBuckets(state.extensionBuckets, key)
@@ -398,6 +394,7 @@ const deleteSession = async (key: string) => {
 /** 恢复软删会话：本地从回收站桶搬回原桶（archived 独立字段决定回归对话/归档桶） */
 const restoreSession = async (id: string) => {
     await apiPost(`/api/sessions/${encodeURIComponent(id)}/restore`)
+    invalidateLazyBucketRequests()
 
     const known = findSessionLocal(id)
     if (known) {
@@ -410,7 +407,6 @@ const restoreSession = async (id: string) => {
             }),
         }
         Object.assign(state, moveSessionToRouteState(state, restoredSession, restoredSession, resolveCategoryBuckets()))
-        sessionsIndex.set(id, findSessionLocal(id) ?? restoredSession)
     } else {
         state.deletedSessionsResult = removeSessionFromResult(state.deletedSessionsResult, id)
     }
@@ -453,7 +449,7 @@ const getSessionById = async (
     options?: { forceRefresh?: boolean; throwOnError?: boolean },
 ): Promise<SessionRow | undefined> => {
     // forceRefresh 绕过本地缓存，直接向后端确认 session 是否还存在（用于前台恢复场景）
-    const cached = options?.forceRefresh ? undefined : sessionsIndex.get(id)
+    const cached = options?.forceRefresh ? undefined : sessionsIndex.value.get(id)
     if (cached) return cached
 
     try {
@@ -461,7 +457,7 @@ const getSessionById = async (
         if (!session) return undefined
 
         upsertSessionByRouteState(session)
-        return sessionsIndex.get(id) || session
+        return sessionsIndex.value.get(id) || session
     } catch (error: unknown) {
         if (options?.throwOnError) {
             throw error

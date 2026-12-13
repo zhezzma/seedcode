@@ -8,7 +8,7 @@
  *
  * 性能优化：对 `viewProps` 做轻量指纹对比，防止 AI 流式输出每个 text_delta 引发视口内所有工具卡无意义 update()。
  */
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, effectScope, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getLoadedViewModule, loadExtensionViewModule } from '../../extensions/bundle-cache'
 import {
     createHostContext,
@@ -51,6 +51,7 @@ const settingsStore = useUiSettingsStore()
 const hostEl = ref<HTMLElement | null>(null)
 const loading = ref(false)
 const loadError = ref('')
+const useShadow = computed(() => Boolean(props.entry?.shadowDom ?? props.shadowDom))
 
 let mountHandle: ExtensionViewMountHandle<any> | null = null
 let instanceDisposers = new Set<() => void>()
@@ -63,14 +64,14 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
     return proto === Object.prototype || proto === null
 }
 
-/** 轻量有界对比（保留 undefined 键、容忍不可序列化对象、避免流式期间深 stringify 大负载）。 */
-function boundedPropsEqual(a: unknown, b: unknown, depth: number): boolean {
+/** 轻量 2 层对比：Object.is 优先短路，未变更的深层对象同引用 O(1) 命中，避免流式渲染时因嵌套深度退化为每帧全量克隆与重渲染。 */
+function shallowPropsEqual(a: unknown, b: unknown, depth: number): boolean {
     if (Object.is(a, b)) return true
     if (depth <= 0 || !a || !b || typeof a !== 'object' || typeof b !== 'object') return false
     if (Array.isArray(a) && Array.isArray(b)) {
         if (a.length !== b.length) return false
         for (let i = 0; i < a.length; i++) {
-            if (!boundedPropsEqual(a[i], b[i], depth - 1)) return false
+            if (!shallowPropsEqual(a[i], b[i], depth - 1)) return false
         }
         return true
     }
@@ -80,32 +81,17 @@ function boundedPropsEqual(a: unknown, b: unknown, depth: number): boolean {
         if (ka.length !== kb.length) return false
         for (const k of ka) {
             if (!Object.prototype.hasOwnProperty.call(b, k)) return false
-            if (!boundedPropsEqual(a[k], b[k], depth - 1)) return false
+            if (!shallowPropsEqual(a[k], b[k], depth - 1)) return false
         }
         return true
     }
     return false
 }
 
-function snapshotPropsValue(value: unknown, depth: number): unknown {
-    if (depth <= 0 || value === null || typeof value !== 'object') return value
-    if (Array.isArray(value)) {
-        return value.map((item) => snapshotPropsValue(item, depth - 1))
-    }
-    if (isPlainObject(value)) {
-        const copy: Record<string, unknown> = {}
-        for (const k of Object.keys(value)) {
-            copy[k] = snapshotPropsValue(value[k], depth - 1)
-        }
-        return copy
-    }
-    return value
-}
-
-const VIEW_PROPS_COMPARE_DEPTH = 4
+const VIEW_PROPS_COMPARE_DEPTH = 2
 
 function snapshotViewProps(propsObj: Record<string, unknown>): Record<string, unknown> {
-    return snapshotPropsValue(propsObj, VIEW_PROPS_COMPARE_DEPTH) as Record<string, unknown>
+    return { ...propsObj }
 }
 
 function areViewPropsEqual(
@@ -114,7 +100,7 @@ function areViewPropsEqual(
 ): boolean {
     if (a === b) return true
     if (!a || !b) return false
-    return boundedPropsEqual(a, b, VIEW_PROPS_COMPARE_DEPTH)
+    return shallowPropsEqual(a, b, VIEW_PROPS_COMPARE_DEPTH)
 }
 
 function cleanupMounted() {
@@ -134,13 +120,28 @@ function cleanupMounted() {
         }
     }
     instanceDisposers.clear()
-    const sr = hostEl.value?.shadowRoot
-    if (sr && 'adoptedStyleSheets' in sr) {
-        sr.adoptedStyleSheets = []
+    const el = hostEl.value
+    if (el) {
+        const sr = el.shadowRoot
+        if (sr) {
+            if ('adoptedStyleSheets' in sr) {
+                sr.adoptedStyleSheets = []
+            }
+            sr.innerHTML = ''
+        } else {
+            el.innerHTML = ''
+        }
     }
 }
 
-function doMount(mod: ExtensionViewModule<any>, extId: string, vId: string, useShadow: boolean, isolated: boolean) {
+function doMount(
+    mod: ExtensionViewModule<any>,
+    extId: string,
+    vId: string,
+    shadowMode: boolean,
+    isolated: boolean,
+    seq: number,
+) {
     const el = hostEl.value
     if (!el) return
     cleanupMounted()
@@ -148,7 +149,7 @@ function doMount(mod: ExtensionViewModule<any>, extId: string, vId: string, useS
     try {
         let targetEl: HTMLElement = el
         let shadowRoot: ShadowRoot | null = null
-        if (useShadow) {
+        if (shadowMode) {
             shadowRoot = el.shadowRoot ?? el.attachShadow({ mode: 'open' })
             if ('adoptedStyleSheets' in shadowRoot) {
                 shadowRoot.adoptedStyleSheets = []
@@ -181,9 +182,20 @@ function doMount(mod: ExtensionViewModule<any>, extId: string, vId: string, useS
             fromGlobalView: isGlobalView,
         })
 
+        // 隔离挂载在实例自有作用域内执行 activate(ctx)，保证 activate 与 mount 共享同一 ctx.shared 且随卸载回收
+        if (isolated && props.entry && mod.activate && !props.existingScopeRef) {
+            const actScope = effectScope(true)
+            instanceDisposers.add(() => actScope.stop())
+            const cleanup = actScope.run(() => mod.activate!(ctx))
+            if (typeof cleanup === 'function') {
+                instanceDisposers.add(cleanup)
+            }
+        }
+
         if (!mod.mount) {
             if (mod.open) {
                 void Promise.resolve(mod.open(ctx)).catch((e: any) => {
+                    if (seq !== mountSeq) return
                     loadError.value = e?.message || String(e)
                 })
             }
@@ -209,11 +221,18 @@ async function resolveAndMount() {
 
     const extId = props.entry?.extensionId ?? props.extensionId ?? 'unknown'
     const vId = props.entry?.id ?? props.viewId ?? 'inline'
-    const useShadow = Boolean(props.entry?.shadowDom ?? props.shadowDom)
+    const shadowMode = useShadow.value
     const isolated = Boolean(props.isolated)
 
+    // shadowDom 切换（true -> false / false -> true）由 hostEl :key 替换 DOM 节点，需等待 patch 完成再挂载
+    const needsHostRefresh = !hostEl.value || (!shadowMode && Boolean(hostEl.value.shadowRoot))
+
     if (props.module) {
-        doMount(props.module, extId, vId, useShadow, isolated)
+        if (needsHostRefresh) {
+            await nextTick()
+            if (seq !== mountSeq) return
+        }
+        doMount(props.module, extId, vId, shadowMode, isolated, seq)
         return
     }
     if (!props.entry) {
@@ -230,10 +249,14 @@ async function resolveAndMount() {
     // 1. 优先同步命中预加载表（零异步抖动）
     const preloaded = getLoadedViewModule(props.entry)
     if (preloaded) {
-        if (!props.isActive || isExtensionViewActive(props.entry)) {
+        if (!isolated && (!props.isActive || isExtensionViewActive(props.entry))) {
             ensureViewActivated(props.entry, preloaded)
         }
-        doMount(preloaded, extId, vId, useShadow, isolated)
+        if (needsHostRefresh) {
+            await nextTick()
+            if (seq !== mountSeq || !entryActive()) return
+        }
+        doMount(preloaded, extId, vId, shadowMode, isolated, seq)
         return
     }
 
@@ -244,12 +267,14 @@ async function resolveAndMount() {
     try {
         const mod = await loadExtensionViewModule(props.entry)
         if (seq !== mountSeq || !entryActive()) return
-        if (!props.isActive || isExtensionViewActive(props.entry)) {
+        if (!isolated && (!props.isActive || isExtensionViewActive(props.entry))) {
             ensureViewActivated(props.entry, mod)
         }
-        // 在调用 mod.mount() 之前先取消 loading 隐藏态，避免扩展在 onMounted 中测得 0x0 尺寸或 focus 失败
+        // 在调用 mod.mount() 之前先取消 loading 隐藏态并等待 DOM patch，保证 hostEl 已可见后再执行 mount()/onMounted()
         loading.value = false
-        doMount(mod, extId, vId, useShadow, isolated)
+        await nextTick()
+        if (seq !== mountSeq || !entryActive()) return
+        doMount(mod, extId, vId, shadowMode, isolated, seq)
     } catch (e: any) {
         if (seq !== mountSeq) return
         cleanupMounted()
@@ -298,6 +323,7 @@ watch(
             mountHandle.update(nextObj)
         } catch (e: any) {
             console.error('[ExtensionViewHost] extension view update() failed:', e)
+            cleanupMounted()
             loadError.value = e?.message || String(e)
         }
     },
@@ -319,6 +345,7 @@ onBeforeUnmount(() => {
             <span>{{ loadError }}</span>
         </div>
         <div
+            :key="useShadow ? 'shadow' : 'light'"
             ref="hostEl"
             v-bind="$attrs"
             :data-seed-ext-scope="entry?.extensionId ?? extensionId ?? 'inline'"

@@ -20,6 +20,7 @@ export const isConnected = ref(false)
 export const clientId = ref<string | null>(null)
 
 let tauriUnlisteners: (() => void)[] = []
+let tauriConnSeq = 0
 
 
 // ==================== Public API ====================
@@ -76,7 +77,13 @@ function dispatchMessage(msg: WsMessage) {
         // Fall through to notify other listeners (e.g. for logging)
     }
 
-    listeners.forEach(handler => handler(msg))
+    for (const handler of [...listeners]) {
+        try {
+            handler(msg)
+        } catch (err) {
+            console.error('[notify-server-connection] Listener error:', err)
+        }
+    }
 }
 
 // ==================== Internal: Browser Implementation ====================
@@ -95,9 +102,11 @@ function initBrowserConnection() {
 // ==================== Internal: Tauri Implementation ====================
 
 async function initTauriConnection() {
+    const seq = ++tauriConnSeq
     try {
         const { invoke } = await import('@tauri-apps/api/core')
         const { listen } = await import('@tauri-apps/api/event')
+        if (seq !== tauriConnSeq) return
 
         // Clean up any existing listeners before creating new ones
         cleanupTauriListeners()
@@ -122,6 +131,10 @@ async function initTauriConnection() {
                 console.error('[server-connection] Failed to parse Tauri message:', err)
             }
         })
+        if (seq !== tauriConnSeq) {
+            unlistenMessage()
+            return
+        }
         tauriUnlisteners.push(unlistenMessage)
 
         // Listen for connection state changes
@@ -131,10 +144,16 @@ async function initTauriConnection() {
                 clientId.value = null
             }
         })
+        if (seq !== tauriConnSeq) {
+            unlistenState()
+            cleanupTauriListeners()
+            return
+        }
         tauriUnlisteners.push(unlistenState)
 
         // Start connection
         await invoke('notify_connect', { url: wsUrl, token, origin })
+        if (seq !== tauriConnSeq) return
         console.log('[server-connection] Tauri notify_connect invoked successfully')
 
     } catch (err) {
@@ -143,6 +162,7 @@ async function initTauriConnection() {
 }
 
 async function disconnectTauriConnection() {
+    tauriConnSeq++
     try {
         cleanupTauriListeners()
         const { invoke } = await import('@tauri-apps/api/core')
