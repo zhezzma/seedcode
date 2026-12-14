@@ -7,7 +7,7 @@ import { onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { PuzzlePieceIcon, AdjustmentsHorizontalIcon, InformationCircleIcon } from '@heroicons/vue/24/outline'
 import ViewHeader from '../components/ViewHeader.vue'
-import ExtensionSettingsModal from '../components/extensions/ExtensionSettingsModal.vue'
+import A2UIFormDialog from '../components/extensions/A2UIFormDialog.vue'
 import ExtensionUsageModal from '../components/extensions/ExtensionUsageModal.vue'
 import ExtensionPanelModal from '../components/extensions/ExtensionPanelModal.vue'
 import { apiGet, apiPost } from '../composables/api-client'
@@ -35,6 +35,8 @@ const extensions = ref<ExtensionItem[]>([])
 const loading = ref(false)
 const loadError = ref('')
 const togglingIds = reactive(new Set<string>())
+/** 已由自身 toggleExtension 消化过的 manifestVersion：防止 Vue 异步 flush watch 在 finally 清空 togglingIds 后重复拉取 /api/extensions */
+let handledManifestVersion = manifestVersion.value
 
 const settingsTarget = ref<ExtensionItem | null>(null)
 const usageTarget = ref<ExtensionItem | null>(null)
@@ -76,18 +78,22 @@ async function toggleExtension(item: ExtensionItem) {
         await apiPost(`/api/extensions/${encodeURIComponent(item.id)}/${next ? 'enable' : 'disable'}`)
         void useCommandState().forceReload(chatAgentId)
         await refreshExtensionUiManifest(chatAgentId, { forceGlobal: true })
+        handledManifestVersion = manifestVersion.value
     } catch {
         // 服务端若仅后台 lifecycleSync 失败（500）可能已落盘配置，重新拉取列表以服务端真相为准
         await Promise.all([
             loadExtensions(),
             refreshExtensionUiManifest(chatAgentId, { forceGlobal: true }),
         ])
+        handledManifestVersion = manifestVersion.value
     } finally {
         togglingIds.delete(item.id)
     }
 }
 
-watch(manifestVersion, () => {
+watch(manifestVersion, (ver) => {
+    if (ver <= handledManifestVersion) return
+    handledManifestVersion = ver
     if (togglingIds.size === 0 && !loading.value) {
         void loadExtensions({ silent: true })
     }
@@ -164,8 +170,11 @@ onMounted(() => {
             </div>
         </div>
 
-        <ExtensionSettingsModal v-if="settingsTarget" :extension-id="settingsTarget.id"
-            :extension-name="settingsTarget.name" @close="settingsTarget = null" />
+        <A2UIFormDialog v-if="settingsTarget"
+            :title="t('extensions.settingsTitle', { name: settingsTarget.name })"
+            :load-url="`/api/extensions/${encodeURIComponent(settingsTarget.id)}/settings`"
+            :save-url="`/api/extensions/${encodeURIComponent(settingsTarget.id)}/settings`"
+            @close="settingsTarget = null" />
         <ExtensionUsageModal v-if="usageTarget" :extension-id="usageTarget.id"
             :extension-name="usageTarget.name" @close="usageTarget = null" />
         <ExtensionPanelModal v-if="panelTarget" :key="panelTarget.item.id + ':' + panelTarget.viewId"

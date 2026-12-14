@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, onDeactivated, onBeforeUnmount } from 'vue'
 import { useToast } from '../../../composables/useToast'
 
 import { useModelsState } from '../../../composables/useModelsState'
@@ -137,15 +137,41 @@ const updateModelDropdownPosition = () => {
     }
 }
 
+let dropdownListenersBound = false
+
+const bindDropdownListeners = () => {
+    if (dropdownListenersBound) return
+    dropdownListenersBound = true
+    document.addEventListener('click', handleDocumentClick)
+    window.addEventListener('resize', handleViewportChange)
+    window.addEventListener('scroll', handleViewportChange, true)
+}
+
+const unbindDropdownListeners = () => {
+    if (!dropdownListenersBound) return
+    dropdownListenersBound = false
+    document.removeEventListener('click', handleDocumentClick)
+    window.removeEventListener('resize', handleViewportChange)
+    window.removeEventListener('scroll', handleViewportChange, true)
+}
+
+const closeModelDropdown = () => {
+    modelDropdownOpen.value = false
+    unbindDropdownListeners()
+}
+
 const toggleModelDropdown = () => {
-    modelDropdownOpen.value = !modelDropdownOpen.value
     if (modelDropdownOpen.value) {
+        closeModelDropdown()
+    } else {
+        modelDropdownOpen.value = true
         updateModelDropdownPosition()
+        bindDropdownListeners()
     }
 }
 
 const handleAgentModelSelect = (modelId: string) => {
-    modelDropdownOpen.value = false
+    closeModelDropdown()
     currentModel.value = modelId
 }
 
@@ -153,7 +179,7 @@ const handleDocumentClick = (event: MouseEvent) => {
     const target = event.target as Node | null
     if (!modelDropdownOpen.value || !target) return
     if (!modelDropdownRef.value?.contains(target)) {
-        modelDropdownOpen.value = false
+        closeModelDropdown()
     }
 }
 
@@ -163,17 +189,8 @@ const handleViewportChange = () => {
     }
 }
 
-onMounted(() => {
-    document.addEventListener('click', handleDocumentClick)
-    window.addEventListener('resize', handleViewportChange)
-    window.addEventListener('scroll', handleViewportChange, true)
-})
-
-onBeforeUnmount(() => {
-    document.removeEventListener('click', handleDocumentClick)
-    window.removeEventListener('resize', handleViewportChange)
-    window.removeEventListener('scroll', handleViewportChange, true)
-})
+onDeactivated(closeModelDropdown)
+onBeforeUnmount(closeModelDropdown)
 
 
 const defaultThinkingLevel = computed({
@@ -479,11 +496,9 @@ const saveProgress = async () => {
 }
 
 // Delete Agent Logic
-import { useRouter } from 'vue-router'
 import { useConfirm } from '../../../composables/useConfirm'
 import { useChatState } from '../../../composables/useChatState'
 
-const router = useRouter()
 const chatState = useChatState()
 const { confirm } = useConfirm()
 const isDeleting = ref(false)
@@ -496,18 +511,17 @@ const handleDeleteAgent = async () => {
     isDeleting.value = true
     try {
         const agentId = props.agent.id
-        await agentsState.deleteAgent({ agentId, deleteFiles: true })
+        await agentsState.deleteAgent({ agentId }, () => {
+            // 在同一微任务内（v-if="agent" 卸载 AgentOverview 前）完成选择清理、提示与事件上报
+            if (chatState.agentsSelectedId === agentId) {
+                chatState.selectAgent('')
+            }
 
-        // 如果删除的是当前选中的 agent，清空选择
-        if (chatState.agentsSelectedId === agentId) {
-            chatState.selectAgent('')
-        }
+            toast.success(t('agent.deleteSuccess'))
 
-        toast.success(t('agent.deleteSuccess'))
-
-        // Redirect
-        router.replace({ name: 'agents' })
-
+            // 通知宿主处理删除后导航/面板回退（AgentsView 回列表，WorkspacePanel 切回文件 tab，不踢离聊天页）
+            emit('deleted')
+        })
     } catch (err: any) {
         console.error('Failed to delete agent:', err)
         toast.error(t('agent.deleteFailed', { error: String(err.message || err) }))

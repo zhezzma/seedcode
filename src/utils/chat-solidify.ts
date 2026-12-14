@@ -22,10 +22,7 @@
  *   正常 live 流中历史（本地固化副本）不含同 id 卡，此过滤断言为 no-op；但任何路径
  *   遗留的流内工具卡（如旧连接残留、快照对账前的窗口）若已被落盘数据覆盖，此处阻断
  *   它固化成第二条永久消息——否则要等到 done 全量刷新才收敛，期间同 id 双卡。
- *   文本块无 id 不参与去重（快照对账已从根上作废旧流，这里只兜工具卡）；
- * - 兼容门禁：流内混有无 _ci 的本地文本块（旧服务端 delta 无 contentIndex；亦含
- *   command_delta 等无 _ci 文本源）无法对位 → 原样固化（保持旧行为，防权威全文
- *   与本地流重复叠加）。
+ *   文本块无 id 不参与去重（快照对账已从根上作废旧流，这里只兜工具卡）。
  */
 
 /** 固化依赖：与历史同 id 的 toolCall 卡不随流固化（防双卡，规则见文件头）。 */
@@ -50,7 +47,7 @@ export function hasAssistantTextContent(message: { role?: string; content?: unkn
  *  没有它的卡，只能经 message_end 全文上屏，否则失败要等回合结束全量刷新才可见）。 */
 export function hasAssistantToolCalls(message: { role?: string; content?: unknown } | undefined | null): boolean {
     if (message?.role !== 'assistant' || !Array.isArray(message.content)) return false
-    return message.content.some((block: any) => block?.type === 'toolCall' && (block.id || block.toolCallId))
+    return message.content.some((block: any) => block?.type === 'toolCall' && Boolean(block.id))
 }
 
 /** 块序列的文本签名（类型前缀 + 分隔符拼接，防拼接歧义）：重复 message_end 防重放比对用。
@@ -100,16 +97,13 @@ export function solidifyAssistantContent(
             }
             // 权威 toolCall 块：流内无同 id 卡（无 tool_execution_start 的调用）且历史无
             // 同 id 卡（防双卡）时按内容下标采用——否则该调用在 live 流中永远不可见
-            const callKey = block?.type === 'toolCall' ? (block.id || block.toolCallId) : undefined
-            if (callKey && !streamCallIds.has(block.id) && !deps.isToolCallInHistory(block.id)) {
+            if (block?.type === 'toolCall' && block.id && !streamCallIds.has(block.id) && !deps.isToolCallInHistory(block.id)) {
                 authByCi.set(index, block)
             }
         })
     }
-    // 兼容门禁：混有无 _ci 本地文本块的流（旧服务端 delta 无 contentIndex；亦含
-    // command_delta 等无 _ci 文本源）无法对位 → 整体退回旧行为原样固化（替换/插入
-    // 都会与本地流重复叠加）。纯工具卡流（无本地文本）可在任何服务端安全修补——
-    // 不存在可重复的本地文本；空流（超短回复）同理走权威直采。
+    // 旧协议 / 非数字 contentIndex 文本块无 _ci，无法与权威块按下标对位——若放行到
+    // 补缺循环，会把同段文本作为「本地缺失」再追加一份造成双份叠加；直接退回本地流固化
     const hasUnroutedText = dedupedStream.some((block: any) => isTextLike(block) && typeof block?._ci !== 'number')
     if (authByCi.size === 0 || hasUnroutedText) {
         return JSON.parse(JSON.stringify(dedupedStream))

@@ -21,7 +21,7 @@
  *   isDirty / isSaving / isBinary / isTruncated / isReadOnly / mediaKind
  *   previewMode / togglePreview / content / save
  */
-import { ref, watch, onMounted, onBeforeUnmount, useTemplateRef, computed } from 'vue'
+import { ref, watch, onMounted, onBeforeUnmount, useTemplateRef, computed, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
     fetchFile, saveFile,
@@ -34,7 +34,7 @@ import { useToast } from '../../composables/useToast'
 import { useWorkspaceViewer } from '../../composables/useWorkspaceViewer'
 import { useWorkspaceGit } from '../../composables/useWorkspaceGit'
 import { notifyGitFileSaved } from '../../utils/gitSaveRefresh'
-import { monaco, languageFromPath, guessLanguageFromContent, resolveLanguageId, monacoThemeFromDaisy, MONACO_FILE_EDITOR_OPTIONS } from './monaco-setup'
+import { monaco, languageFromPath, guessLanguageFromContent, resolveLanguageId, monacoThemeFromDaisy, ensureMonacoThemeSync, MONACO_FILE_EDITOR_OPTIONS } from './monaco-setup'
 import MarkdownRenderer from '../chat/MarkdownRenderer.vue'
 
 const props = defineProps<{
@@ -103,7 +103,8 @@ let editor: monaco.editor.IStandaloneCodeEditor | null = null
 let mediaAbort: AbortController | null = null
 let modelChangeDisposer: monaco.IDisposable | null = null
 let resizeObserver: ResizeObserver | null = null
-let themeObserver: MutationObserver | null = null
+let loadSeq = 0
+let unmounted = false
 
 function ensureEditor() {
     if (editor || !containerRef.value) return
@@ -142,16 +143,29 @@ function attachModelChangeListener() {
 
 /** text 只读预览模式：直接用 props.content 初始化 model，不 fetch、不 save、不 dirty。
  *  由 isTextMode 分支调用（工具结果预览 / 代码块全屏）。 */
-function loadText() {
+async function loadText() {
+    const seq = ++loadSeq
+    loading.value = false
+    const wasHidden = isBinary.value || mediaKind.value !== null || previewMode.value
+    mediaAbort?.abort()
+    mediaAbort = null
+    mediaKind.value = null
+    if (mediaObjectUrl.value) {
+        URL.revokeObjectURL(mediaObjectUrl.value)
+        mediaObjectUrl.value = null
+    }
+    error.value = null
+    isBinary.value = false
+    isTruncated.value = false
+    previewMode.value = false
+    if (wasHidden || !containerRef.value || containerRef.value.clientWidth === 0 || containerRef.value.clientHeight === 0) {
+        await nextTick()
+        if (unmounted || seq !== loadSeq) return
+    }
     ensureEditor()
     if (!editor) return
     const text = props.content ?? ''
     const lang = props.language ? resolveLanguageId(props.language) : guessLanguageFromContent(text)
-    error.value = null
-    isBinary.value = false
-    isTruncated.value = false
-    mediaKind.value = null
-    previewMode.value = false
     const model = editor.getModel()
     if (model) {
         monaco.editor.setModelLanguage(model, lang)
@@ -164,10 +178,18 @@ function loadText() {
     baselineContent.value = text
     editor.updateOptions({ readOnly: isReadOnly.value })
     editor.setScrollPosition({ scrollTop: 0 })
+    const el = containerRef.value
+    if (el && el.clientWidth > 0 && el.clientHeight > 0) {
+        editor?.layout({ width: el.clientWidth, height: el.clientHeight })
+    }
 }
 
 async function loadFile(path: string) {
+    const seq = ++loadSeq
     if (!path) {
+        loading.value = false
+        mediaAbort?.abort()
+        mediaAbort = null
         if (editor) editor.setValue('')
         content.value = ''
         baselineContent.value = ''
@@ -202,9 +224,9 @@ async function loadFile(path: string) {
             const blob = await fetchRawFile(props.agentId, path, scope.value, abort.signal, {
                 maxBytes: 64 * 1024 * 1024,
             })
-            // 过期响应双守卫：path 变了（切文件）或本次加载已被中止（卸载/被更新
-            // 的加载取代）→ 丢弃响应，绝不 createObjectURL（否则无人 revoke）。
-            if (path !== props.path || abort.signal.aborted) return
+            // 过期响应守卫：卸载、被更新的加载取代或本次加载已被中止
+            // → 丢弃响应，绝不 createObjectURL（否则无人 revoke）。
+            if (unmounted || seq !== loadSeq || abort.signal.aborted) return
             mediaKind.value = kind
             mediaObjectUrl.value = URL.createObjectURL(blob)
             // 媒体不过 monaco；baseline/content 置空以免误报 dirty。
@@ -214,34 +236,37 @@ async function loadFile(path: string) {
             return
         } catch (e: any) {
             // abort 抛出（AbortError）说明这次加载已被放弃，静默返回，不弹错误横幅。
-            if (path !== props.path || abort.signal.aborted) return
+            if (unmounted || seq !== loadSeq || abort.signal.aborted) return
             error.value = e?.message || String(e)
             return
         } finally {
-            if (path === props.path && !abort.signal.aborted) loading.value = false
+            if (!unmounted && seq === loadSeq) loading.value = false
         }
     }
 
     try {
         const data = await fetchByScope(props.agentId, path)
-        // path 可能在 await 期间变化，比对最新 props 防过期响应
-        if (path !== props.path) return
+        // await 期间可能切文件 / 切 agent / 切 scope / 切模式 / 卸载，用 seq 守卫防过期响应
+        if (unmounted || seq !== loadSeq) return
+        if (data.binary) {
+            isBinary.value = true
+            // 占位空内容 + 强制只读（若此前已创建 editor，清空其 model 避免旧文本滞留内存）
+            if (editor) {
+                const model = editor.getModel()
+                if (model) {
+                    monaco.editor.setModelLanguage(model, 'plaintext')
+                    model.setValue('')
+                }
+                editor.updateOptions({ readOnly: true })
+            }
+            content.value = ''
+            baselineContent.value = ''
+            return
+        }
         ensureEditor()
         if (!editor) return
         const model = editor.getModel()
         const lang = languageFromPath(path)
-        if (data.binary) {
-            isBinary.value = true
-            // 占位空内容 + 强制只读
-            if (model) {
-                monaco.editor.setModelLanguage(model, 'plaintext')
-                model.setValue('')
-            }
-            content.value = ''
-            baselineContent.value = ''
-            editor.updateOptions({ readOnly: true })
-            return
-        }
         isTruncated.value = data.truncated
         if (model) {
             monaco.editor.setModelLanguage(model, lang)
@@ -256,10 +281,10 @@ async function loadFile(path: string) {
         editor.updateOptions({ readOnly: isReadOnly.value })
         editor.setScrollPosition({ scrollTop: 0 })
     } catch (e: any) {
-        if (path !== props.path) return
+        if (unmounted || seq !== loadSeq) return
         error.value = e?.message || String(e)
     } finally {
-        if (path === props.path) loading.value = false
+        if (!unmounted && seq === loadSeq) loading.value = false
     }
 }
 
@@ -302,17 +327,6 @@ async function save(): Promise<boolean> {
     }
 }
 
-// 主题跟随 daisyUI：监听 html data-theme 属性变化
-function setupThemeObserver() {
-    themeObserver = new MutationObserver(() => {
-        if (editor) monaco.editor.setTheme(monacoThemeFromDaisy())
-    })
-    themeObserver.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ['data-theme'],
-    })
-}
-
 // 预览切换：父组件 Preview 按钮调用。
 // .html/.md/.svg 都可切换；渲染分支由模板按 previewKind 选择。
 const previewKind = computed(() => previewableExt(props.path))
@@ -332,15 +346,20 @@ function togglePreview() {
 // 容器尺寸变化时（splitter 拖动 / 父级 flex 变化）通知 monaco 重排
 function setupResizeObserver() {
     if (!containerRef.value) return
-    resizeObserver = new ResizeObserver(() => editor?.layout())
+    resizeObserver = new ResizeObserver((entries) => {
+        // 0 尺寸守门（同 WorkspaceDiffEditor）：display:none（二进制/媒体/预览隐藏）时 RO 会报 0×0，
+        // 若照常 layout()，monaco 会把 0 钳成 5×5 并把 root 高度写成内联 height:5px 导致锁死。
+        const r = entries[0]?.contentRect
+        if (!r || r.width === 0 || r.height === 0) return
+        editor?.layout({ width: r.width, height: r.height })
+    })
     resizeObserver.observe(containerRef.value)
 }
 
 onMounted(() => {
-    ensureEditor()
     setupResizeObserver()
-    setupThemeObserver()
-    if (isTextMode.value) loadText()
+    ensureMonacoThemeSync()
+    if (isTextMode.value) void loadText()
     else loadFile(props.path)
 })
 
@@ -356,10 +375,10 @@ watch(() => [props.agentId, props.path, scope.value], () => {
     loadFile(props.path)
 })
 
-// text 模式：content 变化重新展示（不 fetch）
-watch(() => props.content, () => {
+// text 模式：content / language 变化重新展示（不 fetch）
+watch(() => [props.content, props.language], () => {
     if (!isTextMode.value) return
-    loadText()
+    void loadText()
 })
 
 // 向全局 viewer dirty 同步：跨组件（HomeView session 切换 / workspace tree 切文件）检查未保存丢弃。
@@ -375,11 +394,12 @@ watch(
 )
 
 onBeforeUnmount(() => {
+    unmounted = true
+    loadSeq++
     // 组件卸载（viewer.close 或切出 diff）时主动清一次；
     // viewer.close() 本身也会干这件事，这里是底，防不走 close 路径的卸载场景。
     viewer.setDirty(null)
     resizeObserver?.disconnect()
-    themeObserver?.disconnect()
     // 卸载时中止在途媒体下载：否则 fetch 完成后 createObjectURL 的 URL 无人 revoke。
     mediaAbort?.abort()
     mediaAbort = null

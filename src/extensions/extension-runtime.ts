@@ -79,7 +79,6 @@ import {
     globalManifestLoaded,
     globalManifestViews,
     isExtensionViewActive,
-    manifestHydratedFromCache,
     manifestLoaded,
     manifestViews,
     promptOptionsProviders,
@@ -99,7 +98,6 @@ export {
     getExtensionConnectionTooltipLines,
     getExtensionGhostSuggestion,
     getExtensionViewsBySlot,
-    manifestHydratedFromCache,
 }
 import {
     resolveLocalizedLabel,
@@ -284,18 +282,6 @@ function clearExtensionRegistrySideEffects(
     if (activeTraceDrawer.value?.extensionId === extensionId && !(preserveGlobal && activeTraceDrawer.value.fromGlobalView)) {
         activeTraceDrawer.value = null
     }
-}
-
-/** 原子回收某个扩展的全部运行时副作用（热禁用 / hash 变化 / 切网关时调用）。 */
-export function disposeExtensionScope(extensionId: string): void {
-    const scope = scopes.get(extensionId)
-    if (scope) {
-        scopes.delete(extensionId)
-        teardownScopeInstance(scope)
-        bumpExtensionScopeEpoch(extensionId)
-    }
-    clearExtensionRegistrySideEffects(extensionId)
-    evictExtensionModuleCache(extensionId)
 }
 
 const isolatedStyleRefs = new Map<string, { el: HTMLStyleElement; count: number }>()
@@ -1228,7 +1214,6 @@ export function resetExtensionUiManifestState(opts?: { error?: string; markLoade
     globalManifestViews.value = []
     globalManifestLoaded.value = false
     globalManifestHydrated.value = false
-    manifestHydratedFromCache.value = false
     lastNetworkVerifiedAgentId = undefined
     lastHydratedAgentId = undefined
     pendingForceGlobal = false
@@ -1269,7 +1254,6 @@ export function hydrateExtensionUiManifestFromCache(
 
     const { detachedScopes } = commitManifestDiff(nextViews, nextGlobalViews)
     lastGatewayKey = currentGatewayKey
-    manifestHydratedFromCache.value = true
     if (!globalOnly) {
         lastRequestedAgentId = agentId
         if (agentId && cachedAgent) {
@@ -1308,7 +1292,6 @@ export async function refreshExtensionUiManifest(
             globalManifestLoaded.value = false
             globalManifestHydrated.value = false
             manifestLoaded.value = false
-            manifestHydratedFromCache.value = false
             lastNetworkVerifiedAgentId = undefined
             lastHydratedAgentId = undefined
             seenInitialHelloOk = false
@@ -1349,7 +1332,6 @@ export async function refreshExtensionUiManifest(
             if (cachedForAgent) {
                 const { detachedScopes } = commitManifestDiff(cachedForAgent.views, globalManifestViews.value)
                 lastHydratedAgentId = agentId
-                manifestHydratedFromCache.value = true
                 if (detachedScopes.length > 0) {
                     void teardownDetachedScopes(detachedScopes)
                 }
@@ -1409,7 +1391,6 @@ export async function refreshExtensionUiManifest(
         lastGatewayKey = currentGatewayKey
         lastNetworkVerifiedAgentId = agentId
         lastHydratedAgentId = agentId
-        manifestHydratedFromCache.value = false
         if (!agentId || (globalRes && Array.isArray(globalRes.views))) {
             globalManifestLoaded.value = true
             globalManifestHydrated.value = false
@@ -1464,7 +1445,6 @@ export async function refreshExtensionUiManifest(
                 lastHydratedAgentId = undefined
                 lastNetworkVerifiedAgentId = undefined
             }
-            manifestHydratedFromCache.value = false
             if (detachedScopes.length > 0) {
                 void teardownDetachedScopes(detachedScopes)
             }
@@ -1478,22 +1458,6 @@ export async function refreshExtensionUiManifest(
             }
         }
     }
-}
-
-export function waitForExtensionUiManifest(): Promise<void> {
-    if (manifestLoaded.value) return Promise.resolve()
-    return new Promise((resolve) => {
-        const stop = watch(
-            manifestLoaded,
-            (loaded) => {
-                if (loaded) {
-                    stop()
-                    resolve()
-                }
-            },
-            { immediate: true },
-        )
-    })
 }
 
 /** 扩展 UI 清单变更计数：每次刷新或收到 extensions_ui_changed 时递增，供按 agent 独立拉取清单的页面联动刷新。 */

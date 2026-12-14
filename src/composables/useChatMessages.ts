@@ -183,16 +183,12 @@ export function createContentConverter(
                         } else if (msg.updateComponents) {
                             surfaceId = surfaceId || scopeSurfaceId(msg.updateComponents.surfaceId)
                             const comps = msg.updateComponents.components
-                            let collected: A2UIComponent[] = []
-                            if (Array.isArray(comps)) {
-                                collected = comps
-                            } else if (typeof comps === 'object' && comps !== null) {
-                                collected = Object.values(comps) as A2UIComponent[]
-                            }
                             // 组件级 catalogId：非本渲染端 catalog 的组件不渲染（v1.0 无 fallback）
-                            for (const comp of collected) {
-                                if (isComponentCatalogAllowed(comp)) components.push(comp)
-                                else console.error('[A2UI] dropped component with unknown catalogId:', comp?.id)
+                            if (Array.isArray(comps)) {
+                                for (const comp of comps) {
+                                    if (isComponentCatalogAllowed(comp)) components.push(comp)
+                                    else console.error('[A2UI] dropped component with unknown catalogId:', comp?.id)
+                                }
                             }
                         } else if (msg.updateDataModel) {
                             const targetId = scopeSurfaceId(msg.updateDataModel.surfaceId) || surfaceId
@@ -325,7 +321,7 @@ export function createContentConverter(
                 try {
                     const jsonStr = textTrimmed.substring(12).trim()
                     const payload = JSON.parse(jsonStr)
-                    const eventName = payload.action?.name || payload.a2uiEvent || 'action'
+                    const eventName = payload.action?.name || 'action'
                     blocks.push({
                         type: 'a2ui-action',
                         a2uiEventName: eventName,
@@ -357,7 +353,7 @@ export function createContentConverter(
                 } else if (item.type === 'toolCall') {
                     const block: DisplayBlock = {
                         type: 'tool',
-                        toolCallId: item.id || item.toolCallId,
+                        toolCallId: item.id,
                         toolName: item.name,
                         toolArgs: item.arguments,
                         toolState: item.toolState || 'calling',
@@ -367,21 +363,14 @@ export function createContentConverter(
                     }
                     blocks.push(block)
                 } else if (item.type === 'image') {
-                    // 结构化图片与 Markdown 图片共用同一套媒体 URL 解析规则。
-                    // 两形状兼容：本地/SSE 消息用 url/mimeType/data 平铺字段；服务端
-                    // /messages 持久化的 pi-ai 块是 {source:{type,mediaType,data}}
-                    //（edcc92f 重构曾丢此形状，致历史重拉后带图气泡渲染为空）。
-                    const src = item.source ?? {}
-                    const itemUrl = item.url ?? (src.type === 'url' ? src.data : undefined)
-                    const mediaType = item.mimeType ?? src.mediaType
-                    const itemData = item.data ?? (src.type === 'base64' ? src.data : undefined)
-                    const resolvedUrl = resolveMediaUrl(itemUrl, settings.apiBaseUrl)
+                    // 结构化图片与 Markdown 图片共用同一套媒体 URL 解析规则
+                    const resolvedUrl = resolveMediaUrl(item.url, settings.apiBaseUrl)
                     blocks.push({
                         type: 'image',
                         source: {
-                            type: itemUrl ? 'url' : 'base64',
-                            media_type: mediaType,
-                            data: itemData || resolvedUrl,
+                            type: item.url ? 'url' : 'base64',
+                            media_type: item.mimeType,
+                            data: item.data || resolvedUrl,
                             url: resolvedUrl
                         }
                     })
@@ -433,8 +422,10 @@ const RECEIPT_CUSTOM_TYPES = new Set(['bash-receipt', 'command-response'])
 
 export function useChatMessages(state: ChatStateShape) {
 
-    // 转换原始消息为显示格式，并合并工具调用结果
-    const processedMessages = computed(() => {
+    // 1. 转换已落盘历史消息为显示格式，并合并工具调用结果。
+    //    独立于 chatStream / pendingQueue / compacting / chatSending / chatRunId，
+    //    确保高频 text_delta / thinking_delta 流式输出时完全不重算历史消息。
+    const settledResult = computed(() => {
         const rawMessages = state.chatMessages || []
         const toolMessages = state.chatToolMessages || [] // 单独存储的工具调用结果
         const allMessages = [...rawMessages, ...toolMessages]
@@ -447,6 +438,8 @@ export function useChatMessages(state: ChatStateShape) {
         // 后续重渲染只走 updateDataModel 就地更新，不重复出面板。
         const renderedSurfaceIds = new Set<string>()
         const settings = useUiSettingsStore()
+        // 读取 apiBaseUrl 以保持历史图片 URL 对 API 基址变化的响应性
+        void settings.apiBaseUrl
         const convertToBlocks = createContentConverter(renderedSurfaceIds)
 
         // 1. 处理历史消息
@@ -505,12 +498,10 @@ export function useChatMessages(state: ChatStateShape) {
                 continue // Tool Result 不作为独立气泡显示，而是更新对应 Tool Call
             }
 
-            // 1.15 展示类 custom 消息（面板/图片卡）：并入前一条 assistant 气泡。
-            // 它是这条 AI 回复的内嵌展示附件，不是新一轮发言——独立成气泡会渲染成
-            // 「两个连续 AI 回复」。两形状统一处理：
-            // - 服务端 custom_message 条目（通道归位后 /messages 投影：type==='custom_message'）
-            // - 旧引擎/迁移历史的 role==='custom' 消息（含 SSE live 追加的）
-            if (msg.type === 'custom_message' || msg.role === 'custom') {
+            // 1.15 展示类 custom 消息（面板/图片卡/命令回执）：服务端 /messages 投影与
+            // SSE live 统一为 type==='custom_message'；默认并入前一条 assistant 气泡，
+            // 命令回执或显式声明 placement === 'standalone' 的扩展卡片独立成泡。
+            if (msg.type === 'custom_message') {
                 // 扩展注册的 message-block 视图（通用 custom_message 协议，按 placement 决定独立成泡还是并入）
                 const matchedExtView = msg.customType ? findMessageBlockView(msg.customType) : undefined
                 let panelBlocks: DisplayBlock[]
@@ -671,7 +662,22 @@ export function useChatMessages(state: ChatStateShape) {
             }
         }
 
-        // 2. 处理流式输出（Streaming）
+        return {
+            messages: displayMessages,
+            renderedSurfaceIds,
+        }
+    })
+
+    // 已落盘消息的只读投影（供 sessionTreeItems 等不关心流式末条的消费者复用）
+    const settledMessages = computed(() => settledResult.value.messages)
+
+    // 2. 在已落盘结果之上叠加流式输出、加载占位、压缩行与排队消息。
+    //    始终返回新的顶层数组，并在合并末条气泡时浅克隆末条及 blocks，绝不原地 mutate settledResult。
+    const processedMessages = computed(() => {
+        const settled = settledResult.value
+        const displayMessages = settled.messages.slice()
+        const settings = useUiSettingsStore()
+
         // 【条件说明】只有当 chatStream 非空且能转换出实际展示内容时，才进入流式渲染分支。
         //
         // 为什么不用 "chatStream != null" 作为条件？
@@ -683,21 +689,33 @@ export function useChatMessages(state: ChatStateShape) {
         //   - 同理：stream 非空但全是空块（message_start 播种的位置占位块，convertToBlocks
         //     过滤后为空）也必须落回 placeholder 分支——否则首个 delta 到达前气泡区域无任何指示
         const compacting = state.compacting === true
-
         const streamArr = state.chatStream
-        const streamBlocks: DisplayBlock[] = (streamArr && Array.isArray(streamArr) && streamArr.length > 0)
+        const pendingQueue = state.pendingQueue || []
+        const hasStream = Boolean(streamArr && Array.isArray(streamArr) && streamArr.length > 0)
+        const hasPending = pendingQueue.length > 0
+
+        // 仅在存在流式内容或排队条目时创建增量 converter，并复用已落盘 surfaceId 的浅拷贝
+        const convertToBlocks = (hasStream || hasPending)
+            ? createContentConverter(new Set(settled.renderedSurfaceIds))
+            : null
+
+        const streamBlocks: DisplayBlock[] = hasStream && convertToBlocks
             ? convertToBlocks(streamArr)
             : []
 
         if (streamBlocks.length > 0) {
-            const lastMsg = displayMessages.length > 0 ? displayMessages[displayMessages.length - 1] : null
+            const lastIdx = displayMessages.length - 1
+            const lastMsg = lastIdx >= 0 ? displayMessages[lastIdx] : null
 
             // 根据设置决定是否合并到上一条 assistant 消息（多轮工具调用场景；多方署名消息不合并）
             const shouldMergeStream = settings.assistantMsgMerge && lastMsg && lastMsg.role === 'assistant' && !lastMsg.sender
 
             if (shouldMergeStream && lastMsg) {
-                // 合并模式：追加到前一条 assistant 消息的 blocks 中
-                lastMsg.blocks.push(...streamBlocks)
+                // 合并模式：浅克隆末条消息与 blocks，绝不原地修改 settledResult 中的对象
+                displayMessages[lastIdx] = {
+                    ...lastMsg,
+                    blocks: [...lastMsg.blocks, ...streamBlocks],
+                }
             } else {
                 // 独立模式：作为新的 streaming bubble 插入
                 displayMessages.push({
@@ -745,7 +763,6 @@ export function useChatMessages(state: ChatStateShape) {
 
         // 4. 排队中的 steer / follow-up（busy 期间发送）：追加在列表末尾；
         //    回显命中（message_start 消费）或服务端 queue_state 快照修正后无缝转正为正式气泡
-        const pendingQueue = state.pendingQueue || []
         for (const entry of pendingQueue) {
             // 后台子代理报告回执（source:'extension'，服务端通用受保护标记）：busy 期不渲染为用户气泡——
             // 排空回显走消息流时由 1.15 前缀识别转报告气泡；排队期间仅在
@@ -754,7 +771,7 @@ export function useChatMessages(state: ChatStateShape) {
             // 与历史同规则过 convertToBlocks：/a2ui-event 面板提交渲染为动作 chip
             //（a2ui-action），不再裸显整段 JSON 文本——提交后在排队/运行中与消费后
             //（历史回显）同一观感，不因排队态裸奔
-            const pendingBlocks = convertToBlocks(entry.text)
+            const pendingBlocks = convertToBlocks ? convertToBlocks(entry.text) : []
             displayMessages.push({
                 id: entry.id,
                 role: 'user',
@@ -775,6 +792,7 @@ export function useChatMessages(state: ChatStateShape) {
 
     return {
         processedMessages,
+        settledMessages,
         isLoading,
         isBusy,
         streamingText,

@@ -50,7 +50,6 @@ export interface UiSettings {
      *  是否弹回主界面只能以"跑完过向导"为准（否则永远进不了引导页） */
     setupDone: boolean
     theme: 'light' | 'dark'
-    isSidebarOpen: boolean
     isSidebarCollapsed: boolean
     isSidebarGrouped: boolean
     /** 桌面端会话页左侧的 session tree rail（minimap 快速定位条）显隐 */
@@ -59,7 +58,6 @@ export interface UiSettings {
     ttsEngine: TTSEngineType
     asrConfigs: EngineConfig<ASREngineType>[]
     ttsConfigs: EngineConfig<TTSEngineType>[]
-    silenceDuration: number
     autoSendCommands: boolean
     busySendBehavior: BusySendBehavior
     sendShortcut: SendShortcut  // 输入框发送键（设置 › 输入框 › 发送快捷键），默认 Ctrl+Enter
@@ -208,108 +206,51 @@ const normalizeBusySendBehavior = (value: unknown): BusySendBehavior => {
 }
 
 /**
- * 网关模型迁移（旧版 → GatewayProfile[] + activeGatewayId）：
- * 旧字段 gatewayMode / remoteApiBaseUrl / remoteToken / lastLocal|RemoteNewSessionAgentId
- * 全部收编进条目。local 条目无脑建（id 固定 'local'）：非 bundled 构建由
- * reconcileLocalGateway(false) 剔除；bundled 构建由它保活。
- * 顶层 apiBaseUrl/token（生效值）按激活条目重写，旧 remote* 值不会丢——
- * 它们在 remote 条目里，激活即恢复。
+ * 规范化网关列表（GatewayProfile[] + activeGatewayId）。
+ * local 条目 id 强制归一为 LOCAL_GATEWAY_ID 且最多保留一条，保证
+ * syncSettings / switchGateway / 草稿哨兵的不变量。
  */
 const migrateGateways = (parsed: any): {
     gateways: GatewayProfile[]
     activeGatewayId: string
 } => {
-    if (Array.isArray(parsed?.gateways)) {
-        // 新模型配置：仅做规范化（手改/损坏容错），不重建
-        const gateways: GatewayProfile[] = []
-        for (const raw of parsed.gateways) {
-            if (!raw || typeof raw !== 'object') continue
-            const item = raw as Partial<GatewayProfile>
-            const type: GatewayType = item.type === 'local' ? 'local' : 'remote'
-            // local 条目 id 强制归一：syncSettings/switchGateway/草稿哨兵都依赖
-            // 'id === LOCAL_GATEWAY_ID' 不变量，手改配置的自定义 id 不予保留
-            const id = type === 'local'
-                ? LOCAL_GATEWAY_ID
-                : (typeof item.id === 'string' && item.id.trim() !== '' ? item.id : generateGatewayId())
-            gateways.push({
-                id,
-                type,
-                name: resolveGatewayName(type, typeof item.name === 'string' ? item.name : '', typeof item.apiBaseUrl === 'string' ? item.apiBaseUrl : ''),
-                apiBaseUrl: typeof item.apiBaseUrl === 'string' ? item.apiBaseUrl : '',
-                token: typeof item.token === 'string' ? item.token : '',
-                lastNewSessionAgentId: typeof item.lastNewSessionAgentId === 'string' ? item.lastNewSessionAgentId : '',
-            })
-        }
-        // 同一 id 去重（保留先出现的）；local 条目最多一条（保留首个，其余剔除：
-        // UI 不给 local 删按钮，多余 local 行永远是死行）
-        const seen = new Set<string>()
-        let localSeen = false
-        const deduped = gateways.filter((g) => {
-            if (seen.has(g.id)) return false
-            if (g.type === 'local') {
-                if (localSeen) return false
-                localSeen = true
-            }
-            seen.add(g.id)
-            return true
+    if (!Array.isArray(parsed?.gateways)) {
+        return { gateways: [], activeGatewayId: '' }
+    }
+
+    const gateways: GatewayProfile[] = []
+    for (const raw of parsed.gateways) {
+        if (!raw || typeof raw !== 'object') continue
+        const item = raw as Partial<GatewayProfile>
+        const type: GatewayType = item.type === 'local' ? 'local' : 'remote'
+        const id = type === 'local'
+            ? LOCAL_GATEWAY_ID
+            : (typeof item.id === 'string' && item.id.trim() !== '' ? item.id : generateGatewayId())
+        gateways.push({
+            id,
+            type,
+            name: resolveGatewayName(type, typeof item.name === 'string' ? item.name : '', typeof item.apiBaseUrl === 'string' ? item.apiBaseUrl : ''),
+            apiBaseUrl: typeof item.apiBaseUrl === 'string' ? item.apiBaseUrl : '',
+            token: typeof item.token === 'string' ? item.token : '',
+            lastNewSessionAgentId: typeof item.lastNewSessionAgentId === 'string' ? item.lastNewSessionAgentId : '',
         })
-        const activeGatewayId = typeof parsed.activeGatewayId === 'string'
-            && deduped.some((g) => g.id === parsed.activeGatewayId)
-            ? parsed.activeGatewayId
-            : (deduped[0]?.id ?? '')
-        return { gateways: deduped, activeGatewayId }
     }
-
-    // ---- 旧配置迁移 ----
-    // 旧 gatewayMode 归一化规则沿用：有远程地址 → remote，否则 local
-    const legacyMode: GatewayType = parsed?.gatewayMode === 'local' || parsed?.gatewayMode === 'remote'
-        ? parsed.gatewayMode
-        : ((typeof parsed?.apiBaseUrl === 'string' && parsed.apiBaseUrl.trim() !== '') ? 'remote' : 'local')
-
-    // 旧版 loadConfig 会把 local 模式的托管值无脑 backfill 进 remote*（remoteApiBaseUrl
-    // 缺省时填 apiBaseUrl）：直接照搬会造出一条指向本机的幽灵 remote 条目，token 随
-    // 端口漂移失效。非 remote 模式下仅当 remote* 与顶层生效值不同才认它是真远程配置
-    const effectiveUrlLegacy = typeof parsed?.apiBaseUrl === 'string' ? parsed.apiBaseUrl : ''
-    const backfilledRemote = legacyMode !== 'remote'
-        && typeof parsed?.remoteApiBaseUrl === 'string'
-        && parsed.remoteApiBaseUrl === effectiveUrlLegacy
-    const legacyRemoteUrl = !backfilledRemote && typeof parsed?.remoteApiBaseUrl === 'string' && parsed.remoteApiBaseUrl.trim() !== ''
-        ? parsed.remoteApiBaseUrl
-        : (legacyMode === 'remote' ? effectiveUrlLegacy : '')
-    const legacyRemoteToken = !backfilledRemote && typeof parsed?.remoteToken === 'string' && parsed.remoteToken.trim() !== ''
-        ? parsed.remoteToken
-        : (legacyMode === 'remote' && typeof parsed?.token === 'string' ? parsed.token : '')
-
-    // 旧 last*AgentId 按模式归属；已拆分的 per-mode 字段优先于陈旧的单值（clobber guard）
-    const legacySingle = typeof parsed?.lastNewSessionAgentId === 'string' ? parsed.lastNewSessionAgentId : ''
-    const remoteAgentId = typeof parsed?.lastRemoteNewSessionAgentId === 'string'
-        ? parsed.lastRemoteNewSessionAgentId
-        : (legacyMode === 'remote' ? legacySingle : '')
-    const localAgentId = typeof parsed?.lastLocalNewSessionAgentId === 'string'
-        ? parsed.lastLocalNewSessionAgentId
-        : (legacyMode === 'local' ? legacySingle : '')
-
-    const remoteEntry: GatewayProfile = {
-        id: generateGatewayId(),
-        type: 'remote',
-        name: gatewayHostLabel(legacyRemoteUrl) || DEFAULT_REMOTE_GATEWAY_NAME,
-        apiBaseUrl: legacyRemoteUrl,
-        token: legacyRemoteToken,
-        lastNewSessionAgentId: remoteAgentId,
-    }
-    const localEntry: GatewayProfile = {
-        id: LOCAL_GATEWAY_ID,
-        type: 'local',
-        name: DEFAULT_LOCAL_GATEWAY_NAME,
-        apiBaseUrl: '',
-        token: '',
-        lastNewSessionAgentId: localAgentId,
-    }
-    // 从未配过远程的老用户（local-only）：不建空 URL 幽灵条目，账号菜单/设置列表只显示本地服务
-    const hasLegacyRemote = legacyRemoteUrl.trim() !== ''
-    const gateways = hasLegacyRemote ? [localEntry, remoteEntry] : [localEntry]
-    const activeGatewayId = legacyMode === 'remote' && hasLegacyRemote ? remoteEntry.id : LOCAL_GATEWAY_ID
-    return { gateways, activeGatewayId }
+    const seen = new Set<string>()
+    let localSeen = false
+    const deduped = gateways.filter((g) => {
+        if (seen.has(g.id)) return false
+        if (g.type === 'local') {
+            if (localSeen) return false
+            localSeen = true
+        }
+        seen.add(g.id)
+        return true
+    })
+    const activeGatewayId = typeof parsed.activeGatewayId === 'string'
+        && deduped.some((g) => g.id === parsed.activeGatewayId)
+        ? parsed.activeGatewayId
+        : (deduped[0]?.id ?? '')
+    return { gateways: deduped, activeGatewayId }
 }
 
 const migrateLegacyVoiceSettings = (parsed: any, next: UiSettings): UiSettings => {
@@ -321,69 +262,8 @@ const migrateLegacyVoiceSettings = (parsed: any, next: UiSettings): UiSettings =
         ? parsed.ttsEngine
         : 'edge'
 
-    const legacyVoiceGatewayUrl = typeof parsed?.voiceGatewayUrl === 'string' ? parsed.voiceGatewayUrl : ''
-    const legacyVoiceGatewayToken = typeof parsed?.voiceGatewayToken === 'string' ? parsed.voiceGatewayToken : ''
-    const legacyAsrToken = typeof parsed?.asrToken === 'string' ? parsed.asrToken : ''
-    const legacyAsrModel = typeof parsed?.asrModel === 'string' ? parsed.asrModel : ''
-    const legacyTtsToken = typeof parsed?.ttsToken === 'string' ? parsed.ttsToken : ''
-    const legacyTtsModel = typeof parsed?.ttsModel === 'string' ? parsed.ttsModel : ''
-
-    const applyPatch = <T extends string>(
-        list: EngineConfig<T>[],
-        engine: T,
-        patch: Partial<Omit<EngineConfig<T>, 'engine'>>,
-        getFallback: (engine: T) => EngineConfig<T>,
-    ) => {
-        const current = list.find((item) => item.engine === engine) ?? getFallback(engine)
-        const nextConfig = normalizeEngineConfig({
-            ...current,
-            engine,
-            ...patch,
-        }, current)
-        const updated = upsertConfigInList(list, nextConfig)
-        list.splice(0, list.length, ...updated)
-    }
-
-    if (legacyVoiceGatewayUrl || legacyVoiceGatewayToken) {
-        applyPatch(asrConfigs, 'voice-gateway', {
-            baseUrl: legacyVoiceGatewayUrl || (asrConfigs.find((item) => item.engine === 'voice-gateway')?.baseUrl ?? getDefaultAsrConfig('voice-gateway').baseUrl),
-            token: legacyVoiceGatewayToken || (asrConfigs.find((item) => item.engine === 'voice-gateway')?.token ?? ''),
-        }, getDefaultAsrConfig)
-
-        applyPatch(ttsConfigs, 'voice-gateway', {
-            baseUrl: legacyVoiceGatewayUrl || (ttsConfigs.find((item) => item.engine === 'voice-gateway')?.baseUrl ?? getDefaultTtsConfig('voice-gateway').baseUrl),
-            token: legacyVoiceGatewayToken || (ttsConfigs.find((item) => item.engine === 'voice-gateway')?.token ?? ''),
-        }, getDefaultTtsConfig)
-    }
-
-    if (legacyAsrToken || legacyAsrModel) {
-        const targetEngine: ASREngineType = asrEngine === 'voice-gateway' ? 'voice-gateway' : 'fun-asr'
-        applyPatch(asrConfigs, targetEngine, {
-            token: legacyAsrToken || (asrConfigs.find((item) => item.engine === targetEngine)?.token ?? ''),
-            model: legacyAsrModel || (asrConfigs.find((item) => item.engine === targetEngine)?.model ?? ''),
-        }, getDefaultAsrConfig)
-    }
-
-    if ((legacyTtsToken || legacyTtsModel) && (ttsEngine === 'qwen' || ttsEngine === 'voice-gateway')) {
-        const targetEngine: TTSEngineType = ttsEngine
-        applyPatch(ttsConfigs, targetEngine, {
-            token: legacyTtsToken || (ttsConfigs.find((item) => item.engine === targetEngine)?.token ?? ''),
-            model: legacyTtsModel || (ttsConfigs.find((item) => item.engine === targetEngine)?.model ?? ''),
-        }, getDefaultTtsConfig)
-    }
-
-    const {
-        asrToken: _legacyAsrToken,
-        asrModel: _legacyAsrModel,
-        ttsToken: _legacyTtsToken,
-        ttsModel: _legacyTtsModel,
-        voiceGatewayUrl: _legacyVoiceGatewayUrl,
-        voiceGatewayToken: _legacyVoiceGatewayToken,
-        ...rest
-    } = next as UiSettings & Record<string, unknown>
-
     return {
-        ...(rest as UiSettings),
+        ...next,
         asrEngine,
         ttsEngine,
         asrConfigs,
@@ -399,7 +279,6 @@ const getDefaultSettings = (): UiSettings => ({
     activeGatewayId: '',
     setupDone: false,
     theme: typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
-    isSidebarOpen: false,
     isSidebarCollapsed: false,
     isSidebarGrouped: false,
     isSessionTreeRailVisible: true,
@@ -407,7 +286,6 @@ const getDefaultSettings = (): UiSettings => ({
     ttsEngine: 'edge',
     asrConfigs: defaultAsrConfigs(),
     ttsConfigs: defaultTtsConfigs(),
-    silenceDuration: 2000,
     autoSendCommands: true,
     busySendBehavior: 'follow',
     sendShortcut: DEFAULT_SEND_SHORTCUT,
@@ -437,23 +315,10 @@ const loadConfig = (): UiSettings => {
         const saved = localStorage.getItem(CONFIG_KEY)
         if (saved) {
             const parsed = JSON.parse(saved)
-            // 迁移：lastActiveSessionKey 已废弃（只写不读的死状态），从旧配置中剥离
             delete parsed.lastActiveSessionKey
-            // 迁移：deviceName 已废弃（引导页名称改写入 GatewayProfile.name），从旧配置中剥离
-            delete parsed.deviceName
-            // 迁移：externalUrl 已废弃（单一外链改由服务端 external-links 扩展清单接管，
-            // 旧值不迁移），从旧配置中剥离防死键随 ...parsed 回写
-            delete parsed.externalUrl
-            if (parsed.gatewayUrl && !parsed.apiBaseUrl) {
-                let url = parsed.gatewayUrl as string
-                url = url.replace(/^ws:\/\//, 'http://').replace(/^wss:\/\//, 'https://')
-                parsed.apiBaseUrl = url
-                delete parsed.gatewayUrl
-            }
 
             const defaults = getDefaultSettings()
-            // workspacePanel 需要深合并：旧用户保存的子对象可能没有 bottomSections。
-            // 浅拷贝会直接覆盖 defaults.workspacePanel，导致新字段丢失。
+            // workspacePanel 需要深合并，防止子对象字段缺省时丢失默认值
             const parsedWsPanel = parsed?.workspacePanel ?? {}
             const mergedWsPanel = {
                 ...defaults.workspacePanel,
@@ -467,20 +332,9 @@ const loadConfig = (): UiSettings => {
                     ...(parsedWsPanel.statusGroups ?? {}),
                 },
             }
-            // 网关模型迁移：旧 gatewayMode/remote*/last*AgentId 字段收编进 gateways 条目；
-            // 旧键从 parsed 剥离，避免死键随 ...parsed 流入 state 被反复回写
             const { gateways, activeGatewayId } = migrateGateways(parsed)
-            delete parsed.gatewayMode
-            delete parsed.remoteApiBaseUrl
-            delete parsed.remoteToken
-            delete parsed.lastLocalNewSessionAgentId
-            delete parsed.lastRemoteNewSessionAgentId
-            delete parsed.lastNewSessionAgentId
-            // 顶层生效值 = 激活条目（local 条目为空壳时保留旧托管值，
-            // 由 local-server 就绪后 syncSettings 覆写）
             const activeEntry = gateways.find((g) => g.id === activeGatewayId) ?? null
-            // 激活 remote 条目 → 条目值即生效值；local/空 → 沿用旧托管值
-            // （由 local-server 就绪后 syncSettings 覆写）
+            // 激活 remote 条目 → 条目值即生效值；local/空 → 沿用托管值
             const fallbackUrl = typeof parsed.apiBaseUrl === 'string' ? parsed.apiBaseUrl : ''
             const fallbackToken = typeof parsed.token === 'string' ? parsed.token : ''
             const useActiveRemote = activeEntry !== null && activeEntry.type === 'remote'
@@ -586,16 +440,6 @@ export const useUiSettingsStore = defineStore('ui-settings', {
         clear() {
             Object.assign(this.$state, getDefaultSettings())
             localStorage.removeItem(CONFIG_KEY)
-        },
-
-        upsertAsrConfig(config: EngineConfig<ASREngineType>) {
-            this.asrConfigs = upsertConfigInList(this.asrConfigs, normalizeEngineConfig(config, getDefaultAsrConfig(config.engine)))
-            this.persist()
-        },
-
-        upsertTtsConfig(config: EngineConfig<TTSEngineType>) {
-            this.ttsConfigs = upsertConfigInList(this.ttsConfigs, normalizeEngineConfig(config, getDefaultTtsConfig(config.engine)))
-            this.persist()
         },
 
         saveAsrEngineConfig(engine: ASREngineType, patch: Partial<Omit<EngineConfig<ASREngineType>, 'engine'>>) {
@@ -720,21 +564,6 @@ export const useUiSettingsStore = defineStore('ui-settings', {
             this.persist()
         },
 
-        toggleSidebar() {
-            this.isSidebarOpen = !this.isSidebarOpen
-            this.persist()
-        },
-
-        openSidebar() {
-            this.isSidebarOpen = true
-            this.persist()
-        },
-
-        closeSidebar() {
-            this.isSidebarOpen = false
-            this.persist()
-        },
-
         toggleSidebarCollapsed() {
             this.isSidebarCollapsed = !this.isSidebarCollapsed
             this.persist()
@@ -768,13 +597,7 @@ export const useUiSettingsStore = defineStore('ui-settings', {
             this.language = lang
             activeHostLocale.value = lang
             import('../i18n').then(({ i18n }) => {
-                if (i18n.global.locale instanceof Object) {
-                    // @ts-ignore
-                    i18n.global.locale.value = lang
-                } else {
-                    // @ts-ignore
-                    i18n.global.locale = lang
-                }
+                i18n.global.locale.value = lang
             })
             this.persist()
         },
@@ -783,13 +606,7 @@ export const useUiSettingsStore = defineStore('ui-settings', {
             const lang = this.language
             activeHostLocale.value = lang
             import('../i18n').then(({ i18n }) => {
-                if (i18n.global.locale instanceof Object) {
-                    // @ts-ignore
-                    i18n.global.locale.value = lang
-                } else {
-                    // @ts-ignore
-                    i18n.global.locale = lang
-                }
+                i18n.global.locale.value = lang
             })
         },
     },

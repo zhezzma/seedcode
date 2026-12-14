@@ -57,7 +57,7 @@ test('useViewerActions: file 模式 scope 路由拼绝对路径（workspace→wo
 })
 
 test('useViewerActions: /assets URL 隐藏本地打开三件套（不是真实文件系统路径）', () => {
-    assert.match(va, /startsWith\('\/assets'\)/, 'must guard /assets prefix')
+    assert.match(va, /startsWith\('\/assets\/'\)/, 'must guard /assets/ prefix (avoid false-matching /assets-backup etc.)')
 })
 
 test('useViewerActions: 下载常驻——absolute 也渲染（服务端 /api/files/download 补齐后不再隐藏）', () => {

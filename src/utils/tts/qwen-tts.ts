@@ -1,6 +1,9 @@
 import { useUiSettingsStore } from '../../stores/setting'
 import { TTSEngine } from './types'
+import { pcm16ToWav } from './voice-gateway'
 import WebSocket from '@tauri-apps/plugin-websocket';
+
+const SESSION_TIMEOUT_MS = 15000
 
 export class QwenTTS implements TTSEngine {
     readonly streamFormat = 'pcm' as const
@@ -21,54 +24,15 @@ export class QwenTTS implements TTSEngine {
         return 'wss://dashscope.aliyuncs.com/api-ws/v1/realtime'
     }
 
-    private addWavHeader(samples: Uint8Array, sampleRate: number, numChannels: number, bitDepth: number): Uint8Array {
-        const buffer = new ArrayBuffer(44 + samples.length)
-        const view = new DataView(buffer)
-
-        // RIFF identifier
-        this.writeString(view, 0, 'RIFF')
-        // RIFF chunk length
-        view.setUint32(4, 36 + samples.length, true)
-        // RIFF type
-        this.writeString(view, 8, 'WAVE')
-        // fmt chunk identifier
-        this.writeString(view, 12, 'fmt ')
-        // fmt chunk length
-        view.setUint32(16, 16, true)
-        // sample format (1 is PCM)
-        view.setUint16(20, 1, true)
-        // channel count
-        view.setUint16(22, numChannels, true)
-        // sample rate
-        view.setUint32(24, sampleRate, true)
-        // byte rate (sample rate * block align)
-        view.setUint32(28, sampleRate * numChannels * (bitDepth / 8), true)
-        // block align (channel count * bytes per sample)
-        view.setUint16(32, numChannels * (bitDepth / 8), true)
-        // bits per sample
-        view.setUint16(34, bitDepth, true)
-        // data chunk identifier
-        this.writeString(view, 36, 'data')
-        // data chunk length
-        view.setUint32(40, samples.length, true)
-
-        const bytes = new Uint8Array(buffer)
-        bytes.set(samples, 44)
-
-        return bytes
-    }
-
-    private writeString(view: DataView, offset: number, string: string) {
-        for (let i = 0; i < string.length; i++) {
-            view.setUint8(offset + i, string.charCodeAt(i))
-        }
-    }
-
     async stream(text: string, callbacks: {
         onChunk: (data: Uint8Array) => void,
         onEnd: () => void,
         onError: (err: any) => void
-    }): Promise<void> {
+    }, signal?: AbortSignal): Promise<void> {
+        if (signal?.aborted) {
+            return
+        }
+
         const apiKey = this.getApiKey()
         if (!apiKey) {
             callbacks.onError('Missing API Key for Qwen TTS')
@@ -77,6 +41,72 @@ export class QwenTTS implements TTSEngine {
 
         let ws: WebSocket | null = null
         let finished = false
+        let listenerCleanup: (() => void) | null = null
+        let sessionTimeout: ReturnType<typeof setTimeout> | null = null
+        let finishTimer: ReturnType<typeof setTimeout> | null = null
+
+        const clearSessionTimeout = () => {
+            if (sessionTimeout) {
+                clearTimeout(sessionTimeout)
+                sessionTimeout = null
+            }
+        }
+
+        const clearFinishTimer = () => {
+            if (finishTimer) {
+                clearTimeout(finishTimer)
+                finishTimer = null
+            }
+        }
+
+        const onAbort = () => {
+            if (finished) return
+            finished = true
+            disconnect()
+        }
+
+        const disconnect = () => {
+            clearSessionTimeout()
+            clearFinishTimer()
+            signal?.removeEventListener('abort', onAbort)
+
+            if (listenerCleanup) {
+                try {
+                    listenerCleanup()
+                } catch (e) { }
+                listenerCleanup = null
+            }
+
+            if (ws) {
+                const conn = ws
+                ws = null
+                try {
+                    Promise.resolve(conn.disconnect()).catch(() => { })
+                } catch (e) { }
+            }
+        }
+
+        const fail = (err: any) => {
+            if (finished) return
+            finished = true
+            disconnect()
+            callbacks.onError(err)
+        }
+
+        const succeed = () => {
+            if (finished) return
+            finished = true
+            disconnect()
+            callbacks.onEnd()
+        }
+
+        const armSessionTimeout = () => {
+            clearSessionTimeout()
+            sessionTimeout = setTimeout(() => {
+                fail('Connection/Protocol timeout')
+            }, SESSION_TIMEOUT_MS)
+        }
+
         // Helper to Base64 decode
         const base64ToUint8Array = (base64: string) => {
             const binaryString = window.atob(base64)
@@ -88,6 +118,8 @@ export class QwenTTS implements TTSEngine {
             return bytes
         }
 
+        signal?.addEventListener('abort', onAbort, { once: true })
+
         try {
             console.log('Connecting to Qwen TTS via Tauri WebSocket...');
             // Use Tauri WebSocket with Header Auth
@@ -98,104 +130,99 @@ export class QwenTTS implements TTSEngine {
                 }
             });
         } catch (e) {
-            callbacks.onError(e)
+            if (finished || signal?.aborted) {
+                disconnect()
+                return
+            }
+            fail(e)
             return
         }
 
+        if (finished || signal?.aborted) {
+            disconnect()
+            return
+        }
 
-        // Connection timeout logic (manual, as Tauri Connect waits but we might want to enforce our own timeout?)
-        // Tauri connect is await-ed, so if it hangs, we hang. Tauri usually has its own timeout.
-        // We can keep a safety timeout for the *session* flow.
-
-        const connectionTimeout = setTimeout(() => {
-            if (ws && !finished) { // Check finished flag instead of readyState as Tauri WS object doesn't expose readyState property directly effectively in sync way without async check
-                // Tauri WS doesn't have .readyState property compatible with standard WS enum (0,1,2,3) directly on the instance in the same way? 
-                // Actually it does NOT have readyState property.
-                // We rely on our `finished` flag or explicit close.
-                try {
-                    ws.disconnect();
-                } catch (e) { }
-                if (!finished) {
-                    callbacks.onError('Connection/Protocol timeout');
-                    finished = true;
-                }
-            }
-        }, 15000)
+        armSessionTimeout()
 
         const sendEvent = async (event: any) => {
-            if (ws) {
+            if (ws && !finished && !signal?.aborted) {
                 try {
                     // Add event_id as per example
                     event.event_id = `event_${Date.now()}`
                     await ws.send(JSON.stringify(event))
                 } catch (e) {
-                    console.error('Send event error', e)
+                    if (!finished && !signal?.aborted) {
+                        console.error('Send event error', e)
+                        fail(e)
+                    }
                 }
             }
         }
 
-        ws.addListener((msg: any) => {
-            if (finished) return;
+        let listenerHandle: any
+        try {
+            listenerHandle = await Promise.resolve(ws.addListener((msg: any) => {
+                if (finished) return;
 
-            if (msg.type === 'Text') {
-                try {
-                    const event = JSON.parse(msg.data as string);
-                    // Logic from onmessage
-                    const type = event.type;
+                if (msg.type === 'Text') {
+                    try {
+                        const event = JSON.parse(msg.data as string);
+                        const type = event.type;
 
-                    if (type === 'error') {
-                        const errMsg = event.error?.message || 'Unknown Error'
-                        if (event.error?.code) {
-                            console.error('Qwen Error Code:', event.error.code)
+                        if (type === 'error') {
+                            const errMsg = event.error?.message || 'Unknown Error'
+                            if (event.error?.code) {
+                                console.error('Qwen Error Code:', event.error.code)
+                            }
+                            fail(new Error(errMsg))
+                        } else if (type === 'response.audio.delta') {
+                            const b64 = event.delta
+                            if (b64) {
+                                armSessionTimeout()
+                                const data = base64ToUint8Array(b64)
+                                callbacks.onChunk(data)
+                            }
+                        } else if (type === 'response.done') {
+                            // Response finished
+                        } else if (type === 'session.finished') {
+                            succeed()
                         }
-                        if (!finished) {
-                            finished = true
-                            clearTimeout(connectionTimeout);
-                            callbacks.onError(new Error(errMsg))
-                            ws?.disconnect()
-                        }
-                    } else if (type === 'response.audio.delta') {
-                        const b64 = event.delta
-                        if (b64) {
-                            const data = base64ToUint8Array(b64)
-                            callbacks.onChunk(data)
-                        }
-                    } else if (type === 'response.done') {
-                        // Response finished
-                    } else if (type === 'session.finished') {
-                        if (!finished) {
-                            finished = true
-                            clearTimeout(connectionTimeout);
-                            callbacks.onEnd()
-                            ws?.disconnect()
+                    } catch (err) {
+                        console.error('Qwen TTS Msg Error', err)
+                    }
+                } else if (msg.type === 'Close') {
+                    if (!finished) {
+                        const closeData = msg.data as { code?: number, reason?: string } | undefined;
+                        if (closeData?.code === 1000) {
+                            succeed();
+                        } else {
+                            fail(new Error(`WebSocket closed: ${closeData?.code} ${closeData?.reason ?? ''}`));
                         }
                     }
-                } catch (err) {
-                    console.error('Qwen TTS Msg Error', err)
                 }
-            } else if (msg.type === 'Close') {
-                if (!finished) {
-                    finished = true;
-                    // Check close code if available? msg.data might have code/reason
-                    // msg structure: { type: 'Close', data: { code: number, reason: string } } ??
-                    // Actually Tauri v2 plugin-websocket Close message data: { code: number, reason: string }
-                    const closeData = msg.data as { code: number, reason: string };
-                    if (closeData.code === 1000) {
-                        callbacks.onEnd();
-                    } else {
-                        callbacks.onError(new Error(`WebSocket closed: ${closeData.code} ${closeData.reason}`));
-                    }
-                }
-                clearTimeout(connectionTimeout);
+            }) as any);
+        } catch (err) {
+            if (!finished && !signal?.aborted) {
+                fail(err)
+            } else {
+                disconnect()
             }
-        });
+            return
+        }
 
-        // On Open logic (Tauri connect resolves when open, so we execute this immediately after await connect)
-        clearTimeout(connectionTimeout); // Clear initial connect timeout if we had one wrapping the connect call, but here we reset it for the SESSION flow.
+        if (typeof listenerHandle === 'function') {
+            listenerCleanup = listenerHandle
+        } else if (listenerHandle && typeof listenerHandle.unlisten === 'function') {
+            listenerCleanup = () => listenerHandle.unlisten()
+        } else if (listenerHandle && typeof listenerHandle.remove === 'function') {
+            listenerCleanup = () => listenerHandle.remove()
+        }
 
-        // Re-set timeout for the session flow duration/response?
-        // Original code had a timeout that cleared on 'open'. 
-        // Here we are 'open' now.
+        if (finished || signal?.aborted) {
+            disconnect()
+            return
+        }
 
         // 1. Update Session
         await sendEvent({
@@ -216,15 +243,40 @@ export class QwenTTS implements TTSEngine {
         })
 
         // 3. Finish (Delay slightly to allow processing)
-        setTimeout(async () => {
-            await sendEvent({ type: "session.finish" })
-        }, 1000)
+        if (!finished && !signal?.aborted) {
+            finishTimer = setTimeout(async () => {
+                finishTimer = null
+                await sendEvent({ type: "session.finish" })
+            }, 1000)
+        }
     }
 
 
-    async ttsPromise(text: string): Promise<Blob> {
+    async ttsPromise(text: string, signal?: AbortSignal): Promise<Blob> {
         return new Promise((resolve, reject) => {
+            if (signal?.aborted) {
+                reject(new Error('Aborted'))
+                return
+            }
+
             const chunks: Uint8Array[] = []
+            let settled = false
+
+            const onAbort = () => {
+                if (settled) return
+                settled = true
+                reject(new Error('Aborted'))
+            }
+
+            const settle = (fn: () => void) => {
+                if (settled) return
+                settled = true
+                signal?.removeEventListener('abort', onAbort)
+                fn()
+            }
+
+            signal?.addEventListener('abort', onAbort, { once: true })
+
             this.stream(text, {
                 onChunk: (data) => chunks.push(data),
                 onEnd: () => {
@@ -238,11 +290,11 @@ export class QwenTTS implements TTSEngine {
                     }
 
                     // Add WAV header
-                    const wavData = this.addWavHeader(concatenated, 24000, 1, 16)
-                    resolve(new Blob([wavData] as any, { type: 'audio/wav' }))
+                    const wavData = pcm16ToWav(concatenated, 24000, 1, 16)
+                    settle(() => resolve(new Blob([wavData] as any, { type: 'audio/wav' })))
                 },
-                onError: (err) => reject(err)
-            }).catch(reject)
+                onError: (err) => settle(() => reject(err))
+            }, signal).catch((err) => settle(() => reject(err)))
         })
     }
 }

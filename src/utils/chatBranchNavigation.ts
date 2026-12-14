@@ -21,18 +21,8 @@ export interface SessionTreeEntry {
     type: string
     message?: {
         role?: string
-        deleted?: boolean
-        isDeleted?: boolean
-        hidden?: boolean
-        visible?: boolean
-        deletedAt?: string | number | null
-        removedAt?: string | number | null
         [key: string]: any
     } | null
-    deleted?: boolean
-    isDeleted?: boolean
-    hidden?: boolean
-    visible?: boolean
     [key: string]: any
 }
 
@@ -40,51 +30,13 @@ export interface BranchIndexes {
     childrenMap: Map<string, string[]>
     allChildrenMap: Map<string, string[]>
     entryMap: Map<string, SessionTreeEntry>
-}
-
-const isDeletedEntry = (entry: SessionTreeEntry | null | undefined): boolean => {
-    if (!entry) return true
-    if (entry.deleted || entry.isDeleted || entry.hidden === true || entry.visible === false) {
-        return true
-    }
-
-    const message = entry.message
-    if (!message) return false
-
-    return Boolean(
-        message.deleted ||
-        message.isDeleted ||
-        message.hidden === true ||
-        message.visible === false ||
-        message.deletedAt ||
-        message.removedAt,
-    )
-}
-
-const getOrderedChildren = (parentId: string, indexes: BranchIndexes): string[] => {
-    const childIds = indexes.allChildrenMap.get(parentId) ?? []
-    if (childIds.length <= 1) return childIds
-
-    const liveChildren: string[] = []
-    const deletedChildren: string[] = []
-
-    for (const childId of childIds) {
-        if (isDeletedEntry(indexes.entryMap.get(childId))) {
-            deletedChildren.push(childId)
-        } else {
-            liveChildren.push(childId)
-        }
-    }
-
-    return liveChildren.length > 0 ? [...liveChildren, ...deletedChildren] : childIds
+    branchInfoCache: Map<string, BranchInfo | null>
 }
 
 const findFirstDescendantMessageId = (startId: string, indexes: BranchIndexes): string | null => {
-    for (const childId of getOrderedChildren(startId, indexes)) {
+    for (const childId of indexes.allChildrenMap.get(startId) ?? []) {
         const entry = indexes.entryMap.get(childId)
-        if (!entry || isDeletedEntry(entry)) {
-            continue
-        }
+        if (!entry) continue
 
         if (entry.type === 'message') {
             return childId
@@ -97,36 +49,6 @@ const findFirstDescendantMessageId = (startId: string, indexes: BranchIndexes): 
     }
 
     return null
-}
-
-const pickNextChild = (parentId: string, indexes: BranchIndexes): string | null => {
-    const childIds = getOrderedChildren(parentId, indexes)
-    if (childIds.length === 0) return null
-
-    let fallback: string | null = null
-
-    for (const childId of childIds) {
-        const entry = indexes.entryMap.get(childId)
-        if (!entry) continue
-
-        if (!fallback && !isDeletedEntry(entry)) {
-            fallback = childId
-        }
-
-        if (isDeletedEntry(entry)) {
-            continue
-        }
-
-        if (entry.type === 'message') {
-            return childId
-        }
-
-        if (findFirstDescendantMessageId(childId, indexes)) {
-            return childId
-        }
-    }
-
-    return fallback ?? childIds[0] ?? null
 }
 
 const findNearestMessageAncestor = (entryId: string | null | undefined, indexes: BranchIndexes): SessionTreeEntry | null => {
@@ -147,11 +69,8 @@ const findNearestMessageAncestor = (entryId: string | null | undefined, indexes:
  * 但 durable /entries 的条目 role 是顶层字段（无 message 包装），过滤从未生效，
  * 恰好保住了 fork-at-user 形态的导航；显式移除过滤以免「修好」它反而全灭导航
  *（复现验证见 chat-branch-navigation.test.ts 的 fork-at-user 用例）。 */
-const getLiveMessageSiblings = (parentId: string | null | undefined, indexes: BranchIndexes): string[] => {
-    return (indexes.childrenMap.get(parentId || ROOT_PARENT_KEY) ?? []).filter(id => {
-        const entry = indexes.entryMap.get(id)
-        return !!entry && entry.type === 'message' && !isDeletedEntry(entry)
-    })
+const getMessageSiblings = (parentId: string | null | undefined, indexes: BranchIndexes): string[] => {
+    return indexes.childrenMap.get(parentId || ROOT_PARENT_KEY) ?? []
 }
 
 export const buildBranchIndexes = (tree: SessionTreeEntry[] | null | undefined): BranchIndexes => {
@@ -178,59 +97,46 @@ export const buildBranchIndexes = (tree: SessionTreeEntry[] | null | undefined):
         childrenMap,
         allChildrenMap,
         entryMap,
+        branchInfoCache: new Map<string, BranchInfo | null>(),
     }
 }
 
 /**
  * startId 子树的「停靠叶子」：子树内 id 最大（最新写入）的条目。
  *
- * 曾按 pickNextChild 首-子路径下钻——子树存在多个子分支时落到「第一条路
- * 径的底」（通常是旧主链尾巴），切回分支看到的不是该分支最新状态。id 在
- * durable 全局单调递增，最大 id = 该分支最近活跃的位置；且其祖先链必经
+ * id 在 durable 全局单调递增，最大 id = 该分支最近活跃的位置；且其祖先链必经
  * startId，导航到它后 startId 仍可见。
  */
 export const findLeafId = (startId: string, indexes: BranchIndexes): string => {
-    // 数字 id（durable 投影）：子树内 id 最大（最新写入）的条目——子树存在多个
-    // 子分支时，首-子路径下钻会落到旧主链尾巴而非该分支最新状态。
-    if (Number.isFinite(Number(startId))) {
-        const queue = [startId]
-        let leafId = startId
-        let leafNum = Number(startId)
+    const queue = [startId]
+    let head = 0
+    let leafId = startId
+    let leafNum = Number(startId)
 
-        while (queue.length > 0) {
-            const current = queue.shift()!
-            for (const childId of indexes.allChildrenMap.get(current) ?? []) {
-                queue.push(childId)
-                const childNum = Number(childId)
-                if (Number.isFinite(childNum) && childNum > leafNum) {
-                    leafNum = childNum
-                    leafId = childId
-                }
+    while (head < queue.length) {
+        const current = queue[head++]
+        for (const childId of indexes.allChildrenMap.get(current) ?? []) {
+            queue.push(childId)
+            const childNum = Number(childId)
+            if (Number.isFinite(childNum) && (!Number.isFinite(leafNum) || childNum > leafNum)) {
+                leafNum = childNum
+                leafId = childId
             }
         }
-        return leafId
     }
-
-    // 非数字 id（旧 v4 形状 / 测试 fixture）：按首-子路径下钻
-    let leafId = startId
-    while (true) {
-        const nextId = pickNextChild(leafId, indexes)
-        if (!nextId) return leafId
-        leafId = nextId
-    }
+    return leafId
 }
 
-/** 可切换兄弟分支：自己恒可停靠（死分支的逃逸锚点：从死分支仍可切回活分支）；
- * 其它兄弟「有活跃消息后代」或「完全无后代」时可切换——无后代的裸 user 是合法
- * 停靠点（严格停点 fork / 分支导航停在 user 消息的正常态，切过去即可重新发问）；
- * 仅「有后代但全部被删/死（回复删光）」不占计数、不从活分支跳入。 */
+/** 可切换兄弟分支：自己恒可停靠；其它兄弟「有消息后代」或「完全无后代」时可切换——
+ * 无后代的裸 user 是合法停靠点（严格停点 fork / 分支导航停在 user 消息的正常态，
+ * 切过去即可重新发问）；仅「有非消息后代但无任何消息后代」不占计数、不从活分支跳入。 */
 const isSwitchableSibling = (selfId: string, id: string, indexes: BranchIndexes): boolean => {
     if (id === selfId) return true
     if (findFirstDescendantMessageId(id, indexes) !== null) return true
     return (indexes.allChildrenMap.get(id) ?? []).length === 0
 }
 
-export const getBranchInfo = (msg: BranchMessageLike, indexes: BranchIndexes): BranchInfo | null => {
+const computeBranchInfo = (msg: BranchMessageLike, indexes: BranchIndexes): BranchInfo | null => {
     if (!msg.entryId) return null
 
     // user 直接路径的父键优先用树链父（/entries parentId）：消息链父（/messages
@@ -240,15 +146,15 @@ export const getBranchInfo = (msg: BranchMessageLike, indexes: BranchIndexes): B
     // 消息链父——树内 parentId===null（root 段首条）是有效键，不能用 ?? 回退
     const treeParent = indexes.entryMap.get(msg.entryId)?.parentId
     const parentKey = (treeParent !== undefined ? treeParent : msg.parentEntryId) || ROOT_PARENT_KEY
-    const liveSiblings = getLiveMessageSiblings(parentKey, indexes)
+    const siblings = getMessageSiblings(parentKey, indexes)
     // user 角色的兄弟列表即分支列表（user 尾锚的导航目标，见 MessageBubble user
-    // footer），跨 role 归一（见 getLiveMessageSiblings 注释）后含同分叉点的回复
+    // footer），跨 role 归一（见 getMessageSiblings 注释）后含同分叉点的回复
     // 分支。与下方 assistant 回退路径的 parentSiblings 保持同口径
     //（isSwitchableSibling）。assistant 直系兄弟不走此过滤：那批 sibling 本身就是
     // 回复级分支，契约见 chat-branch-navigation.test.ts 的既有钉子。
     const ownSiblings = msg.role === 'user'
-        ? liveSiblings.filter(id => isSwitchableSibling(msg.entryId!, id, indexes))
-        : liveSiblings
+        ? siblings.filter(id => isSwitchableSibling(msg.entryId!, id, indexes))
+        : siblings
     if (ownSiblings.length > 1) {
         const currentIndex = ownSiblings.indexOf(msg.entryId)
         if (currentIndex >= 0) {
@@ -259,11 +165,11 @@ export const getBranchInfo = (msg: BranchMessageLike, indexes: BranchIndexes): B
     if (msg.role !== 'assistant') return null
 
     const parentMessage = findNearestMessageAncestor(msg.parentEntryId, indexes)
-    if (!parentMessage || isDeletedEntry(parentMessage)) {
+    if (!parentMessage) {
         return null
     }
 
-    const parentSiblings = getLiveMessageSiblings(parentMessage.parentId || ROOT_PARENT_KEY, indexes)
+    const parentSiblings = getMessageSiblings(parentMessage.parentId || ROOT_PARENT_KEY, indexes)
         .filter(id => isSwitchableSibling(parentMessage.id, id, indexes))
 
     if (parentSiblings.length <= 1) {
@@ -279,4 +185,15 @@ export const getBranchInfo = (msg: BranchMessageLike, indexes: BranchIndexes): B
         siblings: parentSiblings,
         currentIndex: parentIndex,
     }
+}
+
+export const getBranchInfo = (msg: BranchMessageLike, indexes: BranchIndexes): BranchInfo | null => {
+    if (!msg.entryId) return null
+    const cacheKey = `${msg.role}:${msg.entryId}:${msg.parentEntryId ?? ''}`
+    if (indexes.branchInfoCache.has(cacheKey)) {
+        return indexes.branchInfoCache.get(cacheKey) ?? null
+    }
+    const result = computeBranchInfo(msg, indexes)
+    indexes.branchInfoCache.set(cacheKey, result)
+    return result
 }

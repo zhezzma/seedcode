@@ -65,7 +65,10 @@ test('branch navigation is hidden while busy (not rendered, not frozen)', () => 
     // 但要保留失败提示
     const home = readSrc('src/views/HomeView.vue')
     const navigateIdx = home.indexOf('const navigateBranch = async (msg: DisplayMessage')
-    const navFn = home.slice(navigateIdx, home.indexOf('// Voice Chat', navigateIdx))
+    assert.ok(navigateIdx >= 0, 'navigateBranch function should exist in HomeView.vue')
+    const endIdx = home.indexOf('const handleClickOutside = ', navigateIdx)
+    assert.ok(endIdx > navigateIdx, 'navigateBranch end anchor should exist after navigateBranch')
+    const navFn = home.slice(navigateIdx, endIdx)
     assert.ok(
         !navFn.includes('isBusy.value'),
         'navigateBranch should not duplicate the freeze (nav is hidden while busy)',

@@ -12,14 +12,6 @@ export const INPUT_DRAFT_ATTACHMENTS_TOTAL_MAX_LENGTH = 4 * 1024 * 1024
 
 /** 序列化超限的 session key：内存保留但跳过落盘（persist 时排除），刷新后丢。模块级：随 store 生命周期，勿在加载路径写入 */
 const unpersistableDraftAttachmentKeys = new Set<string>()
-/** 旧版 /new 草稿哨兵：不分网关，本地/远程切换会窜台，已废弃（load 时剥离，不迁移——草稿是临时态） */
-const LEGACY_NEW_SESSION_DRAFT_KEY = '__new_session__'
-/** /new 新会话页没有 sessionKey，其输入草稿按激活网关条目落到哨兵 key：
- *  各条目是不同服务器的输入框，且切换账号时 switchGateway 会把路由改写到 /new
- *  再 reload，共用单值哨兵会让一台服务器上打的草稿在另一台上恢复出来。
- *  旧版的两个模式哨兵（__new_session_local__ / __new_session_remote__）同样废弃：
- *  local 条目 id 固定为 'local' 恰好兼容旧 local 哨兵，remote 条目 id 是随机 uuid。 */
-const LEGACY_REMOTE_NEW_SESSION_DRAFT_KEY = '__new_session_remote__'
 
 /** 按网关条目 id 取 /new 草稿哨兵 key（id 由调用方从激活条目取：store 不感知网关，避免循环依赖）。 */
 export const newSessionDraftKeyFor = (gatewayId: string): string => `__new_session_${gatewayId}__`
@@ -123,11 +115,7 @@ export const loadDraftsForTest = (storage: Storage | null | undefined): Record<s
     try {
         const raw = storage?.getItem(INPUT_DRAFTS_STORAGE_KEY)
         if (!raw) return {}
-        const normalized = normalizeDraftRecord(JSON.parse(raw))
-        // 废弃哨兵剥离：否则旧键残留在 record 里永远清不掉
-        delete normalized[LEGACY_NEW_SESSION_DRAFT_KEY]
-        delete normalized[LEGACY_REMOTE_NEW_SESSION_DRAFT_KEY]
-        return normalized
+        return normalizeDraftRecord(JSON.parse(raw))
     } catch (error) {
         console.error('Failed to load input drafts:', error)
         return {}
@@ -170,6 +158,12 @@ export const useInputHistoryStore = defineStore('input-history', {
 
     actions: {
         persist() {
+            this.persistHistories()
+            this.persistDrafts()
+            this.persistDraftAttachments()
+        },
+
+        persistHistories() {
             try {
                 const storage = getStorage()
                 if (!storage) return
@@ -179,35 +173,57 @@ export const useInputHistoryStore = defineStore('input-history', {
                 } else {
                     storage.setItem(INPUT_HISTORY_STORAGE_KEY, JSON.stringify(this.histories))
                 }
+            } catch (error) {
+                console.error('Failed to persist input history:', error)
+            }
+        },
+
+        persistDrafts() {
+            try {
+                const storage = getStorage()
+                if (!storage) return
 
                 if (Object.keys(this.drafts).length === 0) {
                     storage.removeItem(INPUT_DRAFTS_STORAGE_KEY)
                 } else {
                     storage.setItem(INPUT_DRAFTS_STORAGE_KEY, JSON.stringify(this.drafts))
                 }
-
-                this.persistDraftAttachments(storage)
             } catch (error) {
-                console.error('Failed to persist input history:', error)
+                console.error('Failed to persist input drafts:', error)
             }
         },
 
         /** 附件草稿落盘：超限会话跳过；剩余条目超总预算时从最早写入的会话开始整会话淘汰（内存保留） */
-        persistDraftAttachments(storage: Storage) {
-            const persistable: Record<string, PersistedDraftAttachment[]> = {}
-            for (const [k, v] of Object.entries(this.draftAttachments)) {
-                if (!unpersistableDraftAttachmentKeys.has(k)) persistable[k] = v
-            }
-            let keys = Object.keys(persistable)
-            while (keys.length > 0 && JSON.stringify(persistable).length > INPUT_DRAFT_ATTACHMENTS_TOTAL_MAX_LENGTH) {
-                delete persistable[keys.shift() as string]
-                keys = Object.keys(persistable)
-            }
+        persistDraftAttachments(storage?: Storage) {
+            try {
+                const target = storage ?? getStorage()
+                if (!target) return
 
-            if (keys.length === 0) {
-                storage.removeItem(INPUT_DRAFT_ATTACHMENTS_STORAGE_KEY)
-            } else {
-                storage.setItem(INPUT_DRAFT_ATTACHMENTS_STORAGE_KEY, JSON.stringify(persistable))
+                // 每条仅序列化一次并累计精确总长，淘汰只做 O(1) 减法，避免 while 内外重复全量 JSON.stringify
+                const entries: string[] = []
+                let totalLength = 2 // "{}"
+                for (const [k, v] of Object.entries(this.draftAttachments)) {
+                    if (unpersistableDraftAttachmentKeys.has(k)) continue
+                    const entry = `${JSON.stringify(k)}:${JSON.stringify(v)}`
+                    totalLength += entry.length + (entries.length > 0 ? 1 : 0)
+                    entries.push(entry)
+                }
+
+                let start = 0
+                while (start < entries.length && totalLength > INPUT_DRAFT_ATTACHMENTS_TOTAL_MAX_LENGTH) {
+                    const remaining = entries.length - start
+                    totalLength -= entries[start].length + (remaining > 1 ? 1 : 0)
+                    start++
+                }
+
+                if (start >= entries.length) {
+                    target.removeItem(INPUT_DRAFT_ATTACHMENTS_STORAGE_KEY)
+                } else {
+                    const serialized = `{${(start === 0 ? entries : entries.slice(start)).join(',')}}`
+                    target.setItem(INPUT_DRAFT_ATTACHMENTS_STORAGE_KEY, serialized)
+                }
+            } catch (error) {
+                console.error('Failed to persist input draft attachments:', error)
             }
         },
 
@@ -226,7 +242,7 @@ export const useInputHistoryStore = defineStore('input-history', {
             }
 
             this.histories[key] = history
-            this.persist()
+            this.persistHistories()
         },
 
         /** 记录 session 当前输入框内容（草稿）；空文本表示清除 */
@@ -238,14 +254,14 @@ export const useInputHistoryStore = defineStore('input-history', {
             if (!value) {
                 if (key in this.drafts) {
                     delete this.drafts[key]
-                    this.persist()
+                    this.persistDrafts()
                 }
                 return
             }
 
             if (this.drafts[key] === value) return
             this.drafts[key] = value
-            this.persist()
+            this.persistDrafts()
         },
 
         /** 记录 session 当前输入框附件（草稿）；空列表表示清除。
@@ -261,52 +277,70 @@ export const useInputHistoryStore = defineStore('input-history', {
                 // 与加载侧 normalize 对齐：图片走 dataUrl、文件走 content，两者必居其一
                 .filter(a => a.dataUrl || a.content)
 
-            const serialized = JSON.stringify(value)
-
             if (value.length === 0) {
                 unpersistableDraftAttachmentKeys.delete(key)
                 if (key in this.draftAttachments) {
                     delete this.draftAttachments[key]
-                    this.persist()
+                    this.persistDraftAttachments()
                 }
                 return
             }
 
+            const serialized = JSON.stringify(value)
+
             // 去重早退（含超限内存副本的重复写入）：不得触碰 unpersistable 标记
-            if (JSON.stringify(this.draftAttachments[key] ?? []) === serialized) return
+            if (key in this.draftAttachments && JSON.stringify(this.draftAttachments[key]) === serialized) return
 
             if (serialized.length > INPUT_DRAFT_ATTACHMENTS_MAX_LENGTH) {
                 // 超限：内存保留（切会话可从 store 恢复），仅跳过落盘（刷新后丢）；
-                // 立即 persist 一次以排除残留的旧存储条目
+                // 立即 persistDraftAttachments 一次以排除残留的旧存储条目
                 unpersistableDraftAttachmentKeys.add(key)
                 this.draftAttachments[key] = value
-                this.persist()
+                this.persistDraftAttachments()
                 return
             }
 
             unpersistableDraftAttachmentKeys.delete(key)
             this.draftAttachments[key] = value
-            this.persist()
+            this.persistDraftAttachments()
         },
 
         removeSessionHistory(sessionKey: string) {
             const key = sessionKey.trim()
-            if (!key || (!(key in this.histories) && !(key in this.drafts) && !(key in this.draftAttachments))) return
+            if (!key) return
 
-            delete this.histories[key]
-            // 会话已删除，其输入草稿与附件草稿一并清理
-            delete this.drafts[key]
-            delete this.draftAttachments[key]
+            const hasHistory = key in this.histories
+            const hasDraft = key in this.drafts
+            const hasAttachments = key in this.draftAttachments
+            if (!hasHistory && !hasDraft && !hasAttachments) return
+
             unpersistableDraftAttachmentKeys.delete(key)
-            this.persist()
+            if (hasHistory) {
+                delete this.histories[key]
+                this.persistHistories()
+            }
+            if (hasDraft) {
+                // 会话已删除，其输入草稿与附件草稿一并清理
+                delete this.drafts[key]
+                this.persistDrafts()
+            }
+            if (hasAttachments) {
+                delete this.draftAttachments[key]
+                this.persistDraftAttachments()
+            }
         },
 
         clearAll() {
+            const hadHistories = Object.keys(this.histories).length > 0
+            const hadDrafts = Object.keys(this.drafts).length > 0
+            const hadAttachments = Object.keys(this.draftAttachments).length > 0
             this.histories = {}
             this.drafts = {}
             this.draftAttachments = {}
             unpersistableDraftAttachmentKeys.clear()
-            this.persist()
+            if (hadHistories) this.persistHistories()
+            if (hadDrafts) this.persistDrafts()
+            if (hadAttachments) this.persistDraftAttachments()
         },
     },
 })

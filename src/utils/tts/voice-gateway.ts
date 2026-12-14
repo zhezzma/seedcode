@@ -81,7 +81,11 @@ export class VoiceGatewayTTS implements TTSEngine {
         onChunk: (data: Uint8Array) => void,
         onEnd: () => void,
         onError: (err: any) => void
-    }): Promise<void> {
+    }, signal?: AbortSignal): Promise<void> {
+        if (signal?.aborted) {
+            return
+        }
+
         const trimmedText = text.trim()
         if (!trimmedText) {
             callbacks.onError(new Error('TTS text is empty'))
@@ -131,9 +135,18 @@ export class VoiceGatewayTTS implements TTSEngine {
             }, SESSION_INACTIVITY_TIMEOUT_MS)
         }
 
+        const onAbort = () => {
+            if (finished) {
+                return
+            }
+            finished = true
+            disconnect()
+        }
+
         const disconnect = () => {
             clearReadyTimeout()
             clearSessionTimeout()
+            signal?.removeEventListener('abort', onAbort)
 
             if (listenerCleanup) {
                 try {
@@ -145,17 +158,20 @@ export class VoiceGatewayTTS implements TTSEngine {
             }
 
             if (ws) {
+                const conn = ws
+                ws = null
                 try {
-                    ws.disconnect()
+                    Promise.resolve(conn.disconnect()).catch((error) => {
+                        console.warn('Error disconnecting Voice Gateway TTS websocket:', error)
+                    })
                 } catch (error) {
                     console.warn('Error disconnecting Voice Gateway TTS websocket:', error)
                 }
-                ws = null
             }
         }
 
         const sendSynthesize = async () => {
-            if (!ws || synthesizeSent || finished) {
+            if (!ws || synthesizeSent || finished || signal?.aborted) {
                 return
             }
 
@@ -178,8 +194,8 @@ export class VoiceGatewayTTS implements TTSEngine {
                 return
             }
             finished = true
-            callbacks.onError(error instanceof Error ? error : new Error(String(error)))
             disconnect()
+            callbacks.onError(error instanceof Error ? error : new Error(String(error)))
         }
 
         const succeed = () => {
@@ -187,9 +203,11 @@ export class VoiceGatewayTTS implements TTSEngine {
                 return
             }
             finished = true
-            callbacks.onEnd()
             disconnect()
+            callbacks.onEnd()
         }
+
+        signal?.addEventListener('abort', onAbort, { once: true })
 
         readyTimeoutId = setTimeout(() => {
             fail(new Error('Voice Gateway TTS ready timeout'))
@@ -198,79 +216,126 @@ export class VoiceGatewayTTS implements TTSEngine {
         try {
             ws = await WebSocket.connect(wsUrl)
         } catch (error) {
+            if (finished || signal?.aborted) {
+                disconnect()
+                return
+            }
             fail(error)
             return
         }
 
-        const listenerHandle = await Promise.resolve(ws.addListener(async (msg: any) => {
-            if (finished) {
-                return
-            }
+        if (finished || signal?.aborted) {
+            disconnect()
+            return
+        }
 
-            if (msg.type === 'Binary') {
-                if (!audioStarted) {
-                    fail(new Error('Received audio before audio_start'))
+        let listenerHandle: any
+        try {
+            listenerHandle = await Promise.resolve(ws.addListener(async (msg: any) => {
+                if (finished) {
                     return
                 }
 
-                armSessionTimeout()
-                callbacks.onChunk(new Uint8Array(msg.data))
-                return
-            }
-
-            if (msg.type === 'Text') {
-                try {
-                    const message = JSON.parse(msg.data as string)
-                    const type = String(message?.type || '').toLowerCase()
-
-                    if (type === 'ready') {
-                        await sendSynthesize()
+                if (msg.type === 'Binary') {
+                    if (!audioStarted) {
+                        fail(new Error('Received audio before audio_start'))
                         return
                     }
 
-                    if (type === 'audio_start') {
-                        audioStarted = true
-                        armSessionTimeout()
-                        return
-                    }
-
-                    if (type === 'audio_end') {
-                        clearSessionTimeout()
-                        succeed()
-                        return
-                    }
-
-                    if (type === 'error') {
-                        const errorMessage = String(message?.error || message?.message || 'Unknown Voice Gateway TTS error')
-                        fail(new Error(errorMessage))
-                    }
-                } catch (error) {
-                    fail(error)
+                    armSessionTimeout()
+                    callbacks.onChunk(new Uint8Array(msg.data))
+                    return
                 }
-                return
-            }
 
-            if (msg.type === 'Close') {
-                if (!finished) {
-                    const code = msg.data?.code
-                    const reason = msg.data?.reason
-                    fail(new Error(`Voice Gateway TTS connection closed: ${code ?? 'unknown'} ${reason ?? ''}`.trim()))
+                if (msg.type === 'Text') {
+                    try {
+                        const message = JSON.parse(msg.data as string)
+                        const type = String(message?.type || '').toLowerCase()
+
+                        if (type === 'ready') {
+                            await sendSynthesize()
+                            return
+                        }
+
+                        if (type === 'audio_start') {
+                            audioStarted = true
+                            armSessionTimeout()
+                            return
+                        }
+
+                        if (type === 'audio_end') {
+                            clearSessionTimeout()
+                            succeed()
+                            return
+                        }
+
+                        if (type === 'error') {
+                            const errorMessage = String(message?.error || message?.message || 'Unknown Voice Gateway TTS error')
+                            fail(new Error(errorMessage))
+                        }
+                    } catch (error) {
+                        fail(error)
+                    }
+                    return
                 }
+
+                if (msg.type === 'Close') {
+                    if (!finished) {
+                        const code = msg.data?.code
+                        const reason = msg.data?.reason
+                        fail(new Error(`Voice Gateway TTS connection closed: ${code ?? 'unknown'} ${reason ?? ''}`.trim()))
+                    }
+                }
+            }) as any)
+        } catch (err) {
+            if (!finished && !signal?.aborted) {
+                fail(err)
+            } else {
+                disconnect()
             }
-        }) as any)
+            return
+        }
 
         listenerCleanup = resolveListenerCleanup(listenerHandle)
+
+        if (finished || signal?.aborted) {
+            disconnect()
+            return
+        }
 
         try {
             await sendSynthesize()
         } catch (error) {
-            fail(error)
+            if (!finished && !signal?.aborted) {
+                fail(error)
+            }
         }
     }
 
-    async ttsPromise(text: string): Promise<Blob> {
+    async ttsPromise(text: string, signal?: AbortSignal): Promise<Blob> {
         return new Promise((resolve, reject) => {
+            if (signal?.aborted) {
+                reject(new Error('Aborted'))
+                return
+            }
+
             const chunks: Uint8Array[] = []
+            let settled = false
+
+            const onAbort = () => {
+                if (settled) return
+                settled = true
+                reject(new Error('Aborted'))
+            }
+
+            const settle = (fn: () => void) => {
+                if (settled) return
+                settled = true
+                signal?.removeEventListener('abort', onAbort)
+                fn()
+            }
+
+            signal?.addEventListener('abort', onAbort, { once: true })
 
             this.stream(text, {
                 onChunk: (data) => chunks.push(data),
@@ -285,10 +350,10 @@ export class VoiceGatewayTTS implements TTSEngine {
                     }
 
                     const wav = pcm16ToWav(pcm, 24000, 1, 16)
-                    resolve(new Blob([wav] as BlobPart[], { type: 'audio/wav' }))
+                    settle(() => resolve(new Blob([wav] as BlobPart[], { type: 'audio/wav' })))
                 },
-                onError: (err) => reject(err),
-            }).catch(reject)
+                onError: (err) => settle(() => reject(err)),
+            }, signal).catch((err) => settle(() => reject(err)))
         })
     }
 }

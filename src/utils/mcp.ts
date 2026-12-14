@@ -164,7 +164,7 @@ function rotr32(x: number, n: number): number {
     return ((x >>> n) | (x << (32 - n))) | 0
 }
 
-function sha256Hex(input: string): string {
+export function sha256Hex(input: string): string {
     const data = new TextEncoder().encode(input)
     // 填充：msg || 0x80 || 零填充 || 8 字节大端 bit 长度，总长 64 字节对齐
     const totalLen = ((data.length + 9 + 63) >> 6) << 6

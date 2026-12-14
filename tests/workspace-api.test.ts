@@ -292,29 +292,43 @@ test('fetchRawFile: absolute + /assets/ 前缀走公开静态端点，不带 aut
     assert.ok(!headers?.['Authorization'])
 })
 
-test('fetchDownload: absolute scope 走 /api/files/download 且带 auth', async () => {
-    let captured: { url: string, init?: RequestInit } | null = null
+test('downloadToFile: workspace / agent / absolute scope 拼对端点与鉴权头', async () => {
+    const captured: Array<{ url: string; headers: Record<string, string> | undefined }> = []
     globalThis.fetch = (async (url: string, init?: RequestInit) => {
-        captured = { url, init }
-        return new Response(new Blob(['x'], { type: 'application/octet-stream' }), { status: 200 })
+        captured.push({ url, headers: init?.headers as Record<string, string> | undefined })
+        // 返回非 2xx 在 saveUrlToSystemFile 入口即退出（不触碰浏览器 DOM/setTimeout），
+        // 同时验证 downloadToFile → rawRequestTarget 的 URL 与鉴权头构造。
+        return new Response(JSON.stringify({ ok: false, error: 'probe' }), { status: 404 })
     }) as any
-    await api.fetchDownload('coder', '/tmp/pics/a.zip', 'absolute')
-    assert.match(captured!.url, /\/api\/files\/download\?path=%2Ftmp%2Fpics%2Fa\.zip$/)
-    assert.equal((captured!.init!.headers as Record<string, string>)['Authorization'], 'Bearer tk')
+
+    await assert.rejects(() => api.downloadToFile('coder', 'a.zip', 'a.zip'), /probe/)
+    await assert.rejects(() => api.downloadToFile('coder', 'a.zip', 'a.zip', 'agent'), /probe/)
+    await assert.rejects(() => api.downloadToFile('coder', '/tmp/pics/a.zip', 'a.zip', 'absolute'), /probe/)
+
+    assert.match(captured[0].url, /\/api\/agents\/coder\/workspace\/download\?path=a\.zip$/)
+    assert.equal(captured[0].headers?.['Authorization'], 'Bearer tk')
+    assert.match(captured[1].url, /\/api\/agents\/coder\/workspace\/agent-download\?path=a\.zip$/)
+    assert.equal(captured[1].headers?.['Authorization'], 'Bearer tk')
+    assert.match(captured[2].url, /\/api\/files\/download\?path=%2Ftmp%2Fpics%2Fa\.zip$/)
+    assert.equal(captured[2].headers?.['Authorization'], 'Bearer tk')
 })
 
-test('fetchDownload: absolute + /assets/ 前缀直连公开静态端点，不带 auth', async () => {
+test('downloadToFile: absolute + /assets/ 前缀直连公开静态端点，不带 auth', async () => {
     // 与 fetchRawFile 同构：/assets URL 不是文件系统路径，/api/files/download 只认
     // 真实绝对路径，直接拼公开端点访问（无需 auth）。
-    let captured: { url: string, init?: RequestInit } | null = null
+    let captured: { url: string; init?: RequestInit } | null = null
     globalThis.fetch = (async (url: string, init?: RequestInit) => {
         captured = { url, init }
-        return new Response(new Blob(['x'], { type: 'image/png' }), { status: 200 })
+        return new Response(JSON.stringify({ ok: false, error: 'probe' }), { status: 404 })
     }) as any
-    await api.fetchDownload(
-        'coder',
-        '/assets/images/session/01a04b48-13ca-79bd-9be7-1375e7b2d4bd/image-x.png',
-        'absolute',
+    await assert.rejects(
+        () => api.downloadToFile(
+            'coder',
+            '/assets/images/session/01a04b48-13ca-79bd-9be7-1375e7b2d4bd/image-x.png',
+            'image-x.png',
+            'absolute',
+        ),
+        /probe/,
     )
     assert.match(
         captured!.url,
@@ -325,13 +339,17 @@ test('fetchDownload: absolute + /assets/ 前缀直连公开静态端点，不带
     assert.ok(!headers?.['Authorization'])
 })
 
-test('fetchDownload: absolute scope 非 2xx 解析 {error} 抛 WorkspaceApiError', async () => {
+test('downloadToFile: 非 2xx 解析 {error} 抛出错误；fetchRawFile 非 2xx 抛 WorkspaceApiError', async () => {
     globalThis.fetch = (async () => {
         return new Response(JSON.stringify({ ok: false, error: 'File does not exist' }), { status: 404 })
     }) as any
     await assert.rejects(
-        () => api.fetchDownload('coder', '/tmp/nope.bin', 'absolute'),
+        () => api.downloadToFile('coder', '/tmp/nope.bin', 'nope.bin', 'absolute'),
         (err: any) => /File does not exist/.test(err.message),
+    )
+    await assert.rejects(
+        () => api.fetchRawFile('coder', '/tmp/nope.png', 'absolute'),
+        (err: any) => err.name === 'WorkspaceApiError' && err.code === 404 && /File does not exist/.test(err.message),
     )
 })
 

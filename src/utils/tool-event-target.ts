@@ -21,7 +21,6 @@ interface ChatMessageLike {
 interface ToolCallBlockLike {
     type: string
     id?: string
-    toolCallId?: string
     [k: string]: any
 }
 
@@ -40,7 +39,7 @@ export function findToolBlockInMessages(
         if (!Array.isArray(content)) continue
         for (let j = content.length - 1; j >= 0; j--) {
             const item = content[j] as ToolCallBlockLike
-            if (item?.type === 'toolCall' && (item.id === toolCallId || item.toolCallId === toolCallId)) {
+            if (item?.type === 'toolCall' && item.id === toolCallId) {
                 return item
             }
         }

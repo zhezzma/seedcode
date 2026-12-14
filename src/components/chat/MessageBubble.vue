@@ -1,3 +1,10 @@
+<script lang="ts">
+import { useMediaQuery } from '@vueuse/core'
+
+const isNarrowViewport = useMediaQuery('(max-width: 1023px)')
+const isMobileUA = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+</script>
+
 <script setup lang="ts">
 import {
     ClipboardIcon,
@@ -18,13 +25,13 @@ import ThinkingBlock from './ThinkingBlock.vue'
 import { A2UIRenderer } from '../a2ui'
 import { handleA2UIAction } from '../../composables/useA2UIActions'
 import { reservedImageStyle, recordImageElementDimensions } from '../../utils/imageDimensions'
+import { resolveDisplayImageSrc } from '../../utils/session-image-gallery'
 import { getSurface } from '../../composables/useA2UISurfaces'
 import { useChatState } from '../../composables/useChatState'
 import { getSessionCapabilities } from '../../composables/useSessionsState'
 import { useTTS } from '../../composables/useTTS'
 import { computeBlockKeys } from '../../utils/blockKeys'
 import type { DisplayMessage } from '../../composables/useChatMessages'
-import { useMediaQuery } from '@vueuse/core'
 import { findMessageBlockView } from '../../extensions/extension-runtime'
 import { resolveLocalizedLabel, type ExtensionUiManifestEntry } from '../../extensions/types'
 import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
@@ -67,8 +74,6 @@ const { t, locale } = useI18n()
 const allowBranching = computed(() => !props.readonly && getSessionCapabilities(chatState.currentSession).branching)
 const uiSettings = useUiSettingsStore()
 // chat-bubble 是 daisyUI 的亮色风格气泡，深色模式下不加，避免灰阶大卡片观感
-const isNarrowViewport = useMediaQuery('(max-width: 1023px)')
-const isMobileUA = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
 const hiddenAssistantBubbleBg = computed(() => uiSettings.isDark || isNarrowViewport.value || isMobileUA)
 const chatState = useChatState()
 const { currentReadingMsgId } = useTTS()
@@ -166,16 +171,6 @@ const isAvatarUrl = (avatar: string | null | undefined): boolean => {
     return avatar.startsWith('http') || avatar.startsWith('data:') || avatar.startsWith('/')
 }
 
-const getImageSrc = (source: any): string => {
-    if (!source) return ''
-    if (source.url) return source.url
-    if (source.type === 'url' && source.data) return source.data
-    const data = source.data || ''
-    if (data.startsWith('data:') || data.startsWith('http')) return data
-    if (data) return `data:${source.media_type || 'image/png'};base64,${data}`
-    return ''
-}
-
 // 当前 Agent 信息直接从 chatState 获取，无需额外 watch 和查询
 /** 图片首次加载完成时记录自然尺寸（尺寸缓存），供后续渲染 aspect-ratio 预留空间
  *  （虚拟列表行重挂载时 <img> 全新 DOM，不预留会从 0 高度重新长高，行高跳变） */
@@ -251,7 +246,7 @@ const userParsedBlocks = computed(() => {
         else if (block.type === 'image') {
             result.push({
                 type: 'image',
-                src: getImageSrc(block.source)
+                src: resolveDisplayImageSrc(block.source)
             })
         }
         else {
@@ -573,15 +568,15 @@ const extBlockViewMap = computed(() => {
                         <div v-for="(imgBlock, i) in block.images" :key="i"
                             class="rounded-lg overflow-hidden border border-base-300 cursor-pointer relative group/att"
                             :class="block.images.length > 1 ? 'aspect-square' : ''"
-                            @click="openLightbox(getImageSrc(imgBlock.source))">
-                            <img :src="getImageSrc(imgBlock.source)" class="w-full h-full"
+                            @click="openLightbox(resolveDisplayImageSrc(imgBlock.source))">
+                            <img :src="resolveDisplayImageSrc(imgBlock.source)" class="w-full h-full"
                                 :class="block.images.length === 1 ? 'max-w-full max-h-[300px] object-contain flex-none' : 'object-cover'"
-                                :style="reservedImageStyle(getImageSrc(imgBlock.source))" @load="onBubbleImageLoad" />
+                                :style="reservedImageStyle(resolveDisplayImageSrc(imgBlock.source))" @load="onBubbleImageLoad" />
                             <div
                                 class="absolute inset-0 bg-base-content/0 group-hover/att:bg-base-content/10 transition-all duration-200 flex items-center justify-center pointer-events-none">
                             </div>
                             <!-- Download Button -->
-                            <button @click.stop="downloadImage(getImageSrc(imgBlock.source))"
+                            <button @click.stop="downloadImage(resolveDisplayImageSrc(imgBlock.source))"
                                 class="absolute top-2 right-2 p-1.5 rounded-full bg-black/40 text-white backdrop-blur-sm border border-white/20 hover:bg-black/60 md:opacity-0 group-hover/att:opacity-100 transition-opacity z-10"
                                 :title="$t('chat.downloadImage')">
                                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2"

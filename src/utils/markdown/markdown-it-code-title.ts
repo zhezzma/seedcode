@@ -33,6 +33,7 @@ type RulesArgs = [Array<{
 
 const defaultOptions: Options = {
   svg: '',
+  buttonClass: '',
   buttonStyle: '',
   collapseButtonClass: '',
   collapseButtonStyle: '',
@@ -104,12 +105,9 @@ const renderCode = (
       ? `<iframe class="code-preview-frame" sandbox="allow-same-origin" title="Preview"${isSvg ? ` srcdoc="${previewAttr}"` : ` data-srcdoc="${previewAttr}"`}></iframe>`
       : ''
 
-    // Generate a unique ID for the code block header
-    const headerId = `code-header-${Math.random().toString(36).substring(2, 9)}`;
-
     return `
 <div class="markdown-it-code-title">
-  <div id="${headerId}" class="code-header ${options.headerClass}" style="${options.headerStyle}">
+  <div class="code-header ${options.headerClass}" style="${options.headerStyle}">
     <div class="code-header-left">
       <span class="code-language">${escapeHtml(language)}</span>
       <button class="code-collapse-button ${options.collapseButtonClass}" style="${options.collapseButtonStyle}" title="Toggle code" >
@@ -145,200 +143,9 @@ const renderCode = (
   }
 }
 
-export default (md: any, options: Options) => {
-  md.renderer.rules.code_block = renderCode(
-    md.renderer.rules.code_block,
-    options
-  )
-  md.renderer.rules.fence = renderCode(md.renderer.rules.fence, options)
-  // 将复制代码的函数和回调函数绑定到window对象，以便在HTML中使用
-  if (typeof window !== 'undefined') {
-    if (!(window as any).copyCodeToClipboard) {
-      (window as any).copyCodeToClipboard = (button: HTMLElement) => {
-        const code = button.dataset.clipboardText || ''
-        writeClipboard(code).then(function () {
-          options.onCopySuccess && options.onCopySuccess(code, button)
-        }).catch(function (error) {
-          options.onCopyError && options.onCopyError(error, button)
-        });
-      };
-    }
+const STYLE_ELEMENT_ID = 'markdown-it-code-title-styles'
 
-    if (!(window as any).toggleCodePreview) {
-      (window as any).toggleCodePreview = (button: HTMLElement) => {
-        const codeBlock = button.closest('.markdown-it-code-title');
-        if (!codeBlock) return;
-        const codeContent = codeBlock.querySelector('.code-content');
-        const previewContent = codeBlock.querySelector('.code-preview');
-
-        if (!codeContent || !previewContent) return;
-
-        if (previewContent.classList.contains('hidden')) {
-          // html/xml 预览惰性加载：首次展开才把 data-srcdoc 赋给 srcdoc，
-          // 避免隐藏 iframe 提前加载外链资源。内容已在渲染期存入属性，
-          // 不再走 innerHTML 赋值（原实现即此处的 XSS 注入点）。
-          const frame = previewContent.querySelector('iframe[data-srcdoc]');
-          if (frame && !frame.hasAttribute('srcdoc')) {
-            frame.setAttribute('srcdoc', frame.getAttribute('data-srcdoc') || '');
-            frame.removeAttribute('data-srcdoc');
-          }
-          previewContent.classList.remove('hidden');
-          codeContent.classList.add('hidden');
-          button.classList.add('active');
-        } else {
-          previewContent.classList.add('hidden');
-          codeContent.classList.remove('hidden');
-          button.classList.remove('active');
-        }
-      };
-    }
-
-    if (!(window as any).resizeCodePreview) {
-      // sandbox="allow-same-origin"（无 allow-scripts）使父文档可读取 frame 文档以自适应高度，
-      // 同时内嵌脚本因缺少 allow-scripts 无法执行
-      (window as any).resizeCodePreview = (iframe: HTMLIFrameElement) => {
-        const measure = () => {
-          try {
-            const doc = iframe.contentDocument;
-            if (!doc || !doc.body) return;
-            const svg = doc.querySelector('svg');
-            let h = 0;
-            if (svg) {
-              h = Math.ceil(svg.getBoundingClientRect().height);
-            }
-            if (!h) {
-              h = Math.max(doc.body.scrollHeight, doc.documentElement.scrollHeight);
-            }
-            if (h > 0) iframe.style.height = `${h + 16}px`;
-          } catch { /* 沙箱不可达时保持默认高度 */ }
-        };
-        measure();
-        // 外链图片等子资源晚于 onload 改变布局，延迟补测一次
-        setTimeout(measure, 300);
-      };
-    }
-
-    if (!(window as any).fullscreenCodeContent) {
-      (window as any).fullscreenCodeContent = (button: HTMLElement) => {
-        const code = button.dataset.clipboardText || ''
-        options.onFullscreen && options.onFullscreen(code, button)
-      };
-    }
-
-    if (!(window as any).toggleCodeCollapse) {
-      (window as any).toggleCodeCollapse = (element: HTMLElement) => {
-        const codeBlock = element.closest('.markdown-it-code-title');
-        if (!codeBlock) return;
-        const codeContent = codeBlock.querySelector('.code-content');
-        const previewContent = codeBlock.querySelector('.code-preview');
-        const collapseButton = element.querySelector('.code-collapse-button') || element;
-        const scrollTopButton = codeBlock.querySelector('.code-scroll-top-button');
-
-        if (!codeContent) return;
-
-        // Toggle collapsed class on content
-        codeContent.classList.toggle('collapsed');
-        if (previewContent) {
-          previewContent.classList.toggle('collapsed');
-        }
-
-        // Toggle collapsed class on button for rotation
-        collapseButton.classList.toggle('collapsed');
-
-        // Hide scroll-top button when collapsed
-        if (scrollTopButton) {
-          if (codeContent.classList.contains('collapsed')) {
-            scrollTopButton.classList.add('hidden');
-          } else {
-            scrollTopButton.classList.remove('hidden');
-          }
-        }
-      };
-    }
-
-    if (!(window as any).scrollToElement) {
-      // 不含120偏移量的版本
-      // (window as any).scrollToElement = (elementId: string) => {
-      //   const element = document.getElementById(elementId);
-      //   if (element) {
-      //     element.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      //   }
-      // };
-
-      (window as any).scrollToElement = (elementId: string) => {
-        const element = document.getElementById(elementId);
-        if (element) {
-          //查找第一个有滚动条的父元素
-          const getScrollParent = (node: HTMLElement | null): Element => {
-            if (!node) return document.documentElement;
-
-            const overflowY = window.getComputedStyle(node).overflowY;
-            const isScrollable = overflowY !== 'visible' && overflowY !== 'hidden';
-
-            if (isScrollable && node.scrollHeight > node.clientHeight) {
-              return node;
-            }
-            return getScrollParent(node.parentElement) || document.documentElement;
-          };
-
-          const scrollParent = getScrollParent(element);
-
-          // 计算元素相对于滚动父元素的位置
-          const elementRect = element.getBoundingClientRect();
-          const containerRect = scrollParent.getBoundingClientRect();
-
-          // 计算需要滚动的距离（元素顶部到容器顶部的距离，再减去64px的偏移）
-          const scrollTop = elementRect.top - containerRect.top + scrollParent.scrollTop - 120;
-
-          // 滚动到指定位置
-          scrollParent.scrollTo({
-            top: scrollTop,
-            behavior: 'smooth'
-          });
-        }
-      };
-    }
-
-
-
-
-    // 渲染产物不写 onclick=/onload=，交互统一走这里的事件委托（一次性安装）。
-    // 动机：① 未来若启用 CSP（script-src 'self' 会拦内联事件属性，当前 csp 为 null）
-    // 渲染层无需再改；② v-html 注入的节点不逐个绑事件，避免泄漏监听器。
-    // - click 冒泡：按 class 就近匹配目标，分发给上方各处理函数
-    // - load 捕获：load 不冒泡，捕获阶段监听是父文档收到后代 iframe load 的唯一方式
-    if (!(window as any).codeTitleDelegationInstalled) {
-      (window as any).codeTitleDelegationInstalled = true;
-      document.addEventListener('click', (e) => {
-        const target = e.target as HTMLElement | null;
-        if (!target || typeof target.closest !== 'function') return;
-        const w = window as any;
-        const copyBtn = target.closest('.code-copy-button');
-        if (copyBtn) { w.copyCodeToClipboard(copyBtn); return; }
-        const previewBtn = target.closest('.code-preview-button');
-        if (previewBtn) { w.toggleCodePreview(previewBtn); return; }
-        const fullscreenBtn = target.closest('.code-fullscreen-button');
-        if (fullscreenBtn) { w.fullscreenCodeContent(fullscreenBtn); return; }
-        const scrollTopBtn = target.closest('.code-scroll-top-button');
-        if (scrollTopBtn) {
-          // headerId 在渲染期随机生成，无法写在按钮上；从所在容器反查
-          const header = scrollTopBtn.closest('.markdown-it-code-title')?.querySelector('.code-header');
-          if (header && header.id) w.scrollToElement(header.id);
-          return;
-        }
-        const headerLeft = target.closest('.code-header-left');
-        if (headerLeft) w.toggleCodeCollapse(headerLeft);
-      });
-      document.addEventListener('load', (e) => {
-        const t = e.target as HTMLElement | null;
-        if (t && t.classList && t.classList.contains('code-preview-frame')) {
-          (window as any).resizeCodePreview(t as HTMLIFrameElement);
-        }
-      }, true);
-    }
-
-    // 定义你想要注入的CSS样式
-    const css = `
+const CODE_TITLE_CSS = `
 .markdown-it-code-title {
   position: relative;
   border-radius: 6px;
@@ -442,10 +249,6 @@ export default (md: any, options: Options) => {
   display: none;
 }
 
-
-
-
-
 .markdown-it-code-title .code-content {
   position: relative;
   transition: max-height 0.3s ease-out, opacity 0.2s ease;
@@ -500,12 +303,194 @@ export default (md: any, options: Options) => {
 .markdown-it-code-title .code-fullscreen-button:hover {
   opacity: 1;
 }
-`;
-    // 创建一个style元素
-    const style = document.createElement('style');
-    // 适用于其他浏览器
-    style.appendChild(document.createTextNode(css));
-    // 将style元素添加到文档的head部分
-    document.head.appendChild(style);
+`
+
+let delegationInstalled = false
+let activeOnCopySuccess: Options['onCopySuccess']
+let activeOnCopyError: Options['onCopyError']
+let activeOnFullscreen: Options['onFullscreen']
+
+const isNonEmptyCallback = (fn: unknown): fn is (...args: any[]) => any => {
+  if (typeof fn !== 'function') return false
+  const body = fn.toString().replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, '').trim()
+  return !/^(?:function\s*\([^)]*\)|\([^)]*\)\s*=>|\w+\s*=>)\s*\{\s*\}$/.test(body)
+}
+
+// sandbox="allow-same-origin"（无 allow-scripts）使父文档可读取 frame 文档以自适应高度，
+// 同时内嵌脚本因缺少 allow-scripts 无法执行
+export const resizeCodePreview = (iframe: HTMLIFrameElement) => {
+  const measure = () => {
+    try {
+      const doc = iframe.contentDocument;
+      if (!doc || !doc.body) return;
+      const svg = doc.querySelector('svg');
+      let h = 0;
+      if (svg) {
+        h = Math.ceil(svg.getBoundingClientRect().height);
+      }
+      if (!h) {
+        h = Math.max(doc.body.scrollHeight, doc.documentElement.scrollHeight);
+      }
+      if (h > 0) iframe.style.height = `${h + 16}px`;
+    } catch { /* 沙箱不可达时保持默认高度 */ }
+  };
+  measure();
+  // 外链图片等子资源晚于 onload 改变布局，延迟补测一次
+  setTimeout(measure, 300);
+};
+
+const copyCodeToClipboard = (button: HTMLElement) => {
+  const code = button.dataset.clipboardText || ''
+  writeClipboard(code).then(() => {
+    activeOnCopySuccess?.(code, button)
+  }).catch((error) => {
+    activeOnCopyError?.(error, button)
+  });
+};
+
+const toggleCodePreview = (button: HTMLElement) => {
+  const codeBlock = button.closest('.markdown-it-code-title');
+  if (!codeBlock) return;
+  const codeContent = codeBlock.querySelector('.code-content');
+  const previewContent = codeBlock.querySelector('.code-preview');
+
+  if (!codeContent || !previewContent) return;
+
+  if (previewContent.classList.contains('hidden')) {
+    // html/xml 预览惰性加载：首次展开才把 data-srcdoc 赋给 srcdoc，
+    // 避免隐藏 iframe 提前加载外链资源。内容已在渲染期存入属性，
+    // 不再走 innerHTML 赋值（原实现即此处的 XSS 注入点）。
+    const frame = previewContent.querySelector('iframe[data-srcdoc]');
+    if (frame && !frame.hasAttribute('srcdoc')) {
+      frame.setAttribute('srcdoc', frame.getAttribute('data-srcdoc') || '');
+      frame.removeAttribute('data-srcdoc');
+    }
+    previewContent.classList.remove('hidden');
+    codeContent.classList.add('hidden');
+    button.classList.add('active');
+  } else {
+    previewContent.classList.add('hidden');
+    codeContent.classList.remove('hidden');
+    button.classList.remove('active');
+  }
+};
+
+const fullscreenCodeContent = (button: HTMLElement) => {
+  const code = button.dataset.clipboardText || ''
+  activeOnFullscreen?.(code, button)
+};
+
+const toggleCodeCollapse = (element: HTMLElement) => {
+  const codeBlock = element.closest('.markdown-it-code-title');
+  if (!codeBlock) return;
+  const codeContent = codeBlock.querySelector('.code-content');
+  const previewContent = codeBlock.querySelector('.code-preview');
+  const collapseButton = element.querySelector('.code-collapse-button') || element;
+  const scrollTopButton = codeBlock.querySelector('.code-scroll-top-button');
+
+  if (!codeContent) return;
+
+  // Toggle collapsed class on content
+  codeContent.classList.toggle('collapsed');
+  if (previewContent) {
+    previewContent.classList.toggle('collapsed');
+  }
+
+  // Toggle collapsed class on button for rotation
+  collapseButton.classList.toggle('collapsed');
+
+  // Hide scroll-top button when collapsed
+  if (scrollTopButton) {
+    if (codeContent.classList.contains('collapsed')) {
+      scrollTopButton.classList.add('hidden');
+    } else {
+      scrollTopButton.classList.remove('hidden');
+    }
+  }
+};
+
+const scrollToElement = (element: HTMLElement) => {
+  // 查找第一个有滚动条的父元素
+  const getScrollParent = (node: HTMLElement | null): Element => {
+    if (!node) return document.documentElement;
+
+    const overflowY = window.getComputedStyle(node).overflowY;
+    const isScrollable = overflowY !== 'visible' && overflowY !== 'hidden';
+
+    if (isScrollable && node.scrollHeight > node.clientHeight) {
+      return node;
+    }
+    return getScrollParent(node.parentElement) || document.documentElement;
+  };
+
+  const scrollParent = getScrollParent(element);
+  const elementRect = element.getBoundingClientRect();
+  const containerRect = scrollParent.getBoundingClientRect();
+  const scrollTop = elementRect.top - containerRect.top + scrollParent.scrollTop - 120;
+
+  scrollParent.scrollTo({
+    top: scrollTop,
+    behavior: 'smooth'
+  });
+};
+
+export default (md: any, options: Options) => {
+  md.renderer.rules.code_block = renderCode(
+    md.renderer.rules.code_block,
+    options
+  )
+  md.renderer.rules.fence = renderCode(md.renderer.rules.fence, options)
+
+  // 仅当调用方传入非空回调时更新，避免无参 createMarkdownItInstance() 锁死或覆盖真实回调
+  if (isNonEmptyCallback(options?.onCopySuccess)) {
+    activeOnCopySuccess = options.onCopySuccess
+  }
+  if (isNonEmptyCallback(options?.onCopyError)) {
+    activeOnCopyError = options.onCopyError
+  }
+  if (isNonEmptyCallback(options?.onFullscreen)) {
+    activeOnFullscreen = options.onFullscreen
+  }
+
+  if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    // 渲染产物不写 onclick=/onload=，交互统一走这里的事件委托（一次性安装）。
+    // 动机：① 未来若启用 CSP（script-src 'self' 会拦内联事件属性，当前 csp 为 null）
+    // 渲染层无需再改；② v-html 注入的节点不逐个绑事件，避免泄漏监听器。
+    // - click 冒泡：按 class 就近匹配目标，分发给上方各处理函数
+    // - load 捕获：load 不冒泡，捕获阶段监听是父文档收到后代 iframe load 的唯一方式
+    if (!delegationInstalled) {
+      delegationInstalled = true;
+      document.addEventListener('click', (e) => {
+        const target = e.target as HTMLElement | null;
+        if (!target || typeof target.closest !== 'function') return;
+        const copyBtn = target.closest('.code-copy-button') as HTMLElement | null;
+        if (copyBtn) { copyCodeToClipboard(copyBtn); return; }
+        const previewBtn = target.closest('.code-preview-button') as HTMLElement | null;
+        if (previewBtn) { toggleCodePreview(previewBtn); return; }
+        const fullscreenBtn = target.closest('.code-fullscreen-button') as HTMLElement | null;
+        if (fullscreenBtn) { fullscreenCodeContent(fullscreenBtn); return; }
+        const scrollTopBtn = target.closest('.code-scroll-top-button') as HTMLElement | null;
+        if (scrollTopBtn) {
+          const header = scrollTopBtn.closest('.markdown-it-code-title')?.querySelector('.code-header') as HTMLElement | null;
+          if (header) scrollToElement(header);
+          return;
+        }
+        const headerLeft = target.closest('.code-header-left') as HTMLElement | null;
+        if (headerLeft) toggleCodeCollapse(headerLeft);
+      });
+      document.addEventListener('load', (e) => {
+        const t = e.target as HTMLElement | null;
+        if (t && t.classList && t.classList.contains('code-preview-frame')) {
+          resizeCodePreview(t as HTMLIFrameElement);
+        }
+      }, true);
+    }
+
+    if (!document.getElementById(STYLE_ELEMENT_ID) && document.head) {
+      const style = document.createElement('style');
+      style.id = STYLE_ELEMENT_ID;
+      style.appendChild(document.createTextNode(CODE_TITLE_CSS));
+      document.head.appendChild(style);
+    }
   }
 }

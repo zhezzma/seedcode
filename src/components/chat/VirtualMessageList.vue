@@ -3,8 +3,11 @@
  * 模块级别的高度缓存，按 item key 存储测量高度。
  * 在组件卸载/重新挂载时保持数据（如首页 v-if 切换导致组件销毁并重建）。
  * 必须放在 <script>（非 setup）中，才是真正的模块级别代码。
+ * 上界 5000 条（超出按写入序驱逐最早条目），防止长期跨会话积累无限增长。
  */
+const MAX_GLOBAL_HEIGHTS = 5000
 const globalHeights: Record<string, number> = {}
+const globalHeightOrder = new Set<string>()
 </script>
 
 <script setup lang="ts">
@@ -49,6 +52,8 @@ const emit = defineEmits<{
 // ──────────────────────────────────────────────────────────────────────────
 // 视口上下额外渲染的像素范围（缓冲区）
 const OVERSCAN_PX = 1200
+// 容器尚未绑定时预挂载末尾行数（避免数百条历史消息一次性全量挂载）
+const INITIAL_FALLBACK_COUNT = 20
 // 行底部内边距（替代 CSS gap，使 ResizeObserver 能测量完整高度）
 const ROW_GAP = 16 // px，等同于 space-y-4 / gap-4
 // 未测量消息的预估高度
@@ -74,6 +79,8 @@ let ro: ResizeObserver | null = null
 
 // key → DOM 元素的映射
 const rowEls = new Map<string, HTMLElement>()
+// key → 模板 :ref 回调缓存，避免每次重渲生成新函数导致全行 ResizeObserver unobserve+observe 风暴
+const rowRefCallbacks = new Map<string, (el: Element | null) => void>()
 
 // ──────────────────────────────────────────────────────────────────────────
 // 辅助方法
@@ -81,8 +88,33 @@ const rowEls = new Map<string, HTMLElement>()
 const itemKey = (msg: DisplayMessage, index: number) =>
     msg.entryId ?? `idx-${index}`
 
+const areSetsEqual = (a: Set<string>, b: Set<string>): boolean => {
+    if (a.size !== b.size) return false
+    for (const key of a) {
+        if (!b.has(key)) return false
+    }
+    return true
+}
+
 const getHeight = (key: string): number =>
     heights.value[key] ?? ESTIMATED_HEIGHT
+
+const setHeight = (key: string, height: number): void => {
+    heights.value[key] = height
+    globalHeightOrder.delete(key)
+    globalHeightOrder.add(key)
+    while (globalHeightOrder.size > MAX_GLOBAL_HEIGHTS) {
+        const oldestKey = globalHeightOrder.keys().next().value
+        if (oldestKey === undefined) break
+        globalHeightOrder.delete(oldestKey)
+        delete heights.value[oldestKey]
+    }
+}
+
+const deleteHeight = (key: string): void => {
+    delete heights.value[key]
+    globalHeightOrder.delete(key)
+}
 
 const estimateTopForKey = (targetKey: string): number => {
     let top = 0
@@ -120,8 +152,17 @@ const updateVisibleRange = () => {
     const container = props.scrollContainer
 
     if (!container) {
-        // 容器尚未挂载 — 回退渲染全部
-        visibleKeys.value = new Set(enrichedItems.value.map(i => i.key))
+        // 容器尚未挂载 — 仅预挂载末尾少量行，避免一次性全量挂载数百条历史消息；
+        // 待 scrollContainer 绑定后 watch 会立即按视口重算可见窗口
+        const items = enrichedItems.value
+        const start = Math.max(0, items.length - INITIAL_FALLBACK_COUNT)
+        const initial = new Set<string>()
+        for (let i = start; i < items.length; i++) {
+            initial.add(items[i].key)
+        }
+        if (!areSetsEqual(visibleKeys.value, initial)) {
+            visibleKeys.value = initial
+        }
         return
     }
 
@@ -194,8 +235,12 @@ const updateVisibleRange = () => {
         if (rowEls.get(key)?.querySelector('[data-editing]')) next.add(key)
     }
 
-    visibleKeys.value = next
-    activeKey.value = centerKey
+    if (!areSetsEqual(visibleKeys.value, next)) {
+        visibleKeys.value = next
+    }
+    if (activeKey.value !== centerKey) {
+        activeKey.value = centerKey
+    }
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -224,7 +269,7 @@ const setupRO = () => {
                     // 偏高、下方行偏移漂移）
                     scheduleRowRemeasure(rowEl)
                 } else {
-                    heights.value[key] = newH
+                    setHeight(key, newH)
                     changed = true
                 }
             }
@@ -269,29 +314,61 @@ const unobserveEl = (el: HTMLElement) => {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// 模板 ref 回调（Vue 对每个 v-if 行调用）
+// 模板 ref 回调（Vue 对每个 v-if 行调用；按 key 缓存回调避免每次重渲重绑 RO）
 // ──────────────────────────────────────────────────────────────────────────
-const setRowRef = (key: string) => (el: Element | null) => {
-    if (el instanceof HTMLElement) {
-        rowEls.set(key, el)
-        observeEl(el, key)
-    } else {
-        const old = rowEls.get(key)
-        if (old) {
-            unobserveEl(old)
-            rowEls.delete(key)
+const setRowRef = (key: string) => {
+    let cb = rowRefCallbacks.get(key)
+    if (!cb) {
+        cb = (el: Element | null) => {
+            if (el instanceof HTMLElement) {
+                const prev = rowEls.get(key)
+                if (prev === el) return
+                if (prev) unobserveEl(prev)
+                rowEls.set(key, el)
+                observeEl(el, key)
+            } else {
+                const old = rowEls.get(key)
+                if (old) {
+                    unobserveEl(old)
+                    rowEls.delete(key)
+                }
+            }
         }
+        rowRefCallbacks.set(key, cb)
     }
+    return cb
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// 滚动容器绑定
+// 滚动容器绑定（scroll 事件走 rAF 合帧，watch 与 scrollToEntry 仍同步计算）
 // ──────────────────────────────────────────────────────────────────────────
+let scrollRafId: number | null = null
+
+const cancelScheduledScrollUpdate = () => {
+    if (scrollRafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(scrollRafId)
+    }
+    scrollRafId = null
+}
+
+const handleScrollUpdate = () => {
+    if (typeof requestAnimationFrame !== 'function') {
+        updateVisibleRange()
+        return
+    }
+    if (scrollRafId !== null) return
+    scrollRafId = requestAnimationFrame(() => {
+        scrollRafId = null
+        updateVisibleRange()
+    })
+}
+
 const attachScroll = (el: HTMLElement | null) => {
-    el?.addEventListener('scroll', updateVisibleRange, { passive: true })
+    el?.addEventListener('scroll', handleScrollUpdate, { passive: true })
 }
 const detachScroll = (el: HTMLElement | null) => {
-    el?.removeEventListener('scroll', updateVisibleRange)
+    el?.removeEventListener('scroll', handleScrollUpdate)
+    cancelScheduledScrollUpdate()
 }
 
 watch(
@@ -324,10 +401,17 @@ watch(
                 for (const i of changedIndexes) {
                     const oldH = heights.value[prevKeys[i]]
                     if (oldH !== undefined) {
-                        heights.value[newKeys[i]] = oldH
-                        delete heights.value[prevKeys[i]]
+                        setHeight(newKeys[i], oldH)
+                        deleteHeight(prevKeys[i])
                     }
                 }
+            }
+        }
+        // 回收已离开列表的 key 对应的 ref 回调，防止切会话/流式重命名后缓存增长
+        const newKeySet = new Set(newKeys)
+        for (const cachedKey of rowRefCallbacks.keys()) {
+            if (!newKeySet.has(cachedKey)) {
+                rowRefCallbacks.delete(cachedKey)
             }
         }
         prevKeys = newKeys
@@ -389,6 +473,8 @@ onBeforeUnmount(() => {
     ro?.disconnect()
     ro = null
     detachScroll(props.scrollContainer)
+    rowRefCallbacks.clear()
+    rowEls.clear()
 })
 </script>
 

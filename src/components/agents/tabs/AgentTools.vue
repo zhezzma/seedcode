@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { watch, computed, ref, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { watch, computed, ref, nextTick, onDeactivated, onBeforeUnmount } from 'vue'
 import { useAgentsState } from '@/composables/useAgentsState'
 import { CommandLineIcon, ShieldCheckIcon, ShieldExclamationIcon } from '@heroicons/vue/24/outline'
 
@@ -53,13 +53,33 @@ let tipSeq = 0 // 序号令牌：快速划过/开关时丢弃过期的异步定�
 const TIP_GAP = 8    // 气泡与卡片的间距
 const TIP_MARGIN = 8 // 气泡距视口边缘的最小留白
 
+let tipListenersBound = false
+
+const bindTipListeners = () => {
+    if (tipListenersBound) return
+    tipListenersBound = true
+    document.addEventListener('pointerdown', onDocPointerDown, true)
+    document.addEventListener('scroll', onViewportChange, true) // capture：捕获嵌套滚动容器的滚动
+    window.addEventListener('resize', onViewportChange)
+}
+
+const unbindTipListeners = () => {
+    if (!tipListenersBound) return
+    tipListenersBound = false
+    document.removeEventListener('pointerdown', onDocPointerDown, true)
+    document.removeEventListener('scroll', onViewportChange, true)
+    window.removeEventListener('resize', onViewportChange)
+}
+
 const hideTip = () => {
     tipSeq++
     tip.value = null
+    unbindTipListeners()
 }
 
 const showTip = async (trigger: HTMLElement, tool: any) => {
     const seq = ++tipSeq
+    bindTipListeners()
     tip.value = { tool, x: 0, y: 0, ready: false } // 先以隐藏态渲染，才能测得气泡实际尺寸
     await nextTick()
     const el = tipEl.value
@@ -118,18 +138,8 @@ const onDocPointerDown = (e: PointerEvent) => {
 // 滚动/改窗口尺寸后卡片位置已失效，直接关闭
 const onViewportChange = () => hideTip()
 
-onMounted(() => {
-    document.addEventListener('pointerdown', onDocPointerDown, true)
-    document.addEventListener('scroll', onViewportChange, true) // capture：捕获嵌套滚动容器的滚动
-    window.addEventListener('resize', onViewportChange)
-})
-
-onBeforeUnmount(() => {
-    document.removeEventListener('pointerdown', onDocPointerDown, true)
-    document.removeEventListener('scroll', onViewportChange, true)
-    window.removeEventListener('resize', onViewportChange)
-    hideTip()
-})
+onDeactivated(hideTip)
+onBeforeUnmount(hideTip)
 </script>
 
 <template>

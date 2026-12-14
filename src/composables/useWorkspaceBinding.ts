@@ -1,5 +1,4 @@
-import { computed, ref, watch } from "vue";
-import type { ComputedRef, Ref } from "vue";
+import { computed, ref } from "vue";
 import { apiGet } from "./api-client";
 
 export interface WorkspaceResolvePayload {
@@ -74,15 +73,11 @@ export function useWorkspaceBinding(options?: {
         }
         checking.value = true; // 非空输入进入防抖即置「校验中」，直到该次校验落定才复位
         // 排程新校验即同步清旧结果：防抖+RTT 窗口内旧路径的 result 不得继续门控
-        // canNext/「更新绑定」/「创建并开始」（revalidate 不经此处，保留旧结果防信任块闪烁）
+        // canNext/「更新绑定」/「创建并开始」
         result.value = null;
         error.value = null;
         timer = setTimeout(() => { void validate(v.trim()); }, debounceMs);
     }
 
-    async function revalidate(): Promise<void> {
-        if (path.value.trim()) await validate(path.value.trim());
-    }
-
-    return { path, checking, result, error, basename, boundAgents, setPath, revalidate };
+    return { path, checking, result, error, basename, boundAgents, setPath };
 }

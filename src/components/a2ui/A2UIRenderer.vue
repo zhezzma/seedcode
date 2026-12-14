@@ -4,16 +4,14 @@
  * 接收组件列表和数据模型，递归渲染组件树
  * 不包含任何业务逻辑，Action 事件向上冒泡由使用方处理
  */
-import { computed, provide, toRef, type Component as VueComponent } from 'vue'
+import { computed, provide, type Component as VueComponent } from 'vue'
 import type { A2UIComponent, Action } from './types'
 import {
   resolveDynamicString,
   resolveDynamicNumber,
   resolveDynamicBoolean,
-  resolveDynamicValue,
   resolveDynamicStringList,
   resolveChildList,
-  getWritePath,
   setByPath,
 } from '../../composables/useA2UIState'
 
@@ -126,20 +124,16 @@ function handleAction(action: Action, sourceComponentId: string = '') {
 }
 
 // provide/inject 上下文
-provide('a2ui-components', componentMap)
 provide('a2ui-data-model', dataModelRef)
 provide('a2ui-get-component', getComponentById)
 provide('a2ui-get-vue-component', getVueComponent)
 provide('a2ui-handle-action', handleAction)
 provide('a2ui-handle-data-update', updateData)
-provide('a2ui-disabled', toRef(props, 'disabled'))
 provide('a2ui-resolve-string', (v: any) => resolveDynamicString(v, dataModelRef.value))
 provide('a2ui-resolve-number', (v: any) => resolveDynamicNumber(v, dataModelRef.value))
 provide('a2ui-resolve-boolean', (v: any) => resolveDynamicBoolean(v, dataModelRef.value))
-provide('a2ui-resolve-value', (v: any) => resolveDynamicValue(v, dataModelRef.value))
 provide('a2ui-resolve-string-list', (v: any) => resolveDynamicStringList(v, dataModelRef.value))
 provide('a2ui-resolve-children', (v: any) => resolveChildList(v, dataModelRef.value, componentMap.value))
-provide('a2ui-get-write-path', getWritePath)
 </script>
 
 <template>

@@ -7,7 +7,7 @@ const root = path.resolve(import.meta.dirname, '..')
 const read = (rel: string) => readFileSync(path.join(root, rel), 'utf8')
 
 const viewHeaderSource = read('src/components/ViewHeader.vue')
-const mobileLayoutSource = read('src/layouts/MobileLayout.vue')
+const mainLayoutSource = read('src/layouts/MainLayout.vue')
 const homeViewSource = read('src/views/HomeView.vue')
 const zhSource = read('src/i18n/zh.ts')
 const enSource = read('src/i18n/en.ts')
@@ -47,19 +47,25 @@ test('mobile main pages keep the back arrow (drawer hamburger is home-only)', ()
     )
 })
 
-test('sidebar drawer node lives exactly once, in MobileLayout', () => {
-    assert.match(
-        mobileLayoutSource,
-        /id="sidebar-drawer"/,
-        'MobileLayout should host the global mobile sidebar drawer',
+test('sidebar drawer node and router-view live exactly once, in MainLayout', () => {
+    const mainLayoutTemplate = mainLayoutSource.replace(/<!--[\s\S]*?-->/g, '')
+    assert.equal(
+        mainLayoutTemplate.match(/id="sidebar-drawer"/g)?.length,
+        1,
+        'MainLayout should host exactly one global mobile sidebar drawer node',
+    )
+    assert.equal(
+        mainLayoutTemplate.match(/<router-view\b/g)?.length,
+        1,
+        'MainLayout should host a single persistent <router-view /> across breakpoints',
     )
     assert.match(
-        mobileLayoutSource,
+        mainLayoutSource,
         /AppSidebar/,
-        'MobileLayout drawer should render AppSidebar',
+        'MainLayout should render AppSidebar',
     )
     assert.match(
-        mobileLayoutSource,
+        mainLayoutSource,
         /:aria-label="\$t\('common\.closeSidebar'\)"/,
         'drawer overlay label should be localized',
     )

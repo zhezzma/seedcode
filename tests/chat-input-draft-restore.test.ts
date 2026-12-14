@@ -11,7 +11,7 @@ const homeViewSource = readFileSync(path.resolve(testDir, '../src/views/HomeView
 test('input box content is recorded as per-session draft in the existing inputText watch', () => {
     assert.match(
         chatInputSource,
-        /watch\(inputText, \(val\) => \{[\s\S]*?setDraft\(_sessionKeyResolver/,
+        /watch\(inputText, \(val\) => \{[\s\S]*?const clearKey = _sessionKeyResolver[\s\S]*?setDraft\(clearKey, val\)[\s\S]*?scheduleDraftSave\(_sessionKeyResolver/,
         'useChatInput should save the draft keyed by the current session inside the existing watch(inputText)',
     )
 })

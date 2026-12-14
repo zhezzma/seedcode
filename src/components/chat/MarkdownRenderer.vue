@@ -24,8 +24,8 @@ const settings = useUiSettingsStore()
 const { t, locale } = useI18n()
 const { openLightbox, downloadImage, downloadMedia } = useMediaPreview()
 const renderedHtml = ref('')
-const isRendering = ref(false)
 const contentElement = ref<HTMLElement | null>(null)
+let renderSeq = 0
 
 const downloadIcon = '<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3" /></svg>'
 
@@ -106,6 +106,16 @@ const detachMediaWrappers = (): DetachedMedia[] => {
     })
 }
 
+const disposeDetachedMedia = (items: DetachedMedia[] | null | undefined) => {
+    if (!items || items.length === 0) return
+    for (const item of items) {
+        const media = item.wrapper.querySelector('audio, video')
+        if (media instanceof HTMLMediaElement) {
+            media.pause()
+        }
+    }
+}
+
 const transplantMediaWrappers = (detached: DetachedMedia[]) => {
     if (detached.length === 0) return
     const container = contentElement.value
@@ -127,7 +137,8 @@ const transplantMediaWrappers = (detached: DetachedMedia[]) => {
             void survivor.play().catch(() => undefined)
         }
     })
-    // unmatched 剩余 = 新内容里不再出现的媒体（链接被后续编辑掉），引用弃置交给 GC
+    // unmatched 剩余 = 新内容里不再出现的媒体（链接被后续编辑掉），先暂停再弃置交给 GC
+    disposeDetachedMedia(unmatched)
 }
 
 /** Markdown 音视频链接就地升级为原生播放器（generate_sound 产物 / 会话里粘贴的
@@ -195,13 +206,33 @@ const getCarouselLabels = () => ({
     slideLabel: (n: number) => t('chat.carouselSlide', { n }),
 })
 
-const setRenderedHtml = async (html: string) => {
+let pendingDetachedMedia: DetachedMedia[] | null = null
+let pendingCarouselState: Map<string, number> | null = null
+
+const setRenderedHtml = async (html: string, seq: number) => {
+    const resolved = resolveMarkdownResourceUrls(html, settings.apiBaseUrl)
+    // v-html 值未变化且无在途暂存时直接早退：Vue 不会重绘 DOM，若贸然先摘除
+    // 播放器 wrapper，后续 enhanceRenderedMedia 找不到 <a> 可升级，播放器凭空消失
+    if (resolved === renderedHtml.value && pendingDetachedMedia === null && pendingCarouselState === null) {
+        return
+    }
     // 摘除必须在 v-html 重写前（旧 DOM 还在）；新 DOM 升级完成后移植回来。
+    // 同 tick 重入时仅首轮捕获，避免次轮覆盖已摘除的空 DOM / 未恢复的轮播页码；
+    // 最终胜出的 seq === renderSeq 消费并清空暂存。
     // 整链（赋值→patch→enhance→移植）都在微任务里跑完，浏览器不会画出中间态帧。
-    const savedCarouselState = captureCarouselState(contentElement.value)
-    const detached = detachMediaWrappers()
-    renderedHtml.value = resolveMarkdownResourceUrls(html, settings.apiBaseUrl)
+    if (pendingCarouselState === null) {
+        pendingCarouselState = captureCarouselState(contentElement.value)
+    }
+    if (pendingDetachedMedia === null) {
+        pendingDetachedMedia = detachMediaWrappers()
+    }
+    renderedHtml.value = resolved
     await nextTick()
+    if (seq !== renderSeq) return
+    const savedCarouselState = pendingCarouselState ?? new Map<string, number>()
+    const detached = pendingDetachedMedia ?? []
+    pendingCarouselState = null
+    pendingDetachedMedia = null
     enhanceRenderedImages()
     enhanceRenderedMedia()
     transplantMediaWrappers(detached)
@@ -323,29 +354,27 @@ const handleContentKeydown = (event: KeyboardEvent) => {
 }
 
 const renderContent = async (text: string) => {
-    isRendering.value = true
+    const seq = ++renderSeq
+    const normalizedText = text || ''
     try {
-        // First pass: synchronous render to avoid layout shift/flash
-        // This ensures content is visible immediately
-        const syncHtml = md.renderSync(text || '')
+        // 先同步渲染确保立即可见；无 mermaid 图表时单次渲染直接结束
+        const syncHtml = md.renderSync(normalizedText)
+        await setRenderedHtml(syncHtml, seq)
+        if (seq !== renderSeq || !syncHtml.includes('mermaid-diagram')) return
 
-        // Use sync render immediately to feel responsive
-        if (syncHtml) {
-            await setRenderedHtml(syncHtml)
-        }
-
-        // Second pass: async worker render (if needed for complex features or just to be safe)
-        // In many cases sync render is enough, but worker might have more features enabled
-        const workerHtml = await md.render(text || '')
-        if (workerHtml && workerHtml !== syncHtml) {
-            await setRenderedHtml(workerHtml)
+        // 仅含 mermaid 图表时按需异步渲染，并在 await 后丢弃过期结果
+        const rendered = await md.render(normalizedText)
+        if (seq !== renderSeq) return
+        if (rendered && rendered !== syncHtml) {
+            await setRenderedHtml(rendered, seq)
         }
     } catch (error) {
+        if (seq === renderSeq) {
+            disposeDetachedMedia(pendingDetachedMedia)
+            pendingDetachedMedia = null
+            pendingCarouselState = null
+        }
         console.error('Markdown render error:', error)
-        // Fallback to basic text or sync render
-        await setRenderedHtml(md.renderSync(text || ''))
-    } finally {
-        isRendering.value = false
     }
 }
 
@@ -358,18 +387,22 @@ watch([() => props.content, () => settings.apiBaseUrl], ([newContent, newBase], 
         for (const u of absoluteImageObjectUrls.values()) URL.revokeObjectURL(u)
         absoluteImageObjectUrls.clear()
     }
-    renderContent(newContent)
-}, { immediate: true })
+    void renderContent(newContent)
+})
 
 watch(locale, () => {
     applyCarouselLabels(contentElement.value, getCarouselLabels())
 })
 
 onMounted(() => {
-    renderContent(props.content)
+    void renderContent(props.content)
 })
 
 onUnmounted(() => {
+    ++renderSeq
+    disposeDetachedMedia(pendingDetachedMedia)
+    pendingDetachedMedia = null
+    pendingCarouselState = null
     absoluteImageAbort?.abort()
     for (const u of absoluteImageObjectUrls.values()) URL.revokeObjectURL(u)
     absoluteImageObjectUrls.clear()

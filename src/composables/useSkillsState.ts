@@ -1,22 +1,4 @@
-import { reactive } from 'vue'
-
 import { apiGet, apiPost, apiDelete } from './api-client'
-
-// ==================== Types ====================
-
-export interface SkillsState {
-    skillsBusyKey: string | null
-    skillMessages: Record<string, string>
-    skillEdits: Record<string, string>
-}
-
-// ==================== State ====================
-
-const state = reactive<SkillsState>({
-    skillsBusyKey: null,
-    skillMessages: {},
-    skillEdits: {},
-})
 
 // ==================== Actions ====================
 
@@ -71,14 +53,14 @@ const getAgentSkillContent = async (agentId: string, skillId: string) => {
     }
 }
 
-const _skillsState = Object.assign(state, {
+const _skillsState = {
     uninstallGlobalSkill,
     loadAgentSkills,
     toggleAgentSkill,
     uninstallAgentSkill,
     getGlobalSkillContent,
     getAgentSkillContent
-})
+}
 
 export function useSkillsState() {
     return _skillsState

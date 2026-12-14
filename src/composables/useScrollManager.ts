@@ -246,13 +246,42 @@ export const shouldSuppressAutoBottomSync = ({
  * 放在模块作用域（函数外），而非组件实例内，确保：
  * - HomeView 卸载/重新挂载时不丢失（如从"智能体"返回）
  * - 路由在 HomeView 内切换时不丢失（如首页 → 消息 → session）
+ *
+ * 按最近访问顺序维护 100 条 LRU 上界，避免长会话生命周期内无限增长。
  */
+const MAX_SAVED_SCROLL_POSITIONS = 100
 const scrollPositionMap = new Map<string, SavedScrollPosition>()
+
+const setSavedScrollPosition = (sessionKey: string, position: SavedScrollPosition): void => {
+    if (scrollPositionMap.has(sessionKey)) {
+        scrollPositionMap.delete(sessionKey)
+    }
+    scrollPositionMap.set(sessionKey, position)
+    while (scrollPositionMap.size > MAX_SAVED_SCROLL_POSITIONS) {
+        const oldestKey = scrollPositionMap.keys().next().value
+        if (oldestKey === undefined) break
+        scrollPositionMap.delete(oldestKey)
+    }
+}
+
+const getSavedScrollPosition = (sessionKey: string): SavedScrollPosition | undefined => {
+    const saved = scrollPositionMap.get(sessionKey)
+    if (!saved) return undefined
+    scrollPositionMap.delete(sessionKey)
+    scrollPositionMap.set(sessionKey, saved)
+    return saved
+}
+
+/** 清理指定会话保存的滚动位置（删除会话 / 清空回收站时调用）。 */
+export const clearSavedScrollPosition = (key: string): void => {
+    if (!key) return
+    scrollPositionMap.delete(key)
+}
 
 // ==================== Composable ====================
 
 export function useScrollManager(options: ScrollManagerOptions) {
-    const { containerRef, messages, isLoading, isBusy, streamingText, state } = options
+    const { containerRef, messages, isLoading, isBusy, state } = options
 
     /** 用户是否已向上滚动（控制 FAB 显示 & 暂停自动滚动） */
     const userScrolledUp = ref(false)
@@ -264,6 +293,49 @@ export function useScrollManager(options: ScrollManagerOptions) {
     let isRestoringSavedPosition = false
     /** 容器尺寸观察器：用于捕捉键盘弹起/收起、输入框高度变化等布局变化 */
     let containerResizeObserver: ResizeObserver | null = null
+    /** 组件是否已卸载，用于阻断在途 nextTick 回调补挂新定时器 */
+    let unmounted = false
+
+    // 托管所有 setTimeout 句柄，在重入 / 切会话 / 卸载时统一回收
+    let saveThrottleTimer: ReturnType<typeof setTimeout> | null = null
+    let autoScrollReleaseTimer: ReturnType<typeof setTimeout> | null = null
+    let restoreTimer: ReturnType<typeof setTimeout> | null = null
+    let delayedScrollBottomTimer: ReturnType<typeof setTimeout> | null = null
+
+    const clearSaveThrottleTimer = () => {
+        if (saveThrottleTimer !== null) {
+            clearTimeout(saveThrottleTimer)
+            saveThrottleTimer = null
+        }
+    }
+
+    const clearAutoScrollReleaseTimer = () => {
+        if (autoScrollReleaseTimer !== null) {
+            clearTimeout(autoScrollReleaseTimer)
+            autoScrollReleaseTimer = null
+        }
+    }
+
+    const clearRestoreTimer = () => {
+        if (restoreTimer !== null) {
+            clearTimeout(restoreTimer)
+            restoreTimer = null
+        }
+    }
+
+    const clearDelayedScrollBottomTimer = () => {
+        if (delayedScrollBottomTimer !== null) {
+            clearTimeout(delayedScrollBottomTimer)
+            delayedScrollBottomTimer = null
+        }
+    }
+
+    const clearAllTimers = () => {
+        clearSaveThrottleTimer()
+        clearAutoScrollReleaseTimer()
+        clearRestoreTimer()
+        clearDelayedScrollBottomTimer()
+    }
 
     // ── 工具方法 ─────────────────────────────────────────────────────
 
@@ -355,37 +427,33 @@ export function useScrollManager(options: ScrollManagerOptions) {
         if (!el || !sessionKey) return
 
         const containerRect = el.getBoundingClientRect()
-        const rowCandidates = Array.from(el.querySelectorAll<HTMLElement>('.virtual-row[data-key]')).map(row => {
-            const rect = row.getBoundingClientRect()
-            return {
-                key: row.dataset.key!,
-                top: rect.top - containerRect.top,
-                bottom: rect.bottom - containerRect.top,
-                height: rect.height,
-            }
-        })
+        const measureCandidates = (selector: string): ScrollAnchorCandidate[] =>
+            Array.from(el.querySelectorAll<HTMLElement>(selector)).map(node => {
+                const rect = node.getBoundingClientRect()
+                return {
+                    key: node.dataset.key!,
+                    top: rect.top - containerRect.top,
+                    bottom: rect.bottom - containerRect.top,
+                    height: rect.height,
+                }
+            })
 
-        const fallbackCandidates = Array.from(el.querySelectorAll<HTMLElement>('[data-key]')).map(node => {
-            const rect = node.getBoundingClientRect()
-            return {
-                key: node.dataset.key!,
-                top: rect.top - containerRect.top,
-                bottom: rect.bottom - containerRect.top,
-                height: rect.height,
-            }
-        })
-
-        const target = selectScrollSaveTarget({
-            scrollTop: el.scrollTop,
-            viewportHeight: el.clientHeight,
-            rowCandidates,
-            fallbackCandidates,
-        })
+        // 优先仅测已挂载的 .virtual-row（约 10-20 行）；仅当未命中有效锚点时再惰性扫 [data-key]
+        const rowCandidates = measureCandidates('.virtual-row[data-key]')
+        const rowAnchor = selectRowAnchorCandidate(rowCandidates, el.clientHeight)
+        const target: ScrollSaveTarget = rowAnchor
+            ? { type: 'anchor', entryId: rowAnchor.key, offset: rowAnchor.top }
+            : selectScrollSaveTarget({
+                scrollTop: el.scrollTop,
+                viewportHeight: el.clientHeight,
+                rowCandidates: [],
+                fallbackCandidates: measureCandidates('[data-key]'),
+            })
 
         if (!target) return
 
         if (target.type === 'anchor') {
-            scrollPositionMap.set(sessionKey, {
+            setSavedScrollPosition(sessionKey, {
                 type: 'anchor',
                 entryId: target.entryId,
                 offset: target.offset,
@@ -393,16 +461,13 @@ export function useScrollManager(options: ScrollManagerOptions) {
             return
         }
 
-        scrollPositionMap.set(sessionKey, {
+        setSavedScrollPosition(sessionKey, {
             type: 'scrollTop',
             scrollTop: target.scrollTop,
         })
     }
 
     // ── 滚动事件处理 ─────────────────────────────────────────────────
-
-    /** 节流计时器：防止高频 scroll 事件下频繁保存位置 */
-    let saveThrottleTimer: ReturnType<typeof setTimeout> | null = null
 
     /**
      * 滚动事件处理函数（绑定到容器的 scroll 事件）。
@@ -419,7 +484,7 @@ export function useScrollManager(options: ScrollManagerOptions) {
         userScrolledUp.value = !isNearBottom()
 
         // 节流：第一次触发立即启动定时器，定时器到期后保存并清除
-        if (!saveThrottleTimer) {
+        if (saveThrottleTimer === null) {
             saveThrottleTimer = setTimeout(() => {
                 saveThrottleTimer = null
                 saveCurrentPosition()
@@ -445,27 +510,40 @@ export function useScrollManager(options: ScrollManagerOptions) {
         const el = containerRef.value
         if (!el) return
 
+        clearAutoScrollReleaseTimer()
         isAutoScrolling.value = true
         if (force) userScrolledUp.value = false
 
         nextTick(() => {
-            if (!el) {
+            if (unmounted) return
+            const currentEl = containerRef.value
+            if (!currentEl) {
                 isAutoScrolling.value = false
                 return
             }
-            const targetScrollTop = el.scrollHeight - el.clientHeight
+            const targetScrollTop = currentEl.scrollHeight - currentEl.clientHeight
             // 仅在差距 > 2px 时滚动，避免不必要的抖动
-            if (Math.abs(el.scrollTop - targetScrollTop) > 2) {
-                el.scrollTop = targetScrollTop
+            if (Math.abs(currentEl.scrollTop - targetScrollTop) > 2) {
+                currentEl.scrollTop = targetScrollTop
             }
             // 延迟释放自动滚动标志，让浏览器完成渲染
-            setTimeout(() => {
+            clearAutoScrollReleaseTimer()
+            autoScrollReleaseTimer = setTimeout(() => {
+                autoScrollReleaseTimer = null
                 isAutoScrolling.value = false
                 if (isNearBottom()) {
                     userScrolledUp.value = false
                 }
             }, 200)
         })
+    }
+
+    const scheduleDelayedScrollToBottom = (delayMs: number, force = false) => {
+        clearDelayedScrollBottomTimer()
+        delayedScrollBottomTimer = setTimeout(() => {
+            delayedScrollBottomTimer = null
+            if (!unmounted) scrollToBottom(force)
+        }, delayMs)
     }
 
     // ── 恢复位置 ─────────────────────────────────────────────────────
@@ -485,12 +563,15 @@ export function useScrollManager(options: ScrollManagerOptions) {
      * @returns 是否成功恢复
      */
     const restoreScrollPosition = (sessionKey: string): boolean => {
-        const saved = scrollPositionMap.get(sessionKey)
+        const saved = getSavedScrollPosition(sessionKey)
         if (!saved) return false
 
         const el = containerRef.value
         if (!el) return false
 
+        clearRestoreTimer()
+        clearAutoScrollReleaseTimer()
+        clearDelayedScrollBottomTimer()
         isAutoScrolling.value = true
 
         if (saved.type === 'scrollTop') {
@@ -498,14 +579,23 @@ export function useScrollManager(options: ScrollManagerOptions) {
             isRestoringSavedPosition = true
             let attempts = 0
             const stabilize = () => {
-                el.scrollTop = saved.scrollTop
+                const currentEl = containerRef.value
+                if (unmounted || !currentEl) {
+                    isRestoringSavedPosition = false
+                    isAutoScrolling.value = false
+                    return
+                }
+                currentEl.scrollTop = saved.scrollTop
 
                 // scrollTop 兜底分支允许短时间内重复校正，
                 // 避免刚恢复就被虚拟列表/内容高度更新顶开。
-                setTimeout(() => {
+                clearRestoreTimer()
+                restoreTimer = setTimeout(() => {
+                    restoreTimer = null
+                    if (unmounted) return
                     if (shouldContinueScrollTopStabilization({
                         expectedScrollTop: saved.scrollTop,
-                        actualScrollTop: el.scrollTop,
+                        actualScrollTop: currentEl.scrollTop,
                         attempts,
                     })) {
                         attempts += 1
@@ -538,7 +628,9 @@ export function useScrollManager(options: ScrollManagerOptions) {
         el.scrollTop += (targetRect.top - containerRect.top) - saved.offset
 
         // 第二步：精校准 — 等待虚拟列表将 spacer 替换为真实 row 后微调
-        setTimeout(() => {
+        restoreTimer = setTimeout(() => {
+            restoreTimer = null
+            if (unmounted) return
             const row = el.querySelector<HTMLElement>(`.virtual-row[data-key="${saved.entryId}"]`)
             if (row) {
                 const cRect = el.getBoundingClientRect()
@@ -549,7 +641,8 @@ export function useScrollManager(options: ScrollManagerOptions) {
             }
             userScrolledUp.value = !isNearBottom()
             // 延迟释放自动滚动标志
-            setTimeout(() => {
+            restoreTimer = setTimeout(() => {
+                restoreTimer = null
                 isRestoringSavedPosition = false
                 isAutoScrolling.value = false
                 userScrolledUp.value = !isNearBottom()
@@ -572,10 +665,15 @@ export function useScrollManager(options: ScrollManagerOptions) {
      */
     const restoreIfSaved = () => {
         const sessionKey = state.sessionKey
+        clearRestoreTimer()
+        clearDelayedScrollBottomTimer()
         if (sessionKey && scrollPositionMap.has(sessionKey)) {
             userScrolledUp.value = true
             // 延迟恢复，等待 DOM 就绪（VirtualMessageList 挂载 + spacer 渲染）
-            setTimeout(() => restoreScrollPosition(sessionKey), 200)
+            restoreTimer = setTimeout(() => {
+                restoreTimer = null
+                if (!unmounted) restoreScrollPosition(sessionKey)
+            }, 200)
         } else {
             // 没有保存的位置（新 session 或首次加载），滚动到底部
             scrollToBottom(true)
@@ -609,7 +707,9 @@ export function useScrollManager(options: ScrollManagerOptions) {
             bindContainerResizeObserver(newEl)
 
             if (newEl) {
-                nextTick(() => syncScrollStateAfterNonUserChange())
+                nextTick(() => {
+                    if (!unmounted) syncScrollStateAfterNonUserChange()
+                })
             } else {
                 userScrolledUp.value = false
             }
@@ -622,11 +722,19 @@ export function useScrollManager(options: ScrollManagerOptions) {
          */
         watch(() => state.sessionKey, (newKey, oldKey) => {
             if (newKey && newKey !== oldKey) {
+                // 切会话时清空旧会话残留的定时器与恢复/自动滚动状态，防止跨会话误触发
+                clearAllTimers()
+                isAutoScrolling.value = false
+                isRestoringSavedPosition = false
+                pendingRestoreKey = null
+
                 if (scrollPositionMap.has(newKey)) {
                     userScrolledUp.value = true
                     if (state.sessionsMap?.has(newKey)) {
                         // session 数据已在内存中 → 下一 tick 即可恢复
-                        nextTick(() => restoreScrollPosition(newKey))
+                        nextTick(() => {
+                            if (!unmounted) restoreScrollPosition(newKey)
+                        })
                     } else {
                         // session 数据需要从服务端加载 → 等 isLoading 变为 false 后恢复
                         pendingRestoreKey = newKey
@@ -635,9 +743,10 @@ export function useScrollManager(options: ScrollManagerOptions) {
                     // 该 session 没有保存过滚动位置 → 滚动到底部
                     userScrolledUp.value = false
                     nextTick(() => {
+                        if (unmounted) return
                         scrollToBottom(true)
                         // 双重保险：数据可能在 nextTick 后才渲染完成
-                        setTimeout(() => scrollToBottom(true), 300)
+                        scheduleDelayedScrollToBottom(300, true)
                     })
                 }
             }
@@ -655,26 +764,25 @@ export function useScrollManager(options: ScrollManagerOptions) {
                 pendingRestoreKey = null
 
                 nextTick(() => {
+                    if (unmounted) return
                     if (restoreKey) {
                         restoreScrollPosition(restoreKey)
                     } else if (!userScrolledUp.value) {
                         scrollToBottom(true)
-                        setTimeout(() => scrollToBottom(true), 500)
+                        scheduleDelayedScrollToBottom(500, true)
                     }
                 })
             }
         })
 
         // 消息列表变化后同步滚动状态：
-        // - 用户贴底时继续贴底
+        // - processedMessages 每次 delta / 消息变化均返回新数组引用，浅 watch 即可覆盖流式增长，
+        //   避免 { deep: true } 在每个 chunk 递归遍历数百条历史消息与工具结果
         // - /reset 清空后若内容已不溢出，立即隐藏 FAB
         watch(messages, () => {
-            nextTick(() => syncScrollStateAfterNonUserChange())
-        }, { deep: true })
-
-        // 流式输出内容变化时同步到底部/按钮状态
-        watch(() => streamingText.value, () => {
-            nextTick(() => syncScrollStateAfterNonUserChange())
+            nextTick(() => {
+                if (!unmounted) syncScrollStateAfterNonUserChange()
+            })
         })
 
         /**
@@ -684,15 +792,19 @@ export function useScrollManager(options: ScrollManagerOptions) {
         watch(isBusy, (newVal, oldVal) => {
             if (!newVal && oldVal) {
                 nextTick(() => {
+                    if (unmounted) return
                     scrollToBottom()
-                    setTimeout(() => scrollToBottom(), 300)
+                    scheduleDelayedScrollToBottom(300, false)
                 })
             }
         })
 
-        // 组件卸载时清理：清除节流计时器、移除 scroll / resize 监听
+        // 组件卸载时清理：清除所有定时器、移除 scroll / resize 监听
         onUnmounted(() => {
-            if (saveThrottleTimer) clearTimeout(saveThrottleTimer)
+            unmounted = true
+            clearAllTimers()
+            isAutoScrolling.value = false
+            isRestoringSavedPosition = false
             const el = containerRef.value
             if (el) el.removeEventListener('scroll', handleScroll)
             if (typeof window !== 'undefined') {

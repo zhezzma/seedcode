@@ -61,10 +61,11 @@ export function useWorkspaceRefresh() {
                     if (repo) panel.setRepoForAgent(agentId, repo)
                 }
                 if (repo) {
+                    // loadRepos({ refresh: true }) 已刚对 /repos 列表内各仓做过 git fetch，
+                    // 命中列表时跳过 loadStatus 的重复 refresh: true；嵌套仓仍带 refresh: true。
+                    const alreadyFetched = !git.reposError.value && git.repos.value.some(r => r.path === repo)
                     await Promise.all([
-                        // 手动刷新显式带 refresh=1：服务端先 git fetch 刷 upstream，
-                        // 否则 ↓behind 永远基于本地过期的 remote-tracking ref。
-                        git.loadStatus(agentId, repo, { refresh: true }),
+                        git.loadStatus(agentId, repo, alreadyFetched ? undefined : { refresh: true }),
                         git.loadLog(agentId, repo),
                     ])
                 }

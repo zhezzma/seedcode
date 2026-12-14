@@ -1,3 +1,5 @@
+import { resizeCodePreview } from './markdown-it-code-title.ts'
+
 export interface CarouselLabels {
   previous: string
   next: string
@@ -57,12 +59,9 @@ export function setCarouselIndex(
         if (!media.paused) media.pause()
       })
     } else if (typeof window !== 'undefined') {
-      const resizePreview = (window as unknown as { resizeCodePreview?: (el: HTMLIFrameElement) => void }).resizeCodePreview
-      if (typeof resizePreview === 'function') {
-        slide.querySelectorAll<HTMLIFrameElement>('.code-preview-frame').forEach(frame => {
-          resizePreview(frame)
-        })
-      }
+      slide.querySelectorAll<HTMLIFrameElement>('.code-preview-frame').forEach(frame => {
+        resizeCodePreview(frame)
+      })
     }
   })
 

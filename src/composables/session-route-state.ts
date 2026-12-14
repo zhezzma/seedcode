@@ -101,9 +101,10 @@ export const prependSessionToResult = <TSession extends SessionRouteRow>(
     }
 }
 
-export const moveSessionToRouteState = <TSession extends SessionRouteRow>(
+const routeSessionIntoBuckets = <TSession extends SessionRouteRow>(
     sessionsState: SessionRouteBuckets<TSession>,
     session: TSession,
+    insert: (result: SessionRouteResult<TSession> | null, session: TSession) => SessionRouteResult<TSession>,
     routeState?: SessionRouteState,
     categoryBuckets?: Record<string, string>,
 ): SessionRouteBuckets<TSession> => {
@@ -125,15 +126,23 @@ export const moveSessionToRouteState = <TSession extends SessionRouteRow>(
     }
 
     if (target.kind === 'extension') {
-        nextExtensionBuckets[target.bucketKey] = prependSessionToResult(
+        nextExtensionBuckets[target.bucketKey] = insert(
             nextExtensionBuckets[target.bucketKey] ?? null,
             nextSession,
         )
     } else {
-        nextState[target.key] = prependSessionToResult(nextState[target.key], nextSession)
+        nextState[target.key] = insert(nextState[target.key], nextSession)
     }
     return nextState
 }
+
+export const moveSessionToRouteState = <TSession extends SessionRouteRow>(
+    sessionsState: SessionRouteBuckets<TSession>,
+    session: TSession,
+    routeState?: SessionRouteState,
+    categoryBuckets?: Record<string, string>,
+): SessionRouteBuckets<TSession> =>
+    routeSessionIntoBuckets(sessionsState, session, prependSessionToResult, routeState, categoryBuckets)
 
 /** modified 的毫秒值（缺失/非法按 0 = 最旧）。 */
 const modifiedTime = (value: unknown): number => {
@@ -177,31 +186,5 @@ export const mergeSessionToRouteState = <TSession extends SessionRouteRow & { mo
     session: TSession,
     routeState?: SessionRouteState,
     categoryBuckets?: Record<string, string>,
-): SessionRouteBuckets<TSession> => {
-    const normalized = normalizeSessionRouteState(routeState ?? session)
-    const target = getSessionBucketTarget(normalized, categoryBuckets)
-    const nextSession = {
-        ...session,
-        sessionCategory: normalized.sessionCategory,
-        archived: normalized.archived,
-        deleted: normalized.deleted,
-    } as TSession
-
-    const nextExtensionBuckets = removeSessionFromExtensionBuckets(sessionsState.extensionBuckets, session.id)
-    const nextState: SessionRouteBuckets<TSession> = {
-        sessionsResult: removeSessionFromResult(sessionsState.sessionsResult, session.id),
-        archivedSessionsResult: removeSessionFromResult(sessionsState.archivedSessionsResult, session.id),
-        deletedSessionsResult: removeSessionFromResult(sessionsState.deletedSessionsResult, session.id),
-        extensionBuckets: nextExtensionBuckets,
-    }
-
-    if (target.kind === 'extension') {
-        nextExtensionBuckets[target.bucketKey] = insertSessionByModified(
-            nextExtensionBuckets[target.bucketKey] ?? null,
-            nextSession,
-        )
-    } else {
-        nextState[target.key] = insertSessionByModified(nextState[target.key], nextSession)
-    }
-    return nextState
-}
+): SessionRouteBuckets<TSession> =>
+    routeSessionIntoBuckets(sessionsState, session, insertSessionByModified, routeState, categoryBuckets)

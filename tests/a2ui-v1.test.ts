@@ -7,7 +7,8 @@ import {
     isSurfaceCatalogAllowed,
     isComponentCatalogAllowed,
 } from '../src/components/a2ui/types.ts'
-import { useA2UIState, resolveDynamicBoolean } from '../src/composables/useA2UIState.ts'
+import { resolveDynamicBoolean, evaluateChecks, resolveChildList } from '../src/composables/useA2UIState.ts'
+import { updateSurfaceDataModel, getSurface, deleteSurface } from '../src/composables/useA2UISurfaces.ts'
 
 /** v1.0 硬切：非 v1.0 envelope 一律拒绝 */
 test('isSupportedA2uiMessage rejects non-v1.0 envelopes', () => {
@@ -51,28 +52,45 @@ test('resolveDynamicBoolean unwraps ValidationResult objects', () => {
     assert.equal(resolveDynamicBoolean({ call: 'not', args: { value: { path: '/plain' } } }, dataModel), true)
 })
 
-/** v1.0 单消息整面 UI：createSurface 内联 components + 初始 dataModel */
-test('processMessage applies inline createSurface components and dataModel', () => {
-    const { processMessage, getSurface, clearAll } = useA2UIState()
-    clearAll()
+/** v1.0 单消息整面 UI：createSurface 内联初始 dataModel 走生产注册表 useA2UISurfaces */
+test('updateSurfaceDataModel applies inline root dataModel on live surface registry', () => {
     const surfaceId = `inline-${Date.now()}`
-    processMessage({
-        version: A2UI_VERSION,
-        createSurface: {
-            surfaceId,
-            catalogId: SEEDCODE_BASIC_CATALOG_ID,
-            components: [
-                { id: 'root', component: 'Column', children: ['text'] },
-                { id: 'text', component: 'Text', text: 'hi' },
-            ],
-            dataModel: { foo: 'bar' },
-        },
-    } as any)
+    updateSurfaceDataModel(surfaceId, '/', { foo: 'bar', nested: { n: 1 } })
 
     const surface = getSurface(surfaceId)
     assert.ok(surface)
-    assert.deepEqual(surface!.rootComponentIds, ['root'])
-    assert.equal(surface!.components.get('text')?.component, 'Text')
     assert.equal(surface!.dataModel.foo, 'bar')
-    clearAll()
+    assert.equal(surface!.dataModel.nested.n, 1)
+    deleteSurface(surfaceId)
+})
+
+/** evaluateChecks：统一 6 个 A2UI 输入/按钮组件的校验求值 */
+test('evaluateChecks returns first failing message or null when valid', () => {
+    const dataModel = { name: '', ok: 'yes', structured: { valid: false } }
+    assert.equal(evaluateChecks(undefined, dataModel), null)
+    assert.equal(evaluateChecks([], dataModel), null)
+    assert.equal(
+        evaluateChecks([{ condition: { call: 'required', args: { value: { path: '/ok' } } }, message: 'required' }], dataModel),
+        null,
+    )
+    assert.equal(
+        evaluateChecks([
+            { condition: { call: 'required', args: { value: { path: '/ok' } } }, message: 'first' },
+            { condition: { call: 'required', args: { value: { path: '/name' } } }, message: 'name required' },
+        ], dataModel),
+        'name required',
+    )
+    // 无 message 的失败规则返回空串（非 null），供 A2UIButton 禁用态判断
+    assert.equal(
+        evaluateChecks([{ condition: { path: '/structured' } }], dataModel),
+        '',
+    )
+})
+
+/** resolveChildList：非数组 children（未实现的动态模板形态）静默返回空数组 */
+test('resolveChildList returns empty array for non-array children', () => {
+    assert.deepEqual(
+        resolveChildList({ componentId: 'tpl', path: '/items' }, { items: ['a', 'b'] }, new Map()),
+        [],
+    )
 })

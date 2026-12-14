@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import {
     shouldReloadAfterForeground,
     shouldSuppressForegroundReload,
-} from '../src/utils/notification-routing.ts'
+} from '../src/composables/useNotificationReloadGuard.ts'
 
 test('foreground reload is suppressed when a recent notification navigation already claimed the focus event', () => {
     assert.equal(shouldSuppressForegroundReload(10_500, 10_000), true)

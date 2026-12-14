@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, onActivated, watch, reactive, toRef, nextTick } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch, nextTick, defineAsyncComponent } from 'vue'
 import { useMediaQuery } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -11,7 +11,6 @@ import { useMediaPreview } from '../composables/useMediaPreview'
 import { useScrollManager } from '../composables/useScrollManager'
 import type { BranchInfo } from '../components/chat/MessageBubble.vue'
 import { useTTS } from '../composables/useTTS'
-import { useVoiceChat } from '../composables/useVoiceChat'
 import ChatHeader from '../components/chat/ChatHeader.vue'
 import MessageBubble from '../components/chat/MessageBubble.vue'
 import VirtualMessageList from '../components/chat/VirtualMessageList.vue'
@@ -19,13 +18,12 @@ import ChatInput from '../components/chat/ChatInput.vue'
 import ChatDockArea from '../components/chat/ChatDockArea.vue'
 import SessionTreeModal from '../components/chat/SessionTreeModal.vue'
 import SessionTreeRail from '../components/chat/SessionTreeRail.vue'
-import VoiceChatOverlay from '../components/chat/VoiceChatOverlay.vue'
 import WorkspacePanel from '../components/workspace/WorkspacePanel.vue'
-import WorkspaceViewer from '../components/workspace/WorkspaceViewer.vue'
+const WorkspaceViewer = defineAsyncComponent(() => import('../components/workspace/WorkspaceViewer.vue'))
 import WorkspaceContextMenu from '../components/workspace/ContextMenu.vue'
 import AgentFormModal from '../components/agents/AgentFormModal.vue'
 
-import { isNewSession, NEW_SESSION_PATH, NEW_SESSION_ROUTE_NAME } from '../utils/route-helpers'
+import { isNewSession, NEW_SESSION_PATH } from '../utils/route-helpers'
 import { tryExecuteExtensionCommand } from '../composables/clientCommands'
 import { collectExtensionPromptOptions, getExtensionViewsBySlot } from '../extensions/extension-runtime'
 import ExtensionViewHost from '../components/extensions/ExtensionViewHost.vue'
@@ -38,7 +36,6 @@ import { useAgentsState } from '../composables/useAgentsState'
 import { useToast } from '../composables/useToast'
 import { useWorkspacePanel } from '../composables/useWorkspacePanel'
 import { useWorkspaceViewer } from '../composables/useWorkspaceViewer'
-import { truncateText } from '../utils/format'
 import { collectSessionImageSources } from '../utils/session-image-gallery'
 import { buildBranchIndexes, findLeafId as findBranchLeafId, getBranchInfo as resolveBranchInfo } from '../utils/chatBranchNavigation'
 import { buildSessionTreeItems } from '../utils/sessionTreeItems'
@@ -119,16 +116,20 @@ const onWorkspaceCreated = async (agentId: string) => {
 // Chat messages composable
 const {
     processedMessages,
+    settledMessages,
     isLoading,
     isBusy,
     streamingText,
 } = useChatMessages(chatState as any)
 
 const { setLightboxSources } = useMediaPreview()
+const { lightboxOpen } = useMediaPreview()
 
 // 仅在可能改变画廊的输入变化时才重算，避免流式输出逐 chunk 全量解析 Markdown。
+// 流式期间且灯箱未打开时直接短路，待流式结束或灯箱打开再立即同步完整画廊。
 // 签名覆盖：API 基址、消息数量、末条 id/块数/文本长度（流式增长的主要信号）。
 const gallerySignature = computed(() => {
+    if (isBusy.value && !lightboxOpen.value) return ''
     const messages = processedMessages.value
     const last = messages[messages.length - 1]
     const lastTextLen = last?.blocks?.reduce(
@@ -138,11 +139,16 @@ const gallerySignature = computed(() => {
     return `${settingsStore.apiBaseUrl}|${messages.length}|${last?.id ?? ''}|${last?.blocks?.length ?? 0}|${lastTextLen}`
 })
 
+const syncLightboxGallery = () => setLightboxSources(
+    collectSessionImageSources(processedMessages.value, settingsStore.apiBaseUrl),
+)
+
 watch(
     gallerySignature,
-    () => setLightboxSources(
-        collectSessionImageSources(processedMessages.value, settingsStore.apiBaseUrl),
-    ),
+    (sig) => {
+        if (!sig) return
+        syncLightboxGallery()
+    },
     { immediate: true },
 )
 
@@ -179,18 +185,8 @@ const greetingKey = computed(() => {
     return 'home.greetingEvening'
 })
 
-// 当前会话名称（优先从 sessionsState 获取最新值，因为 patchSession 会更新它）
+// 当前会话名称（currentSession 是 findSessionLocal 的 derived computed，patchSession / triggerSessionRename 实时同步）
 const currentSessionName = computed(() => {
-    const sessionKey = chatState.sessionKey
-    if (!sessionKey) return ''
-
-    // 从核心桶与扩展声明式桶统一查找（patchSession / triggerSessionRename 会更新这里）
-    const found = sessionsState.findSessionLocal(sessionKey)
-    if (found) {
-        return found.name || truncateText(found.name, 9) || '新对话'
-    }
-
-    // Fallback 到 chatState.currentSession
     const session = chatState.currentSession
     if (!session) return ''
     return session.name || '新对话'
@@ -200,9 +196,12 @@ const isCreatingSession = ref(false)
 const showSessionTreeModal = ref(false)
 const sessionTreeBusy = ref(false)
 
-// 桌面端左侧 rail 的数据：与消息气泡 1:1（user / 合并后 AI 轮），同源 processedMessages，
-// 不依赖 /entries 的返回时机
-const sessionTreeItems = computed(() => buildSessionTreeItems(processedMessages.value))
+// 桌面端左侧 rail 的数据：与已落盘消息气泡 1:1（user / 合并后 AI 轮，伪消息无 entryId 不成项），
+// rail 不可见时直接短路，且仅依赖 settledMessages 避免流式期间高频重建
+const sessionTreeItems = computed(() => {
+    if (!settingsStore.isSessionTreeRailVisible) return []
+    return buildSessionTreeItems(settledMessages.value)
+})
 
 // 跳转定位闪光：rail / 树跳转落点气泡短暂高亮
 const flashEntryId = ref<string | null>(null)
@@ -693,79 +692,6 @@ const navigateBranch = async (msg: DisplayMessage, direction: 'prev' | 'next') =
 // chatState 内部现在负责在合适时机更新 sessionTree
 // HomeView 只需要响应式消费 chatState.sessionTree 即可
 
-
-// Voice Chat
-const handleRecognizedText = async (text: string) => {
-    // Need to send this text to the chat
-    // Just simulating input and send
-    if (chatInputRef.value) {
-        chatInputRef.value.inputText = text
-        await handleSend()
-    } else {
-        // Fallback if ref is missing
-        await chatState.sendMessage(text)
-        scrollToBottom()
-    }
-}
-
-const {
-    isVoiceChatActive,
-    voiceStatus,
-    transcript,
-    currentlySpeakingText,
-    isWaitingForAudio,
-    start: startVoiceChat,
-    stop: stopVoiceChat,
-    speakStream,
-    startStream,
-    finishStream
-} = useVoiceChat(handleRecognizedText)
-
-// Watch streaming text to speak
-watch(() => streamingText.value, (newStream) => {
-    if (isVoiceChatActive.value && newStream) {
-        let text = ''
-        if (Array.isArray(newStream)) {
-            for (const block of newStream) {
-                if (block.type === 'text' && block.text) {
-                    text += block.text
-                }
-            }
-        } else if (typeof newStream === 'string') {
-            text = newStream
-        }
-
-        if (text) speakStream(text)
-    }
-})
-
-// Watch busy state to manage stream life cycle
-watch(isBusy, (busy, prevBusy) => {
-    if (!isVoiceChatActive.value) return
-
-    if (!prevBusy && busy) {
-        // Started generating
-        startStream()
-    } else if (prevBusy && !busy) {
-        // Finished generating - get the final complete text from last message
-        const lastMessages = processedMessages.value
-        if (lastMessages.length > 0) {
-            const lastMsg = lastMessages[lastMessages.length - 1]
-            if (lastMsg.role === 'assistant') {
-                const fullText = lastMsg.blocks
-                    .filter(b => b.type === 'text')
-                    .map(b => b.text || '')
-                    .join('\n')
-                // Ensure the complete text is processed
-                if (fullText) {
-                    speakStream(fullText)
-                }
-            }
-        }
-        finishStream()
-    }
-})
-
 // Close dropdown when clicking outside
 const handleClickOutside = (event: MouseEvent) => {
     chatHeaderRef.value?.handleClickOutside(event)
@@ -966,7 +892,7 @@ async function applyDefaultSessionBehavior() {
         <div class="relative flex-1 flex flex-col h-full min-w-0">
 
             <!-- Header：panel toggle / 主题 / 会话树 / 通知都依赖它；viewer 打开时被覆盖 -->
-            <ChatHeader ref="chatHeaderRef" @start-voice-chat="startVoiceChat" @open-session-tree="openSessionTree"
+            <ChatHeader ref="chatHeaderRef" @open-session-tree="openSessionTree"
                 :session-name="currentSessionName" :panel-visible="showWorkspacePanel" />
 
             <!-- Main content area: chat messages -->
@@ -1085,13 +1011,9 @@ async function applyDefaultSessionBehavior() {
 
             <!-- Workspace Viewer：全屏覆盖层（盖住 header/主区/输入框）。挂在 Chat Area 列上，
                  聊天区保持挂载、scrollTop 天然保留——从文件/diff 返回时不会卸载重建导致滚动跳动。
-                 z-30：低于 MediaPreviewOverlay / VoiceChatOverlay（fixed z-50），图片/语音预览不被挡 -->
+                 z-30：低于 MediaPreviewOverlay（fixed z-50），图片预览不被挡 -->
             <WorkspaceViewer v-if="showWorkspaceViewer" :agent-id="chatState.agentsSelectedId || ''"
                 :panel-visible="showWorkspacePanel" class="absolute inset-0 z-30" />
-
-            <!-- Voice Chat Overlay -->
-            <VoiceChatOverlay :is-open="isVoiceChatActive" :status="voiceStatus" :transcript="transcript"
-                :speaking-text="currentlySpeakingText" :is-waiting="isWaitingForAudio" @close="stopVoiceChat" />
 
             <!-- MediaPreviewOverlay 已提升至 MainLayout 全局挂载，供任意路由与扩展弹层复用 -->
 

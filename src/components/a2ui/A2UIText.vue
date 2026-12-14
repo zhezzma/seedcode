@@ -34,8 +34,10 @@ const variantClass = computed(() => {
   return map[variant.value] || 'text-sm'
 })
 
-/** 检测是否包含 markdown 语法 */
-const hasMarkdown = computed(() => /[*_`#\[\]!|~>-]/.test(text.value))
+/** 检测是否包含 markdown 语法（排除日期/UUID/模型名/版本号里的裸连字符） */
+const hasMarkdown = computed(() =>
+  /[*_`#\[\]!|~>]|(?:^|\n)\s*[-*+]\s|(?:^|\n)---+(?:\r?\n|$)/.test(text.value)
+)
 </script>
 
 <template>

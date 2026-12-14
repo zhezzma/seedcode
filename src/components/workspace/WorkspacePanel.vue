@@ -264,7 +264,8 @@ function onPanelContextMenu(e: MouseEvent) {
                  所以外层不能走 overflow-y-auto。 -->
             <div class="flex-1 min-h-0 overflow-hidden">
                 <AgentDetail v-if="panelTab === 'agent'" :key="'agent-' + agentId"
-                    :agent-id="agentId" :show-header="false" :compact="true" @back="panel.setTab('files')" />
+                    :agent-id="agentId" :show-header="false" :compact="true" @back="panel.setTab('files')"
+                    @deleted="panel.setTab('files')" />
                 <WorkspaceTabFiles v-else-if="panelTab === 'files'" :key="'files-' + agentId"
                     :agent-id="agentId" />
                 <WorkspaceTabGit v-else :key="'git-' + agentId" :agent-id="agentId" />

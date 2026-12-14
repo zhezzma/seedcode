@@ -42,6 +42,12 @@ const clearSelection = () => {
     }
 }
 
+const handleAgentDeleted = () => {
+    const query = { ...route.query }
+    delete query.agentId
+    router.replace({ query })
+}
+
 const handleAgentCreated = async (newAgentId: string) => {
     selectAgent(newAgentId)
     showAddModal.value = false
@@ -94,7 +100,7 @@ watch(() => [agentsState.agentsList, route.query.agentId], ([agentsList, current
 
             <!-- :key=agentId 跨 agent 强 remount，避免 activeTab 残留 -->
             <AgentDetail v-if="selectedAgentId" :key="selectedAgentId" :agent-id="selectedAgentId" @back="clearSelection"
-                class="flex-1 overflow-hidden" />
+                @deleted="handleAgentDeleted" class="flex-1 overflow-hidden" />
 
             <!-- Empty State for Desktop (if no selection) -->
             <div v-else class="hidden lg:flex flex-1 items-center justify-center text-base-content/40">

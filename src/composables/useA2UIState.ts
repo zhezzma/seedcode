@@ -1,13 +1,10 @@
 /**
- * A2UI 状态管理 composable
- * 管理 Surface 生命周期、组件树和数据模型
+ * A2UI 动态值解析、校验与工具函数
+ * （Surface 生命周期注册表已收敛至 useA2UISurfaces.ts）
  */
 
-import { reactive } from 'vue'
 import type {
-  A2UIMessage,
   A2UIComponent,
-  A2UISurface,
   DynamicString,
   DynamicNumber,
   DynamicBoolean,
@@ -17,8 +14,8 @@ import type {
   FunctionCall,
   Action,
   ChildList,
+  CheckRule,
 } from '../components/a2ui/types'
-import { A2UI_VERSION, SEEDCODE_BASIC_CATALOG_ID } from '../components/a2ui/types.ts'
 
 // ==================== JSON Pointer 工具 ====================
 
@@ -341,136 +338,28 @@ export function resolveChildList(
   dataModel: Record<string, any>,
   allComponents: Map<string, A2UIComponent>
 ): string[] {
-  if (!children) return []
-  const base: string[] = Array.isArray(children) ? children : (() => {
-    // 动态模板：根据 data path 生成子组件
-    const { componentId, path } = children
-    const items = getByPath(dataModel, path)
-    if (!Array.isArray(items)) return []
-    // 返回动态生成的组件 ID（基于模板 ID + 索引）
-    return items.map((_: any, i: number) => `${componentId}__${i}`)
-  })()
+  if (!Array.isArray(children)) return []
   // visible 条件过滤：不满足的子组件不渲染（Row/Column/List 的 children 统一经此处过滤）
-  return base.filter((id) => resolveVisibility(allComponents.get(id), dataModel))
+  return children.filter((id) => resolveVisibility(allComponents.get(id), dataModel))
+}
+
+/**
+ * 校验组件 checks 规则：返回首条未通过规则的错误消息；全部通过返回 null。
+ * （A2UIButton 判 !== null，输入组件取 || ''，避免未声明 message 的校验被误判为通过。）
+ */
+export function evaluateChecks(
+  checks: CheckRule[] | undefined,
+  dataModel: Record<string, any>
+): string | null {
+  if (!checks || checks.length === 0) return null
+  for (const check of checks) {
+    if (!resolveDynamicBoolean(check.condition, dataModel)) {
+      return check.message ?? ''
+    }
+  }
+  return null
 }
 
 // ==================== Action 执行 ====================
 
 export type ActionHandler = (action: Action, dataModel: Record<string, any>) => void
-
-// ==================== Surface 管理 ====================
-
-const surfaces = reactive(new Map<string, A2UISurface>())
-
-export function useA2UIState() {
-  /**
-   * 处理 A2UI 消息
-   */
-  function processMessage(msg: A2UIMessage): void {
-    if ('createSurface' in msg) {
-      const { surfaceId, catalogId, sendDataModel, components, dataModel } = msg.createSurface
-      const surface: A2UISurface = {
-        surfaceId,
-        catalogId: catalogId ?? SEEDCODE_BASIC_CATALOG_ID,
-        components: new Map(),
-        rootComponentIds: [],
-        dataModel: reactive({}),
-        sendDataModel,
-      }
-      surfaces.set(surfaceId, surface)
-      // v1.0：createSurface 可内联 components / 初始 dataModel（单消息整面 UI）
-      if (Array.isArray(components)) {
-        processMessage({ version: A2UI_VERSION, updateComponents: { surfaceId, components } } as A2UIMessage)
-      }
-      if (dataModel && typeof dataModel === 'object') {
-        processMessage({ version: A2UI_VERSION, updateDataModel: { surfaceId, path: '/', value: dataModel } } as A2UIMessage)
-      }
-    } else if ('updateComponents' in msg) {
-      const { surfaceId, components } = msg.updateComponents
-      const surface = surfaces.get(surfaceId)
-      if (!surface) {
-        console.warn(`[A2UI] Surface not found: ${surfaceId}`)
-        return
-      }
-      // 收集所有被引用为子组件的 ID
-      const childIds = new Set<string>()
-      for (const comp of components) {
-        if (comp.id) {
-          surface.components.set(comp.id, comp)
-        }
-        // 收集 children 引用
-        if (comp.children) {
-          if (Array.isArray(comp.children)) {
-            comp.children.forEach((id: string) => childIds.add(id))
-          }
-        }
-        // 收集 child / trigger / content 引用
-        if (comp.child && typeof comp.child === 'string') childIds.add(comp.child)
-        if (comp.trigger && typeof comp.trigger === 'string') childIds.add(comp.trigger)
-        if (comp.content && typeof comp.content === 'string') childIds.add(comp.content)
-        // 收集 tabs 中的 child 引用
-        if (comp.tabs && Array.isArray(comp.tabs)) {
-          comp.tabs.forEach((tab: any) => {
-            if (tab.child) childIds.add(tab.child)
-          })
-        }
-      }
-      // 根组件 = 有 ID 但不被其他组件作为子组件引用的
-      const rootIds = components
-        .filter(c => c.id && !childIds.has(c.id))
-        .map(c => c.id!)
-      surface.rootComponentIds = rootIds
-    } else if ('updateDataModel' in msg) {
-      const { surfaceId, path, value } = msg.updateDataModel
-      const surface = surfaces.get(surfaceId)
-      if (!surface) return
-      if (path) {
-        setByPath(surface.dataModel, path, value)
-      } else if (typeof value === 'object' && value !== null) {
-        // 走防护版而非 Object.assign：value 含 own key "__proto__" 时
-        // [[Set]] 会触发原型链 setter 造成污染（代码审核 #2）
-        setByPath(surface.dataModel, '', value)
-      }
-    } else if ('deleteSurface' in msg) {
-      surfaces.delete(msg.deleteSurface.surfaceId)
-    }
-  }
-
-  /**
-   * 获取 Surface
-   */
-  function getSurface(surfaceId: string): A2UISurface | undefined {
-    return surfaces.get(surfaceId)
-  }
-
-  /**
-   * 获取所有 Surfaces
-   */
-  function getAllSurfaces(): Map<string, A2UISurface> {
-    return surfaces
-  }
-
-  /**
-   * 清除所有 Surface
-   */
-  function clearAll(): void {
-    surfaces.clear()
-  }
-
-  return {
-    processMessage,
-    getSurface,
-    getAllSurfaces,
-    clearAll,
-    // 工具函数导出
-    resolveDynamicString,
-    resolveDynamicNumber,
-    resolveDynamicBoolean,
-    resolveDynamicValue,
-    resolveDynamicStringList,
-    resolveChildList,
-    getWritePath,
-    setByPath,
-    getByPath,
-  }
-}

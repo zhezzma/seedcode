@@ -56,7 +56,6 @@ const formData = ref({
 
 // Workspace 联动预填（spec §5.1）：校验通过后按 basename 预填 id/name，
 // 仅当对应字段为空且未被用户手动改过时生效（touched 脏标记防覆盖）。
-const workspaceFieldRef = ref<InstanceType<typeof WorkspacePathField> | null>(null)
 const idTouched = ref(false)
 const nameTouched = ref(false)
 
@@ -356,7 +355,7 @@ const submitForm = async () => {
 
                     <!-- Workspace Directory Field (spec §5.1) -->
                     <div class="form-control">
-                        <WorkspacePathField ref="workspaceFieldRef" v-model="formData.workspaceDir"
+                        <WorkspacePathField v-model="formData.workspaceDir"
                             :agent-id="mode === 'edit' ? agentData?.id : undefined"
                             @validated="onWorkspaceValidated" />
                     </div>

@@ -135,17 +135,7 @@ test('与历史同 id 的工具卡不随流固化（防双卡，沿用既有去�
     assert.deepEqual(solidified, [{ type: 'text', text: '全文' }])
 })
 
-// ── 兼容门禁 / 空流 / 深拷贝 ──
-
-test('旧服务端（流内无 _ci 标记）：原样固化，不与权威全文叠加', () => {
-    const stream = [{ type: 'text', text: '本地拼接文本' }]
-    const solidified = solidifyAssistantContent(
-        stream,
-        [{ type: 'text', text: '服务端权威全文' }],
-        { isToolCallInHistory: neverInHistory },
-    )
-    assert.deepEqual(solidified, [{ type: 'text', text: '本地拼接文本' }])
-})
+// ── 空流 / 深拷贝 ──
 
 test('message_end 无 content（旧形状）：原样固化本地流', () => {
     const stream = [{ type: 'text', text: '本地拼接文本' }]
@@ -260,24 +250,6 @@ test('纯工具卡流（无本地文本块）：任何服务端均可安全修�
     )
     assert.deepEqual(solidified.map((b: any) => b.type), ['toolCall', 'text'])
     assert.equal((solidified[1] as any).text, '全文。')
-})
-
-test('旧服务端混流（播种块带 _ci + 旧 delta 块无 _ci）：整体退回旧行为，不替换不插入', () => {
-    const stream = [
-        { type: 'text', text: '播种首批' },   // 旧服务端 message_start 意外携带内容的播种块
-        { type: 'text', text: '旧 delta 拼接段' }, // 无 contentIndex 的旧 delta 块
-    ]
-    ci(stream[0], 0)
-    const solidified = solidifyAssistantContent(
-        stream,
-        [{ type: 'text', text: '全文' }],
-        { isToolCallInHistory: neverInHistory },
-    )
-    // 无法对位 → 原样固化（替换/插入都会与本地流重复叠加）
-    assert.deepEqual(solidified, [
-        { type: 'text', text: '播种首批' },
-        { type: 'text', text: '旧 delta 拼接段' },
-    ])
 })
 
 test('replayPartialBlocks：空 text/thinking 块照播种（位置占位），固化时才丢弃', () => {

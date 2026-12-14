@@ -36,7 +36,8 @@ test('sidebar group toggle renders sessions grouped by agent', () => {
     // 分组键：agentName 优先；任务会话接口只带 agentId，本地经 agent 列表解析名称。
     // 只取 name 字段（如「万能助手」），不取 identity.name（人设名，如「小段」），最终回退 agentId
     assert.match(sidebarSource, /const agentDisplayName = \(s: SessionRow\): string => \{/)
-    assert.match(sidebarSource, /agentsState\.agentsList\?\.find\(a => a\.id === s\.agentId\)/)
+    assert.match(sidebarSource, /const agentsById = computed/)
+    assert.match(sidebarSource, /agentsById\.value\.get\(s\.agentId\)/)
     assert.match(sidebarSource, /return agent\?\.name \|\| s\.agentId \|\| ''/)
     assert.doesNotMatch(sidebarSource, /identity\?\.name/)
     assert.match(sidebarSource, /agent: agentDisplayName\(s\),/)

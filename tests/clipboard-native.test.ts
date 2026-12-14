@@ -7,12 +7,14 @@ import { fileURLToPath } from 'node:url'
 const testDir = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(testDir, '..')
 const clipboardSource = readFileSync(path.join(repoRoot, 'src/utils/clipboard.ts'), 'utf8')
+const environmentSource = readFileSync(path.join(repoRoot, 'src/utils/environment.ts'), 'utf8')
 const mediaPreviewSource = readFileSync(path.join(repoRoot, 'src/composables/useMediaPreview.ts'), 'utf8')
 const libRsSource = readFileSync(path.join(repoRoot, 'src-tauri/src/lib.rs'), 'utf8')
 
 test('text copy prefers the native clipboard so Windows clipboard history records it', () => {
-  // Tauri 环境检测 + 原生命令调用
-  assert.match(clipboardSource, /__TAURI_INTERNALS__/)
+  // Tauri 环境检测复用 environment.ts + 原生命令调用
+  assert.match(clipboardSource, /import\s*\{\s*isTauri\s*\}\s*from\s*['"]\.\/environment(?:\.ts)?['"]/)
+  assert.match(environmentSource, /__TAURI_INTERNALS__/)
   assert.match(clipboardSource, /invoke\('write_clipboard_text'/)
   // 非 Tauri 环境 / 原生写入失败时回退 WebView API
   assert.match(clipboardSource, /navigator\.clipboard\.writeText/)

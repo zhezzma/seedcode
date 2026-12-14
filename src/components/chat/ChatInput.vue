@@ -120,6 +120,10 @@ const {
 // HomeView.handleSend Case 2 把它落到 steer/follow-up 同路径，故此处返回 false
 // 显双胶囊（mode 被消费），而非原发送按钮。按命令表 source 判定，表未加载时
 // 保守不判（回落到下方 isCommandInvocation，与旧行为一致）。
+const knownCommandNames = computed<string[] | null>(() =>
+    commandsLoaded.value ? allCommands.value.map(cmd => cmd.name) : null,
+)
+
 const busyCommandText = computed(() => {
     const text = inputText.value.trim()
     if (!text.startsWith('/')) return false
@@ -129,7 +133,7 @@ const busyCommandText = computed(() => {
             return false
         }
     }
-    return isCommandInvocation(text, commandsLoaded.value ? allCommands.value.map(cmd => cmd.name) : null)
+    return isCommandInvocation(text, knownCommandNames.value)
         || isClientInterceptedCommand(text)
 })
 
@@ -202,30 +206,23 @@ const currentModel = computed(() => {
     return ''
 })
 
-const currentModelLabel = computed(() => {
+const currentModelMatch = computed(() => {
     const value = currentModel.value
-    if (!value) return ''
-
+    if (!value) return null
     for (const group of availableModels.value) {
-        const matched = group.models.find((model) => `${group.provider}/${model.id}` === value)
-        if (matched) {
-            return `${group.name}/${matched.name}`
-        }
+        const model = group.models.find((m) => `${group.provider}/${m.id}` === value)
+        if (model) return { group, model }
     }
+    return null
+})
 
-    return value
+const currentModelLabel = computed(() => {
+    const match = currentModelMatch.value
+    return match ? `${match.group.name}/${match.model.name}` : currentModel.value
 })
 
 // 当前模型的完整配置（reasoning / thinkingLevelMap），用于按能力过滤思考等级
-const currentModelInfo = computed(() => {
-    const value = currentModel.value
-    if (!value) return undefined
-    for (const group of availableModels.value) {
-        const matched = group.models.find((model) => `${group.provider}/${model.id}` === value)
-        if (matched) return matched
-    }
-    return undefined
-})
+const currentModelInfo = computed(() => currentModelMatch.value?.model)
 
 // 复刻上游 pi-ai getSupportedThinkingLevels：
 // - 非 reasoning 模型只有 off；
@@ -297,10 +294,10 @@ const inputActionViews = computed(() =>
     }),
 )
 
-// textarea 输入事件：除自适应高度外，把光标位置交给路径补全（按 capabilities.workspace 门控）
-// 与通用扩展触发补全引擎（TriggerCompletionEngine）。
+// textarea 输入事件：把光标位置交给路径补全（按 capabilities.workspace 门控）
+// 与通用扩展触发补全引擎（TriggerCompletionEngine）；高度调整由下方 watch(inputText)
+// 统一经 nextTick 执行，避免单次击键触发双次强制回流。
 const onTextareaInput = (e: Event) => {
-    adjustHeight()
     const el = e.target as HTMLTextAreaElement
     if (sessionCapabilities.value.workspace) {
         updatePathMention(el.selectionStart, chatState.currentAgent?.id ?? null)

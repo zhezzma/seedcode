@@ -273,10 +273,21 @@ type DisplaySession = {
     deleteAction?: SessionDeleteActionMeta
 }
 
+const agentsById = computed(() => {
+    const map = new Map<string, { name: string; createdAtMs: number }>()
+    for (const agent of agentsState.agentsList ?? []) {
+        map.set(agent.id, {
+            name: agent.name,
+            createdAtMs: agent.createdAt ? new Date(agent.createdAt).getTime() : 0,
+        })
+    }
+    return map
+})
+
 const agentDisplayName = (s: SessionRow): string => {
     if (s.groupLabel) return s.groupLabel
     if (s.agentName) return s.agentName
-    const agent = agentsState.agentsList?.find(a => a.id === s.agentId)
+    const agent = s.agentId ? agentsById.value.get(s.agentId) : undefined
     return agent?.name || s.agentId || ''
 }
 
@@ -318,8 +329,7 @@ const toggleGroupByAgent = () => {
 
 // agent 创建时间毫秒数（后端 /api/agents 同规则：缺失按 0），用于组固定排序
 const agentCreatedAtMs = (agentId: string): number => {
-    const createdAt = agentsState.agentsList?.find(a => a.id === agentId)?.createdAt
-    return createdAt ? new Date(createdAt).getTime() : 0
+    return agentsById.value.get(agentId)?.createdAtMs ?? 0
 }
 
 // 分组模型：按 agentId 分组（同名 agent 不合并）；

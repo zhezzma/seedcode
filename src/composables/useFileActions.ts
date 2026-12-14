@@ -178,8 +178,12 @@ export async function runNewDirFlow(args: RootMutationArgs): Promise<void> {
 }
 
 /** 共享的隐藏 file input：避免每次上传都新建/移除 DOM 节点。
- *  只挂一份到 document.body，change 处理器按次绑定并解绑。 */
+ *  只挂一份到 document.body，change / cancel 处理器按次绑定并解绑。 */
 let sharedInput: HTMLInputElement | null = null
+/** 上一次未结算的文件选择会话的清理器：若浏览器/WebView 取消选择器未派发 cancel 事件，
+ *  下一次调用 runUploadFlow 前主动解绑旧监听并 resolve(null) 结束悬空 Promise，
+ *  防止旧 change 监听器永久残留导致后续选文件重复上传 N+1 次。 */
+let cancelPendingUploadPicker: (() => void) | null = null
 function getUploadInput(): HTMLInputElement {
     if (sharedInput) return sharedInput
     const input = document.createElement('input')
@@ -205,15 +209,35 @@ export async function runUploadFlow(args: RootMutationArgs): Promise<void> {
         toast.warning(tr('workspace.menu.upload'))
         return
     }
+    // 新调用开始前解绑上一轮可能残留的处理器，并 resolve(null) 结束悬空 Promise
+    cancelPendingUploadPicker?.()
     const input = getUploadInput()
     // 重置 value：否则选同一文件第二次不会触发 change。
     input.value = ''
     const files = await new Promise<File[] | null>(resolve => {
-        const onChange = () => {
+        let settled = false
+        const cleanup = () => {
             input.removeEventListener('change', onChange)
+            input.removeEventListener('cancel', onCancel)
+            if (cancelPendingUploadPicker === onCancel) {
+                cancelPendingUploadPicker = null
+            }
+        }
+        const onChange = () => {
+            if (settled) return
+            settled = true
+            cleanup()
             resolve(input.files ? Array.from(input.files) : null)
         }
+        const onCancel = () => {
+            if (settled) return
+            settled = true
+            cleanup()
+            resolve(null)
+        }
+        cancelPendingUploadPicker = onCancel
         input.addEventListener('change', onChange)
+        input.addEventListener('cancel', onCancel)
         input.click()
     })
     if (!files || files.length === 0) return

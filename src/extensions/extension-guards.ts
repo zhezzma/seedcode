@@ -62,17 +62,6 @@ export interface ResolvedExtensionApiPath {
     sameOrigin: boolean
 }
 
-/** 判断请求目标与当前网关是否同源（支持协议相对 URL `//host/path` 与带反代子路径的 gatewayBaseUrl）。 */
-export function isSameGatewayOrigin(url: string, gatewayBaseUrl: string): boolean {
-    try {
-        const origin = new URL(gatewayBaseUrl || 'http://localhost', 'http://localhost').origin
-        const targetOrigin = new URL(url, origin).origin
-        return targetOrigin === origin
-    } catch {
-        return false
-    }
-}
-
 /**
  * 校验声明式端点（如 sidebar-session-bucket 的 endpoint）：
  * 必须严格以 `/api/` 开头，且不得包含 `..`、`.` 路径穿越段、`//`、反斜杠、非法 `%` 编码或任何 URI scheme。

@@ -34,6 +34,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
     (e: 'back'): void
+    (e: 'deleted', agentId: string): void
 }>()
 
 const agentsState = useAgentsState()
@@ -145,8 +146,8 @@ const openEditModal = () => {
     showEditModal.value = true
 }
 
-const handleAgentSaved = async () => {
-    await agentsState.loadAgents()
+const handleAgentSaved = () => {
+    // AgentFormModal (mode="edit") 调用 updateAgent 已就地更新 agentsState.agentsList[index]，无需重拉全量列表
     showEditModal.value = false
 }
 </script>
@@ -239,7 +240,7 @@ const handleAgentSaved = async () => {
                         />
                         <keep-alive v-else>
                             <component :is="activeTabItem?.component" :agent="agent"
-                                :compact="compact" @deleted="$emit('back')" />
+                                :compact="compact" @deleted="$emit('deleted', agentId)" />
                         </keep-alive>
                     </div>
                 </div>

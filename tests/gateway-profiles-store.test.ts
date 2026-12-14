@@ -191,111 +191,7 @@ test('reconcileLocalGateway(false) drops the local entry and falls back when act
     assert.equal(store.apiBaseUrl, 'http://a')
 })
 
-// ---------- 旧配置迁移 ----------
-
-test('legacy remote config migrates into one activated remote entry', async () => {
-    storage.setItem('openclaw_config', JSON.stringify({
-        apiBaseUrl: 'http://legacy-host:18789',
-        token: 'legacy-token',
-        gatewayMode: 'remote',
-        remoteApiBaseUrl: 'http://legacy-host:18789',
-        remoteToken: 'legacy-token',
-        lastRemoteNewSessionAgentId: 'agent-remote',
-        lastLocalNewSessionAgentId: 'agent-local',
-    }))
-
-    const store = await createStore()
-
-    assert.equal(store.gateways.length, 2)
-    const remote = store.gateways.find((g) => g.type === 'remote')!
-    assert.equal(remote.apiBaseUrl, 'http://legacy-host:18789')
-    assert.equal(remote.token, 'legacy-token')
-    assert.equal(remote.lastNewSessionAgentId, 'agent-remote')
-    assert.equal(store.activeGatewayId, remote.id)
-    assert.equal(store.apiBaseUrl, 'http://legacy-host:18789')
-    assert.equal(store.token, 'legacy-token')
-
-    const local = store.gateways.find((g) => g.type === 'local')!
-    assert.equal(local.id, 'local')
-    assert.equal(local.lastNewSessionAgentId, 'agent-local')
-
-    // 旧键全部剥离，不随 state 反复 round-trip
-    const saved = JSON.parse(storage.getItem('openclaw_config')!)
-    for (const deadKey of ['gatewayMode', 'remoteApiBaseUrl', 'remoteToken', 'lastLocalNewSessionAgentId', 'lastRemoteNewSessionAgentId']) {
-        assert.ok(!(deadKey in saved), `legacy key ${deadKey} must be stripped`)
-    }
-})
-
-test('legacy local config migrates into an activated local entry with no phantom remote', async () => {
-    storage.setItem('openclaw_config', JSON.stringify({
-        apiBaseUrl: 'http://127.0.0.1:18789',
-        token: 'managed-token',
-        gatewayMode: 'local',
-        lastLocalNewSessionAgentId: 'agent-local',
-    }))
-
-    const store = await createStore()
-
-    // local-only 老用户：只有 local 条目（remote 空壳是幽灵行，见专项测试）
-    assert.equal(store.gateways.length, 1)
-    assert.equal(store.activeGatewayId, 'local')
-    assert.equal(store.activeGateway!.type, 'local')
-    assert.equal(store.apiBaseUrl, 'http://127.0.0.1:18789')
-    assert.equal(store.token, 'managed-token')
-    assert.equal(store.gateways.find((g) => g.id === 'local')!.lastNewSessionAgentId, 'agent-local')
-})
-
-test('legacy single lastNewSessionAgentId migrates into the entry of the saved gatewayMode', async () => {
-    storage.setItem('openclaw_config', JSON.stringify({
-        apiBaseUrl: 'http://x',
-        token: 't',
-        gatewayMode: 'remote',
-        lastNewSessionAgentId: 'agent-old',
-    }))
-    const store = await createStore()
-    assert.equal(store.gateways.find((g) => g.type === 'remote')!.lastNewSessionAgentId, 'agent-old')
-    assert.equal(store.gateways.find((g) => g.id === 'local')!.lastNewSessionAgentId, '')
-    const saved = JSON.parse(storage.getItem('openclaw_config')!)
-    assert.ok(!('lastNewSessionAgentId' in saved), 'legacy single key must be stripped')
-
-    // gatewayMode 缺省但有 apiBaseUrl：归一化为 remote 后归属 remote 条目
-    storage.clear()
-    storage.setItem('openclaw_config', JSON.stringify({
-        apiBaseUrl: 'http://x',
-        token: 't',
-        lastNewSessionAgentId: 'agent-nogateway',
-    }))
-    const store2 = await createStore()
-    assert.equal(store2.gateways.find((g) => g.type === 'remote')!.lastNewSessionAgentId, 'agent-nogateway')
-})
-
-test('legacy single lastNewSessionAgentId migrates into the local entry for local/unknown mode', async () => {
-    storage.setItem('openclaw_config', JSON.stringify({
-        token: 't',
-        gatewayMode: 'local',
-        lastNewSessionAgentId: 'agent-old',
-    }))
-    const store = await createStore()
-    assert.equal(store.gateways.find((g) => g.id === 'local')!.lastNewSessionAgentId, 'agent-old')
-
-    storage.clear()
-    storage.setItem('openclaw_config', JSON.stringify({
-        token: 't',
-        lastNewSessionAgentId: 'agent-older',
-    }))
-    const store2 = await createStore()
-    assert.equal(store2.gateways.find((g) => g.id === 'local')!.lastNewSessionAgentId, 'agent-older')
-
-    // 非字符串旧值：不迁移但必须剥离
-    storage.clear()
-    storage.setItem('openclaw_config', JSON.stringify({
-        token: 't',
-        lastNewSessionAgentId: null,
-    }))
-    await createStore()
-    const savedBad = JSON.parse(storage.getItem('openclaw_config')!)
-    assert.ok(!('lastNewSessionAgentId' in savedBad))
-})
+// ---------- 新模型持久化与规范化 ----------
 
 test('new-model config round-trips untouched (no phantom migration)', async () => {
     storage.setItem('openclaw_config', JSON.stringify({
@@ -314,7 +210,7 @@ test('new-model config round-trips untouched (no phantom migration)', async () =
     assert.equal(saved.gateways.length, 1, 'reload must not duplicate or rewrite entries')
 })
 
-test('local entry id is normalized to LOCAL_GATEWAY_ID (migration + addGateway)', async () => {
+test('local entry id is normalized to LOCAL_GATEWAY_ID (load + addGateway)', async () => {
     // 新模型配置里手改的自定义 local id：归一，否则 syncSettings/switchGateway 的
     // 'id === LOCAL_GATEWAY_ID' 不变量静默失效
     storage.setItem('openclaw_config', JSON.stringify({
@@ -332,46 +228,6 @@ test('local entry id is normalized to LOCAL_GATEWAY_ID (migration + addGateway)'
     const entry = store.addGateway({ id: 'another-local', type: 'local', name: '', apiBaseUrl: '', token: '' })
     assert.equal(entry.id, 'local')
     assert.equal(store.gateways.filter((g) => g.type === 'local').length, 1)
-})
-
-test('legacy local-only config does not spawn a phantom remote entry', async () => {
-    // 旧版 loadConfig 会把托管值无脑 backfill 进 remote*（local 用户也有这两个键，
-    // 常等于顶层 apiBaseUrl）：照搬会造出指向本机的幽灵 remote 条目，token 随端口漂移失效
-    storage.setItem('openclaw_config', JSON.stringify({
-        apiBaseUrl: 'http://127.0.0.1:18789',
-        token: 'managed-token',
-        gatewayMode: 'local',
-        remoteApiBaseUrl: 'http://127.0.0.1:18789',
-        remoteToken: 'managed-token',
-        lastLocalNewSessionAgentId: 'agent-local',
-    }))
-
-    const store = await createStore()
-
-    assert.equal(store.gateways.length, 1)
-    assert.equal(store.gateways[0].type, 'local')
-    assert.equal(store.gateways[0].lastNewSessionAgentId, 'agent-local')
-    assert.equal(store.activeGatewayId, 'local')
-    // 顶层生效值保持旧托管值（local-server 就绪后覆写）
-    assert.equal(store.apiBaseUrl, 'http://127.0.0.1:18789')
-})
-
-test('legacy local config with a genuinely distinct remote server keeps both entries', async () => {
-    storage.setItem('openclaw_config', JSON.stringify({
-        apiBaseUrl: 'http://127.0.0.1:18789',
-        token: 'managed-token',
-        gatewayMode: 'local',
-        remoteApiBaseUrl: 'http://vps.example.com:18799',
-        remoteToken: 'remote-token',
-    }))
-
-    const store = await createStore()
-
-    assert.equal(store.gateways.length, 2)
-    assert.equal(store.activeGatewayId, 'local')
-    const remote = store.gateways.find((g) => g.type === 'remote')!
-    assert.equal(remote.apiBaseUrl, 'http://vps.example.com:18799')
-    assert.equal(remote.token, 'remote-token')
 })
 
 test('corrupted config keeps at most one local entry', async () => {

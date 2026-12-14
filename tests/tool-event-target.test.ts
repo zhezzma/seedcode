@@ -37,11 +37,6 @@ test('findToolBlockInMessages 反向扫描：最后一条消息中的 block 优�
     assert.equal(findToolBlockInMessages(messages, 'dup'), newer)
 })
 
-test('findToolBlockInMessages 兼容 toolCallId 字段变体（converter 同规则）', () => {
-    const block = { type: 'toolCall', toolCallId: 'call-x', name: 'subagent' }
-    assert.equal(findToolBlockInMessages([{ role: 'assistant', content: [block] } as any], 'call-x'), block)
-})
-
 test('useChatState 的 update/end 两个 case 均接入历史二级查找（防回归静态断言）', () => {
     const source = readFileSync(path.resolve(testDir, '../src/composables/useChatState.ts'), 'utf8')
     const uses = source.match(/findToolBlockInMessages\(/g)?.length ?? 0
@@ -57,17 +52,6 @@ test('二级查找仅作兑底：每次调用必须紧跟 if (!toolCallItem) 守
     assert.equal(
         guarded, 2,
         'findToolBlockInMessages 的两处调用必须都在 if (!toolCallItem) 守卫内（live 流优先，历史仅兑底）',
-    )
-})
-
-test('tool_execution_end 追加 toolResult 消息时，toolCallId 需回退变体字段（静态断言）', () => {
-    const source = readFileSync(path.resolve(testDir, '../src/composables/useChatState.ts'), 'utf8')
-    // 历史 block 形如 {type:'toolCall', toolCallId:'x'}（无 id）时，item.id 为 undefined
-    // → 追加消息丢失 toolCallId → 1.1 合并静默失效。必须回退 item.toolCallId。
-    assert.ok(
-        /toolCallId:\s*toolCallItem\s*\?\s*\(toolCallItem\.id \?\? toolCallItem\.toolCallId\)\s*:\s*data\.toolCallId/.test(source)
-            || /toolCallId:\s*toolCallItem\s*\?\s*toolCallItem\.id \?\? toolCallItem\.toolCallId\s*:\s*data\.toolCallId/.test(source),
-        'end 追加消息的 toolCallId 应为 toolCallItem.id ?? toolCallItem.toolCallId（变体命中时不丢）',
     )
 })
 
@@ -97,7 +81,7 @@ test('集成：reactive 历史块的就地赋值能触发 computed 重算（响�
         sessionData.chatMessages.flatMap((m: any) =>
             (Array.isArray(m.content) ? m.content : []).map((item: any) => ({
                 type: item.type,
-                toolCallId: item.id || item.toolCallId,
+                toolCallId: item.id,
                 toolState: item.toolState,
                 toolDetails: item.toolDetails,
             })),

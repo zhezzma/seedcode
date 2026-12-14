@@ -11,13 +11,6 @@ import { isLocalServerBooting, waitForLocalServerReady } from './local-server'
 
 // ==================== Types ====================
 
-export interface ApiResponse<T = any> {
-    status: 'success' | 'error'
-    data?: T
-    message?: string
-    code?: number
-}
-
 export class ApiError extends Error {
     code: number
     constructor(message: string, code: number) {
@@ -113,7 +106,7 @@ async function handleResponse<T>(response: Response, silent = false): Promise<T>
         throw err
     }
     const body = await response.json()
-    if (body.status === 'error' || body.ok === false) {
+    if (body.ok === false) {
         const err = new ApiError(body.error || 'Unknown error', body.code || 500)
         if (!silent) {
             useToast().error(body.error || 'Unknown error', 5000)

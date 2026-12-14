@@ -6,7 +6,6 @@ import path from 'node:path'
 const root = path.resolve(import.meta.dirname, '..')
 const helperSource = readFileSync(path.join(root, 'src/utils/microphone-errors.ts'), 'utf8')
 const chatInputSource = readFileSync(path.join(root, 'src/composables/useChatInput.ts'), 'utf8')
-const voiceChatSource = readFileSync(path.join(root, 'src/composables/useVoiceChat.ts'), 'utf8')
 
 test('microphone error helper normalizes mobile/browser media failures', () => {
   assert.match(helperSource, /NotFoundError/)
@@ -18,7 +17,6 @@ test('microphone error helper normalizes mobile/browser media failures', () => {
   assert.match(helperSource, /麦克风权限未开启/)
 })
 
-test('chat input and voice chat use shared microphone error helper', () => {
+test('chat input uses shared microphone error helper', () => {
   assert.match(chatInputSource, /getMicrophoneErrorMessage/)
-  assert.match(voiceChatSource, /getMicrophoneErrorMessage/)
 })

@@ -19,64 +19,18 @@ test('new-session draft sentinel keys differ per gateway entry', async () => {
     assert.equal(newSessionDraftKeyFor('local'), '__new_session_local__')
 })
 
-class MemoryStorage implements Storage {
-    private data: Map<string, string>
-
-    constructor(entries: [string, string][] = []) {
-        this.data = new Map(entries)
-    }
-
-    get length() {
-        return this.data.size
-    }
-
-    clear(): void {
-        this.data.clear()
-    }
-
-    getItem(key: string): string | null {
-        return this.data.has(key) ? this.data.get(key)! : null
-    }
-
-    key(index: number): string | null {
-        return Array.from(this.data.keys())[index] ?? null
-    }
-
-    removeItem(key: string): void {
-        this.data.delete(key)
-    }
-
-    setItem(key: string, value: string): void {
-        this.data.set(key, value)
-    }
-}
-
-test('legacy sentinels are stripped from stored drafts on load', async () => {
-    // 旧版草稿哨兵（不分网关的 __new_session__ 与模式版 __new_session_remote__）已废弃：
-    // 升级后不迁移（草稿是临时态），正常会话草稿保留
-    const { loadDraftsForTest } = await import('../src/stores/inputHistory.ts')
-    const storage = new MemoryStorage([
-        ['seedcode_input_drafts', JSON.stringify({
-            '__new_session__': 'draft typed before the mode split',
-            '__new_session_remote__': 'draft typed before the gateway entries',
-            'session-a': 'keep me',
-        })],
-    ])
-
-    const drafts = loadDraftsForTest(storage)
-
-    assert.equal(drafts['__new_session__'], undefined, 'legacy mode-agnostic sentinel must be dropped')
-    assert.equal(drafts['__new_session_remote__'], undefined, 'legacy remote-mode sentinel must be dropped')
-    assert.equal(drafts['session-a'], 'keep me')
-})
-
 test('useChatInput routes the /new sentinel through the active gateway id on both write and restore', () => {
     // useChatInput 依赖 Vue/router 无法在 node:test 里 import，按仓库惯例做源码结构断言：
     // 草稿的写入（watch inputText）与恢复（restoreSessionDraft）两处都必须用条目感知的哨兵 key
     assert.match(
         chatInputSource,
-        /setDraft\(_sessionKeyResolver\?\.\(\) \|\| newSessionDraftKeyFor\(useUiSettingsStore\(\)\.activeGatewayId\)/,
-        'draft write must use the gateway-scoped new-session sentinel key',
+        /const clearKey = _sessionKeyResolver\?\.\(\) \|\| newSessionDraftKeyFor\(useUiSettingsStore\(\)\.activeGatewayId\)[\s\S]*?setDraft\(clearKey, val\)/,
+        'draft clear must use the gateway-scoped new-session sentinel key',
+    )
+    assert.match(
+        chatInputSource,
+        /scheduleDraftSave\(_sessionKeyResolver\?\.\(\) \|\| newSessionDraftKeyFor\(useUiSettingsStore\(\)\.activeGatewayId\), val\)/,
+        'draft debounced write must use the gateway-scoped new-session sentinel key',
     )
     assert.match(
         chatInputSource,

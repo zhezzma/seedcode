@@ -1,4 +1,4 @@
-import { fetchRepos, fetchStatus, fetchTree } from '../composables/workspace-api'
+import { fetchRepos, fetchStatus, fetchTree, type DiffMode } from '../composables/workspace-api'
 import {
     findRepoFor,
     isAbsolutePath,
@@ -13,7 +13,7 @@ import {
 export interface WorkspacePathViewer {
     openAbsolute(path: string): void
     openFile(path: string): void
-    openDiff(opts: { repo: string; mode: 'working' | 'staged' | 'unstaged' | 'untracked' | 'commit'; file: string; deleted?: boolean }): void
+    openDiff(opts: { repo: string; mode: DiffMode; file: string; deleted?: boolean }): void
 }
 
 // 模块级缓存：跨工具卡与扩展调用共享并做并发去重

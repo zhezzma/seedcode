@@ -1,6 +1,6 @@
 import { reactive, computed, type ComputedRef } from 'vue'
 
-import { SessionRow, getSessionCapabilities, useSessionsState } from './useSessionsState'
+import { SessionRow, getSessionCapabilities, useSessionsState, registerSessionCacheEvictor } from './useSessionsState'
 import { apiGet, apiPost, apiDelete } from './api-client'
 import { startChatSSE, attachSessionSSE, startRetrySSE, startEditSSE, type ChatPromptBody, type SSEConnection, type SSEEventHandler } from './sse-client'
 import { AgentInfo, useAgentsState } from './useAgentsState'
@@ -31,7 +31,7 @@ import router from '../router'
 // ==================== Types ====================
 export interface ChatMessage {
     id?: string
-    role: 'user' | 'assistant' | 'system' | 'toolResult' | 'custom'
+    role: 'user' | 'assistant' | 'system' | 'toolResult'
     sender?: { key?: string; name: string; avatar?: string }
     content: any
     timestamp?: number
@@ -47,9 +47,9 @@ export interface ChatMessage {
     toolName?: string // 历史 /messages 与流式 tool_execution_end 的 toolResult 均携带（tasklist 提取器两条路径都依赖）
     /** pi 消息通用字段：display=false 面向模型（扩展注入的隐性提醒等），不进用户聊天记录 */
     display?: boolean
-    /** 展示类 custom（面板/图片卡）：服务端通道归位后的 custom_message 条目
-     * （/messages 投影携带 type==='custom_message' + customType；旧引擎历史与
-     *  live 追加为 role==='custom' + customType）——展示层并入前一条 assistant 气泡 */
+    /** 展示类 custom（面板/图片卡/命令回执）：服务端 /messages 投影与 SSE live
+     *  统一为 type==='custom_message' + role==='assistant' + customType ——
+     *  展示层按 customType 决定并入前一条 assistant 气泡或独立成泡 */
     type?: string
     customType?: string
 }
@@ -83,7 +83,6 @@ export interface ChatSessionData {
     sessionTree: SessionTreeEntry[] | null
     sessionLeafId: string | null
     chatStream: any[] | null
-    chatStreamStartedAt: number | null
     chatSending: boolean
     chatRunId: string | null
     chatLoading: boolean
@@ -117,11 +116,10 @@ function generateUUID(): string {
     return createRuntimeId('chat')
 }
 
-/** 重置会话的流状态（chatSending / chatRunId / chatStreamStartedAt / chatStream / compacting） */
+/** 重置会话的流状态（chatSending / chatRunId / chatStream / compacting） */
 function resetStreamState(sd: ChatSessionData) {
     sd.chatSending = false
     sd.chatRunId = null
-    sd.chatStreamStartedAt = null
     sd.chatStream = null
     // 压缩状态跟随 SSE 生命周期兑底清理：正常由 compaction_end 驱动，
     // 连接收尾/中断时事件可能缺失，残留会让压缩指示器永久亮着
@@ -139,8 +137,10 @@ function bindSSELifecycle(sse: SSEConnection, targetKey: string) {
     sseConnections.set(targetKey, sse)
     const cleanup = () => {
         if (sseConnections.get(targetKey) !== sse) return
-        resetStreamState(getSessionData(targetKey))
+        const sd = state.sessionsMap.get(targetKey)
+        if (sd) resetStreamState(sd)
         sseConnections.delete(targetKey)
+        evictInactiveSessionsIfNeeded()
     }
     sse.done.then(cleanup).catch(cleanup)
 }
@@ -209,7 +209,6 @@ export function attachToSessionIfNeeded(targetKey: string) {
                 if (event.data?.isStreaming || event.data?.compacting) {
                     attachSawStreaming = true
                     currentSessionData.chatRunId = currentSessionData.chatRunId || generateUUID()
-                    currentSessionData.chatStreamStartedAt = currentSessionData.chatStreamStartedAt || Date.now()
                 }
                 return
             }
@@ -253,24 +252,123 @@ function lastDurableEntryId(messages: ChatMessage[]): string | null {
     return null
 }
 
+function createEmptySessionData(): ChatSessionData {
+    return {
+        chatMessages: [],
+        chatToolMessages: [],
+        pendingQueue: [],
+        localReceipts: [],
+        sessionTree: null,
+        sessionLeafId: null,
+        chatStream: null,
+        chatSending: false,
+        chatRunId: null,
+        chatLoading: false,
+        compacting: false,
+    }
+}
+
+/** 只读空会话态：/new（sessionKey 为空）或会话尚未加载/刚被驱逐时供派生 computed 返回，
+ *  避免读取 computed 产生向 sessionsMap 写入 '' 脏键或重建已删会话的副作用。 */
+const EMPTY_SESSION_DATA: Readonly<ChatSessionData> = Object.freeze({
+    ...createEmptySessionData(),
+    chatMessages: Object.freeze([]) as unknown as ChatMessage[],
+    chatToolMessages: Object.freeze([]) as unknown as ChatMessage[],
+    pendingQueue: Object.freeze([]) as unknown as PendingItem[],
+    localReceipts: Object.freeze([]) as unknown as LocalReceipt[],
+})
+
+/** 非活跃会话内存缓存 LRU 上限（当前会话、活跃 SSE、在飞 settled 刷新与历史加载永不驱逐）。 */
+const MAX_CACHED_INACTIVE_SESSIONS = 20
+/** 非响应式访问序记录（最旧在前、最新在后），避免每次 touch 触发 Vue Map 响应式通知。 */
+const sessionAccessOrder = new Set<string>()
+/** 会话缓存代际号：主动驱逐（删除/清空回收站）或 LRU 驱逐时递增，
+ *  用于拦截在飞异步请求（refreshSettledMessages / loadChatHistory / fetchSessionTree）
+ *  响应晚到时复活已驱逐的 sessionsMap 键或写入脏 historyLoadedAt。 */
+const sessionCacheEpoch = new Map<string, number>()
+
+function bumpSessionCacheEpoch(key: string): void {
+    sessionCacheEpoch.set(key, (sessionCacheEpoch.get(key) ?? 0) + 1)
+}
+
+function touchSessionAccess(key: string): void {
+    if (!key) return
+    sessionAccessOrder.delete(key)
+    sessionAccessOrder.add(key)
+}
+
+function isProtectedSession(key: string): boolean {
+    return key === state.sessionKey
+        || sseConnections.has(key)
+        || settledRefreshInFlight.has(key)
+        || settledRefreshPending.has(key)
+        || state.sessionsMap.get(key)?.chatLoading === true
+}
+
+function evictInactiveSessionsIfNeeded(): void {
+    let inactiveCount = 0
+    for (const k of state.sessionsMap.keys()) {
+        if (!isProtectedSession(k)) inactiveCount++
+    }
+    if (inactiveCount <= MAX_CACHED_INACTIVE_SESSIONS) return
+
+    let toEvict = inactiveCount - MAX_CACHED_INACTIVE_SESSIONS
+    for (const key of Array.from(sessionAccessOrder)) {
+        if (toEvict <= 0) break
+        if (!state.sessionsMap.has(key)) {
+            sessionAccessOrder.delete(key)
+            continue
+        }
+        if (isProtectedSession(key)) continue
+        state.sessionsMap.delete(key)
+        sessionAccessOrder.delete(key)
+        historyLoadedAt.delete(key)
+        bumpSessionCacheEpoch(key)
+        toEvict--
+    }
+    if (toEvict > 0) {
+        for (const key of Array.from(state.sessionsMap.keys())) {
+            if (toEvict <= 0) break
+            if (isProtectedSession(key)) continue
+            state.sessionsMap.delete(key)
+            sessionAccessOrder.delete(key)
+            historyLoadedAt.delete(key)
+            bumpSessionCacheEpoch(key)
+            toEvict--
+        }
+    }
+}
+
+/**
+ * 主动驱逐指定会话的本地内存缓存（删除会话 / 清空回收站时调用）。
+ * 若该会话持有活跃本地 SSE 连接，先中止连接再安全清理 sessionsMap / historyLoadedAt / localReceipts。
+ */
+export function evictSessionCache(key: string): void {
+    if (!key) return
+    bumpSessionCacheEpoch(key)
+    abortSessionSSE(key)
+    const sd = state.sessionsMap.get(key)
+    if (sd) {
+        sd.localReceipts = []
+    }
+    state.sessionsMap.delete(key)
+    sessionAccessOrder.delete(key)
+    historyLoadedAt.delete(key)
+    settledRefreshInFlight.delete(key)
+    settledRefreshPending.delete(key)
+}
+
+registerSessionCacheEvictor(evictSessionCache)
+
 function getSessionData(key: string): ChatSessionData {
     let data = state.sessionsMap.get(key)
     if (!data) {
-        data = reactive<ChatSessionData>({
-            chatMessages: [],
-            chatToolMessages: [],
-            pendingQueue: [],
-            localReceipts: [],
-            sessionTree: null,
-            sessionLeafId: null,
-            chatStream: null,
-            chatStreamStartedAt: null,
-            chatSending: false,
-            chatRunId: null,
-            chatLoading: false,
-            compacting: false,
-        })
+        data = reactive<ChatSessionData>(createEmptySessionData())
         state.sessionsMap.set(key, data)
+        touchSessionAccess(key)
+        evictInactiveSessionsIfNeeded()
+    } else {
+        touchSessionAccess(key)
     }
     return data
 }
@@ -370,7 +468,6 @@ const sendMessage = async (message?: string, attachments?: ChatAttachment[], ses
     const runId = generateUUID()
     sessionData.chatSending = true
     sessionData.chatRunId = runId
-    sessionData.chatStreamStartedAt = Date.now()
     sessionData.chatStream = [] // Initialize as array
 
     // Start SSE
@@ -517,6 +614,7 @@ const refreshSettledMessages = (targetKey: string): void => {
         settledRefreshPending.add(targetKey) // 在飞期到达：trailing 补拉（job finally 消费）
         return
     }
+    const epoch = sessionCacheEpoch.get(targetKey) ?? 0
     const job = (async () => {
         let result: { messages: ChatMessage[]; isStreaming?: boolean } | undefined
         try {
@@ -524,6 +622,7 @@ const refreshSettledMessages = (targetKey: string): void => {
         } catch {
             return // 静默失败不影响使用
         }
+        if (epoch !== (sessionCacheEpoch.get(targetKey) ?? 0)) return
         if (result?.messages) {
             const sd = getSessionData(targetKey)
             // 迟到回执防抹守卫（防御性）：服务端现已 done 前排空 run_end 收尾
@@ -533,7 +632,7 @@ const refreshSettledMessages = (targetKey: string): void => {
             // 判重；落库后的下轮刷新会正常收录，此处只兑当轮窗口）。无 entryId
             // 的本地回执（bash-receipt）由 remountLocalReceipts 负责，不在此列。
             const fetchedIds = new Set(result.messages.map(m => m.entryId).filter(Boolean))
-            const lateReceipts = sd.chatMessages.filter(m => m.role === 'custom' && m.entryId && !fetchedIds.has(m.entryId))
+            const lateReceipts = sd.chatMessages.filter(m => m.type === 'custom_message' && m.entryId && !fetchedIds.has(m.entryId))
             sd.chatMessages = lateReceipts.length > 0 ? [...result.messages, ...lateReceipts] : result.messages
             // 服务端已持久化全部 toolResult entry，本地临时条目同步清空
             //（同 loadChatHistory 规则）：不清会与持久化消息双重参与 1.1 合并，
@@ -561,7 +660,11 @@ const refreshSettledMessages = (targetKey: string): void => {
         if (settledRefreshInFlight.get(targetKey) === job) settledRefreshInFlight.delete(targetKey)
         // 在飞期有新事件到达 → 补拉一轮（幂等多拉，覆盖「最后一条 report 落在
         // 在飞窗口内被跳过」的丢展示窗口）
-        if (settledRefreshPending.delete(targetKey)) refreshSettledMessages(targetKey)
+        if (epoch === (sessionCacheEpoch.get(targetKey) ?? 0) && settledRefreshPending.delete(targetKey)) {
+            refreshSettledMessages(targetKey)
+        } else {
+            evictInactiveSessionsIfNeeded()
+        }
     }).catch(() => { /* 补拉自身静默 */ })
 }
 
@@ -633,14 +736,6 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
                     }]
                 }
             }
-            // 特殊处理带有完整 content 的初始消息（通用 custom 角色展示消息，排除 display:false 隐藏条目，零具体扩展硬编码）
-            if (data?.message?.role === 'custom' && data?.message?.display !== false && data?.message?.content) {
-                if (Array.isArray(data.message.content)) {
-                    stream.push(...data.message.content)
-                } else if (typeof data.message.content === 'string') {
-                    stream.push({ type: 'text', text: data.message.content })
-                }
-            }
             // assistant 首批播种：pi-durable 语义下首批文本只随 message_start 的 partial
             // 消息落位（后续 text_delta 由 viewOps 追加派生，与首批互斥），不播种则每条
             // live 观看的消息缺头（缺多少 = 首个 ~100ms flush 窗口的 token 量；
@@ -660,43 +755,26 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
         }
         case 'text_delta':
         case 'thinking_delta': {
-            // 合并文本增量（text_delta）或思考过程增量（thinking_delta）
-            // 定位策略（两层）：
-            // 1. 优先按服务端转发的 contentIndex（pi 消息 content 数组下标）定位目标块：
-            //    openai 兼容网关（如 step 系列模型）的 reasoning 增量可能交错出现在
-            //    正文中间，但始终指向消息里同一个 thinking 块（contentIndex 不变）。若按
-            //    「末尾块同类型才合并」处理，mid-text 思考增量会被当成新块插进正文中间，
-            //    正文被劈成两段、思考块翻倍（流式渲染与落盘历史不一致）。
-            //    新下标首次出现 → 在末尾新建带 _ci 标记的块（内容顺序与下标顺序一致）。
-            // 2. contentIndex 缺省（旧服务端）：退回「末尾块同类型则追加，否则新建」。
-            // _ci 是纯前端流内路由标记：定义与打标见 chat-attach.markContentIndex，
+            // 合并文本增量（text_delta）或思考过程增量（thinking_delta）：
+            // 按服务端转发的 contentIndex（pi 消息 content 数组下标）定位目标块，
+            // 新下标首次出现则在末尾新建带 _ci 标记的块。_ci 是纯前端流内路由标记，
             // 固化时随 JSON 深拷贝天然剥离，不进历史。
             const type = eventType === 'text_delta' ? 'text' : 'thinking'
             const contentKey = type // 'text' or 'thinking'
 
             if (data?.delta) {
-                const ci = typeof data.contentIndex === 'number' ? data.contentIndex : null
-                let targetBlock: any = null
-                if (ci !== null) {
-                    targetBlock = stream.find((b: any) => b._ci === ci)
-                    if (!targetBlock) {
-                        targetBlock = { type, [contentKey]: data.delta }
-                        markContentIndex(targetBlock, ci)
-                        stream.push(targetBlock)
-                    } else {
-                        targetBlock[contentKey] = (targetBlock[contentKey] || '') + data.delta
-                    }
+                const hasCi = typeof data.contentIndex === 'number'
+                let targetBlock = hasCi
+                    ? stream.find((b: any) => b._ci === data.contentIndex && b.type === type)
+                    : (stream.length > 0 && stream[stream.length - 1]?.type === type
+                        ? stream[stream.length - 1]
+                        : undefined)
+                if (!targetBlock) {
+                    targetBlock = { type, [contentKey]: data.delta }
+                    if (hasCi) markContentIndex(targetBlock, data.contentIndex)
+                    stream.push(targetBlock)
                 } else {
-                    const lastBlock = stream.length > 0 ? stream[stream.length - 1] : null
-                    if (lastBlock?.type === type) {
-                        // 同类型：追加到末尾 block
-                        targetBlock = lastBlock
-                        lastBlock[contentKey] = (lastBlock[contentKey] || '') + data.delta
-                    } else {
-                        // 不同类型（如从 thinking 切换到 text）：插入新 block
-                        targetBlock = { type, [contentKey]: data.delta }
-                        stream.push(targetBlock)
-                    }
+                    targetBlock[contentKey] = (targetBlock[contentKey] || '') + data.delta
                 }
                 // 标记当前增长块（唯一）：展示层据此判定「该思考块仍在增长」,
                 // 走纯文本直播而非 markdown 全量重渲（见 chat-attach.markLiveStreamBlock）
@@ -740,18 +818,9 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
         case 'tool_execution_update':
             // 工具参数更新，支持 partialResult
             if (data) {
-                let toolCallItem = null
-                if (data.toolCallId) {
-                    toolCallItem = stream.find(item => item.type === 'toolCall' && item.id === data.toolCallId)
-                }
-
-                // Fallback to last item (optional but safe)
-                if (!toolCallItem && stream.length > 0) {
-                    const last = stream[stream.length - 1]
-                    if (last.type === 'toolCall' && last.name === data.toolName) {
-                        toolCallItem = last
-                    }
-                }
+                let toolCallItem = data.toolCallId
+                    ? stream.find(item => item.type === 'toolCall' && item.id === data.toolCallId)
+                    : null
 
                 // 刷新重连场景：工具执行于 assistant message_end 之后（pi 落盘后清空
                 // streamingMessage），toolCall block 只在历史消息里，chatStream 恒为空。
@@ -784,23 +853,9 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
             break
         case 'tool_execution_end':
             // 1. Find the tool call item
-            let toolCallItem = null
-
-            if (data.toolCallId) {
-                // Precise lookup by ID
-                toolCallItem = stream.find(item => item.type === 'toolCall' && item.id === data.toolCallId)
-            }
-
-            // Fallback: search by name and state (as before)
-            if (!toolCallItem && stream.length > 0) {
-                for (let i = stream.length - 1; i >= 0; i--) {
-                    const item = stream[i]
-                    if (item.type === 'toolCall' && item.name === data.toolName && (!item.toolState || item.toolState === 'calling')) {
-                        toolCallItem = item
-                        break
-                    }
-                }
-            }
+            let toolCallItem = data.toolCallId
+                ? stream.find(item => item.type === 'toolCall' && item.id === data.toolCallId)
+                : null
 
             // 刷新重连场景的历史 block 二级查找（同 tool_execution_update 的回退逻辑）
             if (!toolCallItem) {
@@ -824,9 +879,7 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
                 content: data.result?.content,
                 toolName: data.toolName,
                 timestamp: Date.now(),
-                // 变体兜底：历史 block 形如 {type:'toolCall', toolCallId:'x'}（无 id）时，
-                // 仅取 item.id 会丢失定位 → 1.1 合并静默失效（就地写入已保终态，此为备份路径）
-                toolCallId: toolCallItem ? (toolCallItem.id ?? toolCallItem.toolCallId) : data.toolCallId,
+                toolCallId: toolCallItem ? toolCallItem.id : data.toolCallId,
                 isError: data.isError,
                 details: data.result?.details
             }]
@@ -903,15 +956,16 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
         }
         case 'custom_message': {
             // 展示类 custom 条目（服务端通道归位：question-render / questionnaire-render /
-            // generated_image 等）：而板作为「当前 AI 回复的内嵌展示附件」落地——直接追加
-            // 一条 role:'custom' 原始消息，展示层（useChatMessages 1.15）会把它并入前一条
-            // assistant 气泡，不独立成「第二条 AI 回复」。与历史路径同形状，done 全量
-            // 刷新幂等。
+            // generated_image 等）：统一构造为与 /messages 投影完全一致的
+            // { type: 'custom_message', role: 'assistant', customType, content, entryId }，
+            // 展示层（useChatMessages 1.15）按 customType 决定并入前一条 assistant 气泡
+            // 或独立成泡，done 全量刷新幂等。
             // 命令回执（command-response / bash-receipt）同通道到达：command-response 有
             // durable 副本由重拉无感替换；bash-receipt 无 durable（!! 排除≈不存档），
             // 追加外登记 localReceipts 供整体替换后重挂（锚 = 当前最后一条 durable 消息）。
             const panelMsg: ChatMessage = {
-                role: 'custom',
+                type: 'custom_message',
+                role: 'assistant',
                 customType: data?.customType,
                 content: data?.data ?? [],
                 entryId: data?.entryId,
@@ -1004,6 +1058,7 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
 
 const abortChat = async (sessionKey?: string) => {
     const targetKey = sessionKey || state.sessionKey
+    const epoch = targetKey ? (sessionCacheEpoch.get(targetKey) ?? 0) : 0
     const sse = sseConnections.get(targetKey)
     if (sse) {
         sse.abort()
@@ -1019,7 +1074,10 @@ const abortChat = async (sessionKey?: string) => {
         // 注意：被中止的 run 自身 chatRunId 恒非空，不能作为陈旧信号——必须比对
         // runId 是否发生变化（旧 SSE 的 cleanup 因身份校验不会 resetStreamState）。
         const runIdAtAbort = sd.chatRunId
-        const abortSnapshotStale = () => sseConnections.has(targetKey) || sd.chatRunId !== runIdAtAbort
+        const abortSnapshotStale = () =>
+            epoch !== (sessionCacheEpoch.get(targetKey) ?? 0)
+            || sseConnections.has(targetKey)
+            || sd.chatRunId !== runIdAtAbort
         try {
             const result = await apiPost<{ messages?: ChatMessage[], isStreaming?: boolean }>(`/api/chat/${targetKey}/abort`)
             if (abortSnapshotStale()) return
@@ -1072,11 +1130,13 @@ const abortChat = async (sessionKey?: string) => {
 const loadChatHistory = async (sessionKey?: string) => {
     const targetKey = sessionKey || state.sessionKey
     if (!targetKey) return
+    const epoch = sessionCacheEpoch.get(targetKey) ?? 0
     const sd = getSessionData(targetKey)
     sd.chatLoading = true
     try {
         const sessionId = targetKey
         const result = await apiGet<{ messages: ChatMessage[], isStreaming?: boolean, partialText?: string }>(`/api/chat/${sessionId}/messages`)
+        if (epoch !== (sessionCacheEpoch.get(targetKey) ?? 0)) return
         sd.chatMessages = result?.messages || []
         // 本地回执（!!）不在 durable 内，替换后重挂
         remountLocalReceipts(sd)
@@ -1097,9 +1157,10 @@ const loadChatHistory = async (sessionKey?: string) => {
         sd.chatLoading = false
         // Finally, load the tree structure for this session（状态数据不再在此拉取：
         // GET /usage 端点已删，attach 快照线 ext.status_state 同帧恢复现态）
-        if (targetKey) {
+        if (targetKey && epoch === (sessionCacheEpoch.get(targetKey) ?? 0)) {
             fetchSessionTree(targetKey)
         }
+        evictInactiveSessionsIfNeeded()
     }
 }
 
@@ -1117,16 +1178,18 @@ const setSessionKey = async (key: string) => {
     const previousKey = state.sessionKey
     if (previousKey && previousKey !== key) {
         abortSessionSSE(previousKey)
+        touchSessionAccess(previousKey)
     }
 
     // 在设置 sessionKey 之前先判断是否需要加载历史
-    // 因为设置 sessionKey 后，UI 会通过 getter 读取数据，自动创建 sessionsMap entry
     const needsLoad = !state.sessionsMap.has(key)
 
     // 切换会话时清空主聊天 A2UI Surface（保留 trace: 命名空间，防止误伤全局打开的 TraceDrawer）
     clearSurfacesExceptPrefix('trace:')
 
     state.sessionKey = key
+    touchSessionAccess(key)
+    evictInactiveSessionsIfNeeded()
 
     // 获取 session 信息（未缓存时拉取并 upsert 进列表桶）。
     // currentSession 由 computed 从列表行推导，无需在此赋值。
@@ -1153,8 +1216,10 @@ const createNewSession = async () => {
     // 返回 /new 页面：断开当前会话的 SSE 连接（同 setSessionKey，见 abortSessionSSE 说明）
     if (state.sessionKey) {
         abortSessionSSE(state.sessionKey)
+        touchSessionAccess(state.sessionKey)
     }
     state.sessionKey = ''
+    evictInactiveSessionsIfNeeded()
 
     // 新会话场景：currentAgent 将通过 getter 自动根据 agentsSelectedId 推导
 }
@@ -1296,7 +1361,6 @@ function beginBranchRewriteSSE(
     const runId = generateUUID()
     sessionData.chatSending = true
     sessionData.chatRunId = runId
-    sessionData.chatStreamStartedAt = Date.now()
     sessionData.chatStream = []
 
     // 在途回显守卫登记：本 run 的 user 回显凭乐观分支已覆盖的 user 消息兜底，整个跳过
@@ -1461,12 +1525,6 @@ const forkFromEntry = async (entryId: string, sessionKey?: string) => {
 const isForkingEntry = (entryId: string, sessionKey?: string): boolean => {
     const targetKey = sessionKey || state.sessionKey
     return !!targetKey && forkInFlight.has(`${targetKey}:${entryId}`)
-}
-
-/** 会话是否正在压缩上下文（compaction_start/end 事件驱动，任意来源的压缩均适用） */
-const isCompacting = (sessionKey?: string): boolean => {
-    const targetKey = sessionKey || state.sessionKey
-    return !!targetKey && getSessionData(targetKey).compacting === true
 }
 
 export interface SessionTreeEntry {
@@ -1693,6 +1751,7 @@ const fetchSessionTree = async (sessionKey?: string): Promise<SessionTreeEntry[]
     const targetKey = sessionKey || state.sessionKey
     if (!targetKey) return null
 
+    const epoch = sessionCacheEpoch.get(targetKey) ?? 0
     const sessionRow = useSessionsState().findSessionLocal(targetKey)
     if (sessionRow && !getSessionCapabilities(sessionRow).branching) {
         const sd = getSessionData(targetKey)
@@ -1704,15 +1763,14 @@ const fetchSessionTree = async (sessionKey?: string): Promise<SessionTreeEntry[]
     try {
         // 服务端返回轻量 flat entries；客户端分支导航只依赖 id / parentId / type。
         // silent=true：若会话不支持 branching（如深链进入前本地列表尚未就绪），403 静默回落空树，不弹错误 toast
-        const result = await apiGet<{ leafId?: string | null, entries?: SessionTreeEntry[] } | SessionTreeEntry[]>(`/api/chat/${targetKey}/entries`, true)
-        const entries = Array.isArray(result)
-            ? result
-            : (Array.isArray(result?.entries) ? result.entries : null)
+        const result = await apiGet<{ leafId?: string | null, entries?: SessionTreeEntry[] }>(`/api/chat/${targetKey}/entries`, true)
+        if (epoch !== (sessionCacheEpoch.get(targetKey) ?? 0)) return null
+        const entries = Array.isArray(result?.entries) ? result.entries : null
 
         // Update store state
         const sd = getSessionData(targetKey)
         sd.sessionTree = entries
-        sd.sessionLeafId = Array.isArray(result) ? null : (result?.leafId ?? null)
+        sd.sessionLeafId = result?.leafId ?? null
 
         return entries
     } catch (err: any) {
@@ -1724,6 +1782,7 @@ const fetchSessionTree = async (sessionKey?: string): Promise<SessionTreeEntry[]
 const navigateBranch = async (targetEntryId: string, sessionKey?: string): Promise<boolean> => {
     const targetKey = sessionKey || state.sessionKey
     if (!targetKey) return false
+    const epoch = sessionCacheEpoch.get(targetKey) ?? 0
 
     try {
         const result = await apiPost<{
@@ -1734,6 +1793,7 @@ const navigateBranch = async (targetEntryId: string, sessionKey?: string): Promi
             `/api/chat/${targetKey}/navigate`,
             { entryId: targetEntryId }
         )
+        if (epoch !== (sessionCacheEpoch.get(targetKey) ?? 0)) return false
         if (!result?.messages) return false
 
         // 直接用后端返回的消息列表更新 chatMessages；targetEntryId 是已解析出的分支 leaf。
@@ -1764,11 +1824,15 @@ const navigateBranch = async (targetEntryId: string, sessionKey?: string): Promi
 }
 
 // ==================== Derived Computeds（模块级，仅初始化一次）====================
-const chatMessages = computed(() => getSessionData(state.sessionKey).chatMessages)
-const chatToolMessages = computed(() => getSessionData(state.sessionKey).chatToolMessages)
-const sessionTree = computed(() => getSessionData(state.sessionKey).sessionTree)
-const sessionLeafId = computed(() => getSessionData(state.sessionKey).sessionLeafId)
-const chatStream = computed(() => getSessionData(state.sessionKey).chatStream)
+const getCurrentSessionDataReadonly = (): Readonly<ChatSessionData> => {
+    if (!state.sessionKey) return EMPTY_SESSION_DATA
+    return state.sessionsMap.get(state.sessionKey) ?? EMPTY_SESSION_DATA
+}
+const chatMessages = computed(() => getCurrentSessionDataReadonly().chatMessages)
+const chatToolMessages = computed(() => getCurrentSessionDataReadonly().chatToolMessages)
+const sessionTree = computed(() => getCurrentSessionDataReadonly().sessionTree)
+const sessionLeafId = computed(() => getCurrentSessionDataReadonly().sessionLeafId)
+const chatStream = computed(() => getCurrentSessionDataReadonly().chatStream)
 // 当前会话信息：按 sessionKey 实时从会话列表桶推导。
 // 不缓存行实例 —— 列表刷新/upsert 会把桶行换成新对象，缓存实例会让标签写入与
 // 读取源分叉（历史 bug：切换模型/思考后标签不动，刷新页面才恢复）。
@@ -1776,12 +1840,11 @@ const currentSession = computed<SessionRow | null>(() => {
     if (!state.sessionKey) return null
     return useSessionsState().findSessionLocal(state.sessionKey) ?? null
 })
-const chatSending = computed(() => getSessionData(state.sessionKey).chatSending)
-const chatRunId = computed(() => getSessionData(state.sessionKey).chatRunId)
-const chatStreamStartedAt = computed(() => getSessionData(state.sessionKey).chatStreamStartedAt)
-const chatLoading = computed(() => getSessionData(state.sessionKey).chatLoading)
-const compacting = computed(() => getSessionData(state.sessionKey).compacting === true)
-const pendingQueue = computed(() => getSessionData(state.sessionKey).pendingQueue)
+const chatSending = computed(() => getCurrentSessionDataReadonly().chatSending)
+const chatRunId = computed(() => getCurrentSessionDataReadonly().chatRunId)
+const chatLoading = computed(() => getCurrentSessionDataReadonly().chatLoading)
+const compacting = computed(() => getCurrentSessionDataReadonly().compacting === true)
+const pendingQueue = computed(() => getCurrentSessionDataReadonly().pendingQueue)
 const currentAgent = computed(() => {
     const agentsState = useAgentsState()
     return agentsState.agentsList?.find(a => a.id === state.agentsSelectedId) || null
@@ -1800,7 +1863,7 @@ type UnwrapComputed<T extends object> = {
 const _methods = {
     chatMessages, chatToolMessages, sessionTree, sessionLeafId, chatStream,
     currentSession,
-    chatSending, chatRunId, chatStreamStartedAt, chatLoading, currentAgent,
+    chatSending, chatRunId, chatLoading, currentAgent,
     compacting,
     pendingQueue, removePendingItem,
     sendMessage, steerMessage, followMessage, abortChat, loadChatHistory,
@@ -1808,7 +1871,6 @@ const _methods = {
     setSessionKey, createNewSession, selectAgent, getSessionData,
     retryMessage, editMessage, fetchSessionTree, navigateBranch, forkFromEntry,
     isForkingEntry,
-    isCompacting,
 }
 const _chatState = Object.assign(state, _methods) as unknown as typeof state & UnwrapComputed<typeof _methods>
 

@@ -113,9 +113,9 @@ test('流式重渲染播放器保活：v-html 重写前摘下 wrapper、新 DOM 
   assert.match(markdownRendererSource, /const detachMediaWrappers = \(\): DetachedMedia\[\] => \{/)
   assert.match(markdownRendererSource, /wrapper\.remove\(\)/)
   assert.match(markdownRendererSource, /fresh\.replaceWith\(old\.wrapper\)/)
-  // 接线顺序：摘除必须先于 renderedHtml 赋值（旧 DOM 还在），移植在两个 enhance 之后
+  // 接线顺序：先解析 URL，摘除必须先于 renderedHtml 赋值（旧 DOM 还在），await nextTick + seq 守卫后依次 enhance 再移植
   assert.match(markdownRendererSource,
-    /const detached = detachMediaWrappers\(\)\s*\n\s*renderedHtml\.value = resolveMarkdownResourceUrls\(html, settings\.apiBaseUrl\)\s*\n\s*await nextTick\(\)\s*\n\s*enhanceRenderedImages\(\)\s*\n\s*enhanceRenderedMedia\(\)\s*\n\s*transplantMediaWrappers\(detached\)/)
+    /const resolved = resolveMarkdownResourceUrls\(html, settings\.apiBaseUrl\)[\s\S]*?pendingDetachedMedia = detachMediaWrappers\(\)[\s\S]*?renderedHtml\.value = resolved\s*\n\s*await nextTick\(\)\s*\n\s*if \(seq !== renderSeq\) return[\s\S]*?const detached = pendingDetachedMedia \?\? \[\][\s\S]*?enhanceRenderedImages\(\)\s*\n\s*enhanceRenderedMedia\(\)\s*\n\s*transplantMediaWrappers\(detached\)/)
   // 快照/续接链路已删：重建元素的方式连同其闪烁根因一并退场
   assert.doesNotMatch(markdownRendererSource, /snapshotPlayingMedia/)
   assert.doesNotMatch(markdownRendererSource, /restorePlayingMedia/)

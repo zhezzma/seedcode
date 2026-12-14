@@ -103,36 +103,54 @@ const textResultContent = computed(() => toolResultText(props.result))
 const absoluteImagePaths = computed(() => extractAbsoluteToolResultImagePaths(props.result))
 const absoluteImageUrls = ref<string[]>([])
 let absoluteImageAbort: AbortController | null = null
+/** 当前已加载或正在加载的 joined 路径键：折叠后再展开复用已缓存 Blob URL，避免重复拉取 */
+let activeAbsoluteImageKey = ''
 
-watch(() => extToolCardEntry.value ? '' : absoluteImagePaths.value.join('\n'), async (joined) => {
+const clearAbsoluteImages = () => {
     absoluteImageAbort?.abort()
+    absoluteImageAbort = null
     for (const u of absoluteImageUrls.value) URL.revokeObjectURL(u)
     absoluteImageUrls.value = []
-    if (!joined) return
-    const abort = new AbortController()
-    absoluteImageAbort = abort
-    const urls: string[] = []
-    for (const p of joined.split('\n')) {
-        try {
-            // 预览大小硬顶与 WorkspaceFileView 媒体分支一致；超限抛错 → catch → 不显示
-            const blob = await fetchRawFile('', p, 'absolute', abort.signal, {
-                maxBytes: 64 * 1024 * 1024,
-            })
-            urls.push(URL.createObjectURL(blob))
-        } catch { /* 拉不到就不显示（不能显示就不显示） */ }
-    }
-    // 过期守卫：重拉/卸载已把本次作废 → 丢弃（不赋值，新值已由新轮回滚为空）
-    if (abort.signal.aborted) {
-        for (const u of urls) URL.revokeObjectURL(u)
-        return
-    }
-    absoluteImageUrls.value = urls
-}, { immediate: true })
+    activeAbsoluteImageKey = ''
+}
+
+watch(
+    () => [isOpen.value, extToolCardEntry.value ? '' : absoluteImagePaths.value.join('\n')] as const,
+    async ([open, joined]) => {
+        if (joined !== activeAbsoluteImageKey) {
+            clearAbsoluteImages()
+        }
+        // 折叠态不预拉 64MB 级磁盘图片；首次展开按需拉取，后续折叠/再展开直接复用缓存
+        if (!open || !joined || joined === activeAbsoluteImageKey) return
+
+        const abort = new AbortController()
+        absoluteImageAbort = abort
+        activeAbsoluteImageKey = joined
+        const urls: string[] = []
+        for (const p of joined.split('\n')) {
+            try {
+                // 预览大小硬顶与 WorkspaceFileView 媒体分支一致；超限抛错 → catch → 不显示
+                const blob = await fetchRawFile('', p, 'absolute', abort.signal, {
+                    maxBytes: 64 * 1024 * 1024,
+                })
+                urls.push(URL.createObjectURL(blob))
+            } catch { /* 拉不到就不显示（不能显示就不显示） */ }
+        }
+        // 过期守卫：重拉/卸载已把本次作废 → 丢弃（不赋值，新值已由新轮回滚为空）
+        if (abort.signal.aborted) {
+            for (const u of urls) URL.revokeObjectURL(u)
+            return
+        }
+        if (urls.length === 0) {
+            activeAbsoluteImageKey = ''
+        }
+        absoluteImageUrls.value = urls
+    },
+    { immediate: true },
+)
 
 onUnmounted(() => {
-    absoluteImageAbort?.abort()
-    for (const u of absoluteImageUrls.value) URL.revokeObjectURL(u)
-    absoluteImageUrls.value = []
+    clearAbsoluteImages()
 })
 
 /**

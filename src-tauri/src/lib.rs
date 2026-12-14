@@ -104,22 +104,84 @@ fn write_clipboard_text(text: String) -> Result<(), String> {
     }
 }
 
+#[cfg(desktop)]
+fn parse_clipboard_dim(headers: &tauri::http::HeaderMap, name: &str) -> Result<usize, String> {
+    headers
+        .get(name)
+        .ok_or_else(|| format!("missing {name} header"))?
+        .to_str()
+        .map_err(|_| format!("invalid {name} header"))?
+        .parse::<usize>()
+        .map_err(|_| format!("invalid {name} header"))
+}
+
 #[tauri::command]
-fn write_clipboard_image(rgba: Vec<u8>, width: usize, height: usize) -> Result<(), String> {
+async fn write_clipboard_image(
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
     #[cfg(desktop)]
     {
-        let image = arboard::ImageData {
-            width,
-            height,
-            bytes: std::borrow::Cow::Owned(rgba),
+        let (rgba, width, height) = {
+            let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+                return Err("write_clipboard_image expects raw RGBA bytes".into());
+            };
+            let width = parse_clipboard_dim(request.headers(), "x-width")?;
+            let height = parse_clipboard_dim(request.headers(), "x-height")?;
+            let expected_len = width
+                .checked_mul(height)
+                .and_then(|pixels| pixels.checked_mul(4))
+                .ok_or_else(|| "image dimensions overflow".to_string())?;
+            if width == 0 || height == 0 || bytes.len() != expected_len {
+                return Err(format!(
+                    "invalid RGBA buffer length: got {}, expected {} ({}x{})",
+                    bytes.len(),
+                    expected_len,
+                    width,
+                    height
+                ));
+            }
+            (bytes.clone(), width, height)
         };
-        arboard::Clipboard::new()
-            .and_then(|mut clipboard| clipboard.set_image(image))
-            .map_err(|err| err.to_string())
+
+        #[cfg(target_os = "macos")]
+        {
+            // macOS 保守保留在主线程执行，防止部分版本 NSPasteboard 主线程断言失败
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            app.run_on_main_thread(move || {
+                let image = arboard::ImageData {
+                    width,
+                    height,
+                    bytes: std::borrow::Cow::Owned(rgba),
+                };
+                let res = arboard::Clipboard::new()
+                    .and_then(|mut clipboard| clipboard.set_image(image))
+                    .map_err(|err| err.to_string());
+                let _ = tx.send(res);
+            })
+            .map_err(|err| err.to_string())?;
+            rx.await.map_err(|err| err.to_string())?
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = app;
+            tauri::async_runtime::spawn_blocking(move || {
+                let image = arboard::ImageData {
+                    width,
+                    height,
+                    bytes: std::borrow::Cow::Owned(rgba),
+                };
+                arboard::Clipboard::new()
+                    .and_then(|mut clipboard| clipboard.set_image(image))
+                    .map_err(|err| err.to_string())
+            })
+            .await
+            .map_err(|err| err.to_string())?
+        }
     }
     #[cfg(mobile)]
     {
-        let _ = (rgba, width, height);
+        let _ = (app, request);
         Err("write_clipboard_image is only supported on desktop".into())
     }
 }
@@ -148,27 +210,31 @@ fn write_clipboard_html(text: String, html: String) -> Result<(), String> {
 // 临时文件再转 content://，同名同目录会先 truncate 源文件再自拷贝，分享出去的是 0 字节空图。
 // base64 而非字节数组走 IPC：JSON 数组每字节膨胀 3-4 倍，base64 串更省（data URL 本就是 base64）。
 #[tauri::command]
-fn write_share_cache_file(
+async fn write_share_cache_file(
     app: tauri::AppHandle,
     file_name: String,
     base64_data: String,
 ) -> Result<String, String> {
-    use base64::Engine as _;
     // JS 层已消毒，这里再兜底一次防路径穿越（分隔符/盘符前缀/..，见 sanitize_file_name）
     let safe_name = sanitize_file_name(&file_name)?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(base64_data)
-        .map_err(|err| err.to_string())?;
-    let dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|err| err.to_string())?
-        .join("share");
-    std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
-    cleanup_stale_share_files(&dir);
-    let path = dir.join(safe_name);
-    std::fs::write(&path, bytes).map_err(|err| err.to_string())?;
-    Ok(path.to_string_lossy().to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(base64_data)
+            .map_err(|err| err.to_string())?;
+        let dir = app
+            .path()
+            .app_cache_dir()
+            .map_err(|err| err.to_string())?
+            .join("share");
+        std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+        cleanup_stale_share_files(&dir);
+        let path = dir.join(safe_name);
+        std::fs::write(&path, bytes).map_err(|err| err.to_string())?;
+        Ok(path.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 // 下载落盘目标路径（write_download_file / write_download_chunk 共用）：
@@ -201,18 +267,22 @@ fn download_target_path(
 // 注意：本命令要求整块过 IPC，百 MB 级文件会 OOM（见下方 write_download_chunk），
 // 前端大文件下载已改走流式分块通道。
 #[tauri::command]
-fn write_download_file(
+async fn write_download_file(
     app: tauri::AppHandle,
     file_name: String,
     base64_data: String,
 ) -> Result<String, String> {
-    use base64::Engine as _;
-    let path = download_target_path(&app, &file_name)?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(base64_data)
-        .map_err(|err| err.to_string())?;
-    std::fs::write(&path, bytes).map_err(|err| err.to_string())?;
-    Ok(path.to_string_lossy().to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        use base64::Engine as _;
+        let path = download_target_path(&app, &file_name)?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(base64_data)
+            .map_err(|err| err.to_string())?;
+        std::fs::write(&path, bytes).map_err(|err| err.to_string())?;
+        Ok(path.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 // 下载流式分块落盘：整块路径（write_download_file）要求 WebView 一次性持有
@@ -221,29 +291,33 @@ fn write_download_file(
 // 本命令按块语义写：append=false 首块建文件并截断（重名覆盖），true 追加；
 // 返回最终绝对路径（每块都返回，供 toast）。
 #[tauri::command]
-fn write_download_chunk(
+async fn write_download_chunk(
     app: tauri::AppHandle,
     file_name: String,
     base64_data: String,
     append: bool,
 ) -> Result<String, String> {
-    use base64::Engine as _;
-    use std::io::Write as _;
-    let path = download_target_path(&app, &file_name)?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(base64_data)
-        .map_err(|err| err.to_string())?;
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).write(true);
-    // append 与 truncate 互斥（std 同时置位在部分平台报错），按块语义二选一
-    if append {
-        options.append(true);
-    } else {
-        options.truncate(true);
-    }
-    let mut file = options.open(&path).map_err(|err| err.to_string())?;
-    file.write_all(&bytes).map_err(|err| err.to_string())?;
-    Ok(path.to_string_lossy().to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        use base64::Engine as _;
+        use std::io::Write as _;
+        let path = download_target_path(&app, &file_name)?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(base64_data)
+            .map_err(|err| err.to_string())?;
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).write(true);
+        // append 与 truncate 互斥（std 同时置位在部分平台报错），按块语义二选一
+        if append {
+            options.append(true);
+        } else {
+            options.truncate(true);
+        }
+        let mut file = options.open(&path).map_err(|err| err.to_string())?;
+        file.write_all(&bytes).map_err(|err| err.to_string())?;
+        Ok(path.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 // 清理 share/ 子目录下超过 7 天的旧分享文件：data URL 图按时间戳命名，每次重开 lightbox
@@ -270,10 +344,12 @@ fn cleanup_stale_share_files(dir: &std::path::Path) {
 // 在系统终端中打开指定目录（桌面端专属）。文件由前端传其所在父目录（终端只能 cd 进目录）。
 // 仅 local 网关模式下展示：此时 workspace/agent 目录就在本机，remote 模式路径不在本机无意义。
 #[tauri::command]
-fn open_in_terminal(path: String) -> Result<(), String> {
+async fn open_in_terminal(path: String) -> Result<(), String> {
     #[cfg(desktop)]
     {
-        open_terminal_at(&path)
+        tauri::async_runtime::spawn_blocking(move || open_terminal_at(&path))
+            .await
+            .map_err(|err| err.to_string())?
     }
     #[cfg(mobile)]
     {
@@ -527,6 +603,7 @@ pub fn run() {
             notify::notify_connect,
             notify::notify_disconnect,
             notify::notify_send,
+            notify::notify_check,
             server::server_status,
             server::server_restart
         ])

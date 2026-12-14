@@ -378,7 +378,8 @@ pub fn setup(app: &AppHandle) {
 
     let _ = APP_HANDLE.set(app.clone());
 
-    // 1. 开始菜单 AUMID 快捷方式（专用 STA 线程，毫秒级阻塞换取错误可同步上报）
+    // 1. 开始菜单 AUMID 快捷方式（专用 STA 线程：便携版首次缺失时同步等待落盘，
+    //    已存在时异步自愈不阻塞主线程启动；在 STA 线程内直接记日志）
     let exe = match std::env::current_exe() {
         Ok(p) => p,
         Err(e) => {
@@ -400,25 +401,33 @@ pub fn setup(app: &AppHandle) {
         .join("Programs")
         .join(format!("{shortcut_name}.lnk"));
 
-    let shortcut_result = (|| -> Result<(), String> {
-        if let Some(parent) = shortcut.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("create Start Menu dir failed: {e}"))?;
-        }
+    let shortcut_exists = shortcut.is_file();
+    {
         let exe = exe.clone();
-        let lnk = shortcut.clone();
-        let name = shortcut_name.clone();
+        let lnk = shortcut;
+        let name = shortcut_name;
         let app_id = identifier.clone();
-        std::thread::spawn(move || create_aumid_shortcut(&exe, &lnk, &name, &app_id))
-            .join()
-            .map_err(|_| "AUMID shortcut thread panicked".to_string())?
-    })();
-    match shortcut_result {
-        Ok(()) => log::info!(
-            "[win_toast] Start Menu shortcut ready: {} (AUMID: {identifier})",
-            shortcut.display()
-        ),
-        Err(e) => log::warn!("[win_toast] ensure AUMID shortcut failed: {e}"),
+        let handle = std::thread::spawn(move || {
+            let shortcut_result = (|| -> Result<(), String> {
+                if let Some(parent) = lnk.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("create Start Menu dir failed: {e}"))?;
+                }
+                create_aumid_shortcut(&exe, &lnk, &name, &app_id)
+            })();
+            match shortcut_result {
+                Ok(()) => log::info!(
+                    "[win_toast] Start Menu shortcut ready: {} (AUMID: {app_id})",
+                    lnk.display()
+                ),
+                Err(e) => log::warn!("[win_toast] ensure AUMID shortcut failed: {e}"),
+            }
+        });
+        if !shortcut_exists {
+            if handle.join().is_err() {
+                log::warn!("[win_toast] AUMID shortcut thread panicked");
+            }
+        }
     }
 
     // 2. 通知中心点击激活：先注册进程内 COM activator，后写注册表——缩小

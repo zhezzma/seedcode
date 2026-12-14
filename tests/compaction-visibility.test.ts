@@ -156,7 +156,7 @@ const errorBlocks = (list: any[]) => list.flatMap(m => m.blocks.filter((b: any) 
 const visibleEntryIds = (list: any[]) => list.map(m => m.entryId).filter(Boolean)
 
 await chat.setSessionKey('S1')
-console.log('INIT isCompacting=' + chat.isCompacting())
+console.log('INIT isCompacting=' + chat.compacting)
 
 // ===== 场景 1：完整在线压缩生命周期（chat SSE 路径，真实事件序）=====
 await chat.sendMessage('run the 8-step task')
@@ -168,7 +168,7 @@ emit('message_start', { type: 'message_start', message: { role: 'user', content:
 emit('message_end', { type: 'message_end', message: { role: 'user', content: 'run the 8-step task', timestamp: 1 } })
 // 触发压缩边界的 assistant 回合
 emit('message_start', { type: 'message_start', message: { role: 'assistant', content: [], timestamp: 2 } })
-emit('text_delta', { type: 'text_delta', delta: 'step 1 done' })
+emit('text_delta', { type: 'text_delta', contentIndex: 0, delta: 'step 1 done' })
 emit('message_end', { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'step 1 done' }], stopReason: 'toolUse', timestamp: 2 } })
 emit('turn_end', { type: 'turn_end' })
 
@@ -189,13 +189,13 @@ emit('compaction_start', { type: 'compaction_start', reason: 'manual' })
 {
     const list = msgs.processedMessages.value
     const last = list[list.length - 1]
-    console.log('WINDOW isCompacting=' + chat.isCompacting() + ' lastId=' + last.id + ' lastBlock=' + (last.blocks[0] ? last.blocks[0].type : 'none') + ' lastEntryId=' + (last.entryId ?? 'none') + ' hasPlaceholder=' + list.some((m: any) => m.id === 'streaming-pending') + ' errorBlocks=' + errorBlocks(list).length)
+    console.log('WINDOW isCompacting=' + chat.compacting + ' lastId=' + last.id + ' lastBlock=' + (last.blocks[0] ? last.blocks[0].type : 'none') + ' lastEntryId=' + (last.entryId ?? 'none') + ' hasPlaceholder=' + list.some((m: any) => m.id === 'streaming-pending') + ' errorBlocks=' + errorBlocks(list).length)
 }
 emit('compaction_end', { type: 'compaction_end', reason: 'manual', result: { summary: 's', tokensBefore: 46366, estimatedTokensAfter: 457 } })
 {
     const list = msgs.processedMessages.value
     const last = list[list.length - 1]
-    console.log('POST_COMPACT isCompacting=' + chat.isCompacting() + ' tailIsPseudo=' + (list.some((m: any) => m.id === 'context-compacting')) + ' lastText=' + JSON.stringify(last.blocks.filter((b: any) => b.type === 'text').map((b: any) => b.text)))
+    console.log('POST_COMPACT isCompacting=' + chat.compacting + ' tailIsPseudo=' + (list.some((m: any) => m.id === 'context-compacting')) + ' lastText=' + JSON.stringify(last.blocks.filter((b: any) => b.type === 'text').map((b: any) => b.text)))
 }
 
 // 续跑：display:false 的 custom 隐藏提醒（真实形态）
@@ -209,7 +209,7 @@ emit('message_end', { type: 'message_end', message: ${'${HIDDEN_CUSTOM_LIVE_JSON
 }
 // 续跑 assistant 回合
 emit('message_start', { type: 'message_start', message: { role: 'assistant', content: [], timestamp: 7 } })
-emit('text_delta', { type: 'text_delta', delta: 'step 2 done' })
+emit('text_delta', { type: 'text_delta', contentIndex: 0, delta: 'step 2 done' })
 emit('message_end', { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'step 2 done' }], timestamp: 7 } })
 emit('agent_settled', { type: 'agent_settled' })
 
@@ -219,7 +219,7 @@ emit('done', { message: 'Complete' })
 sse.dones.chat()
 await new Promise((r) => setTimeout(r, 80))
 
-console.log('AFTER_DONE isCompacting=' + chat.isCompacting() + ' chatSending=' + chat.chatSending)
+console.log('AFTER_DONE isCompacting=' + chat.compacting + ' chatSending=' + chat.chatSending)
 {
     const list = msgs.processedMessages.value
     const errs = errorBlocks(list)
@@ -236,7 +236,7 @@ await chat.sendMessage('another task')
 emit('message_start', { type: 'message_start', message: { role: 'user', content: 'another task', timestamp: 10 } })
 emit('message_end', { type: 'message_end', message: { role: 'user', content: 'another task', timestamp: 10 } })
 emit('message_start', { type: 'message_start', message: { role: 'assistant', content: [], timestamp: 11 } })
-emit('text_delta', { type: 'text_delta', delta: 'partial answer' })
+emit('text_delta', { type: 'text_delta', contentIndex: 0, delta: 'partial answer' })
 // 用户停止时工具可能还在执行：stream 里留下 calling 态的 toolCall block
 emit('tool_execution_start', { type: 'tool_execution_start', toolCallId: 'tc-dangling', toolName: 'read', args: { path: 'x' } })
 emit('message_end', { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'partial answer' }], stopReason: 'error', errorMessage: 'This operation was aborted', timestamp: 11 } })
@@ -249,10 +249,10 @@ emit('message_end', { type: 'message_end', message: { role: 'assistant', content
     console.log('PARTIAL_LIVE kept=' + (last && last.content && last.content[0] && last.content[0].text === 'partial answer') + ' errorMessageKept=' + (last.errorMessage === 'This operation was aborted') + ' lastBubbleBlocks=' + JSON.stringify(lastBubble.blocks.map((b: any) => b.type)) + ' lastBubbleHasError=' + lastBubble.blocks.some((b: any) => b.type === 'error') + ' danglingToolState=' + (toolBlock ? toolBlock.toolState : 'missing'))
 }
 emit('compaction_start', { type: 'compaction_start', reason: 'manual' })
-console.log('DISCONNECT_BEFORE isCompacting=' + chat.isCompacting() + ' pseudoVisible=' + msgs.processedMessages.value.some((m: any) => m.id === 'context-compacting'))
+console.log('DISCONNECT_BEFORE isCompacting=' + chat.compacting + ' pseudoVisible=' + msgs.processedMessages.value.some((m: any) => m.id === 'context-compacting'))
 sse.dones.chat()  // 连接结束（done promise resolve → bindSSELifecycle cleanup 兜底）
 await new Promise((r) => setTimeout(r, 20))
-console.log('DISCONNECT_AFTER isCompacting=' + chat.isCompacting() + ' pseudoVisible=' + msgs.processedMessages.value.some((m: any) => m.id === 'context-compacting'))
+console.log('DISCONNECT_AFTER isCompacting=' + chat.compacting + ' pseudoVisible=' + msgs.processedMessages.value.some((m: any) => m.id === 'context-compacting'))
 
 // ===== 场景 3：attach 路径（刷新/切回会话时压缩进行中）=====
 // 新服务端形态：压缩窗口 isStreaming=false 而 compacting=true（message_state 携带），
@@ -261,25 +261,25 @@ const attachEmit = (event: string, data: any) => sse.handlers.attach.onEvent({ e
 attachEmit('message_state', { isStreaming: false, compacting: true })
 {
     const list = msgs.processedMessages.value
-    console.log('ATTACH isCompacting=' + chat.isCompacting() + ' busy=' + chat.chatSending + ' pseudoVisible=' + list.some((m: any) => m.id === 'context-compacting'))
+    console.log('ATTACH isCompacting=' + chat.compacting + ' busy=' + chat.chatSending + ' pseudoVisible=' + list.some((m: any) => m.id === 'context-compacting'))
 }
 // 旧服务端兼容：无 compacting 字段的 message_state 不动本地压缩态
 attachEmit('message_state', { isStreaming: true })
-console.log('ATTACH_LEGACY isCompacting=' + chat.isCompacting())
+console.log('ATTACH_LEGACY isCompacting=' + chat.compacting)
 attachEmit('compaction_start', { type: 'compaction_start', reason: 'manual' })
-console.log('ATTACH_START isCompacting=' + chat.isCompacting() + ' pseudoVisible=' + msgs.processedMessages.value.some((m: any) => m.id === 'context-compacting'))
+console.log('ATTACH_START isCompacting=' + chat.compacting + ' pseudoVisible=' + msgs.processedMessages.value.some((m: any) => m.id === 'context-compacting'))
 attachEmit('compaction_end', { type: 'compaction_end', reason: 'manual' })
-console.log('ATTACH_END isCompacting=' + chat.isCompacting() + ' pseudoVisible=' + msgs.processedMessages.value.some((m: any) => m.id === 'context-compacting'))
+console.log('ATTACH_END isCompacting=' + chat.compacting + ' pseudoVisible=' + msgs.processedMessages.value.some((m: any) => m.id === 'context-compacting'))
 
 // ===== 场景 3.5：手动 /compact（统一走 chat 命令路径：streamCommandDeferred）=====
 // 服务端流形（回执单轨）：compaction_start → compaction_end → custom_message
 //（command-response 回执「会话已压缩」）→ done；无 message_start/command_delta/message_end
 {
     await chat.sendMessage('/compact')
-    console.log('MANUAL_START busy=' + chat.chatSending + ' isCompacting=' + chat.isCompacting())
+    console.log('MANUAL_START busy=' + chat.chatSending + ' isCompacting=' + chat.compacting)
     const compactEmit = (event: string, data: any) => sse.handlers.chat.onEvent({ event, data })
     compactEmit('compaction_start', { type: 'compaction_start', reason: 'manual' })
-    console.log('MANUAL_WINDOW isCompacting=' + chat.isCompacting() + ' pseudoVisible=' + msgs.processedMessages.value.some((m: any) => m.id === 'context-compacting'))
+    console.log('MANUAL_WINDOW isCompacting=' + chat.compacting + ' pseudoVisible=' + msgs.processedMessages.value.some((m: any) => m.id === 'context-compacting'))
     compactEmit('compaction_end', { type: 'compaction_end', reason: 'manual' })
     compactEmit('custom_message', { type: 'custom_message', customType: 'command-response', data: '会话已压缩' })
     // 回执独立成泡（custom_message 单轨；无伪 assistant 消息生命周期）
@@ -290,7 +290,7 @@ console.log('ATTACH_END isCompacting=' + chat.isCompacting() + ' pseudoVisible='
     // done 重拉后由 durable 副本（mock 历史尾部的 custom_message 条目）无感替换，
     // 回执气泡仍在且仍是一条（无闪烁/双泡）
     const receiptAfterDone = msgs.processedMessages.value.filter((m: any) => m.blocks.some((b: any) => b.type === 'text' && b.text === '会话已压缩')).length
-    console.log('MANUAL_DONE isCompacting=' + chat.isCompacting() + ' chatSending=' + chat.chatSending + ' receiptBubble=' + receipt + ' receiptAfterDone=' + receiptAfterDone)
+    console.log('MANUAL_DONE isCompacting=' + chat.compacting + ' chatSending=' + chat.chatSending + ' receiptBubble=' + receipt + ' receiptAfterDone=' + receiptAfterDone)
 }
 
 // 手动 /compact 失败路径：compaction_end 后 error 事件，干净收敛（无残留压缩行）
@@ -303,7 +303,7 @@ console.log('ATTACH_END isCompacting=' + chat.isCompacting() + ' pseudoVisible='
     compactEmit('done', { message: 'Error' })
     sse.dones.chat()
     await new Promise((r) => setTimeout(r, 50))
-    console.log('MANUAL_FAIL isCompacting=' + chat.isCompacting() + ' chatSending=' + chat.chatSending + ' pseudoVisible=' + msgs.processedMessages.value.some((m: any) => m.id === 'context-compacting') + ' errorToast=' + JSON.stringify(((globalThis as any).__toasts || []).filter((x: any) => x.type === 'error').map((x: any) => x.message)))
+    console.log('MANUAL_FAIL isCompacting=' + chat.compacting + ' chatSending=' + chat.chatSending + ' pseudoVisible=' + msgs.processedMessages.value.some((m: any) => m.id === 'context-compacting') + ' errorToast=' + JSON.stringify(((globalThis as any).__toasts || []).filter((x: any) => x.type === 'error').map((x: any) => x.message)))
 }
 
 // ===== 场景 3.6：!! bash-receipt 客户端驻留管线（登记 → done 重拉 → 锚点重挂存活 → reset 清账本）=====
@@ -335,7 +335,7 @@ console.log('ATTACH_END isCompacting=' + chat.isCompacting() + ' pseudoVisible='
 // 与手动 /compact、SoL-Pi 在线压缩共用同一事件对与同一渲染路径：三种触发源客户端显示一致
 const autoEmit = (event: string, data: any) => sse.handlers.chat.onEvent({ event, data })
 autoEmit('message_start', { type: 'message_start', message: { role: 'assistant', content: [], timestamp: 20 } })
-autoEmit('text_delta', { type: 'text_delta', delta: 'working' })
+autoEmit('text_delta', { type: 'text_delta', contentIndex: 0, delta: 'working' })
 autoEmit('message_end', { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'working' }], stopReason: 'end_turn', timestamp: 20 } })
 autoEmit('turn_end', { type: 'turn_end' })
 const errsBeforeAuto = msgs.processedMessages.value.flatMap((m: any) => m.blocks.filter((b: any) => b.type === 'error')).length
@@ -343,15 +343,15 @@ autoEmit('compaction_start', { type: 'compaction_start', reason: 'threshold' })
 {
     const list = msgs.processedMessages.value
     const last = list[list.length - 1]
-    console.log('AUTO_WINDOW isCompacting=' + chat.isCompacting() + ' lastId=' + last.id + ' lastBlock=' + (last.blocks[0] ? last.blocks[0].type : 'none') + ' newErrorBlocks=' + (list.flatMap((m: any) => m.blocks.filter((b: any) => b.type === 'error')).length - errsBeforeAuto))
+    console.log('AUTO_WINDOW isCompacting=' + chat.compacting + ' lastId=' + last.id + ' lastBlock=' + (last.blocks[0] ? last.blocks[0].type : 'none') + ' newErrorBlocks=' + (list.flatMap((m: any) => m.blocks.filter((b: any) => b.type === 'error')).length - errsBeforeAuto))
 }
 autoEmit('compaction_end', { type: 'compaction_end', reason: 'threshold', result: { summary: 's', tokensBefore: 180000, estimatedTokensAfter: 21000 } })
 {
     const list = msgs.processedMessages.value
-    console.log('AUTO_END isCompacting=' + chat.isCompacting() + ' pseudoVisible=' + list.some((m: any) => m.id === 'context-compacting'))
+    console.log('AUTO_END isCompacting=' + chat.compacting + ' pseudoVisible=' + list.some((m: any) => m.id === 'context-compacting'))
 }
 autoEmit('message_start', { type: 'message_start', message: { role: 'assistant', content: [], timestamp: 21 } })
-autoEmit('text_delta', { type: 'text_delta', delta: 'resumed after auto compaction' })
+autoEmit('text_delta', { type: 'text_delta', contentIndex: 0, delta: 'resumed after auto compaction' })
 autoEmit('message_end', { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'resumed after auto compaction' }], timestamp: 21 } })
 console.log('AUTO_RESUME rendered=' + msgs.processedMessages.value.some((m: any) => m.blocks.some((b: any) => b.text === 'resumed after auto compaction')))
 

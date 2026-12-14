@@ -8,8 +8,8 @@ import WindowControls from './components/WindowControls.vue'
 import { useAppInit } from './composables/useAppInit'
 import { ApiError } from './composables/api-client'
 import { useSessionsState } from './composables/useSessionsState'
-import { isForegroundReloadSuppressed } from './composables/useNotificationReloadGuard'
-import { shouldReloadAfterForeground } from './utils/notification-routing'
+import { isForegroundReloadSuppressed, shouldReloadAfterForeground } from './composables/useNotificationReloadGuard'
+import { isTauri, isMobile } from './utils/environment'
 import { listen } from '@tauri-apps/api/event'
 import { localServer, isLocalServerBooting, isLocalServerBootFailed, restartLocalServer } from './composables/local-server'
 
@@ -39,8 +39,8 @@ let unlistenFocus: (() => void) | null = null
 
 const MOBILE_BACKGROUND_RELOAD_MS = 60_000
 const FOREGROUND_RELOAD_GRACE_MS = 1_200
-const isTauriApp = !!(window as any).__TAURI_INTERNALS__ || !!(window as any).__TAURI__
-const isMobileTauri = isTauriApp && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+const isTauriApp = isTauri()
+const isMobileTauri = isTauriApp && isMobile()
 let backgroundedAt: number | null = null
 let pendingForegroundReloadTimer: number | null = null
 

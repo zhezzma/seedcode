@@ -2,11 +2,11 @@
  * 行为级回归测试：展示类 custom 消息（面板/图片卡）并入前一条 assistant 气泡。
  *
  * 背景（2026-10-01 通道归位）：服务端面板改走 type:"custom" 条目，经 /messages
- * 白名单投影（type:'custom_message'）与 SSE custom_message 增量事件到达客户端；
- * 旧引擎/迁移历史为 role:'custom' 消息。此前两种形状都被渲染成独立 AI 气泡
- * （「两个连续 AI 回复」）。语义钉死：custom 展示消息 = 当前 AI 回复的内嵌
- * 展示附件——并入前一条 assistant 气泡（无条件，不受 assistantMsgMerge 开关
- * 控制，与工具卡同语义）；前面无 assistant 时兜底独立成 assistant 气泡。
+ * 白名单投影（type:'custom_message'）与 SSE custom_message 增量事件统一构造为
+ * { type: 'custom_message', role: 'assistant', customType, content, entryId }。
+ * 语义钉死：custom 展示消息 = 当前 AI 回复的内嵌展示附件——并入前一条 assistant
+ * 气泡（无条件，不受 assistantMsgMerge 开关控制，与工具卡同语义）；前面无
+ * assistant 时兜底独立成 assistant 气泡。
  *
  * 驱动方式：esbuild 打包真实 useChatMessages（vue reactive state 直喂），
  * 断言 processedMessages 的气泡数量与 block 归属。
@@ -112,30 +112,6 @@ export async function run() {
     assert.equal(result.lastEntryId, 'e-panel', '合并气泡的 lastEntryId 应跟随面板 entry')
 })
 
-test('旧形状 role:custom（迁移历史/live 追加）同样并入前一条 assistant 气泡', async () => {
-    const result = await runHarness(`
-import { reactive } from 'vue'
-import { useChatMessages } from '../../src/composables/useChatMessages'
-
-export async function run() {
-    const state = reactive({
-        sessionKey: 's1',
-        chatMessages: [
-            { role: 'user', content: [{ type: 'text', text: 'hi' }], timestamp: 1, entryId: 'e-u' },
-            { role: 'assistant', content: [{ type: 'text', text: 'answer' }], timestamp: 2, entryId: 'e-a' },
-            { role: 'custom', customType: 'questionnaire-render', content: ${JSON.stringify(PANEL_A2UI)}, timestamp: 3, entryId: 'e-q' },
-        ],
-        chatStream: null,
-    })
-    const { processedMessages } = useChatMessages(state as any)
-    const msgs = processedMessages.value
-    return { count: msgs.length, lastBlocks: msgs[msgs.length - 1].blocks.map((b: any) => b.type) }
-}
-`)
-    assert.equal(result.count, 2)
-    assert.ok(result.lastBlocks.includes('a2ui'), '旧形状面板同样并入 AI 气泡')
-})
-
 test('前面无 assistant 气泡时兜底独立成 assistant 气泡（不丢面板）', async () => {
     const result = await runHarness(`
 import { reactive } from 'vue'
@@ -146,7 +122,7 @@ export async function run() {
         sessionKey: 's1',
         chatMessages: [
             { role: 'user', content: [{ type: 'text', text: 'hi' }], timestamp: 1, entryId: 'e-u' },
-            { role: 'custom', customType: 'question-render', content: ${JSON.stringify(PANEL_A2UI)}, timestamp: 2, entryId: 'e-panel' },
+            { type: 'custom_message', role: 'assistant', customType: 'question-render', content: ${JSON.stringify(PANEL_A2UI)}, timestamp: 2, entryId: 'e-panel' },
         ],
         chatStream: null,
     })

@@ -2,14 +2,15 @@
 /**
  * A2UI CheckBox 组件
  */
-import { computed, inject, ref, watch } from 'vue'
+import { computed, inject, ref, watch, type Ref } from 'vue'
 import type { A2UIComponent, DynamicString, DynamicBoolean } from './types'
-import { getWritePath } from '../../composables/useA2UIState'
+import { getWritePath, evaluateChecks } from '../../composables/useA2UIState'
 
 const props = defineProps<{ comp: A2UIComponent }>()
 
 const resolveString = inject<(v: DynamicString) => string>('a2ui-resolve-string')!
 const resolveBoolean = inject<(v: DynamicBoolean) => boolean>('a2ui-resolve-boolean')!
+const dataModelRef = inject<Ref<Record<string, any>>>('a2ui-data-model')!
 const handleDataUpdate = inject<(path: string, value: any) => void>('a2ui-handle-data-update')!
 
 const label = computed(() => resolveString(props.comp.label))
@@ -30,13 +31,7 @@ function onChange(e: Event) {
   }
 }
 
-const errorMessage = computed(() => {
-  if (!props.comp.checks || props.comp.checks.length === 0) return ''
-  for (const check of props.comp.checks) {
-    if (!resolveBoolean(check.condition)) return check.message
-  }
-  return ''
-})
+const errorMessage = computed(() => evaluateChecks(props.comp.checks, dataModelRef.value) || '')
 </script>
 
 <template>

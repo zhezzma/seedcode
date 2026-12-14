@@ -6,19 +6,8 @@ import { ensureLocalServerLoaded, effectiveGatewayMode } from '../composables/lo
 // Layouts
 import MainLayout from '../layouts/MainLayout.vue'
 
-// Views
-import SetupView from '../views/SetupView.vue'
+// Views（首屏保留 HomeView，其余按路由懒加载）
 import HomeView from '../views/HomeView.vue'
-import SettingsView from '../views/SettingsView.vue'
-import ExtensionsView from '../views/ExtensionsView.vue'
-import AgentsView from '../views/AgentsView.vue'
-import ModelsView from '../views/ModelsView.vue'
-import McpView from '../views/McpView.vue'
-import LogView from '../views/LogView.vue'
-import PromptsView from '../views/PromptsView.vue'
-import ExtensionRouteHostView from '../views/ExtensionRouteHostView.vue'
-
-
 
 const router = createRouter({
     history: createWebHistory(),
@@ -26,7 +15,7 @@ const router = createRouter({
         {
             path: '/setup',
             name: 'setup',
-            component: SetupView
+            component: () => import('../views/SetupView.vue')
         },
         {
             path: '/',
@@ -51,48 +40,52 @@ const router = createRouter({
                 {
                     path: 'settings',
                     name: 'settings',
-                    component: SettingsView
+                    component: () => import('../views/SettingsView.vue')
                 },
                 {
                     path: 'extensions',
                     name: 'extensions',
-                    component: ExtensionsView
+                    component: () => import('../views/ExtensionsView.vue')
                 },
                 {
                     path: 'agents',
                     name: 'agents',
-                    component: AgentsView
+                    component: () => import('../views/AgentsView.vue')
                 },
                 {
                     path: 'models',
                     name: 'models',
-                    component: ModelsView
+                    component: () => import('../views/ModelsView.vue')
                 },
                 {
                     path: 'mcp',
                     name: 'mcp',
-                    component: McpView
+                    component: () => import('../views/McpView.vue')
                 },
                 {
                     path: 'logs',
                     name: 'logs',
-                    component: LogView
+                    component: () => import('../views/LogView.vue')
                 },
                 {
                     path: 'prompts',
                     name: 'prompts',
-                    component: PromptsView
+                    component: () => import('../views/PromptsView.vue')
                 },
                 {
                     path: 'ext/:extId/:viewId',
                     name: 'extension-view',
-                    component: ExtensionRouteHostView
+                    component: () => import('../views/ExtensionRouteHostView.vue')
                 },
-                {
-                    path: 'a2ui-demo',
-                    name: 'a2ui-demo',
-                    component: () => import('../views/A2UIDemoView.vue')
-                }
+                ...(import.meta.env.DEV
+                    ? [
+                        {
+                            path: 'a2ui-demo',
+                            name: 'a2ui-demo',
+                            component: () => import('../views/A2UIDemoView.vue')
+                        }
+                    ]
+                    : [])
             ]
         }
     ]

@@ -43,8 +43,6 @@ watch(() => [binding.basename.value, binding.result.value] as const, ([basename,
 });
 
 const onInput = (e: Event) => emit("update:modelValue", (e.target as HTMLInputElement).value);
-
-defineExpose({ revalidate: binding.revalidate });
 </script>
 
 <template>

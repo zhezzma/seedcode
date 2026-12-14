@@ -9,7 +9,7 @@
  * 连接/断开（乐观开关 + 失败回滚）、工具抽屉（请求代次保护）、
  * OAuth 授权引导（openExternalLink + 按服务器轮询单点状态直至收敛）。
  */
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
     ServerStackIcon,
@@ -34,6 +34,7 @@ import ViewHeader from '../components/ViewHeader.vue'
 import { apiGet, apiPost, apiPut, apiDelete } from '../composables/api-client'
 import { useToast } from '../composables/useToast'
 import { useConfirm } from '../composables/useConfirm'
+import { useAgentsState } from '../composables/useAgentsState'
 import { openExternalLink } from '../utils/external-link'
 import {
     emptyForm,
@@ -63,9 +64,10 @@ import {
 const { t } = useI18n()
 const toast = useToast()
 const { confirm } = useConfirm()
+const agentsState = useAgentsState()
 
 const servers = ref<McpServerItem[]>([])
-const agents = ref<Array<{ id: string; name: string }>>([])
+const agents = computed(() => agentsState.agentsList)
 const loading = ref(false)
 const loadError = ref('')
 
@@ -153,6 +155,8 @@ const invalidating = ref<string | null>(null)
 
 // 按服务器 id 的轮询定时器（OAuth 授权中 / 连接收敛中）
 const pollTimers = new Map<string, ReturnType<typeof setInterval>>()
+// 正在飞的单点轮询集合（防慢网下 setInterval 重叠发包）
+const pollingInFlight = new Set<string>()
 
 const toneClass: Record<ReturnType<typeof stateTone>, string> = {
     ok: 'bg-success',
@@ -183,12 +187,12 @@ async function loadServers(silent = false) {
     }
 }
 
-async function loadAgents() {
+async function ensureAgentsLoaded() {
+    if (agentsState.agentsList.length > 0) return
     try {
-        const res = await apiGet<Array<{ id: string; name: string }>>('/api/agents', true)
-        agents.value = Array.isArray(res) ? res : []
+        await agentsState.loadAgents()
     } catch {
-        agents.value = []
+        // 静默降级：卡片 agentLabel 回退展示 id
     }
 }
 
@@ -321,13 +325,16 @@ function stopAllPolling() {
     for (const serverId of [...pollTimers.keys()]) stopPolling(serverId)
 }
 
-async function pollServerOnce(serverId: string) {
+async function pollServerOnce(serverId: string, opts?: { restartTimer?: boolean }) {
+    if (!alive || pollingInFlight.has(serverId)) return
+    pollingInFlight.add(serverId)
     try {
         // 单点查询，避免全量列表覆盖用户正在操作的列表状态
         const res = await apiGet<{ server?: McpServerItem }>(
             `/api/mcp/servers/${encodeURIComponent(serverId)}`,
             true,
         )
+        if (!alive) return
         const item = res?.server
         if (!item) {
             stopPolling(serverId) // 服务器被删：停轮询并全量刷新
@@ -338,15 +345,19 @@ async function pollServerOnce(serverId: string) {
         if (index >= 0) servers.value[index] = item
         if (!needsAuthPolling(item) && !needsConvergePolling(item)) stopPolling(serverId)
         // 非收敛快照但定时器已被并发停掉（如补投成功后 stopPolling 与本在飞请求的竞态）：
-        // 重启轮询自愈，否则卡片滞留假 auth_required 且无人再拉新状态
-        else startPolling(serverId)
+        // 重启轮询自愈，否则卡片滞留假 auth_required 且无人再拉新状态；
+        // openAuthorization 800ms 专属循环调用时传 restartTimer: false 避免并发双轮询，
+        // 且 authStarting 匹配本服务器时禁止旧在飞请求拉活轮询
+        else if (opts?.restartTimer !== false && authStarting.value !== serverId) startPolling(serverId)
     } catch {
         stopPolling(serverId)
+    } finally {
+        pollingInFlight.delete(serverId)
     }
 }
 
 function startPolling(serverId: string) {
-    if (pollTimers.has(serverId)) return
+    if (!alive || pollTimers.has(serverId)) return
     const timer = setInterval(() => void pollServerOnce(serverId), POLL_INTERVAL_MS)
     pollTimers.set(serverId, timer)
 }
@@ -359,6 +370,7 @@ const authStarting = ref<string | null>(null)
 async function openAuthorization(item: McpServerItem) {
     if (authStarting.value !== null) return
     authStarting.value = item.id
+    stopPolling(item.id)
     // 记录点击前的旧授权 URL：旧 URL 在新流程 resetOauth 完成前的快照里仍可见，
     // 须等「出现且不同于旧值」才开浏览器（旧链接的 state/端口已死，打开必败）
     const previousUrl = servers.value.find((s) => s.id === item.id)?.authorizationUrl
@@ -369,6 +381,8 @@ async function openAuthorization(item: McpServerItem) {
     } catch {
         // POST 失败（404/校验等）：api-client 已弹真实原因 toast，直接收场不空转
         authStarting.value = null
+        const latest = servers.value.find((s) => s.id === item.id)
+        if (latest && (needsAuthPolling(latest) || needsConvergePolling(latest))) startPolling(item.id)
         return
     }
     // 轮询等本轮新授权 URL（发现+动态注册是串行公网请求，给足 30s）：出现即自动打开；
@@ -389,11 +403,16 @@ async function openAuthorization(item: McpServerItem) {
             authStarting.value = null
             return
         }
-        await pollServerOnce(item.id)
+        await pollServerOnce(item.id, { restartTimer: false })
+        if (!alive) break
         await new Promise((resolve) => setTimeout(resolve, 800))
     }
     authStarting.value = null
-    if (alive) toast.info(t('mcp.authOpenSlow'))
+    if (alive) {
+        toast.info(t('mcp.authOpenSlow'))
+        const latest = servers.value.find((s) => s.id === item.id)
+        if (latest && (needsAuthPolling(latest) || needsConvergePolling(latest))) startPolling(item.id)
+    }
 }
 
 // ─── OAuth 回调手动补投（远程浏览器授权）────────────────────
@@ -685,6 +704,14 @@ function capabilityChips(caps?: McpServerCapabilitiesWire): string[] {
     return chips
 }
 
+const parsedStderrByServer = computed(() => {
+    const map = new Map<string, ReturnType<typeof parseLogLines>>()
+    for (const item of servers.value) {
+        if (item.stderrTail) map.set(item.id, parseLogLines(item.stderrTail))
+    }
+    return map
+})
+
 function agentLabel(id: string): string {
     return agents.value.find((a) => a.id === id)?.name || id
 }
@@ -701,7 +728,7 @@ let alive = true
 
 onMounted(async () => {
     document.addEventListener('click', closeOpenDropdowns)
-    await Promise.all([loadServers(), loadAgents()])
+    await Promise.all([loadServers(), ensureAgentsLoaded()])
     if (!alive) return // 挂载后已卸载：不起定时器
     for (const item of servers.value) {
         if (needsAuthPolling(item) || needsConvergePolling(item)) startPolling(item.id)
@@ -928,7 +955,7 @@ onUnmounted(() => {
                         >
                             <InformationCircleIcon class="w-4 h-4" />
                             <span>{{ t('mcp.logs') }}</span>
-                            <span v-if="item.stderrTail" class="badge badge-ghost badge-xs">{{ parseLogLines(item.stderrTail).length }}</span>
+                            <span v-if="item.stderrTail" class="badge badge-ghost badge-xs">{{ parsedStderrByServer.get(item.id)?.length ?? 0 }}</span>
                             <span v-if="serverLogs[item.id]?.length" class="badge badge-ghost badge-xs">
                                 {{ serverLogs[item.id].length }}
                             </span>
@@ -958,7 +985,7 @@ onUnmounted(() => {
                             <div v-if="item.stderrTail"
                                 class="max-h-40 overflow-auto rounded bg-base-200/60 p-2 font-mono leading-5 whitespace-pre-wrap break-all">
                                 <div
-                                    v-for="(line, i) in parseLogLines(item.stderrTail)"
+                                    v-for="(line, i) in parsedStderrByServer.get(item.id)"
                                     :key="i"
                                     :class="logLineClass(line.level)"
                                 >{{ line.text || ' ' }}</div>

@@ -26,80 +26,113 @@ const userInput = ref('')
 const error = ref('')
 const isSubmittingInput = ref(false)
 
-let pollTimer: any = null
+let pollTimer: ReturnType<typeof setInterval> | null = null
+let autoCloseTimer: ReturnType<typeof setTimeout> | null = null
+let flowSeq = 0
+
+const clearAutoCloseTimer = () => {
+    if (autoCloseTimer !== null) {
+        clearTimeout(autoCloseTimer)
+        autoCloseTimer = null
+    }
+}
+
+const stopPolling = () => {
+    if (pollTimer !== null) {
+        clearInterval(pollTimer)
+        pollTimer = null
+    }
+}
 
 // 开始 OAuth 流程
-const startFlow = async () => {
+const startFlow = async (seq: number) => {
     status.value = 'pending'
     error.value = ''
     try {
         const res = await startOAuth(props.providerId) as any
+        if (seq !== flowSeq) {
+            if (res?.sessionId) {
+                abortOAuthSession(res.sessionId).catch(() => {})
+            }
+            return
+        }
         sessionId.value = res.sessionId
         url.value = res.url
         instructions.value = res.instructions || ''
-        startPolling()
+        startPolling(seq)
     } catch (err: any) {
+        if (seq !== flowSeq) return
         status.value = 'failed'
         error.value = err.message || t('common.error')
     }
 }
 
 // 轮询状态更新
-const startPolling = () => {
+const startPolling = (seq: number) => {
     stopPolling()
+    if (seq !== flowSeq) return
+    let inFlight = false
     pollTimer = setInterval(async () => {
+        if (seq !== flowSeq || inFlight) return
+        inFlight = true
         try {
             const res = await pollOAuthStatus(sessionId.value)
+            if (seq !== flowSeq) return
             status.value = res.status
             if (res.prompt) prompt.value = res.prompt
             if (res.url) url.value = res.url
             if (res.instructions) instructions.value = res.instructions
             if (res.error) error.value = res.error
-            
+
             if (res.status === 'completed') {
                 stopPolling()
                 emit('completed')
                 // 成功后延迟 2 秒自动关闭
-                setTimeout(() => handleClose(), 2000)
+                clearAutoCloseTimer()
+                autoCloseTimer = setTimeout(() => {
+                    autoCloseTimer = null
+                    if (seq === flowSeq) handleClose()
+                }, 2000)
             } else if (res.status === 'failed') {
                 stopPolling()
             }
         } catch (err: any) {
+            if (seq !== flowSeq) return
             // session 不存在（被清理）时停止轮询
-            if (err?.status === 404 || err?.message?.includes('not found')) {
+            if (err?.code === 404 || err?.message?.includes('not found')) {
                 stopPolling()
                 status.value = 'failed'
                 error.value = t('provider.sessionExpired', 'Session expired, please try again')
             }
+        } finally {
+            inFlight = false
         }
     }, 2000)
-}
-
-const stopPolling = () => {
-    if (pollTimer) {
-        clearInterval(pollTimer)
-        pollTimer = null
-    }
 }
 
 // 提交用户输入（验证码 / 手动粘贴的回调 URL）
 const handleSubmit = async () => {
     if (!userInput.value) return
+    const seq = flowSeq
     isSubmittingInput.value = true
     try {
         await submitOAuthInput(sessionId.value, userInput.value)
+        if (seq !== flowSeq) return
         userInput.value = ''
         prompt.value = null
         status.value = 'pending'
     } catch (err: any) {
+        if (seq !== flowSeq) return
         error.value = err.message || t('common.error')
     } finally {
-        isSubmittingInput.value = false
+        if (seq === flowSeq) isSubmittingInput.value = false
     }
 }
 
 const handleClose = () => {
+    flowSeq++
     stopPolling()
+    clearAutoCloseTimer()
     if (sessionId.value && status.value !== 'completed') {
         abortOAuthSession(sessionId.value).catch(err => console.error('Failed to abort session:', err))
     }
@@ -108,6 +141,10 @@ const handleClose = () => {
 
 // 监听弹窗显示状态
 watch(() => props.show, (newVal) => {
+    const seq = ++flowSeq
+    stopPolling()
+    clearAutoCloseTimer()
+    isSubmittingInput.value = false
     if (newVal) {
         // 重置所有状态并重新开始流程
         status.value = 'idle'
@@ -117,14 +154,14 @@ watch(() => props.show, (newVal) => {
         prompt.value = null
         userInput.value = ''
         error.value = ''
-        startFlow()
-    } else {
-        stopPolling()
+        startFlow(seq)
     }
 })
 
 onUnmounted(() => {
+    flowSeq++
     stopPolling()
+    clearAutoCloseTimer()
 })
 </script>
 

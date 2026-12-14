@@ -1,15 +1,24 @@
-//@ts-ignore
-import mammoth from 'mammoth/mammoth.browser';
-import * as XLSX from 'xlsx';
-//@ts-ignore
-import * as pdfjsLib from "pdfjs-dist";
+let pdfjsPromise: Promise<any> | null = null;
 
-// 配置PDF.js worker
-//@ts-ignore
-pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-    'pdfjs-dist/build/pdf.worker.min.mjs',
-    import.meta.url,
-).toString();
+async function loadPdfJs() {
+    if (!pdfjsPromise) {
+        pdfjsPromise = (async () => {
+            //@ts-ignore
+            const pdfjsLib = await import('pdfjs-dist');
+            // 首次加载 PDF.js 时配置 worker，避免首屏加载顶层静态依赖
+            //@ts-ignore
+            pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
+                'pdfjs-dist/build/pdf.worker.min.mjs',
+                import.meta.url,
+            ).toString();
+            return pdfjsLib;
+        })().catch((err) => {
+            pdfjsPromise = null;
+            throw err;
+        });
+    }
+    return pdfjsPromise;
+}
 
 /**
  * 读取文件为文本内容
@@ -55,7 +64,12 @@ export async function readFileDataUrlAsync(file: File): Promise<string> {
  * 读取DOCX文件内容
  */
 export async function readDocxFile(file: File): Promise<string> {
-    const arrayBuffer = await readFileBufferAsync(file);
+    const [arrayBuffer, mammothMod] = await Promise.all([
+        readFileBufferAsync(file),
+        //@ts-ignore
+        import('mammoth/mammoth.browser'),
+    ]);
+    const mammoth = (mammothMod as any).default ?? mammothMod;
     const result = await mammoth.extractRawText({ arrayBuffer });
     return result.value;
 }
@@ -64,22 +78,32 @@ export async function readDocxFile(file: File): Promise<string> {
  * 读取PDF文件内容
  */
 export async function readPdfFile(file: File): Promise<string> {
-    const arrayBuffer = await readFileBufferAsync(file);
+    const [arrayBuffer, pdfjsLib] = await Promise.all([
+        readFileBufferAsync(file),
+        loadPdfJs(),
+    ]);
     const pdf = await pdfjsLib.getDocument(arrayBuffer).promise;
-    let text = '';
-    for (let i = 1; i <= pdf.numPages; i++) {
-        const page = await pdf.getPage(i);
-        const content = await page.getTextContent();
-        text += content.items.map((item: any) => item.str).join(' ') + '\n';
+    try {
+        let text = '';
+        for (let i = 1; i <= pdf.numPages; i++) {
+            const page = await pdf.getPage(i);
+            const content = await page.getTextContent();
+            text += content.items.map((item: any) => item.str).join(' ') + '\n';
+        }
+        return text;
+    } finally {
+        await pdf.destroy();
     }
-    return text;
 }
 
 /**
  * 读取Excel文件内容
  */
 export async function readExcelFile(file: File): Promise<string> {
-    const arrayBuffer = await readFileBufferAsync(file);
+    const [arrayBuffer, XLSX] = await Promise.all([
+        readFileBufferAsync(file),
+        import('xlsx'),
+    ]);
     const workbook = XLSX.read(new Uint8Array(arrayBuffer), { type: 'array' });
     let result = '';
     workbook.SheetNames.forEach(sheetName => {

@@ -3,7 +3,6 @@ import { createPinia } from 'pinia'
 import './style/main.css'
 import App from './App.vue'
 import router from './router'
-import { initializeMermaid } from "./utils/markdown/mermaid-render";
 import { i18n } from "./i18n";
 import { parseGatewayHashBootstrap, applyGatewayHashBootstrap, stripHashFromUrl } from './utils/gateway-hash'
 import { useUiSettingsStore } from './stores/setting'
@@ -44,8 +43,5 @@ app.use(router)
 
 // 挂载宿主共享 Vue 运行时与核心原语组件（供动态加载的扩展前端视图复用 appContext）
 installSeedSharedRuntime(app)
-
-// 在Pinia初始化后初始化mermaid
-initializeMermaid();
 
 app.mount('#app')

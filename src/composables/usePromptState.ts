@@ -64,16 +64,6 @@ const loadGlobalPrompts = async () => {
     }
 }
 
-const getGlobalPrompt = async (promptId: string) => {
-    try {
-        const res = await apiGet<{ prompt: PromptInfo }>(`/api/prompts/global/${promptId}`)
-        return res?.prompt || null
-    } catch (err) {
-        console.error('Failed to get global prompt:', err)
-        return null
-    }
-}
-
 const saveGlobalPrompt = async (data: { id: string; name: string; description?: string; content: string }) => {
     await apiPost('/api/prompts/global', data)
     await loadGlobalPrompts()
@@ -105,16 +95,6 @@ const loadAgentPrompts = async (agentId: string) => {
     }
 }
 
-const getAgentPrompt = async (agentId: string, promptId: string) => {
-    try {
-        const res = await apiGet<{ prompt: PromptInfo }>(`/api/prompts/${agentId}/${promptId}`)
-        return res?.prompt || null
-    } catch (err) {
-        console.error('Failed to get agent prompt:', err)
-        return null
-    }
-}
-
 const saveAgentPrompt = async (agentId: string, data: { id: string; name: string; description?: string; content: string }) => {
     await apiPost(`/api/prompts/${agentId}`, data)
     await loadAgentPrompts(agentId)
@@ -135,11 +115,9 @@ const deleteAgentPrompt = async (agentId: string, promptId: string) => {
 const _promptState = Object.assign(state, {
     loadSystemPrompts,
     loadGlobalPrompts,
-    getGlobalPrompt,
     saveGlobalPrompt,
     deleteGlobalPrompt,
     loadAgentPrompts,
-    getAgentPrompt,
     saveAgentPrompt,
     deleteAgentPrompt,
 })

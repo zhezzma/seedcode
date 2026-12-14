@@ -89,6 +89,22 @@ export function monacoThemeFromDaisy(): 'vs' | 'vs-dark' {
     return theme === 'dark' ? 'vs-dark' : 'vs'
 }
 
+let themeSyncStarted = false
+
+/** 全局单例：监听 html[data-theme] 变化并同步 Monaco 全局主题（monaco.editor.setTheme
+ *  作用于全部编辑器实例，无需每个组件各挂一个 MutationObserver）。幂等，重复调用为 no-op。 */
+export function ensureMonacoThemeSync(): void {
+    if (themeSyncStarted || typeof document === 'undefined' || typeof MutationObserver === 'undefined') return
+    themeSyncStarted = true
+    const observer = new MutationObserver(() => {
+        monaco.editor.setTheme(monacoThemeFromDaisy())
+    })
+    observer.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['data-theme'],
+    })
+}
+
 /** 无路径时（纯文本预览）按内容特征猜 monaco language id。
  *  仅做轻量启发式：JSON / HTML / XML，其余回退 plaintext（够用，避免引入完整语言探测）。 */
 export function guessLanguageFromContent(text: string): string {

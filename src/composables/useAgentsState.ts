@@ -127,9 +127,10 @@ const updateAgent = async (params: FormData | ({ agentId: string } & Record<stri
     return res
 }
 
-const deleteAgent = async (params: { agentId: string; deleteFiles?: boolean }) => {
+const deleteAgent = async (params: { agentId: string }, onRemoved?: () => void) => {
     const res = await apiDelete(`/api/agents/${params.agentId}`)
     state.agentsList = state.agentsList.filter(a => a.id !== params.agentId)
+    onRemoved?.()
     return res
 }
 
@@ -166,8 +167,16 @@ const toggleAgentTool = async (agentId: string, toolName: string, enable: boolea
             }
         }
         const body = enable ? { enable: [toolName] } : { disable: [toolName] }
-        await apiPatch<{ disabledTools: string[] }>(`/api/agents/${agentId}/tools`, body)
-        await loadAgentTools(agentId)
+        const res = await apiPatch<{ disabledTools?: string[] }>(`/api/agents/${agentId}/tools`, body)
+        const currentTools = state.agentTools[agentId]
+        if (Array.isArray(res?.disabledTools) && currentTools) {
+            const disabled = new Set(res.disabledTools)
+            for (const t of currentTools) {
+                t.denied = disabled.has(t.name)
+            }
+        } else {
+            await loadAgentTools(agentId)
+        }
     } catch (err: any) {
         console.error(`Failed to toggle tool ${toolName} for agent ${agentId}:`, err)
         await loadAgentTools(agentId)

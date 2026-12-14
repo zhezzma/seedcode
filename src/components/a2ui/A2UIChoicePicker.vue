@@ -4,14 +4,13 @@
  * 支持 mutuallyExclusive/multipleSelection，displayStyle: checkbox/chips
  */
 import { computed, inject, ref, watch, type Ref } from 'vue'
-import type { A2UIComponent, DynamicString, DynamicStringList, DynamicBoolean, Action } from './types'
-import { getWritePath, getByPath } from '../../composables/useA2UIState'
+import type { A2UIComponent, DynamicString, DynamicStringList, Action } from './types'
+import { getWritePath, getByPath, evaluateChecks } from '../../composables/useA2UIState'
 
 const props = defineProps<{ comp: A2UIComponent }>()
 
 const resolveString = inject<(v: DynamicString) => string>('a2ui-resolve-string')!
 const resolveStringList = inject<(v: DynamicStringList) => string[]>('a2ui-resolve-string-list')!
-const resolveBoolean = inject<(v: DynamicBoolean) => boolean>('a2ui-resolve-boolean')!
 const handleDataUpdate = inject<(path: string, value: any) => void>('a2ui-handle-data-update')!
 const handleAction = inject<(action: Action, sourceComponentId: string) => void>('a2ui-handle-action')!
 const dataModelRef = inject<Ref<Record<string, any>>>('a2ui-data-model')!
@@ -106,13 +105,7 @@ function syncValue() {
   }
 }
 
-const errorMessage = computed(() => {
-  if (!props.comp.checks || props.comp.checks.length === 0) return ''
-  for (const check of props.comp.checks) {
-    if (!resolveBoolean(check.condition)) return check.message
-  }
-  return ''
-})
+const errorMessage = computed(() => evaluateChecks(props.comp.checks, dataModelRef.value) || '')
 </script>
 
 <template>

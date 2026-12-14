@@ -12,8 +12,8 @@
  *    落盘历史不一致，message_end 后才被 done 全量刷新"治好"）。
  *
  * 修复语义：
- * - delta 事件携带 contentIndex 时按其定位目标块（新下标首次出现则在末尾新建，
- *   块上打 _ci 标记）；缺省时退回旧的末尾邻接合并（旧服务端兼容）。
+ * - delta 事件按 contentIndex 定位目标块（新下标首次出现则在末尾新建，
+ *   块上打 _ci 标记）。
  * - _ci 是纯前端流内路由标记：message_end 固化时剥离，不进历史。
  * - attach 快照 streamMessage.content 即 pi partial 消息 content 数组，重放时按
  *   原始数组下标打 _ci（先打标再剥 toolCall，工具卡占位下标不挤占文本/思考块）。
@@ -142,14 +142,6 @@ console.log('B_REPLAY ' + dumpStream())
 emit('chat', 'thinking_delta', { contentIndex: 0, delta: '+续' })
 emit('chat', 'text_delta',      { contentIndex: 2, delta: '+续' })
 console.log('B_MERGED ' + dumpStream())
-
-// ─── 场景 C：旧服务端无 contentIndex → 退回末尾邻接合并 ───
-emit('chat', 'message_end', { message: { role: 'assistant', timestamp: 3 } })
-emit('chat', 'message_start', { message: { role: 'assistant' } })
-emit('chat', 'thinking_delta', { delta: '旧思考 ' })
-emit('chat', 'text_delta', { delta: '旧正文一' })
-emit('chat', 'text_delta', { delta: '旧正文二' })
-console.log('C_LEGACY ' + dumpStream())
 `
 
 const entry = harnessEntry
@@ -202,9 +194,4 @@ test('场景 B：attach 快照 toolCall 占位下标不挤占，重放后增量�
     assert.strictEqual(lines.B_REPLAY, 'THINK@0(快照思考) | TEXT@2(快照正文)', `重放应保留原始下标: ${lines.B_REPLAY}`)
     // live 增量按原始下标就地合并，不新增块
     assert.strictEqual(lines.B_MERGED, 'THINK@0(快照思考+续) | TEXT@2(快照正文+续)', `增量应就地合并: ${lines.B_MERGED}`)
-})
-
-test('场景 C：无 contentIndex 的旧事件退回末尾邻接合并（兼容不回归）', async () => {
-    const lines = await runHarness()
-    assert.strictEqual(lines.C_LEGACY, 'THINK(旧思考 ) | TEXT(旧正文一旧正文二)', `旧语义应保持: ${lines.C_LEGACY}`)
 })

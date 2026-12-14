@@ -39,11 +39,13 @@ const { t } = useI18n()
 
 const selectedRepo = computed(() => panel.getRepoForAgent(props.agentId))
 
-async function loadAll(repo: string) {
+async function loadAll(repo: string, opts?: { refresh?: boolean }) {
+    const refresh = opts?.refresh ?? true
     await Promise.all([
         // 带 refresh=1 同步真实远程 behind/ahead（主人拍板：tab 打开/切仓即自动 fetch）；
+        // 若刚通过 await loadRepos({ refresh: true }) 对该仓做过 upstream fetch，可传 refresh: false 跳过重复网络 fetch；
         // 服务端 upstream fetch 已降级容错，离线不会 500，只返回过期值
-        git.loadStatus(props.agentId, repo, { refresh: true }),
+        git.loadStatus(props.agentId, repo, refresh ? { refresh: true } : undefined),
         git.loadLog(props.agentId, repo),
     ])
 }
@@ -51,12 +53,14 @@ async function loadAll(repo: string) {
 onMounted(async () => {
     // workspaceRoot 用于拼 git 文件的绝对路径（右键复制路径）；有缓存则跳过。
     void git.loadWorkspaceRoot(props.agentId)
+    let reposJustRefreshed = false
     if (git.repos.value.length === 0) {
         // 不跳过在飞请求：前一次挂载发起的 loadRepos 完成后没有任何代码补跑选仓
         // 逻辑（onMounted 不会重跑），tab 会停在「只有下拉、无选中无状态无历史」
         // 的空壳直到用户手动点一次仓库。重发一次请求的代价可接受（store 的 seq
         // 保证后发者胜，旧响应不会覆盖新数据）。
         await git.loadRepos(props.agentId, { refresh: true })
+        reposJustRefreshed = true
     } else {
         // 缓存命中也后台重拉：agent / 终端可能已在面板外改过 git 状态，
         // tab 切换是用户最自然的「看一眼最新」时机（首屏仍用缓存零等待）。
@@ -79,13 +83,17 @@ onMounted(async () => {
     // 静默回退 repos[0]，嵌套仓库永远选不中。真正失效的选择（目录被删）由
     // loadStatus 报「Not a git repository」暴露，下方的 statusError watcher 自动恢复。
     if (!repo) return
+    // 已刚 await loadRepos({ refresh: true }) 且 repo 在 /repos 列表内时，服务端刚做过 git fetch，
+    // loadStatus 跳过重复 refresh: true；嵌套仓或未 await 的缓存命中分支保留 refresh: true。
+    const alreadyFetched = reposJustRefreshed && !git.reposError.value && git.repos.value.some(r => r.path === repo)
+    const loadOpts = alreadyFetched ? { refresh: false } : undefined
     const needStatus = !git.status.value || git.statusRepo !== repo
     const needLog = git.commits.value.length === 0 || git.commitsRepo !== repo
     if (needStatus || needLog) {
-        await loadAll(repo)
+        await loadAll(repo, loadOpts)
     } else {
         // 同上：缓存命中也后台重拉 status + log
-        void loadAll(repo)
+        void loadAll(repo, loadOpts)
     }
 })
 

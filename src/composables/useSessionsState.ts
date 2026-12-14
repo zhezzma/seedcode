@@ -1,6 +1,7 @@
 import { computed, reactive } from 'vue'
 
 import { ApiError, apiGet, apiPost, apiDelete } from './api-client'
+import { clearSavedScrollPosition } from './useScrollManager'
 import { useInputHistoryStore } from '../stores/inputHistory'
 import type { SessionCategory } from './session-route-state'
 import {
@@ -383,10 +384,33 @@ const relocateSessionToTrashLocal = (key: string) => {
     useInputHistoryStore().removeSessionHistory(key)
 }
 
+/**
+ * 会话内存缓存驱逐钩子：由 useChatState 模块初始化时注入 evictSessionCache，
+ * 以及 useChatInput 注入 cancelPendingDraftFor，
+ * 避免 useSessionsState → useChatState / useChatInput → useSessionsState 的模块循环初始化环。
+ */
+let sessionCacheEvictor: ((key: string) => void) | null = null
+let pendingDraftCanceler: ((key: string) => void) | null = null
+
+export const registerSessionCacheEvictor = (evictor: (key: string) => void): void => {
+    sessionCacheEvictor = evictor
+}
+
+export const registerPendingDraftCanceler = (canceler: (key: string) => void): void => {
+    pendingDraftCanceler = canceler
+}
+
+const cleanupDeletedSessionCaches = (key: string): void => {
+    pendingDraftCanceler?.(key)
+    sessionCacheEvictor?.(key)
+    clearSavedScrollPosition(key)
+}
+
 const deleteSession = async (key: string) => {
     await apiDelete(`/api/sessions/${encodeURIComponent(key)}`)
     // 本地搬进回收站桶（服务端为软删，会话可恢复；归档/任务分类字段原样保留）
     relocateSessionToTrashLocal(key)
+    cleanupDeletedSessionCaches(key)
     // 排队队列随服务端账本生命周期（abort/会话替换时已清），本地无持久化，无需额外清理
     return { deleted: true }
 }
@@ -417,8 +441,15 @@ const restoreSession = async (id: string) => {
 /** 清空回收站：物理清理全部软删会话。返回逐 agent 报告（skipped busy 等）。
  *  被跳过 agent（busy）的软删会话仍在服务端——拉取后以服务端为准，不清空桶。 */
 const purgeDeleted = async (): Promise<PurgeResult[]> => {
+    const prevDeletedIds = (state.deletedSessionsResult?.sessions ?? []).map(s => s.id)
     const result = await apiPost<{ results: PurgeResult[] }>('/api/sessions/purge', {})
     await loadDeletedSessions()
+    const remainingIds = new Set((state.deletedSessionsResult?.sessions ?? []).map(s => s.id))
+    for (const id of prevDeletedIds) {
+        if (!remainingIds.has(id)) {
+            cleanupDeletedSessionCaches(id)
+        }
+    }
     return result?.results || []
 }
 

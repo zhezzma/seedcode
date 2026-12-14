@@ -150,7 +150,7 @@ export function buildViewerMenuItems(args: ViewerMenuArgs): ContextMenuItem[] {
         const absPath = scope === 'absolute' ? target.path : buildAbsolutePath(root ?? null, target.path)
         const name = basenameOf(target.path)
         // /assets URL 不是真实文件系统路径，openPath/reveal 必失败 → 整组隐藏
-        const canLocalOpen = showLocalOpen && !target.path.startsWith('/assets') && (scope === 'absolute' || !!root)
+        const canLocalOpen = showLocalOpen && !target.path.startsWith('/assets/') && (scope === 'absolute' || !!root)
         return [
             {
                 label: tr('workspace.menu.copyPath'),

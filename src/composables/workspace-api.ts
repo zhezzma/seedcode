@@ -68,15 +68,18 @@ async function wsDelete<T>(path: string): Promise<T> {
     return await readResponse<T>(response)
 }
 
+async function assertOk(response: Response): Promise<void> {
+    if (response.ok) return
+    let msg = `HTTP ${response.status}`
+    try {
+        const body = await response.json()
+        if (body?.error) msg = body.error
+    } catch { /* 非 JSON / 二进制错误体，保留 HTTP 状态文案 */ }
+    throw new WorkspaceApiError(msg, response.status)
+}
+
 async function readResponse<T>(response: Response): Promise<T> {
-    if (!response.ok) {
-        let msg = `HTTP ${response.status}`
-        try {
-            const body = await response.json()
-            if (body?.error) msg = body.error
-        } catch { /* ignore */ }
-        throw new WorkspaceApiError(msg, response.status)
-    }
+    await assertOk(response)
     const body = await response.json()
     if (body.ok === false) {
         throw new WorkspaceApiError(body.error || 'Unknown error', body.code || 500)
@@ -245,59 +248,50 @@ export function fetchFile(agentId: string, path: string): Promise<FileContent> {
     return wsGet<FileContent>(`${base(agentId)}/file?path=${encodeURIComponent(path)}`)
 }
 
-/** 拉取媒体文件的原始字节（raw 端点白名单内的图片/音频/视频）。scope 决定端点：
- *  workspace → /raw，agent → /agent-raw（后端带 workspace/sessions 顶层过滤），
- *  absolute → 真实绝对路径走 /api/files/raw，/assets/ 前缀直连公开静态端点（见内部分支注释）。
- *  与 fetchDownload 同样的 scope 复用模式。返回 Blob，调用方负责转为 object URL
- *  并在不用时 revokeObjectURL。signal 用于中止下载（切文件/卸载时，
+type FileScope = 'workspace' | 'agent' | 'absolute'
+
+/** raw / download 端点的 URL 与鉴权头构造（fetchRawFile / downloadToFile 共用）：
+ *  - workspace → /raw 或 /download
+ *  - agent → /agent-raw 或 /agent-download（后端带 workspace/sessions 顶层过滤）
+ *  - absolute → /assets/ 前缀直连服务端公开静态端点（image-gen 等 session 图片地址，无需 auth），
+ *    真实文件系统绝对路径走 /api/files/raw 或 /api/files/download（无沙箱）。 */
+function rawRequestTarget(
+    agentId: string,
+    path: string,
+    scope: FileScope,
+    kind: 'raw' | 'download',
+): { url: string; headers: Record<string, string> | undefined } {
+    if (scope === 'absolute') {
+        const isAssetUrl = path.startsWith('/assets/')
+        return {
+            url: isAssetUrl
+                ? `${baseUrl()}${path}`
+                : `${baseUrl()}/api/files/${kind}?path=${encodeURIComponent(path)}`,
+            headers: isAssetUrl ? undefined : authHeaders(),
+        }
+    }
+    const endpoint = scope === 'agent' ? `agent-${kind}` : kind
+    return {
+        url: `${baseUrl()}${base(agentId)}/${endpoint}?path=${encodeURIComponent(path)}`,
+        headers: authHeaders(),
+    }
+}
+
+/** 拉取媒体文件的原始字节（raw 端点白名单内的图片/音频/视频）。返回 Blob，调用方负责转为
+ *  object URL 并在不用时 revokeObjectURL。signal 用于中止下载（切文件/卸载时，
  *  避免下载完成后创建无人 revoke 的 objectURL）。 */
 export async function fetchRawFile(
     agentId: string,
     path: string,
-    scope: 'workspace' | 'agent' | 'absolute' = 'workspace',
+    scope: FileScope = 'workspace',
     signal?: AbortSignal,
     options?: { maxBytes?: number },
 ): Promise<Blob> {
-    // absolute scope：任意绝对路径，走 /api/files/raw（与 workspace/agent 的 raw 端点不同）。
-    // 例外：/assets/ 前缀不是文件系统路径，而是服务端公开静态端点的 URL（image-gen 等
-    // 工具结果返回的 session 图片地址）；/api/files/raw 只认真实文件系统绝对路径
-    // （existsSync 直接查盘），故直接请求公开端点，无需 auth（与 Markdown 图片的
-    // resolveMediaUrl 拼 origin 策略一致）。前提：path 是调用方已提取的纯路径，
-    // 不做二次编码——与 resolveMediaUrl 同策略。
-    if (scope === 'absolute') {
-        const isAssetUrl = path.startsWith('/assets/')
-        const url = isAssetUrl
-            ? `${baseUrl()}${path}`
-            : `${baseUrl()}/api/files/raw?path=${encodeURIComponent(path)}`
-        const response = await fetch(url, {
-            method: 'GET',
-            headers: isAssetUrl ? undefined : authHeaders(),
-            signal,
-        })
-        if (!response.ok) {
-            let msg = `HTTP ${response.status}`
-            try {
-                const body = await response.json()
-                if (body?.error) msg = body.error
-            } catch { /* 二进制响应不是 JSON，忽略 */ }
-            throw new WorkspaceApiError(msg, response.status)
-        }
-        // content-length 预检：大文件不整段 blob() 进 WebView 内存（移动端 OOM/长白屏）。
-        // 流式响应都带 content-length；缺失时（合成响应/代理剥离）放行，blob() 兑底。
-        rejectIfTooLarge(response, options?.maxBytes)
-        return await response.blob()
-    }
-    const endpoint = scope === 'agent' ? 'agent-raw' : 'raw'
-    const url = `${baseUrl()}${base(agentId)}/${endpoint}?path=${encodeURIComponent(path)}`
-    const response = await fetch(url, { method: 'GET', headers: authHeaders(), signal })
-    if (!response.ok) {
-        let msg = `HTTP ${response.status}`
-        try {
-            const body = await response.json()
-            if (body?.error) msg = body.error
-        } catch { /* 二进制响应不是 JSON，忽略 */ }
-        throw new WorkspaceApiError(msg, response.status)
-    }
+    const { url, headers } = rawRequestTarget(agentId, path, scope, 'raw')
+    const response = await fetch(url, { method: 'GET', headers, signal })
+    await assertOk(response)
+    // content-length 预检：大文件不整段 blob() 进 WebView 内存（移动端 OOM/长白屏）。
+    // 流式响应都带 content-length；缺失时（合成响应/代理剥离）放行，blob() 兑底。
     rejectIfTooLarge(response, options?.maxBytes)
     return await response.blob()
 }
@@ -314,66 +308,17 @@ function rejectIfTooLarge(response: Response, maxBytes: number | undefined): voi
     }
 }
 
-/** 下载端点 URL 与鉴权头构造（fetchDownload / downloadToFile 共用）：
- *  absolute scope 下 /assets/ 前缀是公开静态端点 URL（image-gen 等 session
- *  图片地址），直连无需 auth；真实文件系统绝对路径走 /api/files/download
- *  （与 workspace/agent 的 download 端点不同，无沙箱）。 */
-function downloadRequestTarget(
-    agentId: string,
-    path: string,
-    scope: 'workspace' | 'agent' | 'absolute' = 'workspace',
-): { url: string; headers: Record<string, string> | undefined } {
-    if (scope === 'absolute') {
-        const isAssetUrl = path.startsWith('/assets/')
-        return {
-            url: isAssetUrl
-                ? `${baseUrl()}${path}`
-                : `${baseUrl()}/api/files/download?path=${encodeURIComponent(path)}`,
-            headers: isAssetUrl ? undefined : authHeaders(),
-        }
-    }
-    const endpoint = scope === 'agent' ? 'agent-download' : 'download'
-    return {
-        url: `${baseUrl()}${base(agentId)}/${endpoint}?path=${encodeURIComponent(path)}`,
-        headers: authHeaders(),
-    }
-}
-
-/** 下载任意文件的原始字节（attachment）。scope 决定走 workspace、agent 配置目录还是
- *  任意绝对路径。与 fetchRawFile 不同：不限扩展名、不设 5MB 上限，后端走流式返回。
- *  返回 Blob，调用方负责落盘 / 触发浏览器下载。
- *  注意：整文件 Blob 会摊进 WebView 堆，百 MB 级大文件在 Android 会 OOM——
- *  UI 下载入口请走 downloadToFile（流式分块）。 */
-export async function fetchDownload(
-    agentId: string,
-    path: string,
-    scope: 'workspace' | 'agent' | 'absolute' = 'workspace',
-): Promise<Blob> {
-    const { url, headers } = downloadRequestTarget(agentId, path, scope)
-    const response = await fetch(url, { method: 'GET', headers })
-    if (!response.ok) {
-        let msg = `HTTP ${response.status}`
-        try {
-            const body = await response.json()
-            if (body?.error) msg = body.error
-        } catch { /* 二进制响应不是 JSON，忽略 */ }
-        throw new WorkspaceApiError(msg, response.status)
-    }
-    return await response.blob()
-}
-
 /** 流式下载文件到系统下载目录，返回落盘路径（供 toast）。大文件（百 MB 级，
- *  如打包产物 APK）必须走这条通道：fetchDownload + saveBlob 的整块路径会把
- *  整个文件摊进 WebView 堆（blob + base64 + IPC 副本 ~3.7×），Android 渲染
- *  进程直接 OOM 崩溃；本通道 fetch 流式读取、4MB 分块中转 Rust 落盘，
+ *  如打包产物 APK）必须走这条通道：整块 blob + base64 + IPC 副本（~3.7×）会在 Android
+ *  WebView 直接 OOM 崩溃；本通道 fetch 流式读取、4MB 分块中转 Rust 落盘，
  *  内存峰值与文件大小无关（见 fileDownload.saveUrlToSystemFile）。 */
 export async function downloadToFile(
     agentId: string,
     path: string,
     fileName: string,
-    scope: 'workspace' | 'agent' | 'absolute' = 'workspace',
+    scope: FileScope = 'workspace',
 ): Promise<string> {
-    const { url, headers } = downloadRequestTarget(agentId, path, scope)
+    const { url, headers } = rawRequestTarget(agentId, path, scope, 'download')
     return saveUrlToSystemFile(url, headers, fileName)
 }
 

@@ -31,7 +31,7 @@ import { useWorkspaceGit } from '../../composables/useWorkspaceGit'
 import { useToast } from '../../composables/useToast'
 import { useWorkspaceViewer } from '../../composables/useWorkspaceViewer'
 import { notifyGitFileSaved } from '../../utils/gitSaveRefresh'
-import { monaco, languageFromPath, monacoThemeFromDaisy } from './monaco-setup'
+import { monaco, languageFromPath, monacoThemeFromDaisy, ensureMonacoThemeSync } from './monaco-setup'
 import MarkdownRenderer from '../chat/MarkdownRenderer.vue'
 
 const props = defineProps<{
@@ -69,7 +69,6 @@ let originalModel: monaco.editor.ITextModel | null = null
 let modifiedModel: monaco.editor.ITextModel | null = null
 let modifiedDisposer: monaco.IDisposable | null = null
 let resizeObserver: ResizeObserver | null = null
-let themeObserver: MutationObserver | null = null
 
 // ── 编辑态（仅 editable 时有意义）──
 const isSaving = ref(false)
@@ -82,7 +81,7 @@ let baselineAfter = ''
  *  binary 不进编辑器；truncated 内容不完整，写入 = 丢数据 → 强制只读。 */
 const editable = computed(() =>
     (props.mode === 'unstaged' || props.mode === 'untracked')
-    && !!result.value && !result.value.binary && !result.value.truncated)
+    && !!result.value && !result.value.binary && !result.value.truncated && !error.value)
 /** expose 给父组件的只读态：门控不可编辑即只读（binary/truncated/其他 mode）。 */
 const isReadOnly = computed(() => !editable.value)
 
@@ -137,6 +136,7 @@ async function load() {
     loading.value = true
     error.value = null
     result.value = null
+    diffEditor?.updateOptions({ readOnly: true })
     const localProps = {
         agentId: props.agentId,
         repo: props.repo,
@@ -152,26 +152,52 @@ async function load() {
             ref: props.refSha,
         })
         if (!isCurrent(localProps)) return
-        result.value = r
-        content.value = r.binary ? '' : (r.after ?? '')
-        if (r.binary) return // 二进制：模板走占位分支，不喂 diff editor
+        if (r.binary) {
+            modifiedDisposer?.dispose()
+            modifiedDisposer = null
+            result.value = r
+            content.value = ''
+            return // 二进制：模板走占位分支，不喂 diff editor
+        }
 
         ensureEditor()
         if (!diffEditor) return
 
         const lang = languageFromPath(props.file)
-        // 每次重拉销毁旧 model，避免 dispose 时机不一致引发的 disposed model 异常
-        originalModel?.dispose()
-        modifiedModel?.dispose()
-        originalModel = monaco.editor.createModel(r.before ?? '', lang)
-        modifiedModel = monaco.editor.createModel(r.after ?? '', lang)
-        diffEditor.setModel({ original: originalModel, modified: modifiedModel })
+        const prevOriginal = originalModel
+        const prevModified = modifiedModel
+        let nextOriginal: monaco.editor.ITextModel | null = null
+        let nextModified: monaco.editor.ITextModel | null = null
+        try {
+            nextOriginal = monaco.editor.createModel(r.before ?? '', lang)
+            nextModified = monaco.editor.createModel(r.after ?? '', lang)
+            diffEditor.setModel({ original: nextOriginal, modified: nextModified })
+        } catch (err) {
+            try {
+                diffEditor.setModel(
+                    prevOriginal && prevModified
+                        ? { original: prevOriginal, modified: prevModified }
+                        : null,
+                )
+            } catch { /* ignore */ }
+            nextOriginal?.dispose()
+            nextModified?.dispose()
+            throw err
+        }
+        originalModel = nextOriginal
+        modifiedModel = nextModified
+        modifiedDisposer?.dispose()
+        modifiedDisposer = null
+        // 必须在 setModel 替换完成后再释放旧 model，否则 Monaco DiffEditor 会报 TextModel got disposed
+        prevOriginal?.dispose()
+        prevModified?.dispose()
+        result.value = r
+        content.value = r.after ?? ''
         // load 落地后按门控恢复可编辑（创建时是只读，fetch 期间输入不被打丢）
         diffEditor.updateOptions({ readOnly: !editable.value })
         // dirty 基线重置：新 load 的 after 即基线；监听须在 createModel 之后 attach，
         // 避免 createModel 之外的早期内容变化被当成编辑。
         baselineAfter = r.after ?? ''
-        modifiedDisposer?.dispose()
         modifiedDisposer = modifiedModel.onDidChangeContent(() => {
             if (!modifiedModel) return
             content.value = modifiedModel.getValue()
@@ -180,6 +206,8 @@ async function load() {
         isDirty.value = false
     } catch (e: any) {
         if (!isCurrent(localProps)) return
+        result.value = null
+        diffEditor?.updateOptions({ readOnly: true })
         error.value = e?.message || String(e)
     } finally {
         if (isCurrent(localProps)) loading.value = false
@@ -266,16 +294,6 @@ async function save(): Promise<boolean> {
     }
 }
 
-function setupThemeObserver() {
-    themeObserver = new MutationObserver(() => {
-        if (diffEditor) monaco.editor.setTheme(monacoThemeFromDaisy())
-    })
-    themeObserver.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ['data-theme'],
-    })
-}
-
 function setupResizeObserver() {
     if (!containerRef.value) return
     resizeObserver = new ResizeObserver((entries) => {
@@ -299,7 +317,7 @@ const showEmptyDiff = computed(() => {
 onMounted(() => {
     ensureEditor()
     setupResizeObserver()
-    setupThemeObserver()
+    ensureMonacoThemeSync()
     load()
 })
 
@@ -333,7 +351,6 @@ onBeforeUnmount(() => {
     // 组件卸载时主动清一次全局 dirty 槽（viewer.close() 也会干，这里是底）。
     viewer.setDirty(null)
     resizeObserver?.disconnect()
-    themeObserver?.disconnect()
     disposeEditor()
 })
 

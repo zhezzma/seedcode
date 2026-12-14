@@ -3,6 +3,8 @@ import { createMarkdownItInstance } from './markdown/markdown-config.ts'
 import { resolveMediaUrl } from './media-url.ts'
 
 const galleryMarkdown = createMarkdownItInstance()
+const MARKDOWN_IMAGE_CACHE_MAX = 500
+const markdownImageCache = new Map<string, string[]>()
 
 type MarkdownTokenLike = {
     type: string
@@ -12,6 +14,17 @@ type MarkdownTokenLike = {
 }
 
 const extractMarkdownImageSources = (text: string): string[] => {
+    // Markdown 图片语法（含 carousel 块与引用式图片）均包含 '!['，无此标记可安全跳过完整 AST 解析
+    if (!text || !text.includes('![')) return []
+
+    const cached = markdownImageCache.get(text)
+    if (cached) {
+        // 刷新 LRU 热度，让当前会话的活跃历史块留在缓存中
+        markdownImageCache.delete(text)
+        markdownImageCache.set(text, cached)
+        return cached
+    }
+
     const sources: string[] = []
 
     const visit = (tokens: MarkdownTokenLike[]) => {
@@ -25,18 +38,24 @@ const extractMarkdownImageSources = (text: string): string[] => {
         }
     }
 
-    visit(galleryMarkdown.parse(text || '', {}) as MarkdownTokenLike[])
+    visit(galleryMarkdown.parse(text, {}) as MarkdownTokenLike[])
+
+    if (markdownImageCache.size >= MARKDOWN_IMAGE_CACHE_MAX) {
+        const oldestKey = markdownImageCache.keys().next().value
+        if (oldestKey !== undefined) markdownImageCache.delete(oldestKey)
+    }
+    markdownImageCache.set(text, sources)
     return sources
 }
 
-const getStructuredImageSource = (
+export const resolveDisplayImageSrc = (
     source: DisplayBlock['source'],
-    apiBaseUrl: string,
+    apiBaseUrl?: string,
 ): string => {
     if (!source) return ''
 
     const url = source.url || (source.type === 'url' ? source.data : '')
-    if (url) return resolveMediaUrl(url, apiBaseUrl) || ''
+    if (url) return apiBaseUrl ? (resolveMediaUrl(url, apiBaseUrl) || '') : url
 
     const data = source.data || ''
     if (!data) return ''
@@ -62,7 +81,7 @@ export const collectSessionImageSources = (
     for (const message of messages) {
         for (const block of message.blocks || []) {
             if (block.type === 'image') {
-                append(getStructuredImageSource(block.source, apiBaseUrl))
+                append(resolveDisplayImageSrc(block.source, apiBaseUrl))
                 continue
             }
 

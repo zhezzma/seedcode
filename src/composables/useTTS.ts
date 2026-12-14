@@ -19,7 +19,6 @@
 import { ref } from 'vue'
 import { TTSEngine } from '../utils/tts/types'
 import { createTTSEngine } from '../utils/tts'
-import { useUiSettingsStore } from '../stores/setting'
 
 import { cleanTextForTTS, splitText } from '../utils/textUtils'
 import { takeAudioControl, releaseAudioControl } from '../utils/audioManager'
@@ -27,21 +26,52 @@ import { takeAudioControl, releaseAudioControl } from '../utils/audioManager'
 // Shared state
 const currentReadingMsgId = ref<string | null>(null)
 const currentAudio = ref<HTMLAudioElement | { pause: () => void, removeAttribute: () => void } | null>(null)
-let currentPlaybackResolve: (() => void) | null = null
 let playbackSessionId = 0
+let activeAbortController: AbortController | null = null
+let activeCleanup: (() => void) | null = null
+let activeAudioContext: AudioContext | null = null
+
+const closeAudioContext = (ctx: AudioContext | null) => {
+    if (!ctx) return
+    if (activeAudioContext === ctx) {
+        activeAudioContext = null
+    }
+    if (ctx.state !== 'closed') {
+        try {
+            ctx.close().catch(() => { })
+        } catch { }
+    }
+}
 
 /**
  * Composable for Text-to-Speech functionality
- * Supports Edge TTS for Edge browsers/Tauri, Web Speech API for Chrome
  */
 export function useTTS() {
-    const store = useUiSettingsStore()
-
     /**
      * Stop current audio playback
      */
     const stopPlayback = () => {
         console.log('[TTS] stopPlayback called')
+
+        // Invalidate current session to prevent lingering callbacks (e.g. MSE onChunk) from restarting playback
+        playbackSessionId++
+
+        if (activeAbortController) {
+            const controller = activeAbortController
+            activeAbortController = null
+            controller.abort()
+        }
+
+        if (activeCleanup) {
+            const cleanup = activeCleanup
+            activeCleanup = null
+            try {
+                cleanup()
+            } catch (e) {
+                console.error('[TTS] Error during active cleanup:', e)
+            }
+        }
+
         const audio = currentAudio.value
         if (audio) {
             try {
@@ -55,17 +85,8 @@ export function useTTS() {
             currentAudio.value = null
         }
 
-        // Invalidate current session to prevent lingering callbacks (e.g. MSE onChunk) from restarting playback
-        playbackSessionId++
+        closeAudioContext(activeAudioContext)
 
-        // Resolve any pending playback promise to unblock readAloud loop
-        if (currentPlaybackResolve) {
-            currentPlaybackResolve()
-            currentPlaybackResolve = null
-        }
-        if (window.speechSynthesis) {
-            window.speechSynthesis.cancel()
-        }
         currentReadingMsgId.value = null
         releaseAudioControl(stopPlayback)
     }
@@ -80,6 +101,10 @@ export function useTTS() {
      */
     const readAloud = async (msgId: string, text: string) => {
         console.log('[TTS] readAloud called. Target:', msgId, 'Current:', currentReadingMsgId.value)
+        let sessionId = -1
+        let abortController: AbortController | null = null
+        let sessionAudioContext: AudioContext | null = null
+
         try {
             // If clicking the current playing message, stop it
             if (currentReadingMsgId.value === msgId) {
@@ -91,14 +116,16 @@ export function useTTS() {
             // Stop existing playback
             stopPlayback()
 
-            // Take control of audio
-            takeAudioControl('TTS', stopPlayback)
-
             const cleaned = cleanTextForTTS(text)
             if (!cleaned) return
 
+            // Take control of audio
+            takeAudioControl('TTS', stopPlayback)
+
             // Increment session ID to invalidate any stale playback
-            const sessionId = ++playbackSessionId
+            sessionId = ++playbackSessionId
+            abortController = new AbortController()
+            activeAbortController = abortController
             currentReadingMsgId.value = msgId
 
             // Split text if too long
@@ -106,71 +133,142 @@ export function useTTS() {
 
             for (const chunk of chunks) {
                 // Check if we were stopped/interrupted during previous chunk
-                if (currentReadingMsgId.value !== msgId || playbackSessionId !== sessionId) break
+                if (currentReadingMsgId.value !== msgId || playbackSessionId !== sessionId || abortController.signal.aborted) break
 
-                let tts: TTSEngine = createTTSEngine()
+                const tts: TTSEngine = createTTSEngine()
                 if (tts.streamFormat === 'pcm') {
-                    await playWithPCM(tts, chunk, msgId, sessionId)
+                    if (!sessionAudioContext || sessionAudioContext.state === 'closed') {
+                        const AudioContextCtor = window.AudioContext || (window as any).webkitAudioContext
+                        sessionAudioContext = new AudioContextCtor({ sampleRate: 24000 })
+                        activeAudioContext = sessionAudioContext
+                    }
+                    await playWithPCM(tts, chunk, msgId, sessionId, abortController.signal, sessionAudioContext)
                 } else {
                     if (window.MediaSource && MediaSource.isTypeSupported('audio/mpeg')) {
-                        await playWithMSE(tts, chunk, msgId, sessionId)
+                        await playWithMSE(tts, chunk, msgId, sessionId, abortController.signal)
                     } else {
-                        await playWithBlob(tts, chunk, msgId, sessionId)
+                        await playWithBlob(tts, chunk, msgId, sessionId, abortController.signal)
                     }
                 }
             }
 
             // Finished all chunks naturally
             if (currentReadingMsgId.value === msgId) {
-                currentReadingMsgId.value = null
-                releaseAudioControl(stopPlayback)
+                if (playbackSessionId === sessionId) {
+                    currentReadingMsgId.value = null
+                    releaseAudioControl(stopPlayback)
+                }
             }
         } catch (error) {
             console.error('TTS Error:', error)
-            currentReadingMsgId.value = null
-            releaseAudioControl(stopPlayback)
+            if (sessionId === -1 || playbackSessionId === sessionId) {
+                currentReadingMsgId.value = null
+                releaseAudioControl(stopPlayback)
+            }
+        } finally {
+            if (abortController && activeAbortController === abortController) {
+                activeAbortController = null
+            }
+            closeAudioContext(sessionAudioContext)
         }
     }
 
     /**
      * Play audio using MediaSource Extensions (streaming)
      */
-    const playWithMSE = (tts: TTSEngine, text: string, msgId: string, sessionId: number): Promise<void> => {
+    const playWithMSE = (
+        tts: TTSEngine,
+        text: string,
+        _msgId: string,
+        sessionId: number,
+        signal: AbortSignal
+    ): Promise<void> => {
         return new Promise((resolve) => {
-            // Register global resolve for cancellation
-            currentPlaybackResolve = resolve
-
+            if (signal.aborted || playbackSessionId !== sessionId) {
+                resolve()
+                return
+            }
+            let cleaned = false
+            const chunkController = new AbortController()
+            const onParentAbort = () => chunkController.abort()
+            if (signal.aborted) {
+                chunkController.abort()
+            } else {
+                signal.addEventListener('abort', onParentAbort, { once: true })
+            }
             const mediaSource = new MediaSource()
             const url = URL.createObjectURL(mediaSource)
             const audio = new Audio(url)
             currentAudio.value = audio
 
             const cleanup = () => {
-                // Only clean global state if we are still the active message
-                // (though cleanup is called on end/error, so usually yes)
-                URL.revokeObjectURL(url)
-                if (currentPlaybackResolve === resolve) {
-                    currentPlaybackResolve = null
-                    resolve()
+                if (cleaned) return
+                cleaned = true
+
+                signal.removeEventListener('abort', onParentAbort)
+                chunkController.abort()
+
+                audio.onended = null
+                audio.onerror = null
+                try {
+                    audio.pause()
+                    audio.removeAttribute('src')
+                } catch { }
+
+                if (currentAudio.value === audio) {
+                    currentAudio.value = null
                 }
+
+                URL.revokeObjectURL(url)
+
+                if (activeCleanup === cleanup) {
+                    activeCleanup = null
+                }
+                resolve()
             }
 
+            activeCleanup = cleanup
+
             audio.onended = cleanup
-            audio.onerror = () => cleanup()
+            audio.onerror = cleanup
 
             mediaSource.addEventListener('sourceopen', () => {
+                if (cleaned || chunkController.signal.aborted || playbackSessionId !== sessionId) {
+                    cleanup()
+                    return
+                }
+
                 try {
                     const sb = mediaSource.addSourceBuffer('audio/mpeg')
                     const queue: Uint8Array[] = []
                     let updating = false
+                    let streamEnded = false
+
+                    const maybeEndStream = () => {
+                        if (cleaned) return
+                        if (streamEnded && mediaSource.readyState === 'open' && !sb.updating && queue.length === 0) {
+                            try {
+                                mediaSource.endOfStream()
+                            } catch { }
+                        }
+                    }
 
                     const processQueue = () => {
-                        if (updating || queue.length === 0 || sb.updating) return
+                        if (cleaned || updating || sb.updating) return
+                        if (queue.length === 0) {
+                            maybeEndStream()
+                            return
+                        }
                         updating = true
                         try {
                             sb.appendBuffer(queue.shift()! as unknown as BufferSource)
                         } catch {
                             updating = false
+                            if (queue.length > 0) {
+                                processQueue()
+                            } else {
+                                maybeEndStream()
+                            }
                         }
                     }
 
@@ -181,46 +279,41 @@ export function useTTS() {
 
                     tts.stream(text, {
                         onChunk: (data) => {
-                            // Abort if session changed
-                            if (playbackSessionId !== sessionId) {
-                                if (mediaSource.readyState === 'open') mediaSource.endOfStream()
+                            if (cleaned || chunkController.signal.aborted || playbackSessionId !== sessionId) {
                                 return
                             }
                             if (mediaSource.readyState === 'open') {
                                 queue.push(data)
                                 processQueue()
                                 if (audio.paused && sb.buffered.length > 0) {
-                                    // Only play if we are still the valid session
-                                    if (playbackSessionId === sessionId) {
+                                    if (!cleaned && !chunkController.signal.aborted && playbackSessionId === sessionId) {
                                         audio.play().catch(() => { })
                                     }
                                 }
                             }
                         },
                         onEnd: () => {
-                            if (mediaSource.readyState === 'open' && !sb.updating && queue.length === 0) {
-                                mediaSource.endOfStream()
-                            } else {
-                                const checkEnd = setInterval(() => {
-                                    if (mediaSource.readyState !== 'open') {
-                                        clearInterval(checkEnd)
-                                        return
-                                    }
-                                    if (!sb.updating && queue.length === 0) {
-                                        mediaSource.endOfStream()
-                                        clearInterval(checkEnd)
-                                    }
-                                }, 100)
+                            if (cleaned || chunkController.signal.aborted || playbackSessionId !== sessionId) {
+                                return
                             }
+                            streamEnded = true
+                            maybeEndStream()
                         },
                         onError: (e) => {
-                            console.error('TTS Stream Config Error', e)
-                            if (mediaSource.readyState === 'open') mediaSource.endOfStream('network')
-                            // Should we force cleanup?
-                            // Let's rely on mediaSource.endOfStream triggering audio end or error
+                            if (!cleaned && !signal.aborted) {
+                                console.error('TTS Stream Config Error', e)
+                            }
+                            if (mediaSource.readyState === 'open' && !sb.updating) {
+                                try {
+                                    mediaSource.endOfStream('network')
+                                } catch { }
+                            }
+                            cleanup()
                         }
-                    }).catch((err) => {
-                        console.error('TTS Stream Error', err)
+                    }, chunkController.signal).catch((err) => {
+                        if (!cleaned && !signal.aborted) {
+                            console.error('TTS Stream Error', err)
+                        }
                         cleanup()
                     })
                 } catch {
@@ -236,44 +329,94 @@ export function useTTS() {
     /**
      * Play raw PCM audio using AudioContext (True Streaming)
      */
-    const playWithPCM = (tts: TTSEngine, text: string, msgId: string, sessionId: number): Promise<void> => {
+    const playWithPCM = (
+        tts: TTSEngine,
+        text: string,
+        msgId: string,
+        sessionId: number,
+        signal: AbortSignal,
+        ctx: AudioContext
+    ): Promise<void> => {
         return new Promise((resolve) => {
-            currentPlaybackResolve = resolve
-
-            // Initialize AudioContext
-            const AudioContext = window.AudioContext || (window as any).webkitAudioContext
-            const ctx = new AudioContext({ sampleRate: 24000 })
+            if (signal.aborted || playbackSessionId !== sessionId || ctx.state === 'closed') {
+                resolve()
+                return
+            }
+            let cleaned = false
+            const chunkController = new AbortController()
+            const onParentAbort = () => chunkController.abort()
+            if (signal.aborted) {
+                chunkController.abort()
+            } else {
+                signal.addEventListener('abort', onParentAbort, { once: true })
+            }
             let nextStartTime = 0
+            let endTimer: ReturnType<typeof setTimeout> | null = null
+            const activeSources = new Set<AudioBufferSourceNode>()
 
-            // Cleanup function
             const cleanup = () => {
-                if (ctx.state !== 'closed') {
-                    ctx.close()
+                if (cleaned) return
+                cleaned = true
+
+                signal.removeEventListener('abort', onParentAbort)
+                chunkController.abort()
+
+                if (endTimer) {
+                    clearTimeout(endTimer)
+                    endTimer = null
                 }
-                if (currentPlaybackResolve === resolve) {
-                    currentPlaybackResolve = null
-                    resolve()
+
+                for (const source of activeSources) {
+                    source.onended = null
+                    try {
+                        source.stop()
+                    } catch { }
+                    try {
+                        source.disconnect()
+                    } catch { }
                 }
+                activeSources.clear()
+
+                if (currentAudio.value === pcmAudioHandle) {
+                    currentAudio.value = null
+                }
+
+                if (activeCleanup === cleanup) {
+                    activeCleanup = null
+                }
+                resolve()
             }
 
-            // START HACK: Monkey patch currentAudio to hold our custom player
-            // @ts-ignore
-            currentAudio.value = {
+            const pcmAudioHandle = {
                 pause: () => {
                     cleanup()
                 },
                 removeAttribute: () => { },
             }
 
+            activeCleanup = cleanup
+            currentAudio.value = pcmAudioHandle
+
+            if (chunkController.signal.aborted || playbackSessionId !== sessionId || ctx.state === 'closed') {
+                cleanup()
+                return
+            }
+
+            if (ctx.state === 'suspended') {
+                ctx.resume().catch(() => { })
+            }
+
             tts.stream(text, {
                 onChunk: (data: Uint8Array) => {
                     // Abort if session changed or message changed
-                    if (currentReadingMsgId.value !== msgId || ctx.state === 'closed' || playbackSessionId !== sessionId) return
+                    if (cleaned || chunkController.signal.aborted || currentReadingMsgId.value !== msgId || ctx.state === 'closed' || playbackSessionId !== sessionId) return
 
                     // Convert 16-bit PCM to Float32
-                    const numSamples = data.length / 2
+                    const numSamples = Math.floor(data.length / 2)
+                    if (numSamples <= 0) return
+
                     const float32 = new Float32Array(numSamples)
-                    const view = new DataView(data.buffer, data.byteOffset, data.length)
+                    const view = new DataView(data.buffer, data.byteOffset, numSamples * 2)
 
                     for (let i = 0; i < numSamples; i++) {
                         const int16 = view.getInt16(i * 2, true) // Little-endian
@@ -286,6 +429,10 @@ export function useTTS() {
                     const source = ctx.createBufferSource()
                     source.buffer = buffer
                     source.connect(ctx.destination)
+                    activeSources.add(source)
+                    source.onended = () => {
+                        activeSources.delete(source)
+                    }
 
                     const currentTime = ctx.currentTime
                     if (nextStartTime < currentTime) {
@@ -296,66 +443,118 @@ export function useTTS() {
                     nextStartTime += buffer.duration
                 },
                 onEnd: () => {
+                    if (cleaned || chunkController.signal.aborted || playbackSessionId !== sessionId) return
                     // Wait for playback to finish
                     const delay = (nextStartTime - ctx.currentTime) * 1000
-                    setTimeout(() => {
+                    endTimer = setTimeout(() => {
+                        endTimer = null
                         cleanup()
                     }, Math.max(0, delay + 100))
                 },
                 onError: (err) => {
-                    console.error('PCM Stream Error', err)
+                    if (!cleaned && !signal.aborted) {
+                        console.error('PCM Stream Error', err)
+                    }
                     cleanup()
                 }
-            }).catch(cleanup)
+            }, chunkController.signal).catch((err) => {
+                if (!cleaned && !signal.aborted) {
+                    console.error('PCM Stream Error', err)
+                }
+                cleanup()
+            })
         })
     }
 
     /**
      * Play audio using Blob (download then play)
      */
-    const playWithBlob = (tts: TTSEngine, text: string, msgId: string, sessionId: number): Promise<void> => {
+    const playWithBlob = (
+        tts: TTSEngine,
+        text: string,
+        msgId: string,
+        sessionId: number,
+        signal: AbortSignal
+    ): Promise<void> => {
         return new Promise(async (resolve) => {
-            currentPlaybackResolve = resolve
+            if (signal.aborted || playbackSessionId !== sessionId) {
+                resolve()
+                return
+            }
+            let cleaned = false
+            const chunkController = new AbortController()
+            const onParentAbort = () => chunkController.abort()
+            if (signal.aborted) {
+                chunkController.abort()
+            } else {
+                signal.addEventListener('abort', onParentAbort, { once: true })
+            }
+            let url: string | null = null
+            let audio: HTMLAudioElement | null = null
+
+            const cleanup = () => {
+                if (cleaned) return
+                cleaned = true
+
+                signal.removeEventListener('abort', onParentAbort)
+                chunkController.abort()
+
+                if (audio) {
+                    audio.onended = null
+                    audio.onerror = null
+                    try {
+                        audio.pause()
+                        audio.removeAttribute('src')
+                    } catch { }
+                    if (currentAudio.value === audio) {
+                        currentAudio.value = null
+                    }
+                    audio = null
+                }
+
+                if (url) {
+                    URL.revokeObjectURL(url)
+                    url = null
+                }
+
+                if (activeCleanup === cleanup) {
+                    activeCleanup = null
+                }
+                resolve()
+            }
+
+            activeCleanup = cleanup
 
             try {
                 // Abort if session changed before blob is ready
-                if (playbackSessionId !== sessionId) {
-                    resolve()
+                if (chunkController.signal.aborted || playbackSessionId !== sessionId) {
+                    cleanup()
                     return
                 }
-                const blob = await tts.ttsPromise(text)
+                const blob = await tts.ttsPromise(text, chunkController.signal)
 
                 // Double check if we were stopped during fetch
-                if (currentReadingMsgId.value !== msgId || playbackSessionId !== sessionId) {
-                    resolve()
+                if (cleaned || chunkController.signal.aborted || currentReadingMsgId.value !== msgId || playbackSessionId !== sessionId) {
+                    cleanup()
                     return
                 }
 
-                const url = URL.createObjectURL(blob)
-                const audio = new Audio(url)
+                url = URL.createObjectURL(blob)
+                audio = new Audio(url)
                 // Assign to global currentAudio
                 currentAudio.value = audio
 
-                audio.onended = () => {
-                    URL.revokeObjectURL(url)
-                    if (currentPlaybackResolve === resolve) {
-                        currentPlaybackResolve = null
-                        resolve()
-                    }
-                }
+                audio.onended = cleanup
+                audio.onerror = cleanup
 
                 audio.play().catch(() => {
-                    if (currentPlaybackResolve === resolve) {
-                        currentPlaybackResolve = null
-                        resolve()
-                    }
+                    cleanup()
                 })
             } catch (e) {
-                console.error('Blob TTS Error', e)
-                if (currentPlaybackResolve === resolve) {
-                    currentPlaybackResolve = null
-                    resolve()
+                if (!cleaned && !signal.aborted) {
+                    console.error('Blob TTS Error', e)
                 }
+                cleanup()
             }
         })
     }

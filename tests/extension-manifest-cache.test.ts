@@ -452,7 +452,7 @@ test('SWR wiring guards in useAppInit, ExtensionRouteHostView, bundle-cache, and
 
     // B15 + A2: ExtensionViewHost remount watch tracks fromGlobalView, entry.slot, and isolates gatewayEpoch for isolated hosts
     const viewHostSrc = readFileSync(resolve('src/components/extensions/ExtensionViewHost.vue'), 'utf-8')
-    const remountWatch = /watch\(\s*\(\) => \{[\s\S]*?getExtensionScopeEpoch\(extId\),\s*\]\s*\}/.exec(viewHostSrc)?.[0] ?? ''
+    const remountWatch = /watch\(\s*\[[\s\S]*?getExtensionScopeEpoch\(extId\)[\s\S]*?\],\s*\(\) => \{\s*void resolveAndMount\(\)\s*\}/.exec(viewHostSrc)?.[0] ?? ''
     assert.ok(remountWatch.includes('props.fromGlobalView'))
     assert.ok(remountWatch.includes('props.entry?.slot'))
     assert.ok(remountWatch.includes('props.isolated ? gatewayEpoch.value : getExtensionScopeEpoch(extId)'))

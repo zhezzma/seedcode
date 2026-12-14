@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 import { useUiSettingsStore } from '../stores/setting'
+import { isTauri as detectTauri } from '../utils/environment.ts'
 import { connectBrowserWs, disconnectBrowserWs, getWsUrl } from './notify-client'
 
 // ==================== Types ====================
@@ -14,7 +15,7 @@ type MessageHandler = (msg: WsMessage) => void
 
 // ==================== State ====================
 
-export const isTauri = !!(window as any).__TAURI_INTERNALS__ || !!(window as any).__TAURI__
+export const isTauri = detectTauri()
 const listeners: MessageHandler[] = []
 export const isConnected = ref(false)
 export const clientId = ref<string | null>(null)
@@ -54,9 +55,33 @@ export function checkConnection() {
     }
     lastCheckTime = now;
 
-    console.log('[notify-server-connection] Checking connection (force reconnect)...')
-    // Always call connectServer, which handles idempotency or restarts the connection task
+    if (isTauri) {
+        void checkTauriConnection()
+        return
+    }
+
+    if (isConnected.value) {
+        return
+    }
+    console.log('[notify-server-connection] Connection inactive, reconnecting...')
     connectServer()
+}
+
+async function checkTauriConnection() {
+    try {
+        const { invoke } = await import('@tauri-apps/api/core')
+        const active = await invoke<boolean>('notify_check')
+        if (!active && !isConnected.value) {
+            console.log('[notify-server-connection] Tauri connection task inactive, reconnecting...')
+            connectServer()
+        }
+    } catch (err) {
+        // 旧 exe 热更新前端时可能尚未注册 notify_check 命令，回退为仅断线时重连
+        console.warn('[notify-server-connection] notify_check failed, falling back:', err)
+        if (!isConnected.value) {
+            connectServer()
+        }
+    }
 }
 
 export function disconnectServer() {

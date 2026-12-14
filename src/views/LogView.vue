@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
-import { useLogsState, type LogEntry } from '../composables/useLogsState'
+import { useLogsState } from '../composables/useLogsState'
 import {
     ArrowPathIcon,
     MagnifyingGlassIcon,
@@ -11,7 +11,8 @@ import {
     XCircleIcon,
     ExclamationCircleIcon,
     PlayIcon,
-    PauseIcon
+    PauseIcon,
+    XMarkIcon
 } from '@heroicons/vue/24/outline'
 import ViewHeader from '@/components/ViewHeader.vue'
 import { useI18n } from 'vue-i18n'
@@ -25,7 +26,9 @@ const { t } = useI18n()
 const searchQuery = ref('') // Client-side search for current page only (or could be server-side if supported)
 const levelFilter = ref<LogLevel | 'all'>('all')
 const autoRefresh = ref(false)
+const activeMeta = ref<Record<string, unknown> | null>(null)
 let refreshInterval: number | null = null
+let autoRefreshInFlight = false
 
 const levelOptions = computed(() => [
     { value: 'all', label: t('common.all') },
@@ -38,19 +41,14 @@ const levelOptions = computed(() => [
 ])
 
 const loadLogsWithFilters = (resetPage = false) => {
-    const opts: any = {
+    void logsState.loadLogs({
         level: levelFilter.value === 'all' ? undefined : levelFilter.value,
         page: resetPage ? 1 : logsState.page
-    }
-    logsState.loadLogs(opts)
+    })
 }
 
 const handleRefresh = () => {
     loadLogsWithFilters(false)
-}
-
-const handleLoadMore = () => {
-    // Legacy: load more logic replaced by pagination
 }
 
 // Watch filters
@@ -66,11 +64,7 @@ const filteredLogs = computed(() => {
     // Search filter
     if (searchQuery.value.trim()) {
         const query = searchQuery.value.toLowerCase()
-        logs = logs.filter(log => {
-            const message = log.message?.toLowerCase() || ''
-            const raw = (log as any).raw?.toLowerCase() || ''
-            return message.includes(query) || raw.includes(query)
-        })
+        logs = logs.filter(log => (log.message?.toLowerCase() || '').includes(query))
     }
 
     return logs
@@ -132,34 +126,53 @@ const formatTime = (time: string | null | undefined): string => {
     }
 }
 
-// Format date
-const formatDate = (time: string | null | undefined): string => {
-    if (!time) return ''
-    try {
-        const date = new Date(time)
-        return date.toLocaleDateString('zh-CN', {
-            month: '2-digit',
-            day: '2-digit'
-        })
-    } catch {
-        return ''
+const formatMetaValue = (val: unknown): string => {
+    if (typeof val === 'object') {
+        try {
+            return JSON.stringify(val, null, 2)
+        } catch {
+            return String(val)
+        }
+    }
+    return String(val ?? '')
+}
+
+const stopAutoRefresh = () => {
+    if (refreshInterval !== null) {
+        window.clearInterval(refreshInterval)
+        refreshInterval = null
     }
 }
 
-// Auto-refresh toggle
+// Auto-refresh toggle：加并发背压与 document.hidden 守卫，后台页签/在飞请求时不叠发
 watch(autoRefresh, (enabled) => {
-    if (enabled) {
-        refreshInterval = window.setInterval(() => {
-            // Quiet refresh
-            const opts: any = {
+    stopAutoRefresh()
+    if (!enabled) return
+    refreshInterval = window.setInterval(async () => {
+        if (document.hidden || autoRefreshInFlight || logsState.logsLoading) return
+        autoRefreshInFlight = true
+        try {
+            await logsState.loadLogs({
                 level: levelFilter.value === 'all' ? undefined : levelFilter.value,
                 quiet: true
-            }
-            logsState.loadLogs(opts)
-        }, 3000)
-    } else if (refreshInterval) {
-        window.clearInterval(refreshInterval)
-        refreshInterval = null
+            })
+        } finally {
+            autoRefreshInFlight = false
+        }
+    }, 3000)
+})
+
+const handleMetaKeydown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+        activeMeta.value = null
+    }
+}
+
+watch(activeMeta, (meta) => {
+    if (meta) {
+        window.addEventListener('keydown', handleMetaKeydown)
+    } else {
+        window.removeEventListener('keydown', handleMetaKeydown)
     }
 })
 
@@ -168,9 +181,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-    if (refreshInterval) {
-        window.clearInterval(refreshInterval)
-    }
+    stopAutoRefresh()
+    window.removeEventListener('keydown', handleMetaKeydown)
 })
 </script>
 
@@ -291,34 +303,12 @@ onUnmounted(() => {
                                         </div>
                                     </td>
                                     <td class="hidden md:table-cell text-center">
-                                        <div v-if="log.meta && Object.keys(log.meta).length > 0"
-                                            class="dropdown dropdown-end dropdown-left dropdown-hover">
-                                            <div tabindex="0" role="button"
-                                                class="btn btn-ghost btn-xs btn-circle text-primary opacity-60 group-hover:opacity-100">
-                                                <InformationCircleIcon class="w-5 h-5" />
-                                            </div>
-                                            <div tabindex="0"
-                                                class="dropdown-content z-[50] card card-compact w-80 p-0 shadow-xl bg-base-100 text-base-content border border-base-300 backdrop-blur-md">
-                                                <div class="card-body gap-0 p-0">
-                                                    <div
-                                                        class="px-4 py-2 bg-base-200/50 border-b border-base-300 font-bold text-xs uppercase tracking-wider text-base-content/60">
-                                                        {{ $t('log.metadata') }}
-                                                    </div>
-                                                    <div class="p-2 max-h-60 overflow-y-auto custom-scrollbar">
-                                                        <div v-for="(val, key) in log.meta" :key="key"
-                                                            class="grid grid-cols-[1fr,2fr] gap-2 px-2 py-1 hover:bg-base-200/50 rounded text-xs items-start">
-                                                            <span
-                                                                class="font-semibold text-base-content/70 break-all select-all">{{
-                                                                    key }}:</span>
-                                                            <pre
-                                                                class="font-mono text-base-content/90 whitespace-pre-wrap break-all select-all">
-                                                        {{ typeof val === 'object' ? JSON.stringify(val, null, 2) : val
-                                                        }}</pre>
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        </div>
+                                        <button v-if="log.meta && Object.keys(log.meta).length > 0" type="button"
+                                            class="btn btn-ghost btn-xs btn-circle text-primary opacity-60 group-hover:opacity-100"
+                                            :aria-label="$t('log.metadata')"
+                                            @click="activeMeta = log.meta">
+                                            <InformationCircleIcon class="w-5 h-5" />
+                                        </button>
                                     </td>
                                 </tr>
                             </tbody>
@@ -354,6 +344,30 @@ onUnmounted(() => {
                 </div>
 
             </div>
+        </div>
+
+        <!-- Metadata 详情弹窗：仅在点击某行 meta 按钮时按需渲染并执行 JSON.stringify -->
+        <div v-if="activeMeta" class="modal modal-open">
+            <div class="modal-box max-w-lg p-0 bg-base-100 text-base-content border border-base-300 overflow-hidden">
+                <div
+                    class="px-4 py-2.5 bg-base-200/50 border-b border-base-300 flex items-center justify-between">
+                    <span class="font-bold text-xs uppercase tracking-wider text-base-content/60">
+                        {{ $t('log.metadata') }}
+                    </span>
+                    <button type="button" class="btn btn-ghost btn-xs btn-circle"
+                        :aria-label="$t('common.close')" @click="activeMeta = null">
+                        <XMarkIcon class="w-4 h-4" />
+                    </button>
+                </div>
+                <div class="p-3 max-h-96 overflow-y-auto custom-scrollbar">
+                    <div v-for="(val, key) in activeMeta" :key="key"
+                        class="grid grid-cols-[1fr,2fr] gap-2 px-2 py-1 hover:bg-base-200/50 rounded text-xs items-start">
+                        <span class="font-semibold text-base-content/70 break-all select-all">{{ key }}:</span>
+                        <pre class="font-mono text-base-content/90 whitespace-pre-wrap break-all select-all">{{ formatMetaValue(val) }}</pre>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-backdrop" @click="activeMeta = null"></div>
         </div>
     </div>
 </template>

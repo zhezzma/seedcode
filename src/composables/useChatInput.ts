@@ -9,7 +9,7 @@ import { readFile } from '../utils/fileReader'
 import { createRuntimeId } from '../utils/runtime-id.ts'
 import { useCommandState, type CommandInfo } from './useCommandState'
 import { getAllClientCommands, filterClientCommands } from './clientCommands'
-import { useSessionsState, getSessionCapabilities } from './useSessionsState'
+import { useSessionsState, getSessionCapabilities, registerPendingDraftCanceler } from './useSessionsState'
 import { activeHostLocale, registeredTriggerProviders } from '../extensions/extension-registry.ts'
 import { resolveLocalizedLabel, type HostStateSnapshot, type TriggerCompletionItem } from '../extensions/types.ts'
 import { sortByCommandMatchRank } from '../utils/command-name-match.ts'
@@ -28,11 +28,6 @@ export interface CommandItem {
     label: string
     value: string
     autoSend?: boolean
-}
-
-export interface ModelItem {
-    label: string
-    value: string
 }
 
 export const COMMANDS: CommandItem[] = [
@@ -281,18 +276,71 @@ const modelDropdownOpen = ref(false)
 const historyIndex = ref(-1)   // -1 = 不在历史浏览模式
 const savedDraft = ref('')     // 进入历史浏览前暂存当前输入
 
+// ——— 输入草稿 250ms 防抖落盘（避免打字期高频同步写 localStorage；清空/发送/切会话/卸载立即 flush）———
+const DRAFT_SAVE_DEBOUNCE_MS = 250
+let draftSaveTimer: ReturnType<typeof setTimeout> | null = null
+let pendingDraft: { key: string; text: string } | null = null
+
+const cancelPendingDraft = () => {
+    if (draftSaveTimer !== null) {
+        clearTimeout(draftSaveTimer)
+        draftSaveTimer = null
+    }
+    pendingDraft = null
+}
+
+export const cancelPendingDraftFor = (key: string) => {
+    if (pendingDraft && pendingDraft.key === key) {
+        cancelPendingDraft()
+    }
+}
+
+registerPendingDraftCanceler(cancelPendingDraftFor)
+
+const flushPendingDraft = () => {
+    const draft = pendingDraft
+    cancelPendingDraft()
+    if (draft) {
+        useInputHistoryStore().setDraft(draft.key, draft.text)
+    }
+}
+
+const scheduleDraftSave = (key: string, text: string) => {
+    if (pendingDraft && pendingDraft.key !== key) {
+        flushPendingDraft()
+    } else if (draftSaveTimer !== null) {
+        clearTimeout(draftSaveTimer)
+        draftSaveTimer = null
+    }
+    pendingDraft = { key, text }
+    draftSaveTimer = setTimeout(flushPendingDraft, DRAFT_SAVE_DEBOUNCE_MS)
+}
+
+if (typeof window !== 'undefined') {
+    window.addEventListener('pagehide', flushPendingDraft)
+    window.addEventListener('beforeunload', flushPendingDraft)
+}
+
 // ——— 命令补全 watch（模块级，只注册一次）———
 const { filterCommands } = useCommandState()
 watch(inputText, (val) => {
     // 发送后 HomeView 乐观清空输入框等外部置空：补全面板随之收起（历史浏览/命令
     // 选择等同文件内的程序化修改各自显式关闭，这里兑底一切非 DOM 输入路径）
+    // 按当前 session 记录输入框内容（草稿）：切换会话时恢复，发送时输入被清空、草稿随之清除。
+    // /new 新会话页没有 sessionKey，落到按网关模式区分的哨兵 key 上（两侧服务器互不窜台）
     if (!val) {
         closePathMention()
         closeTriggerCompletion()
+        const clearKey = _sessionKeyResolver?.() || newSessionDraftKeyFor(useUiSettingsStore().activeGatewayId)
+        if (pendingDraft && pendingDraft.key !== clearKey) {
+            flushPendingDraft()
+        } else {
+            cancelPendingDraft()
+        }
+        useInputHistoryStore().setDraft(clearKey, val)
+    } else {
+        scheduleDraftSave(_sessionKeyResolver?.() || newSessionDraftKeyFor(useUiSettingsStore().activeGatewayId), val)
     }
-    // 按当前 session 记录输入框内容（草稿）：切换会话时恢复，发送时输入被清空、草稿随之清除。
-    // /new 新会话页没有 sessionKey，落到按网关模式区分的哨兵 key 上（两侧服务器互不窜台）
-    useInputHistoryStore().setDraft(_sessionKeyResolver?.() || newSessionDraftKeyFor(useUiSettingsStore().activeGatewayId), val)
 
     const fromHistoryNavigation = suppressCommandSuggestionsOnce.value
     suppressCommandSuggestionsOnce.value = false
@@ -326,10 +374,10 @@ watch(inputText, (val) => {
 })
 
 // 附件草稿 watch（模块级，只注册一次）：与 inputText 同款按 session 持久化（图片 dataUrl / 文件内容）。
-// 发送后清空 attachments（HomeView 乐观清空）、移除单个附件都会触发，存储随之同步。
+// 所有增删/清空/恢复均替换数组引用且无原地修改条目属性，无需 deep 递归追踪大 base64 字段。
 watch(attachments, (list) => {
     useInputHistoryStore().setDraftAttachments(_sessionKeyResolver?.() || newSessionDraftKeyFor(useUiSettingsStore().activeGatewayId), list)
-}, { deep: true })
+})
 
 // ==================== Actions ====================
 
@@ -458,6 +506,7 @@ const _getSessionHistory = (): string[] => {
 
 /** 将输入文本追加到指定 session 的历史记录；未传时回退到当前 session */
 const pushInputHistory = (text: string, sessionKey?: string) => {
+    flushPendingDraft()
     const key = sessionKey?.trim() || _sessionKeyResolver?.() || ''
     if (!key) return
     const historyStore = useInputHistoryStore()
@@ -468,6 +517,8 @@ const pushInputHistory = (text: string, sessionKey?: string) => {
 
 /** 会话切换时调用：把该 session 的草稿恢复到输入框（无草稿则清空），附件草稿同步恢复 */
 const restoreSessionDraft = () => {
+    // 切会话前先落盘上一个会话尚未触发防抖的草稿（pendingDraft 捕获了切换前的 sessionKey）
+    flushPendingDraft()
     const key = _sessionKeyResolver?.() || newSessionDraftKeyFor(useUiSettingsStore().activeGatewayId)
     const historyStore = useInputHistoryStore()
     inputText.value = historyStore.getDraft(key)
@@ -677,13 +728,16 @@ const addAttachment = async (file: File, options?: { allowImages?: boolean }) =>
             return
         }
         const result = await readFile(file)
-        attachments.value.push({
-            id: createRuntimeId('attachment'),
-            name: file.name,
-            mimeType: file.type || 'application/octet-stream',
-            dataUrl: isImage ? result : '',
-            content: isImage ? undefined : result
-        })
+        attachments.value = [
+            ...attachments.value,
+            {
+                id: createRuntimeId('attachment'),
+                name: file.name,
+                mimeType: file.type || 'application/octet-stream',
+                dataUrl: isImage ? result : '',
+                content: isImage ? undefined : result
+            }
+        ]
     } catch (e) {
         console.error('Failed to read file', e)
         const toast = useToast()

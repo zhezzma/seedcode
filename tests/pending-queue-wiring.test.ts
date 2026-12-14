@@ -229,7 +229,7 @@ test('chat-attach: 全量 message_state 快照替换时清空 chatToolMessages�
 
 test('useChatState: getSessionData 初始化空队列（无 localStorage hydrate）+ pendingQueue computed 暴露', () => {
     assert.match(chatStateSource, /pendingQueue: \[\],/)
-    assert.match(chatStateSource, /const pendingQueue = computed\(\(\) => getSessionData\(state\.sessionKey\)\.pendingQueue\)/)
+    assert.match(chatStateSource, /const pendingQueue = computed\(\(\) => getCurrentSessionDataReadonly\(\)\.pendingQueue\)/)
     assert.match(chatStateSource, /pendingQueue, removePendingItem,/)
 })
 

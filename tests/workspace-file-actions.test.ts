@@ -223,14 +223,21 @@ test('useFileActions: scope 路由 mutation API（workspace vs agent）', () => 
     assert.match(src, /scope === 'agent' \? deleteAgentDir : deleteDir/, 'delete dir picks scope-specific API')
 })
 
-test('useWorkspaceTree / useAgentFiles: 暴露 invalidate(path) 用于精准刷新', () => {
+test('useWorkspaceTree / useAgentFiles: 暴露 invalidate(path) 用于精准刷新', async () => {
     const ws = read('src/composables/useWorkspaceTree.ts')
     const af = read('src/composables/useAgentFiles.ts')
     assert.match(ws, /invalidate\(path: string\)/, 'workspace tree must expose invalidate')
-    assert.match(af, /invalidate\(path: string\)/, 'agent files must expose invalidate')
     // invalidate 删单条而非全 reset
     assert.match(ws, /delete state\.cache\[path\]/, 'invalidate must delete single cache entry, not reset all')
-    assert.match(af, /delete state\.cache\[path\]/, 'invalidate must delete single cache entry, not reset all')
+    // useAgentFiles 通过 createTreeStore(fetchAgentTree) 创建独立 singleton，复用同一 invalidate 实现
+    assert.match(af, /createTreeStore\(fetchAgentTree\)/, 'agent files must create an isolated store via createTreeStore(fetchAgentTree)')
+    const { useWorkspaceTree } = await import('../src/composables/useWorkspaceTree.ts')
+    const { useAgentFiles } = await import('../src/composables/useAgentFiles.ts')
+    const tree = useWorkspaceTree()
+    const files = useAgentFiles()
+    assert.equal(typeof tree.invalidate, 'function', 'workspace tree must expose invalidate')
+    assert.equal(typeof files.invalidate, 'function', 'agent files must expose invalidate')
+    assert.notEqual(tree, files, 'workspace tree and agent files must remain isolated singletons')
 })
 
 test('useFileActions: 非法名 vs prompt 取消必须区分（非法要 toast）', () => {

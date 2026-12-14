@@ -19,7 +19,7 @@ const source = readFileSync(path.resolve(__dirname, '../src/composables/useChatS
 function userEchoBranch(): string {
     const start = source.indexOf("if (echoMsg?.role === 'user')")
     assert.ok(start > -1, 'message_start 的 user 回显分支丢失')
-    const end = source.indexOf("// 特殊处理带有完整 content 的初始消息", start)
+    const end = source.indexOf("if (echoMsg?.role === 'assistant')", start)
     assert.ok(end > start, 'user 回显分支结尾锚丢失')
     return source.slice(start, end)
 }

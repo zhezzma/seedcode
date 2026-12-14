@@ -46,6 +46,43 @@ export interface ChatPromptBody {
     [key: string]: unknown
 }
 
+/** SSE 公共建连骨架（GET attach 与 POST chat/retry/edit 共用）。
+ * onOpen：response.ok 时（首字节前）回调——/retry /edit 的 handler 先 navigate 再
+ * return Response，headers 到达即蕴含导航已提交，重写流用它提前锁定「不回滚」。 */
+function openSSE(
+    path: string,
+    init: { method: 'GET' } | { method: 'POST'; body: Record<string, unknown> },
+    onEvent: SSEEventHandler,
+    onError?: (error: Error) => void,
+    onOpen?: () => void,
+): SSEConnection {
+    const controller = new AbortController()
+    const url = getApiUrl(path)
+    const token = getAuthToken()
+
+    const headers: Record<string, string> = {
+        'Accept': 'text/event-stream',
+    }
+    if (init.method === 'POST') {
+        headers['Content-Type'] = 'application/json'
+    }
+    if (token) {
+        headers['Authorization'] = `Bearer ${token}`
+    }
+
+    const done = fetchSSE(url, {
+        method: init.method,
+        headers,
+        body: init.method === 'POST' ? JSON.stringify(init.body) : undefined,
+        signal: controller.signal,
+    }, onEvent, onError, onOpen)
+
+    return {
+        abort: () => controller.abort(),
+        done,
+    }
+}
+
 /**
  * Start an SSE streaming chat session
  */
@@ -55,30 +92,7 @@ export function startChatSSE(
     onEvent: SSEEventHandler,
     onError?: (error: Error) => void
 ): SSEConnection {
-    const controller = new AbortController()
-
-    const url = getApiUrl(`/api/chat/${sessionId}/chat`)
-    const token = getAuthToken()
-
-    const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        'Accept': 'text/event-stream',
-    }
-    if (token) {
-        headers['Authorization'] = `Bearer ${token}`
-    }
-
-    const done = fetchSSE(url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-        signal: controller.signal,
-    }, onEvent, onError)
-
-    return {
-        abort: () => controller.abort(),
-        done,
-    }
+    return openSSE(`/api/chat/${sessionId}/chat`, { method: 'POST', body }, onEvent, onError)
 }
 
 /**
@@ -94,65 +108,8 @@ export function attachSessionSSE(
     onError?: (error: Error) => void,
     options?: { afterEntryId?: string }
 ): SSEConnection {
-    const controller = new AbortController()
-
-    const url = getApiUrl(`/api/chat/${sessionId}/attach${options?.afterEntryId ? `?afterEntryId=${encodeURIComponent(options.afterEntryId)}` : ''}`)
-    const token = getAuthToken()
-
-    const headers: Record<string, string> = {
-        'Accept': 'text/event-stream',
-    }
-    if (token) {
-        headers['Authorization'] = `Bearer ${token}`
-    }
-
-    const done = fetchSSE(url, {
-        method: 'GET',
-        headers,
-        signal: controller.signal,
-    }, onEvent, onError)
-
-    return {
-        abort: () => controller.abort(),
-        done,
-    }
-}
-
-/** POST SSE 公共骨架（/retry 与 /edit 逐字同构，仅 URL 与 body 不同）：
- * 支持重写类操作的统一入口，两个导出名保留为薄别名（调用点不变）。
- * onOpen：response.ok 时（首字节前）回调——/retry /edit 的 handler 先 navigate 再
- * return Response，headers 到达即蕴含导航已提交，重写流用它提前锁定「不回滚」。 */
-function startPostSSE(
-    path: string,
-    body: Record<string, unknown>,
-    onEvent: SSEEventHandler,
-    onError?: (error: Error) => void,
-    onOpen?: () => void,
-): SSEConnection {
-    const controller = new AbortController()
-
-    const url = getApiUrl(path)
-    const token = getAuthToken()
-
-    const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        'Accept': 'text/event-stream',
-    }
-    if (token) {
-        headers['Authorization'] = `Bearer ${token}`
-    }
-
-    const done = fetchSSE(url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-        signal: controller.signal,
-    }, onEvent, onError, onOpen)
-
-    return {
-        abort: () => controller.abort(),
-        done,
-    }
+    const path = `/api/chat/${sessionId}/attach${options?.afterEntryId ? `?afterEntryId=${encodeURIComponent(options.afterEntryId)}` : ''}`
+    return openSSE(path, { method: 'GET' }, onEvent, onError)
 }
 
 /**
@@ -165,7 +122,7 @@ export function startRetrySSE(
     onError?: (error: Error) => void,
     onOpen?: () => void,
 ): SSEConnection {
-    return startPostSSE(`/api/chat/${sessionId}/retry`, body, onEvent, onError, onOpen)
+    return openSSE(`/api/chat/${sessionId}/retry`, { method: 'POST', body }, onEvent, onError, onOpen)
 }
 
 /**
@@ -178,7 +135,7 @@ export function startEditSSE(
     onError?: (error: Error) => void,
     onOpen?: () => void,
 ): SSEConnection {
-    return startPostSSE(`/api/chat/${sessionId}/edit`, body, onEvent, onError, onOpen)
+    return openSSE(`/api/chat/${sessionId}/edit`, { method: 'POST', body }, onEvent, onError, onOpen)
 }
 
 // ==================== Internal SSE Parser ====================

@@ -223,7 +223,7 @@ const handleClearModels = async () => {
 
                         <!-- Hover Actions -->
                         <div
-                            class="absolute top-2 right-2 md:opacity-0 md:group-hover:opacity-100 transition-opacity flex gap-1 bg-base-100/80 rounded-lg shadow-sm backdrop-blur-sm p-1">
+                            class="absolute top-2 right-2 md:opacity-0 md:group-hover:opacity-100 transition-opacity flex gap-1 bg-base-100/80 rounded-lg shadow-sm p-1">
                             <!-- <button @click.stop="openEditModel(item.original)" class="btn btn-ghost btn-xs btn-square">
                                 <PencilIcon class="w-3 h-3" />
                             </button> -->

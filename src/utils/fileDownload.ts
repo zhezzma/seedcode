@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { BaseDirectory, writeFile } from '@tauri-apps/plugin-fs'
+import { isTauri } from './environment.ts'
 
 /**
  * 文件 / 图片下载共用工具：
@@ -68,14 +69,9 @@ export const shouldUseWebDownloadFallbackForUserAgent = (userAgent: string) => {
     return isIOS || isAndroidWebView
 }
 
-const isTauriApp = () => {
-    if (typeof window === 'undefined') return false
-    return !!(window as any).__TAURI_INTERNALS__ || !!(window as any).__TAURI__
-}
-
 const isAndroidTauri = () => {
     if (typeof navigator === 'undefined') return false
-    return isTauriApp() && /Android/i.test(navigator.userAgent)
+    return isTauri() && /Android/i.test(navigator.userAgent)
 }
 
 const getTauriDownloadTarget = (fileName: string) => {
@@ -127,7 +123,7 @@ const blobToBase64 = (blob: Blob): Promise<string> =>
  *  改走自家 write_download_file 命令传 base64，Rust 解码一次落盘，返回绝对路径。
  *  桌面仍走 fs 插件原始字节通道（octet-stream 无膨胀），零回归。 */
 export async function saveBlob(blob: Blob, fileName: string): Promise<string> {
-    if (isTauriApp()) {
+    if (isTauri()) {
         if (isAndroidTauri()) {
             return await invoke<string>('write_download_file', {
                 fileName,
@@ -168,7 +164,7 @@ export async function saveUrlToSystemFile(
         } catch { /* 二进制响应不是 JSON，忽略 */ }
         throw new Error(msg)
     }
-    if (!isTauriApp()) {
+    if (!isTauri()) {
         // 浏览器：整块 + <a download> 锚点（浏览器自带下载管理器，无 WebView 的堆约束）
         return saveBlob(await response.blob(), fileName)
     }

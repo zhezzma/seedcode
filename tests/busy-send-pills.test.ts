@@ -46,10 +46,12 @@ test('ChatInput: busyCommandText 覆盖全部「mode 不消费」路径（服务
     //   新增命令只改注册表，UI 自动跟随——禁止在 UI 谓词里写死命令名。
     // isCommandInvocation 镜像后端语义、另有调用方（自动命名守卫等），
     // 客户端命令不得写入 util。
+    const knownNames = extractFn(chatInputSource, 'knownCommandNames')
+    assert.match(knownNames, /computed<string\[\] \| null>\(\(\) =>\s*commandsLoaded\.value \? allCommands\.value\.map\(cmd => cmd\.name\) : null/)
     const fn = extractFn(chatInputSource, 'busyCommandText')
     assert.match(fn, /const text = inputText\.value\.trim\(\)/)
     assert.match(fn, /if \(!text\.startsWith\('\/'\)\) return false/)
-    assert.match(fn, /isCommandInvocation\(text, commandsLoaded\.value \? allCommands\.value\.map\(cmd => cmd\.name\) : null\)/)
+    assert.match(fn, /isCommandInvocation\(text, knownCommandNames\.value\)/)
     assert.match(fn, /isClientInterceptedCommand\(text\)/)
     assert.ok(!/['"]\/(?:tree|taskbar|goal)['"]/.test(fn), 'busyCommandText must not hardcode client command names')
     assert.match(chatInputSource, /import \{ isClientInterceptedCommand \} from '\.\.\/\.\.\/composables\/clientCommands'/)

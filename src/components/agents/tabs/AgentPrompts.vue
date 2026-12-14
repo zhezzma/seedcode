@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, watch } from 'vue'
+import { computed, ref, onMounted, watch } from 'vue'
 import { usePromptState, type PromptInfo } from '../../../composables/usePromptState'
 import { useToast } from '../../../composables/useToast'
 import { useConfirm } from '../../../composables/useConfirm'
@@ -22,7 +22,9 @@ const toast = useToast()
 const { confirm } = useConfirm()
 const { t } = useI18n()
 
-const prompts = ref<PromptInfo[]>([])
+const prompts = computed<PromptInfo[]>(() =>
+    props.agent?.id ? (promptState.agentPrompts[props.agent.id] || []) : []
+)
 const loading = ref(false)
 
 // Editor state
@@ -35,8 +37,7 @@ const loadPrompts = async () => {
     if (!props.agent?.id) return
     loading.value = true
     try {
-        const result = await promptState.loadAgentPrompts(props.agent.id)
-        prompts.value = result || []
+        await promptState.loadAgentPrompts(props.agent.id)
     } finally {
         loading.value = false
     }
@@ -74,7 +75,6 @@ const handleSave = async (data: { id: string; name: string; description: string;
         await promptState.saveAgentPrompt(props.agent.id, data)
         toast.success(t('prompt.saveSuccess'))
         closeEditor()
-        await loadPrompts()
     } catch (err: any) {
         toast.error(t('prompt.saveFailed', { error: err.message }))
     } finally {
@@ -88,7 +88,6 @@ const handleDelete = async (prompt: PromptInfo) => {
     try {
         await promptState.deleteAgentPrompt(props.agent.id, prompt.id)
         toast.success(t('prompt.deleteSuccess'))
-        await loadPrompts()
     } catch (err: any) {
         toast.error(t('prompt.deleteFailed', { error: err.message }))
     }

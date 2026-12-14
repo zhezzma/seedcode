@@ -3,8 +3,7 @@
  *
  * 通道：POST /api/a2ui/events（seedagent 核心路由）。
  * - action → 服务端面板 handler 注册表（question/questionnaire 提交）；
- * - callAgentFunction → <extensionId>.<method> → 扩展 settings.rpc（级联等 RPC 场景）；
- * - callRendererFunction 的本地执行结果经 rendererFunctionResponse 回传。
+ * - callAgentFunction → <extensionId>.<method> → 扩展 settings.rpc（级联等 RPC 场景）。
  * 响应体 { messages: agent_to_renderer[] } 由调用方应用（聊天面板 → Surface
  * 注册表；设置表单 → 本地 dataModel）。
  */
@@ -100,19 +99,4 @@ export async function callA2uiAgentFunction(input: {
         error: receipt ? receipt.error : { code: 'NO_RESPONSE', message: `no agentFunctionResponse for call ${input.call}` },
         messages,
     }
-}
-
-/** callRendererFunction 的本地执行结果回传（当前无业务挂起方，服务端记录即空响应） */
-export async function sendA2uiRendererFunctionResponse(input: {
-    functionCallId: string
-    value?: unknown
-    error?: { code: string; message: string }
-}): Promise<void> {
-    await apiPost(A2UI_EVENTS_ENDPOINT, {
-        version: A2UI_VERSION,
-        rendererFunctionResponse: {
-            functionCallId: input.functionCallId,
-            ...(input.error ? { error: input.error } : { value: input.value }),
-        },
-    })
 }

@@ -290,24 +290,24 @@ onMounted(() => {
 })
 
 watch(
-    () => {
-        const extId = props.entry?.extensionId ?? props.extensionId ?? ''
-        return [
-            props.entry?.extensionId,
-            props.entry?.id,
-            props.entry?.hash,
-            props.entry?.slot,
-            props.extensionId,
-            props.viewId,
-            props.module,
-            props.isolated,
-            props.existingScopeRef,
-            props.fromGlobalView,
-            props.shadowDom,
-            props.entry?.shadowDom,
-            props.isolated ? gatewayEpoch.value : getExtensionScopeEpoch(extId),
-        ]
-    },
+    [
+        () => props.entry?.extensionId,
+        () => props.entry?.id,
+        () => props.entry?.hash,
+        () => props.entry?.slot,
+        () => props.extensionId,
+        () => props.viewId,
+        () => props.module,
+        () => props.isolated,
+        () => props.existingScopeRef,
+        () => props.fromGlobalView,
+        () => props.shadowDom,
+        () => props.entry?.shadowDom,
+        () => {
+            const extId = props.entry?.extensionId ?? props.extensionId ?? ''
+            return props.isolated ? gatewayEpoch.value : getExtensionScopeEpoch(extId)
+        },
+    ],
     () => {
         void resolveAndMount()
     },

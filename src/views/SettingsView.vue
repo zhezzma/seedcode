@@ -21,7 +21,6 @@ import {
     DocumentTextIcon,
     ArrowTopRightOnSquareIcon,
     LanguageIcon,
-    ClockIcon,
     PlusIcon,
     QrCodeIcon,
     QueueListIcon,
@@ -278,11 +277,6 @@ const onCopyToken = () => {
     if (localServer.token) writeClipboard(localServer.token)
 }
 
-const saveSilenceDuration = (event: Event) => {
-    const ms = Math.max(0, Math.floor(Number((event.target as HTMLInputElement).value) || 0))
-    configStore.save({ silenceDuration: ms })
-}
-
 // 设置 › 输入框：排队消息 / 发送快捷键。radio 挂 @change 写回（方向键在组内切换只触发 change，不触发 click）
 const setBusySendBehavior = (value: string) => configStore.save({ busySendBehavior: value as BusySendBehavior })
 
@@ -346,12 +340,8 @@ const logout = async () => {
         // 聊天/会话模块状态（sessionsMap、sseConnections、historyLoadedAt 等）不随路由
         // 清理，仅清配置不重载会让旧服务器数据驻留内存；重连另一台服务器时（durable 会话
         // id 是各库独立的小整数序列，跨库撞号 + attach 增量命中）可拼出混合历史。
-        // 整页重载对齐 switchGateway 的兑底做法；file: 协议下退回路由跳转
-        if (window.location.protocol !== 'file:') {
-            window.location.assign('/')
-        } else {
-            router.push('/setup')
-        }
+        // 整页重载对齐 switchGateway 的兜底做法，彻底清理模块级会话内存状态
+        window.location.assign('/')
     }
 }
 </script>
@@ -498,19 +488,6 @@ const logout = async () => {
                                     </div>
                                 </div>
                                 <ChevronRightIcon class="h-5 w-5 text-base-content/40" />
-                            </li>
-
-                            <li class="flex items-center justify-between gap-4 p-4">
-                                <div class="flex items-center gap-3">
-                                    <ClockIcon class="h-5 w-5 text-base-content/60" />
-                                    <div>
-                                        <span class="font-medium">{{ $t('settings.silenceDuration') }}</span>
-                                        <p class="text-xs text-base-content/50">{{
-                                            $t('settings.silenceDurationDesc') }}</p>
-                                    </div>
-                                </div>
-                                <input type="number" class="input input-bordered input-sm w-28"
-                                    :value="configStore.silenceDuration" @change="saveSilenceDuration" />
                             </li>
                         </ul>
                     </div>

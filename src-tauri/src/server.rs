@@ -1,17 +1,15 @@
 use serde::Serialize;
-use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
-/// 从 dir/.env 中读取 key 的首个定义（简易解析，dotenv 子集：
+/// 从 .env 文本内容中读取 key 的首个定义（简易解析，dotenv 子集：
 /// 键值两边容忍空格；未加引号的值遇 # 截断行内注释；配对引号包裹则整体为值、
 /// 内部 # 不算注释；桌面端只读不写该文件）。
-fn read_env_value(dir: &Path, key: &str) -> Option<String> {
-    let content = std::fs::read_to_string(dir.join(".env")).ok()?;
+fn parse_env_value(content: &str, key: &str) -> Option<String> {
     for line in content.lines() {
         let line = line.trim();
         let Some((k, v)) = line.split_once('=') else { continue };
@@ -33,15 +31,29 @@ fn read_env_value(dir: &Path, key: &str) -> Option<String> {
     None
 }
 
-/// 从 <exe 目录>/.env 解析用户显式指定的 PORT 意向（客户端配置文件，与 DATA_DIR 同源；
-/// 数据目录下的 .env 属服务端，客户端不读）。
-pub fn read_env_port(exe_dir: &Path) -> Option<u16> {
-    read_env_value(exe_dir, "PORT")?.parse::<u16>().ok()
+/// 一次读取 `<exe 目录>/.env` 解析客户端关心的全部键（DATA_DIR / PORT），
+/// 供 init() 诊断日志、数据目录决策与 run_loop() 端口意向复用，避免多次读盘。
+#[derive(Default)]
+struct EnvConfig {
+    exists: bool,
+    data_dir: Option<String>,
+    port_raw: Option<String>,
+    port: Option<u16>,
 }
 
-/// 从 <exe 目录>/.env 读取 DATA_DIR 覆盖（便携模式入口；空值视为未定义）。
-fn read_env_data_dir(exe_dir: &Path) -> Option<String> {
-    read_env_value(exe_dir, "DATA_DIR").filter(|v| !v.is_empty())
+fn load_env_config(exe_dir: Option<&Path>) -> EnvConfig {
+    let Some(content) = exe_dir.and_then(|d| std::fs::read_to_string(d.join(".env")).ok()) else {
+        return EnvConfig::default();
+    };
+    let data_dir = parse_env_value(&content, "DATA_DIR").filter(|v| !v.is_empty());
+    let port_raw = parse_env_value(&content, "PORT");
+    let port = port_raw.as_deref().and_then(|v| v.parse::<u16>().ok());
+    EnvConfig {
+        exists: true,
+        data_dir,
+        port_raw,
+        port,
+    }
 }
 
 /// 把 .env 里的 DATA_DIR 原始值解析成绝对路径：
@@ -66,17 +78,20 @@ fn resolve_data_dir(exe_dir: &Path, raw: &str) -> PathBuf {
 /// 数据目录决策：<exe 目录>/.env 的 DATA_DIR 覆盖优先；否则默认 ~/.seedcode。
 /// dev（tauri dev）默认改用 ~/.seedcode-dev：与打包版隔离数据/凭据/日志，
 /// 使两者可并行运行互不干扰（用户仍可用 .env 的 DATA_DIR 显式指向任意目录）。
-fn resolve_default_data_dir(exe_dir: Option<&Path>, dev: bool) -> PathBuf {
+fn resolve_default_data_dir(
+    exe_dir: Option<&Path>,
+    env_data_dir: Option<&str>,
+    dev: bool,
+) -> PathBuf {
     exe_dir
-        .and_then(|d| read_env_data_dir(d).map(|raw| resolve_data_dir(d, &raw)))
+        .zip(env_data_dir)
+        .map(|(d, raw)| resolve_data_dir(d, raw))
         .unwrap_or_else(|| home_dir().join(if dev { ".seedcode-dev" } else { ".seedcode" }))
 }
 
 /// 端口候选：用户意向优先，随后 18789~18798（去重）。
-/// dev（tauri dev）用独立区间 18889~18898：服务端 /api/health 免鉴权，
-/// probe_port 无法靠 token 区分“本版本实例”与“打包版实例”，
-/// 若共用区间，dev 会把打包版正在运行的服务端误判为 Ours 而复用（联调错代码）、
-/// 退出时还会把它杀掉——区间隔离从结构上杜绝跨版本互探。
+/// dev（tauri dev）用独立区间 18889~18898：与打包版区间隔离，
+/// 端口已被占用一律顺延到下一个空闲候选端口，避免与同机其他实例争用。
 pub fn port_candidates(preferred: Option<u16>, dev: bool) -> Vec<u16> {
     let mut out = Vec::new();
     if let Some(p) = preferred {
@@ -140,17 +155,14 @@ pub struct ServerStatus {
 pub struct ServerManager {
     bundled: bool,
     data_dir: PathBuf,
-    /// exe 所在目录：<exe 目录>/.env 是客户端配置文件（DATA_DIR/PORT），init 时定死
-    exe_dir: Option<PathBuf>,
+    /// `<exe 目录>/.env` 中解析出的 PORT 意向（init 时一次性读取，供 run_loop 复用）
+    preferred_port: Option<u16>,
     server_dir: Option<PathBuf>,
     token: String,
     status: Mutex<ServerStatus>,
     intent: AtomicU8,
     /// 监控线程存活标志：run_loop 启动置位、所有退出路径复位；request_restart 据此判断可否重开监控
     monitor_running: AtomicBool,
-    /// 复用残留实例（探测 Ours，无子进程句柄）时通过 netstat 探得的监听 pid，
-    /// 仅供退出时清理；不写 status.pid（避免误导 request_restart 走监控重拉分支）
-    reused_pid: AtomicU32,
 }
 
 fn home_dir() -> PathBuf {
@@ -182,21 +194,24 @@ fn node_binary_name() -> &'static str {
 /// node.exe 而 web/ 完好时，UI 不能连坐成"资源缺失"诊断页（前端自身会渲染
 /// 服务端连接失败态，语义准确得多）。
 pub(crate) fn resolve_seedagent_dir(resource_dir: &Path, probe: &str) -> Option<PathBuf> {
-    [
+    for candidate in [
         resource_dir.join("resources").join("seedagent"),
         resource_dir.join("seedagent"),
-        std::env::current_dir()
-            .unwrap_or_default()
-            .join("src-tauri")
-            .join("resources")
-            .join("seedagent"),
-        std::env::current_dir()
-            .unwrap_or_default()
-            .join("resources")
-            .join("seedagent"),
-    ]
-    .into_iter()
-    .find(|d| d.join(probe).exists())
+    ] {
+        if candidate.join(probe).exists() {
+            return Some(candidate);
+        }
+    }
+    let cwd = std::env::current_dir().ok()?;
+    for candidate in [
+        cwd.join("src-tauri").join("resources").join("seedagent"),
+        cwd.join("resources").join("seedagent"),
+    ] {
+        if candidate.join(probe).exists() {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 /// 服务端视角的 seedagent 目录：以 node 可执行文件存在为准。
@@ -225,8 +240,7 @@ impl ServerManager {
     /// 前端「重启服务」按钮：
     /// - Running（有 pid）：置 RESTART 意图并杀树，监控线程感知后立即重拉（计数/退避复位）；
     /// - Failed 终态（无 pid、监控已退出）：认领存活标志并重开监控线程，回到启动序列（重新探测端口 + spawn）；
-    /// - Restarting 退避窗口（无 pid、监控存活）：仅广播当前状态（≤15s 内已计划重拉）；
-    /// - 复用孤儿实例（无 pid、监控已退出、Running）：v1 限制——仅广播状态，不强制动作。
+    /// - Restarting 退避窗口（无 pid、监控存活）：仅广播当前状态（≤15s 内已计划重拉）。
     pub fn request_restart(&self, app: &AppHandle) {
         let st = self
             .status
@@ -252,7 +266,7 @@ impl ServerManager {
             let app = app.clone();
             std::thread::spawn(move || run_loop(app));
         } else {
-            // Restarting 退避窗口内监控仍存活（已计划重拉）；复用孤儿实例为 v1 已知限制：均仅广播当前状态
+            // Restarting 退避窗口内监控仍存活（已计划重拉）：仅广播当前状态
             emit_status(app, &st);
         }
     }
@@ -307,7 +321,8 @@ pub fn init(app: &AppHandle) -> ServerManager {
     // dev（tauri dev）与打包版并行运行：数据目录默认 ~/.seedcode-dev、端口用独立区间，
     // 详见 resolve_default_data_dir / port_candidates 注释
     let dev = tauri::is_dev();
-    let data_dir = resolve_default_data_dir(exe_dir.as_deref(), dev);
+    let env_cfg = load_env_config(exe_dir.as_deref());
+    let data_dir = resolve_default_data_dir(exe_dir.as_deref(), env_cfg.data_dir.as_deref(), dev);
     // 诊断：确认 .env 加载链路（exe_dir → .env → DATA_DIR/PORT → 最终 data_dir）。
     // 落到 tauri-plugin-log（%LOCALAPPDATA%\{identifier}\logs）；
     // 只记本约定键的解析值，不转储文件全文（防用户把敏感键写进 .env 后随日志落盘）
@@ -315,9 +330,9 @@ pub fn init(app: &AppHandle) -> ServerManager {
         "[server][diag] dev={} exe_dir={:?} env_exists={} DATA_DIR={:?} PORT={:?} data_dir={:?}",
         dev,
         exe_dir,
-        exe_dir.as_deref().map(|d| d.join(".env").exists()).unwrap_or(false),
-        exe_dir.as_deref().and_then(|d| read_env_value(d, "DATA_DIR")),
-        exe_dir.as_deref().and_then(|d| read_env_value(d, "PORT")),
+        env_cfg.exists,
+        env_cfg.data_dir,
+        env_cfg.port_raw,
         data_dir
     );
 
@@ -341,103 +356,25 @@ pub fn init(app: &AppHandle) -> ServerManager {
     ServerManager {
         bundled,
         data_dir,
-        exe_dir,
+        preferred_port: env_cfg.port,
         server_dir,
         token,
         status,
         intent: AtomicU8::new(INTENT_RUN),
         monitor_running: AtomicBool::new(false),
-        reused_pid: AtomicU32::new(0),
     }
 }
 
 /// 应用退出（RunEvent::Exit / 托盘 quit）时调用。
 /// 注意：本函数并非唯一保障——spawn 的子进程已绑 Windows Job Object
 /// （KILL_ON_JOB_CLOSE），父进程任何方式退出（崩溃/被强杀/Ctrl+C）内核都会
-/// 收掉整个 node 进程树；此处 taskkill 是正常退出路径的显式双保险，
-/// 并覆盖"复用的残留实例"（没有 Job、只有探测到的 pid）。
+/// 收掉整个 node 进程树；此处 taskkill 是正常退出路径的显式双保险。
 pub fn shutdown(app: &AppHandle) {
     if let Some(mgr) = app.try_state::<ServerManager>() {
         mgr.set_intent_stop();
         if let Some(pid) = mgr.status().pid {
             kill_tree(pid);
         }
-        let reused = mgr.reused_pid.swap(0, Ordering::SeqCst);
-        if reused != 0 {
-            kill_tree(reused);
-        }
-    }
-}
-
-/// 查询监听指定端口的进程 pid（netstat -ano 解析），用于接管复用的残留实例。
-#[cfg(target_os = "windows")]
-fn find_listener_pid(port: u16) -> Option<u32> {
-    use std::os::windows::process::CommandExt;
-    let output = std::process::Command::new("netstat")
-        .args(["-ano", "-p", "tcp"])
-        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    let suffix = format!(":{}", port);
-    for line in text.lines() {
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        // TCP  <local>  <remote>  LISTENING  <pid>
-        if cols.len() == 5
-            && cols[0].eq_ignore_ascii_case("TCP")
-            && cols[3].eq_ignore_ascii_case("LISTENING")
-            && cols[1].ends_with(&suffix)
-        {
-            if let Ok(pid) = cols[4].parse::<u32>() {
-                return Some(pid);
-            }
-        }
-    }
-    None
-}
-
-/// 非 Windows：复用残留实例暂不接管 pid（跨平台清理属后续扩展），行为同前。
-#[cfg(not(target_os = "windows"))]
-fn find_listener_pid(_port: u16) -> Option<u32> {
-    None
-}
-
-enum PortProbe {
-    /// 带 token 的 /api/health 返回 200 —— 自己残留的旧实例，直接复用
-    Ours,
-    /// 有 HTTP 响应但不是我们的实例 —— 端口被别人占用
-    Foreign,
-    /// 连接被拒 —— 端口空闲
-    Free,
-}
-
-/// 一次性端口探测（纯 socket，零依赖；仅 127.0.0.1 明文 HTTP）。
-fn probe_port(port: u16, token: &str) -> PortProbe {
-    let addr = ("127.0.0.1", port);
-    let Ok(mut addrs) = addr.to_socket_addrs() else {
-        return PortProbe::Foreign;
-    };
-    let Some(sock_addr) = addrs.next() else {
-        return PortProbe::Foreign;
-    };
-    let Ok(mut stream) = TcpStream::connect_timeout(&sock_addr, Duration::from_millis(300)) else {
-        return PortProbe::Free;
-    };
-    // 读超时：接受连接却不响应的监听者不能挂死探测（读取失败/超时按 Foreign 处理）
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(1000)));
-    let req = format!(
-        "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
-    );
-    if stream.write_all(req.as_bytes()).is_err() {
-        return PortProbe::Foreign;
-    }
-    let mut buf = [0u8; 128];
-    let n = stream.read(&mut buf).unwrap_or(0);
-    let head = String::from_utf8_lossy(&buf[..n]);
-    if head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200") {
-        PortProbe::Ours
-    } else {
-        PortProbe::Foreign
     }
 }
 
@@ -536,49 +473,27 @@ fn run_loop(app: AppHandle) {
         }
     };
 
-    // 选端口：<exe 目录>/.env 的 PORT 意向 → 本版本区间（dev 18889~18898 / 打包版 18789~18798），一次性探测
-    let mut chosen: Option<u16> = None;
-    let mut reused = false;
-    let preferred_port = mgr.exe_dir.as_deref().and_then(read_env_port);
-    for port in port_candidates(preferred_port, tauri::is_dev()) {
-        match probe_port(port, &token) {
-            PortProbe::Ours => {
-                chosen = Some(port);
-                reused = true;
-                break;
-            }
-            PortProbe::Free => {
-                chosen = Some(port);
-                break;
-            }
-            PortProbe::Foreign => continue,
-        }
-    }
+    // 选端口：<exe 目录>/.env 的 PORT 意向 → 本版本区间（dev 18889~18898 / 打包版 18789~18798）；
+    // 端口已被占用一律顺延，绝不探测/复用已有监听者（避免免鉴权 /api/health 误判与误杀其他实例）
+    let dev = tauri::is_dev();
+    let chosen = port_candidates(mgr.preferred_port, dev)
+        .into_iter()
+        .find(|&port| !port_is_open(port));
     let Some(port) = chosen else {
+        let range = if dev { 18889..=18898 } else { 18789..=18798 };
+        let range_label = format!("{}~{}", range.start(), range.end());
+        let err_msg = match mgr.preferred_port {
+            Some(p) if !range.contains(&p) => format!("端口 {p} 及 {range_label} 全被占用"),
+            _ => format!("端口 {range_label} 全被占用"),
+        };
         mgr.update_status(Some(&app), |st| {
             st.state = ServerPhase::Failed;
-            st.last_error = Some("端口 18789~18798 全被占用".into());
+            st.last_error = Some(err_msg);
         });
         mgr.monitor_running.store(false, Ordering::SeqCst);
         return;
     };
     let url = format!("http://127.0.0.1:{port}");
-
-    if reused {
-        // 桌面端上次异常退出留下的残留实例（同 token）：直接复用。
-        // netstat 探得监听 pid 存 reused_pid，退出时 shutdown 一并清理，
-        // 避免"客户端停止后服务端继续存活"
-        if let Some(pid) = find_listener_pid(port) {
-            mgr.reused_pid.store(pid, Ordering::SeqCst);
-        }
-        mgr.update_status(Some(&app), |st| {
-            st.state = ServerPhase::Running;
-            st.port = Some(port);
-            st.url = Some(url);
-        });
-        mgr.monitor_running.store(false, Ordering::SeqCst);
-        return;
-    }
 
     let mut backoff = Duration::from_secs(1);
     let mut consecutive_failures: u32 = 0;
@@ -596,7 +511,7 @@ fn run_loop(app: AppHandle) {
                 // 句柄故意泄漏保活到进程结束（mem::forget），泄漏量 = spawn 次数。
                 #[cfg(target_os = "windows")]
                 if let Err(e) = attach_job(&child) {
-                    eprintln!("[server] attach_job failed (fall back to taskkill on exit): {e}");
+                    log::warn!("[server] attach_job failed (fall back to taskkill on exit): {e}");
                 }
                 let started = std::time::Instant::now();
                 // 先报 Starting（带 pid/port，url 留空）：node 冷启动需要 1~5s 才开始
@@ -704,8 +619,14 @@ pub fn server_status(state: tauri::State<'_, ServerManager>) -> ServerStatus {
 }
 
 #[tauri::command]
-pub fn server_restart(app: AppHandle, state: tauri::State<'_, ServerManager>) {
-    state.request_restart(&app);
+pub async fn server_restart(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(mgr) = app.try_state::<ServerManager>() {
+            mgr.request_restart(&app);
+        }
+    })
+    .await
+    .map_err(|err| err.to_string())
 }
 
 #[cfg(test)]
@@ -724,51 +645,62 @@ mod tests {
     }
 
     #[test]
-    fn read_env_port_parses_port() {
+    fn load_env_config_parses_port() {
         let exe = temp_home("port-ok");
         std::fs::write(exe.join(".env"), "BEARER_TOKEN=x\nPORT=18789\n").unwrap();
-        assert_eq!(read_env_port(&exe), Some(18789));
+        let cfg = load_env_config(Some(&exe));
+        assert!(cfg.exists);
+        assert_eq!(cfg.port, Some(18789));
         let _ = std::fs::remove_dir_all(&exe);
     }
 
     #[test]
-    fn read_env_port_missing_or_invalid() {
+    fn load_env_config_missing_or_invalid_port() {
         let exe = temp_home("port-miss");
-        assert_eq!(read_env_port(&exe), None);
+        let missing = load_env_config(Some(&exe));
+        assert!(!missing.exists);
+        assert_eq!(missing.port, None);
         std::fs::write(exe.join(".env"), "PORT=notanumber\n").unwrap();
-        assert_eq!(read_env_port(&exe), None);
+        let invalid = load_env_config(Some(&exe));
+        assert!(invalid.exists);
+        assert_eq!(invalid.port, None);
         let _ = std::fs::remove_dir_all(&exe);
     }
 
     #[test]
-    fn read_env_value_trims_and_strips_quotes() {
-        let dir = temp_home("env-value");
-        std::fs::write(dir.join(".env"), "DATA_DIR =  \"D:/some dir/data\"  \nOTHER=1\n").unwrap();
-        assert_eq!(read_env_value(&dir, "DATA_DIR").as_deref(), Some("D:/some dir/data"));
-        assert_eq!(read_env_value(&dir, "MISSING"), None);
-        let _ = std::fs::remove_dir_all(&dir);
+    fn parse_env_value_trims_and_strips_quotes() {
+        let content = "DATA_DIR =  \"D:/some dir/data\"  \nOTHER=1\n";
+        assert_eq!(
+            parse_env_value(content, "DATA_DIR").as_deref(),
+            Some("D:/some dir/data")
+        );
+        assert_eq!(parse_env_value(content, "MISSING"), None);
     }
 
     #[test]
-    fn read_env_value_strips_inline_comment_and_keeps_hash_in_quotes() {
-        let dir = temp_home("env-comment");
+    fn parse_env_value_strips_inline_comment_and_keeps_hash_in_quotes() {
         // 行内注释（用户 .env 最自然的写法）：未加引号值遇 # 截断
-        std::fs::write(dir.join(".env"), "DATA_DIR=data      # 数据目录说明\nPORT=18800 # port\n").unwrap();
-        assert_eq!(read_env_value(&dir, "DATA_DIR").as_deref(), Some("data"));
-        assert_eq!(read_env_value(&dir, "PORT").as_deref(), Some("18800"));
+        let content = "DATA_DIR=data      # 数据目录说明\nPORT=18800 # port\n";
+        assert_eq!(parse_env_value(content, "DATA_DIR").as_deref(), Some("data"));
+        assert_eq!(parse_env_value(content, "PORT").as_deref(), Some("18800"));
         // 配对引号包裹：# 属于值本身
-        std::fs::write(dir.join(".env"), "DATA_DIR=\"D:/da#ta\" # comment\n").unwrap();
-        assert_eq!(read_env_value(&dir, "DATA_DIR").as_deref(), Some("D:/da#ta"));
-        let _ = std::fs::remove_dir_all(&dir);
+        let quoted = "DATA_DIR=\"D:/da#ta\" # comment\n";
+        assert_eq!(
+            parse_env_value(quoted, "DATA_DIR").as_deref(),
+            Some("D:/da#ta")
+        );
     }
 
     #[test]
-    fn read_env_data_dir_empty_value_treated_as_undefined() {
+    fn load_env_config_empty_data_dir_treated_as_undefined() {
         let dir = temp_home("env-datadir");
         std::fs::write(dir.join(".env"), "DATA_DIR=\n").unwrap();
-        assert_eq!(read_env_data_dir(&dir), None);
+        assert_eq!(load_env_config(Some(&dir)).data_dir, None);
         std::fs::write(dir.join(".env"), "DATA_DIR=data\n").unwrap();
-        assert_eq!(read_env_data_dir(&dir).as_deref(), Some("data"));
+        assert_eq!(
+            load_env_config(Some(&dir)).data_dir.as_deref(),
+            Some("data")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -791,21 +723,41 @@ mod tests {
         // 打包版默认 ~/.seedcode
         let default = home_dir().join(".seedcode");
         // exe 目录缺失/无 .env/.env 无 DATA_DIR/DATA_DIR 为空 → 默认 ~/.seedcode
-        assert_eq!(resolve_default_data_dir(None, false), default);
+        assert_eq!(resolve_default_data_dir(None, None, false), default);
         let dir = temp_home("default-datadir");
-        assert_eq!(resolve_default_data_dir(Some(&dir), false), default);
+        let cfg = load_env_config(Some(&dir));
+        assert_eq!(
+            resolve_default_data_dir(Some(&dir), cfg.data_dir.as_deref(), false),
+            default
+        );
         std::fs::write(dir.join(".env"), "DATA_DIR=\n").unwrap();
-        assert_eq!(resolve_default_data_dir(Some(&dir), false), default);
+        let cfg = load_env_config(Some(&dir));
+        assert_eq!(
+            resolve_default_data_dir(Some(&dir), cfg.data_dir.as_deref(), false),
+            default
+        );
         // 有 DATA_DIR → 覆盖（相对 exe 目录）
         std::fs::write(dir.join(".env"), "PORT=18790\nDATA_DIR=data\n").unwrap();
-        assert_eq!(resolve_default_data_dir(Some(&dir), false), dir.join("data"));
+        let cfg = load_env_config(Some(&dir));
+        assert_eq!(
+            resolve_default_data_dir(Some(&dir), cfg.data_dir.as_deref(), false),
+            dir.join("data")
+        );
         // dev（tauri dev）默认 ~/.seedcode-dev（隔离）；.env 覆盖仍优先
         let dev_default = home_dir().join(".seedcode-dev");
-        assert_eq!(resolve_default_data_dir(None, true), dev_default);
+        assert_eq!(resolve_default_data_dir(None, None, true), dev_default);
         std::fs::write(dir.join(".env"), "DATA_DIR=\n").unwrap();
-        assert_eq!(resolve_default_data_dir(Some(&dir), true), dev_default);
+        let cfg = load_env_config(Some(&dir));
+        assert_eq!(
+            resolve_default_data_dir(Some(&dir), cfg.data_dir.as_deref(), true),
+            dev_default
+        );
         std::fs::write(dir.join(".env"), "DATA_DIR=data\n").unwrap();
-        assert_eq!(resolve_default_data_dir(Some(&dir), true), dir.join("data"));
+        let cfg = load_env_config(Some(&dir));
+        assert_eq!(
+            resolve_default_data_dir(Some(&dir), cfg.data_dir.as_deref(), true),
+            dir.join("data")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -26,7 +26,6 @@ defineProps<{
 
 
 const emit = defineEmits<{
-    (e: 'start-voice-chat'): void
     (e: 'open-session-tree'): void
 }>()
 
@@ -192,12 +191,6 @@ defineExpose({
 
 
                 <!-- PC 与移动端共用 -->
-
-                <!-- Voice button -->
-                <!-- <button v-if="settingsStore.isCurrentAsrConfigured && settingsStore.isCurrentTtsConfigured" @click="startVoiceChat"
-                        class="btn btn-ghost btn-circle btn-xs" :title="$t('chat.voiceChat')">
-                        <PhoneIcon class="h-5 w-5" />
-                </button> -->
 
                 <!-- Session tree（仅移动端：桌面端用左侧 SessionTreeRail；群会话隐藏——
                      树全是 [custom] 空行，分支导航对群无意义） -->

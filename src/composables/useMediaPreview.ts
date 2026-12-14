@@ -409,6 +409,8 @@ const downloadMedia = async (src: string) => {
 }
 
 // Tauri 桌面端走原生剪贴板写入（WebView 的 Clipboard API 写入不进 Windows 剪贴板历史）。
+// 走 Tauri 原始二进制 IPC（Uint8Array 直接作请求体 + x-width/x-height 头），
+// 避免把大尺寸 RGBA 像素数组序列化成 JSON 数字数组阻塞 WebView 主线程。
 const writeImageToClipboardNative = async (blob: Blob) => {
     const bitmap = await createImageBitmap(blob)
     try {
@@ -419,10 +421,11 @@ const writeImageToClipboardNative = async (blob: Blob) => {
         ctx.drawImage(bitmap, 0, 0)
         const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height)
         const { invoke } = await import('@tauri-apps/api/core')
-        await invoke('write_clipboard_image', {
-            rgba: new Uint8Array(imageData.data.buffer),
-            width: imageData.width,
-            height: imageData.height,
+        await invoke('write_clipboard_image', new Uint8Array(imageData.data.buffer, imageData.data.byteOffset, imageData.data.byteLength), {
+            headers: {
+                'x-width': String(imageData.width),
+                'x-height': String(imageData.height),
+            },
         })
     } finally {
         bitmap.close()
@@ -437,8 +440,8 @@ const copyImageToClipboard = async (src: string) => {
         const response = await fetch(src)
         const blob = await response.blob()
 
-        // Tauri 桌面端优先原生写入；失败（如移动端不支持）回退 WebView API
-        if (isTauri()) {
+        // Tauri 桌面端优先原生写入；移动端直接回退 WebView API（避免无谓 RGBA 读取与必拒的 #[cfg(mobile)] IPC）
+        if (isTauri() && !isMobileDevice) {
             try {
                 await writeImageToClipboardNative(blob)
                 toast.success(_t('common.copied'))
@@ -467,19 +470,29 @@ const copyImageToClipboard = async (src: string) => {
 const convertToPng = (blob: Blob): Promise<Blob> => {
     return new Promise((resolve, reject) => {
         const img = new Image()
+        const objectUrl = URL.createObjectURL(blob)
         img.onload = () => {
-            const canvas = document.createElement('canvas')
-            canvas.width = img.naturalWidth
-            canvas.height = img.naturalHeight
-            const ctx = canvas.getContext('2d')!
-            ctx.drawImage(img, 0, 0)
-            canvas.toBlob(b => {
-                if (b) resolve(b)
-                else reject(new Error('Canvas toBlob failed'))
-            }, 'image/png')
+            try {
+                const canvas = document.createElement('canvas')
+                canvas.width = img.naturalWidth
+                canvas.height = img.naturalHeight
+                const ctx = canvas.getContext('2d')!
+                ctx.drawImage(img, 0, 0)
+                canvas.toBlob(b => {
+                    if (b) resolve(b)
+                    else reject(new Error('Canvas toBlob failed'))
+                }, 'image/png')
+            } catch (err) {
+                reject(err)
+            } finally {
+                URL.revokeObjectURL(objectUrl)
+            }
         }
-        img.onerror = reject
-        img.src = URL.createObjectURL(blob)
+        img.onerror = (err) => {
+            URL.revokeObjectURL(objectUrl)
+            reject(err)
+        }
+        img.src = objectUrl
     })
 }
 

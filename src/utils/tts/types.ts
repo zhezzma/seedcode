@@ -5,7 +5,7 @@ export interface TTSEngine {
         onChunk: (data: Uint8Array) => void,
         onEnd: () => void,
         onError: (err: any) => void
-    }): Promise<void>
+    }, signal?: AbortSignal): Promise<void>
 
-    ttsPromise(text: string): Promise<Blob>
+    ttsPromise(text: string, signal?: AbortSignal): Promise<Blob>
 }

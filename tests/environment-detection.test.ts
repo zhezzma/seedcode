@@ -14,23 +14,42 @@ const consumers = [
     'src/components/workspace/WorkspacePanel.vue',
 ]
 
-test('environment util exposes a single source of truth for desktop Tauri detection', () => {
+test('environment util exposes a single source of truth for Tauri & mobile detection', async () => {
     assert.match(
         environmentSource,
-        /export const isDesktopTauri/,
-        'utils/environment.ts should export isDesktopTauri',
+        /export const isTauri =/,
+        'utils/environment.ts should export lazy isTauri()',
     )
-    // 语义 = Tauri 运行时注入 && 非 UA 移动端（缺一不可）
     assert.match(
         environmentSource,
-        /__TAURI_INTERNALS__\s*\|\|\s*.*__TAURI__/,
-        'isDesktopTauri must detect the Tauri runtime via injected globals',
+        /export const isMobile =/,
+        'utils/environment.ts should export lazy isMobile()',
+    )
+    assert.match(
+        environmentSource,
+        /export const isDesktopTauri = isTauri\(\) && !isMobile\(\)/,
+        'utils/environment.ts should derive isDesktopTauri from isTauri() && !isMobile()',
+    )
+    assert.match(
+        environmentSource,
+        /typeof window !== 'undefined'[\s\S]*__TAURI_INTERNALS__/,
+        'isTauri must guard window for Node tests and check __TAURI_INTERNALS__',
+    )
+    assert.doesNotMatch(
+        environmentSource,
+        /__TAURI__\b/,
+        'isTauri should drop Tauri v1 __TAURI__ fallback',
     )
     assert.match(
         environmentSource,
         /Android\|iPhone\|iPad\|iPod/,
-        'isDesktopTauri must exclude mobile user agents',
+        'isMobile must match mobile user agents',
     )
+
+    // Node 环境下安全可导入、不击穿，且惰性响应 window.__TAURI_INTERNALS__ 变化
+    const envMod = await import('../src/utils/environment.ts')
+    assert.equal(envMod.isTauri(), false)
+    assert.equal(envMod.isDesktopTauri, false)
 })
 
 test('all four window-decoration consumers import isDesktopTauri instead of inlining detection', () => {

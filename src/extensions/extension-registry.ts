@@ -61,7 +61,6 @@ export const globalManifestViews = ref<ExtensionUiManifestEntry[]>([])
 export const globalManifestLoaded = ref(false)
 export const globalManifestHydrated = ref(false)
 export const manifestLoaded = ref(false)
-export const manifestHydratedFromCache = ref(false)
 export const activeHostLocale = ref('zh-CN')
 
 function hasGlobalManifest(): boolean {

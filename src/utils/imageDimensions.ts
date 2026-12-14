@@ -17,16 +17,68 @@ export interface ImageDimensions {
     height: number
 }
 
+const MAX_DIMENSION_CACHE_SIZE = 500
+const LONG_DATA_URL_THRESHOLD = 256
+
+/** 强制生成独立短串副本，避免 V8 SlicedString / ConsString 反向持有整段 MB 级 data: URL 阻断 GC。 */
+const detachShortString = (s: string): string => {
+    const codes = new Array<number>(s.length)
+    for (let i = 0; i < s.length; i++) {
+        codes[i] = s.charCodeAt(i)
+    }
+    return String.fromCharCode(...codes)
+}
+
+/**
+ * 为超长 data: URL 生成确定性短指纹 key（`data:${len}:${head}:${mid}:${tail}:${fnv1a}`），
+ * 避免整串 base64 dataURL 直接挂在模块级 Map key 上长期滞留内存；短 URL / 普通 URL 原样作 key。
+ */
+const toCacheKey = (src: string): string => {
+    if (src.length <= LONG_DATA_URL_THRESHOLD || !src.startsWith('data:')) {
+        return src
+    }
+    const len = src.length
+    const head = src.slice(0, 48)
+    const midStart = Math.floor(len / 2) - 16
+    const mid = src.slice(midStart, midStart + 32)
+    const tail = src.slice(len - 32)
+    let hash = 0x811c9dc5
+    const step = Math.max(1, Math.floor(len / 1024))
+    for (let i = 0; i < len; i += step) {
+        hash ^= src.charCodeAt(i)
+        hash = Math.imul(hash, 0x01000193)
+    }
+    const fnv1a = (hash >>> 0).toString(36)
+    return detachShortString(`data:${len}:${head}:${mid}:${tail}:${fnv1a}`)
+}
+
 const dimensionCache = new Map<string, ImageDimensions>()
 
-export const getCachedImageDimensions = (src: string): ImageDimensions | undefined =>
-    dimensionCache.get(src)
+export const getCachedImageDimensions = (src: string): ImageDimensions | undefined => {
+    if (!src) return undefined
+    const key = toCacheKey(src)
+    const dims = dimensionCache.get(key)
+    if (!dims) return undefined
+    // LRU 刷新访问序
+    dimensionCache.delete(key)
+    dimensionCache.set(key, dims)
+    return dims
+}
 
 export const recordImageDimensions = (src: string, width: number, height: number): void => {
     if (!src) return
     if (!Number.isFinite(width) || !Number.isFinite(height)) return
     if (width <= 0 || height <= 0) return
-    dimensionCache.set(src, { width: Math.round(width), height: Math.round(height) })
+    const key = toCacheKey(src)
+    if (dimensionCache.has(key)) {
+        dimensionCache.delete(key)
+    }
+    dimensionCache.set(key, { width: Math.round(width), height: Math.round(height) })
+    while (dimensionCache.size > MAX_DIMENSION_CACHE_SIZE) {
+        const oldestKey = dimensionCache.keys().next().value
+        if (oldestKey === undefined) break
+        dimensionCache.delete(oldestKey)
+    }
 }
 
 /** 从已加载的 <img> 记录尺寸（load 事件回调与渲染后扫描两路复用） */
@@ -39,7 +91,7 @@ export const recordImageElementDimensions = (img: HTMLImageElement): void => {
  * 首次加载仍会有一帧弹跳——此时才测得尺寸）。
  */
 export const reservedImageStyle = (src: string): Record<string, string> | null => {
-    const dims = dimensionCache.get(src)
+    const dims = getCachedImageDimensions(src)
     if (!dims) return null
     return { aspectRatio: `${dims.width} / ${dims.height}` }
 }

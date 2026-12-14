@@ -1,5 +1,5 @@
 import MarkdownIt from 'markdown-it'
-import { mermaidCache, mermaidState } from './mermaid-cache.ts'
+import { isMermaidDarkTheme, mermaidCache } from './mermaid-cache.ts'
 
 /** Simple string hash function for deterministic IDs */
 function hashCode(str: string): string {
@@ -44,7 +44,7 @@ export default function markdownItMermaid(md: MarkdownIt): void {
       const diagramId = `mermaid-${idx}-${hashCode(code)}`
 
       // 尝试从缓存中获取已经渲染好的SVG，避免最后阶段出现 placeholder 闪烁
-      const cacheKey = `${mermaidState.isDark ? 'dark' : 'light'}:${code}`;
+      const cacheKey = `${isMermaidDarkTheme() ? 'dark' : 'light'}:${code}`;
       let cachedSvg = `<div class="mermaid-loading">图表加载中...</div>`;
       if (mermaidCache.has(cacheKey)) {
         cachedSvg = mermaidCache.get(cacheKey) || cachedSvg;

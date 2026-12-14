@@ -1,8 +1,8 @@
 import mermaid, { MermaidConfig } from 'mermaid'
-import { nextTick, watch } from 'vue'  // 添加watch以监视变化
+import { watch } from 'vue'  // 添加watch以监视变化
 import { useUiSettingsStore } from '../../stores/setting'
 import { useToast } from '../../composables/useToast'
-import { mermaidCache, mermaidState } from './mermaid-cache'
+import { isMermaidDarkTheme, mermaidCache, mermaidState, setMermaidCache } from './mermaid-cache'
 import { writeClipboard } from '../clipboard.ts'
 
 /** HTML 转义：错误路径里的错误消息与原始图表代码都会拼进 innerHTML，
@@ -197,11 +197,6 @@ function setupGlobalMermaidEventHandlers() {
         }
     }, true) // 使用捕获阶段以确保事件被处理
 
-    // 处理双击切换全屏事件
-    document.addEventListener('dblclick', () => {
-        // 双击事件处理逻辑可以在这里添加
-    }, true)
-
     // 监听Ctrl键按下事件，添加ctrl-pressed类
     document.addEventListener('keydown', (e) => {
         if (e.key === 'Control') {
@@ -230,7 +225,30 @@ function setupGlobalMermaidEventHandlers() {
         container.dataset.translateY = translateY.toString();
     }
 
-    // 鼠标按下事件 - 开始拖动
+    const handleMouseMove = (e: MouseEvent) => {
+        if (!isDragging || !activeContainer) return;
+
+        const scale = parseFloat(activeContainer.dataset.scale || '1');
+        const dx = (e.clientX - startX) / scale;
+        const dy = (e.clientY - startY) / scale;
+
+        updateContainerTransform(activeContainer, scale, currentX + dx, currentY + dy);
+    };
+
+    const stopMouseDrag = () => {
+        if (isDragging && activeContainer) {
+            currentX = parseFloat(activeContainer.dataset.translateX || '0');
+            currentY = parseFloat(activeContainer.dataset.translateY || '0');
+            activeContainer.classList.remove('dragging');
+            isDragging = false;
+            activeContainer = null;
+        }
+        document.removeEventListener('mousemove', handleMouseMove);
+        document.removeEventListener('mouseup', stopMouseDrag);
+        document.removeEventListener('mouseleave', stopMouseDrag);
+    };
+
+    // 鼠标按下事件 - 仅命中图表容器时按需挂载拖动监听，结束即卸载
     document.addEventListener('mousedown', (e) => {
         // 确保不是在控制按钮上点击
         if ((e.target as HTMLElement).closest('.mermaid-controls')) {
@@ -255,49 +273,38 @@ function setupGlobalMermaidEventHandlers() {
         // 获取当前平移值
         currentX = parseFloat(container.dataset.translateX || '0');
         currentY = parseFloat(container.dataset.translateY || '0');
+
+        document.addEventListener('mousemove', handleMouseMove);
+        document.addEventListener('mouseup', stopMouseDrag);
+        document.addEventListener('mouseleave', stopMouseDrag);
     });
 
-    // 鼠标移动事件 - 拖动中
-    document.addEventListener('mousemove', (e) => {
-        if (!isDragging || !activeContainer) return;
+    const handleTouchMove = (e: TouchEvent) => {
+        if (!isDragging || !activeContainer || e.touches.length !== 1) return;
 
-        // 计算移动距离
+        e.preventDefault();
+
         const scale = parseFloat(activeContainer.dataset.scale || '1');
-        const dx = (e.clientX - startX) / scale;
-        const dy = (e.clientY - startY) / scale;
+        const dx = (e.touches[0].clientX - startX) / scale;
+        const dy = (e.touches[0].clientY - startY) / scale;
 
-        // 更新位置
-        const newX = currentX + dx;
-        const newY = currentY + dy;
+        updateContainerTransform(activeContainer, scale, currentX + dx, currentY + dy);
+    };
 
-        // 应用变换
-        updateContainerTransform(activeContainer, scale, newX, newY);
-    });
-
-    // 鼠标释放事件 - 结束拖动
-    document.addEventListener('mouseup', () => {
+    const stopTouchDrag = () => {
         if (isDragging && activeContainer) {
-            // 更新当前位置为最终位置
             currentX = parseFloat(activeContainer.dataset.translateX || '0');
             currentY = parseFloat(activeContainer.dataset.translateY || '0');
-
-            // 重置拖动状态
             activeContainer.classList.remove('dragging');
             isDragging = false;
             activeContainer = null;
         }
-    });
+        document.removeEventListener('touchmove', handleTouchMove);
+        document.removeEventListener('touchend', stopTouchDrag);
+        document.removeEventListener('touchcancel', stopTouchDrag);
+    };
 
-    // 鼠标离开窗口时也结束拖动
-    document.addEventListener('mouseleave', () => {
-        if (isDragging && activeContainer) {
-            activeContainer.classList.remove('dragging');
-            isDragging = false;
-            activeContainer = null;
-        }
-    });
-
-    // 触摸事件支持 - 开始拖动
+    // 触摸开始事件 - passive 避免阻塞页面常规滚动；仅命中图表容器时按需挂载 touchmove/touchend
     document.addEventListener('touchstart', (e) => {
         if (e.touches.length !== 1) return; // 只处理单指触摸
 
@@ -308,9 +315,6 @@ function setupGlobalMermaidEventHandlers() {
 
         const container = (e.target as HTMLElement).closest('.mermaid-diagram-container') as HTMLElement;
         if (!container) return;
-
-        // 阻止默认行为，防止滚动
-        e.preventDefault();
 
         // 设置拖动状态
         isDragging = true;
@@ -324,47 +328,11 @@ function setupGlobalMermaidEventHandlers() {
         // 获取当前平移值
         currentX = parseFloat(container.dataset.translateX || '0');
         currentY = parseFloat(container.dataset.translateY || '0');
-    });
 
-    // 触摸移动事件
-    document.addEventListener('touchmove', (e) => {
-        if (!isDragging || !activeContainer || e.touches.length !== 1) return;
-
-        // 计算移动距离
-        const scale = parseFloat(activeContainer.dataset.scale || '1');
-        const dx = (e.touches[0].clientX - startX) / scale;
-        const dy = (e.touches[0].clientY - startY) / scale;
-
-        // 更新位置
-        const newX = currentX + dx;
-        const newY = currentY + dy;
-
-        // 应用变换
-        updateContainerTransform(activeContainer, scale, newX, newY);
-    });
-
-    // 触摸结束事件
-    document.addEventListener('touchend', () => {
-        if (isDragging && activeContainer) {
-            // 更新当前位置为最终位置
-            currentX = parseFloat(activeContainer.dataset.translateX || '0');
-            currentY = parseFloat(activeContainer.dataset.translateY || '0');
-
-            // 重置拖动状态
-            activeContainer.classList.remove('dragging');
-            isDragging = false;
-            activeContainer = null;
-        }
-    });
-
-    // 触摸取消事件
-    document.addEventListener('touchcancel', () => {
-        if (isDragging && activeContainer) {
-            activeContainer.classList.remove('dragging');
-            isDragging = false;
-            activeContainer = null;
-        }
-    });
+        document.addEventListener('touchmove', handleTouchMove, { passive: false });
+        document.addEventListener('touchend', stopTouchDrag);
+        document.addEventListener('touchcancel', stopTouchDrag);
+    }, { passive: true });
 
     // 处理Ctrl+鼠标滚轮缩放
     document.addEventListener('wheel', (e) => {
@@ -454,6 +422,8 @@ export function initializeMermaid() {
 }
 
 export async function renderMermaidDiagrams(html: string): Promise<string> {
+    if (!html.includes('mermaid-diagram')) return html
+
     // 添加全局样式，如果不存在
     if (!document.getElementById('mermaid-interactive-styles')) {
         const styleEl = document.createElement('style')
@@ -584,28 +554,19 @@ export async function renderMermaidDiagrams(html: string): Promise<string> {
         if (!code) return
 
         try {
-            const cacheKey = `${mermaidState.isDark ? 'dark' : 'light'}:${code}`;
+            const cacheKey = `${isMermaidDarkTheme() ? 'dark' : 'light'}:${code}`;
             if (mermaidCache.has(cacheKey)) {
                 element.innerHTML = mermaidCache.get(cacheKey)!;
                 return;
             }
 
             // 使用mermaid.render异步渲染图表
-            const renderResult = await mermaid.render(`svg-${diagramId}`, code)
-            const { svg, bindFunctions } = renderResult
+            const { svg } = await mermaid.render(`svg-${diagramId}`, code)
 
-            mermaidCache.set(cacheKey, svg);
+            setMermaidCache(cacheKey, svg);
 
             // 渲染SVG内容
             element.innerHTML = svg
-
-            // 应用绑定函数以支持交互
-            if (bindFunctions) {
-                // 确保在下一个帧执行，以确保DOM更新完成
-                await nextTick(() => {
-                    bindFunctions(element)
-                })
-            }
         } catch (error) {
             console.error('Mermaid渲染错误:', error)
             // 错误处理保持不变...
