@@ -277,7 +277,7 @@ const agentsById = computed(() => {
     const map = new Map<string, { name: string; createdAtMs: number }>()
     for (const agent of agentsState.agentsList ?? []) {
         map.set(agent.id, {
-            name: agent.name,
+            name: agent.name ?? '',
             createdAtMs: agent.createdAt ? new Date(agent.createdAt).getTime() : 0,
         })
     }

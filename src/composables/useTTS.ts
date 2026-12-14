@@ -397,7 +397,7 @@ export function useTTS() {
             activeCleanup = cleanup
             currentAudio.value = pcmAudioHandle
 
-            if (chunkController.signal.aborted || playbackSessionId !== sessionId || ctx.state === 'closed') {
+            if (chunkController.signal.aborted || playbackSessionId !== sessionId) {
                 cleanup()
                 return
             }
