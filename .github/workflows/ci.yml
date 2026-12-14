@@ -16,34 +16,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  create-release:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-
-    steps:
-      - name: Delete existing latest release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release delete seedagent-build-latest --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
-
-      - name: Create latest prerelease
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release create seedagent-build-latest \
-            --repo "$GITHUB_REPOSITORY" \
-            --target ${{ github.sha }} \
-            --title "SeedCode Seedagent Latest Build" \
-            --notes "Automated latest build for seedagent at ${{ github.event.client_payload.sha || github.sha }}" \
-            --prerelease
-
   publish-web:
-    needs: create-release
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
-      contents: write
+      contents: read
 
     steps:
       - uses: actions/checkout@v5
@@ -68,20 +45,19 @@ jobs:
       - name: Archive web build
         run: tar -czf seedcode-web-dist.tar.gz dist
 
-      - name: Upload web build to latest release
-        uses: softprops/action-gh-release@v3
+      # 产物先存 workflow artifact，统一由末尾 publish-release 删旧重建后上传，
+      # 避免发布过程的下载空窗期
+      - name: Upload web build artifact
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: seedagent-build-latest
-          files: seedcode-web-dist.tar.gz
-          draft: false
-          prerelease: true
-          overwrite_files: true
-          fail_on_unmatched_files: true
+          name: web-dist
+          path: seedcode-web-dist.tar.gz
+          retention-days: 1
+          if-no-files-found: error
 
   publish-desktop:
-    needs: create-release
     permissions:
-      contents: write
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -164,12 +140,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NODE_OPTIONS: "--max-old-space-size=6144"
+        # 不传 tagName/releaseBody：只构建不上传，发布统一由 publish-release 完成
         with:
-          tagName: seedagent-build-latest
-          releaseName: "SeedCode Seedagent Latest Build"
-          releaseBody: "Automated latest desktop build for seedagent at ${{ github.event.client_payload.sha || github.sha }}"
-          releaseDraft: false
-          prerelease: true
           # 含 server 版叠加 productName/identifier 补丁，安装包名与无 server 版区分
           args: ${{ matrix.args }}${{ matrix.bundleServer && ' --config src-tauri/tauri.server-edition.conf.json' || '' }}
 
@@ -197,11 +169,13 @@ jobs:
           }
           Get-Item $zipName | Format-List FullName, Length
 
-      - name: Upload Artifacts
-        uses: softprops/action-gh-release@v3
+      # 上传范围与原 release 上传一致（未匹配的 glob 属跨平台常态）
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: seedagent-build-latest
-          files: |
+          name: desktop-${{ matrix.platform }}-${{ matrix.bundleServer }}
+          retention-days: 1
+          path: |
             src-tauri/target/release/bundle/msi/*.msi
             src-tauri/target/release/bundle/msi/*.msi.sig
             src-tauri/target/release/bundle/nsis/*.exe
@@ -216,15 +190,10 @@ jobs:
             src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg.sig
             src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz
             src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
-          draft: false
-          prerelease: true
-          overwrite_files: true
-          fail_on_unmatched_files: false
 
   publish-android:
-    needs: create-release
     permissions:
-      contents: write
+      contents: read
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -327,12 +296,55 @@ jobs:
           echo "Listing build artifacts:"
           find src-tauri/gen/android -name "*.apk"
 
-      - name: upload apk to release
-        uses: softprops/action-gh-release@v3
+      - name: upload apk artifact
+        # 无 keystore 时 release 构建被跳过，上传同步跳过（与上方构建步骤条件对称）
+        if: matrix.build_type == 'debug' || secrets.ANDROID_KEYSTORE_BASE64 != ''
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: seedagent-build-latest
-          files: src-tauri/gen/android/app/build/outputs/apk/universal/${{ matrix.build_type }}/app-universal-${{ matrix.build_type }}.apk
-          draft: false
-          prerelease: true
-          overwrite_files: true
-          fail_on_unmatched_files: false
+          name: android-${{ matrix.build_type }}
+          path: src-tauri/gen/android/app/build/outputs/apk/universal/${{ matrix.build_type }}/app-universal-${{ matrix.build_type }}.apk
+          retention-days: 1
+          if-no-files-found: error
+
+  # 终传：所有平台构建成功后才删旧 release 并重建上传。
+  # ① 滚动覆盖语义不变（仍是 seedagent-build-latest 单 tag）；
+  # ② 消除「删完再传几十分钟」的下载空窗期；
+  # ③ concurrency 取消发生在构建阶段时，旧 release 完好无损
+  publish-release:
+    needs: [publish-web, publish-desktop, publish-android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      # 各平台产物名互不相同（productName 区分双 Windows 版），合并到同一目录无冲突
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Replace latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # upload-artifact@v4 会按匹配路径的最近公共祖先保留子目录结构，
+          # 顶层 release-assets/* 展开是目录而 gh release 不收目录——必须递归收集文件；
+          # 非空校验放在删旧之前，避免异常空下载删掉线上包后才发现没货
+          mapfile -d '' assets < <(find release-assets -type f -print0)
+          count=${#assets[@]}
+          echo "assets=$count"
+          [ "$count" -gt 0 ] || { echo "no assets downloaded, abort"; exit 1; }
+
+          gh release delete seedagent-build-latest --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          # 兑底清理残留 tag：release 已删但 tag 残留时，create --target 会被静默忽略而绑到旧 commit
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/seedagent-build-latest" 2>/dev/null || true
+
+          # create 末尾直接带资产列表（资产名取 basename，各平台文件名已互不相同）
+          gh release create seedagent-build-latest \
+            --repo "$GITHUB_REPOSITORY" \
+            --target ${{ github.sha }} \
+            --title "SeedCode Seedagent Latest Build" \
+            --notes "Automated latest build for seedagent at ${{ github.event.client_payload.sha || github.sha }}" \
+            --prerelease \
+            "${assets[@]}"
