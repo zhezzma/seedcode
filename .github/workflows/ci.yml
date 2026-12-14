@@ -297,8 +297,9 @@ jobs:
           find src-tauri/gen/android -name "*.apk"
 
       - name: upload apk artifact
-        # 无 keystore 时 release 构建被跳过，上传同步跳过（与上方构建步骤条件对称）
-        if: matrix.build_type == 'debug' || secrets.ANDROID_KEYSTORE_BASE64 != ''
+        if: matrix.build_type == 'debug' || env.ANDROID_KEYSTORE_BASE64 != ''
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         uses: actions/upload-artifact@v4
         with:
           name: android-${{ matrix.build_type }}
