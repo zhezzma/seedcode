@@ -746,9 +746,9 @@ onUnmounted(() => {
     <div class="flex flex-col h-full">
         <ViewHeader :title="t('mcp.title')" is-main-page wc-pad>
             <template #actions>
-                <button class="btn btn-primary btn-sm" data-testid="mcp-add" @click="openNew">
-                    <PlusIcon class="w-4 h-4" />
-                    {{ t('mcp.add') }}
+                <button class="btn btn-ghost btn-circle btn-xs" data-testid="mcp-add" :title="t('mcp.add')"
+                    :aria-label="t('mcp.add')" @click="openNew">
+                    <PlusIcon class="w-5 h-5" />
                 </button>
             </template>
         </ViewHeader>
