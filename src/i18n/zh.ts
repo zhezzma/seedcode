@@ -320,6 +320,7 @@ export default {
         apiGoogleVertex: 'Google Vertex',
         authTypeApiKey: 'API Key',
         authTypeOAuth: 'OAuth',
+        authTypeNone: '无鉴权 (Keyless)',
         compat: {
             title: 'Provider 兼容性',
             hint: '对该 provider 下所有模型生效。保持“默认”则不写入该字段；仅在 provider 需要时才覆盖。',

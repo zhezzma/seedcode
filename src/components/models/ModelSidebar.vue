@@ -23,7 +23,9 @@ const { providers } = useModelsState()
 // 根据设置过滤 provider 列表
 const filteredProviders = computed(() => {
     if (settingsStore.showAllProviders) return providers.value
-    return providers.value.filter(p => !!p.apiKey)
+    // 无鉴权网关（自定义 provider type = none）无 key 也可用，不过滤；
+    // 内置 provider 手改 overlay 的边缘态不误放行
+    return providers.value.filter(p => !!p.apiKey || (p.custom && (p.type === 'none' || p.authMode === 'none')))
 })
 
 const toggleShowAll = () => {

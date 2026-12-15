@@ -62,7 +62,9 @@ export const OAuthProviders = ['anthropic', 'github-copilot', 'openai-codex'];
 /** Provider configuration in models.json */
 export interface ProviderConfig {
     baseUrl: string
-    type?: 'api_key' | 'oauth'
+    // none = 无鉴权网关（服务端 authMode: "none"，keyless）；GET 响应的 type 为派生展示字段
+    type?: 'api_key' | 'oauth' | 'none'
+    authMode?: 'none' | 'apiKey' | 'oauth'
     apiKey?: string
     api: KnownApi
     headers?: Record<string, string>
@@ -204,11 +206,13 @@ const state = reactive<ModelsState>({
 
 // ==================== Derived Computeds（模块级，仅初始化一次）====================
 
-/** All available models grouped by provider, filtered by apiKey presence */
+/** All available models grouped by provider, filtered by auth availability（keyless 网关无 key 但可用） */
 const availableModels = computed<ProviderInfo[]>(() => {
     const result: ProviderInfo[] = []
     for (const [id, config] of Object.entries(state.providers)) {
-        if (!config.apiKey) continue
+        // 无鉴权网关（type/authMode = none）无 apiKey 也可用；仅限自定义 provider（内置
+        // provider 手改 overlay 的边缘态不误放行）；其余无 key 视为未配置
+        if (!config.apiKey && !(config.custom && (config.type === 'none' || config.authMode === 'none'))) continue
         // 会话模型选择器只收 chat 模型：image/classifier 不支持 stream（type 缺省 = chat，兼容旧响应）。
         const chatOnly = { ...config, models: config.models?.filter(m => !m.type || m.type === 'chat') }
         result.push({ id, name: id, provider: id, ...chatOnly })
@@ -246,23 +250,40 @@ const loadModels = async () => {
     }
 }
 
-const saveProvider = async (providerData: { id: string, baseUrl: string, type?: 'api_key' | 'oauth', apiKey?: string, api: KnownApi, headers?: Record<string, string>, compat?: OpenAICompletionsCompat | AnthropicMessagesCompat | OpenAIResponsesCompat }) => {
+const saveProvider = async (providerData: { id: string, baseUrl: string, type?: 'api_key' | 'oauth' | 'none', authMode?: 'none' | 'apiKey' | 'oauth', apiKey?: string, api: KnownApi, headers?: Record<string, string>, compat?: OpenAICompletionsCompat | AnthropicMessagesCompat | OpenAIResponsesCompat }) => {
     const existing = state.providers[providerData.id]
+    // 本地镜像与服务端落盘形态对齐：type 'none' 一律无 key；发送了的空 key 视同已删除，
+    // 避免刷新前旧密钥复活/陈旧 authMode 误判可用。
+    const normalizeApiKey = providerData.type === 'none'
+        ? undefined
+        : providerData.apiKey !== undefined ? (providerData.apiKey.trim() ? providerData.apiKey : undefined) : undefined
     if (existing) {
         await apiPatch(`/api/models/providers/${providerData.id}`, {
             baseUrl: providerData.baseUrl,
             type: providerData.type,
+            // undefined 字段不会序列化进 JSON：keyless/apiKey 显式声明，其余由服务端按 apiKey 派生
+            ...(providerData.authMode ? { authMode: providerData.authMode } : {}),
             apiKey: providerData.apiKey,
             api: providerData.api,
             headers: providerData.headers ?? {},
             compat: providerData.compat ?? {},
         })
         const hasCompat = !!providerData.compat && Object.keys(providerData.compat).length > 0
+        // 与服务端对齐的 authMode 派生：显式声明优先，否则 oauth→oauth、有 key→apiKey、
+        // 派生不出（未发 authMode 且无 key）时保留 existing 旧值（auth.json 凭据场景）
+        const nextAuthMode = providerData.authMode
+            ?? (providerData.type === 'oauth' ? 'oauth'
+                : normalizeApiKey ? 'apiKey'
+                : undefined)
+        const nextApiKey = providerData.type === 'none'
+            ? undefined
+            : providerData.apiKey !== undefined ? normalizeApiKey : existing.apiKey
         state.providers[providerData.id] = {
             ...existing,
             baseUrl: providerData.baseUrl,
             type: providerData.type,
-            ...(providerData.apiKey !== undefined ? { apiKey: providerData.apiKey } : {}),
+            ...(nextAuthMode ? { authMode: nextAuthMode } : {}),
+            apiKey: nextApiKey,
             api: providerData.api,
             headers: providerData.headers ?? {},
             // compat 空时后端会删字段，本地 state 同步剔除，避免遗留 {}。
@@ -272,7 +293,12 @@ const saveProvider = async (providerData: { id: string, baseUrl: string, type?: 
         const newProvider: ProviderConfig = {
             baseUrl: providerData.baseUrl,
             type: providerData.type,
-            apiKey: providerData.apiKey,
+            authMode: providerData.authMode
+                ?? (providerData.type === 'oauth' ? 'oauth'
+                    : normalizeApiKey ? 'apiKey'
+                    : providerData.type === 'none' ? 'none'
+                    : undefined),
+            apiKey: normalizeApiKey,
             api: providerData.api,
             headers: providerData.headers,
             compat: providerData.compat,

@@ -320,6 +320,7 @@ export default {
         apiGoogleVertex: 'Google Vertex',
         authTypeApiKey: 'API Key',
         authTypeOAuth: 'OAuth',
+        authTypeNone: 'No Auth (Keyless)',
         compat: {
             title: 'Provider Compatibility',
             hint: 'Applies to all models under this provider. Leave as Default to omit a field; only override when the provider needs it.',
