@@ -26,18 +26,18 @@ function userEchoBranch(): string {
 
 test('user 回显消费链：队列转正 → 兜底追加（WS 快照先行 drain / goal 续跑条目）', () => {
     const body = userEchoBranch()
-    assert.match(body, /consumeQueueHead\(sessionData\.pendingQueue, echoText\)/, '第 1 级：steer/follow-up 队列转正')
+    assert.match(body, /consumeQueueHead\(sessionData\.pendingQueue, echoText, echoImageCount\)/, '第 1 级：steer/follow-up 队列转正')
     // 兜底分支：队列未命中 && 非本机在途回显 → 追加正式气泡
     assert.match(
         body,
-        /else if \(echoText && !inFlightEcho\) \{[\s\S]*?role: 'user',[\s\S]*?content: echoMsg\.content/,
+        /else if \(echoKey && !inFlightEcho\) \{[\s\S]*?role: 'user',[\s\S]*?content: echoMsg\.content/,
         '兜底分支：WS 快照先行 drain 与服务端自发 user 条目（goal 续跑等）追加为正式气泡',
     )
 })
 
 test('兜底分支必须以 !inFlightEcho 为前置（本机发送的回显不得双气泡）', () => {
     const body = userEchoBranch()
-    const fallbackStart = body.indexOf('else if (echoText && !inFlightEcho)')
+    const fallbackStart = body.indexOf('else if (echoKey && !inFlightEcho)')
     assert.ok(fallbackStart > -1, '兜底分支丢失')
     // 兜底分支内不得缺失 inFlightEcho 前置（正则锚定同一条件表达式）
     const fallbackCondition = body.slice(fallbackStart, fallbackStart + 40)

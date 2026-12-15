@@ -781,7 +781,27 @@ export function useChatMessages(state: ChatStateShape) {
             // 与历史同规则过 convertToBlocks：/a2ui-event 面板提交渲染为动作 chip
             //（a2ui-action），不再裸显整段 JSON 文本——提交后在排队/运行中与消费后
             //（历史回显）同一观感，不因排队态裸奔
-            const pendingBlocks = convertToBlocks ? convertToBlocks(entry.text) : []
+            const pendingBlocks: DisplayBlock[] = entry.text && convertToBlocks
+                ? convertToBlocks(entry.text)
+                : []
+            if (entry.images && entry.images.length > 0) {
+                for (const img of entry.images) {
+                    pendingBlocks.push({
+                        type: 'image',
+                        source: {
+                            type: 'base64',
+                            media_type: img.source.mediaType,
+                            data: img.source.data,
+                        },
+                    })
+                }
+            } else if ((entry.imageCount ?? 0) > 0) {
+                // 刷新/跨窗口由 WS 快照还原时不含多 MB base64，按图片数展示轻量占位标记
+                pendingBlocks.push({
+                    type: 'text',
+                    text: `[🖼 ×${entry.imageCount}]`,
+                })
+            }
             displayMessages.push({
                 id: entry.id,
                 role: 'user',

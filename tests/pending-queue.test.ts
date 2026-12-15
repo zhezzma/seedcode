@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 
 import {
     extractUserText,
+    extractUserImageCount,
+    buildUserEchoKey,
     consumeQueueHead,
     consumeInFlightSend,
     toPendingItems,
@@ -198,4 +200,45 @@ test('在途登记不影响非本地发起的 drain 回显', () => {
     applyQueueSnapshot(target, 2, [])
 
     assert.equal(consumeInFlightSend(target, 'X'), false)
+})
+
+test('多模态与纯图排队条目：imageCount 透传、WS 快照保留本地缩略图与精准回显对账', () => {
+    const sampleImg = {
+        type: 'image' as const,
+        source: { type: 'base64' as const, mediaType: 'image/png', data: 'iVBORw0KGgo=' },
+    }
+    assert.equal(extractUserImageCount('plain'), 0)
+    assert.equal(extractUserImageCount([{ type: 'text', text: 'hi' }, { type: 'image', data: 'AAA' }]), 1)
+    assert.equal(buildUserEchoKey('hi', 0), 'hi')
+    assert.notEqual(buildUserEchoKey('', 1), '')
+    assert.notEqual(buildUserEchoKey('hi', 1), buildUserEchoKey('hi', 0))
+
+    // WS 快照携带 imageCount，保留本机刚入队同 id 条目的 images 缩略图
+    const target: QueueSnapshotTarget = {
+        queueRev: 1,
+        pendingQueue: [
+            item({ id: 'q-img', text: '', mode: 'steer', imageCount: 1, images: [sampleImg] }),
+        ],
+    }
+    applyQueueSnapshot(target, 2, [
+        { id: 'q-img', mode: 'steer', text: '', imageCount: 1 },
+        { id: 'q-mix', mode: 'followUp', text: '看图', imageCount: 2 },
+    ])
+    assert.equal(target.pendingQueue.length, 2)
+    assert.deepEqual(target.pendingQueue[0].images, [sampleImg])
+    assert.equal(target.pendingQueue[0].imageCount, 1)
+    assert.equal(target.pendingQueue[1].imageCount, 2)
+
+    // 纯图回显命中 steer 队头（text === '' && imageCount === 1）
+    const hitImgOnly = consumeQueueHead(target.pendingQueue, '', 1)
+    assert.ok(hitImgOnly)
+    assert.equal(hitImgOnly.item.id, 'q-img')
+    assert.equal(hitImgOnly.rest.length, 1)
+
+    // 文本相同但图片数不同不误吃
+    assert.equal(consumeQueueHead(hitImgOnly.rest, '看图', 0), null)
+    const hitMix = consumeQueueHead(hitImgOnly.rest, '看图', 2)
+    assert.ok(hitMix)
+    assert.equal(hitMix.item.id, 'q-mix')
+    assert.equal(hitMix.rest.length, 0)
 })

@@ -39,6 +39,7 @@ import { collectSessionImageSources } from '../utils/session-image-gallery'
 import { buildBranchIndexes, findLeafId as findBranchLeafId, getBranchInfo as resolveBranchInfo } from '../utils/chatBranchNavigation'
 import { buildSessionTreeItems } from '../utils/sessionTreeItems'
 import { isCommandInvocation, DELIVERY_COMMANDS, BUSY_ALLOWED_COMMANDS } from '../utils/command-invocation'
+import { buildPromptImageBlocks } from '../utils/prompt-images'
 
 const route = useRoute()
 const router = useRouter()
@@ -280,6 +281,23 @@ const handleJumpToTreeEntry = async (entryId: string) => {
     }
 }
 
+/** 拆分附件为「拼入正文的文件内容 + 独立图片附件」，统一 idle / busy / 斜杠投递命令三处口径 */
+const splitAttachmentsPayload = (baseText: string, rawAttachments: ChatAttachment[]) => {
+    let appendedFiles = ''
+    const imageAttachments: ChatAttachment[] = []
+    for (const att of rawAttachments) {
+        if (att.mimeType.startsWith('image/')) {
+            imageAttachments.push(att)
+        } else if (att.content) {
+            appendedFiles += `\n=== File Content: ${att.name || 'attachment'} ===\n${att.content}\n==============================\n`
+        }
+    }
+    const text = appendedFiles
+        ? (baseText ? `${baseText}\n${appendedFiles}` : appendedFiles.trim())
+        : baseText
+    return { text, imageAttachments }
+}
+
 /**
  * 解析并执行控制命令：/follow-up | /steer | /abort。
  * 一律走专用 API，不经 POST /chat。
@@ -290,25 +308,38 @@ const trySendDeliveryCommand = async (inputText: string, rawAttachments: ChatAtt
     if (!match) return false
 
     const cmd = match[1].toLowerCase()
-    const deliveryText = (match[2] || '').trim()
+    const rawDeliveryText = (match[2] || '').trim()
 
     if (cmd === 'abort') {
-        // /abort 不接受正文；有多余参数也直接中止
+        // /abort 不接受正文与附件；有多余参数也直接中止，但保留尚未发送的待发附件
+        if (rawAttachments.length > 0 && chatInputRef.value) {
+            chatInputRef.value.attachments = rawAttachments
+        }
         await chatState.abortChat()
         return true
     }
 
-    if (!deliveryText) {
+    const { text: deliveryText, imageAttachments: deliveryImages } = splitAttachmentsPayload(rawDeliveryText, rawAttachments)
+    if (!deliveryText && deliveryImages.length === 0) {
         useToast().warning(cmd === 'steer' ? '用法: /steer <text>' : '用法: /follow-up <text>')
         if (chatInputRef.value) {
             chatInputRef.value.inputText = inputText
+            chatInputRef.value.attachments = rawAttachments
+        }
+        return true
+    }
+    if (deliveryImages.length > 0 && !currentSessionCaps.value.imageAttachments) {
+        useToast().warning(t('chat.imageAttachmentRejected'))
+        if (chatInputRef.value) {
+            chatInputRef.value.inputText = inputText
+            chatInputRef.value.attachments = rawAttachments
         }
         return true
     }
 
     const sent = cmd === 'steer'
-        ? await chatState.steerMessage(deliveryText)
-        : await chatState.followMessage(deliveryText)
+        ? await chatState.steerMessage(deliveryText, undefined, deliveryImages)
+        : await chatState.followMessage(deliveryText, undefined, deliveryImages)
     if (!sent) {
         // API 失败（toast 已由错误处理弹出）：恢复输入框文本与附件，方便修改后重发
         if (chatInputRef.value) {
@@ -417,32 +448,30 @@ const handleSend = async (mode?: BusySendBehavior) => {
             }
             return
         }
-        // 非命令文本 / 资源命令：显式 mode（busy 双通道按钮：插入/排队）优先；
+        // 非命令文本 / 资源命令 / 图片附件：显式 mode（busy 双通道按钮：插入/排队）优先；
         // Enter 等无 mode 入口回落 busySendBehavior 设置默认；若会话禁用 steer 则一律收敛为 follow
-        let busyPayloadText = inputText
-        let busyAppendedFiles = ''
-        for (const att of rawAttachments) {
-            if (!att.mimeType.startsWith('image/') && att.content) {
-                busyAppendedFiles += `\n=== File Content: ${att.name || 'attachment'} ===\n${att.content}\n==============================\n`
-            }
-        }
-        if (busyAppendedFiles) {
-            busyPayloadText = busyPayloadText ? `${busyPayloadText}\n${busyAppendedFiles}` : busyAppendedFiles.trim()
-        }
-        // 忙态下仅含纯图片附件且无文本时，steer/follow-up 不支持图片附件：恢复附件并提示，禁止穿透到 Case 3 撞 409
-        if (!busyPayloadText.trim()) {
+        const { text: busyPayloadText, imageAttachments: busyImageAttachments } = splitAttachmentsPayload(inputText, rawAttachments)
+        if (!busyPayloadText.trim() && busyImageAttachments.length === 0) {
             if (chatInputRef.value) {
                 chatInputRef.value.inputText = inputText
                 chatInputRef.value.attachments = rawAttachments
             }
-            useToast().warning(t('home.commandNotAvailableWhileBusy'))
+            useToast().warning(t('chat.emptyAttachment'))
+            return
+        }
+        if (busyImageAttachments.length > 0 && !currentSessionCaps.value.imageAttachments) {
+            if (chatInputRef.value) {
+                chatInputRef.value.inputText = inputText
+                chatInputRef.value.attachments = rawAttachments
+            }
+            useToast().warning(t('chat.imageAttachmentRejected'))
             return
         }
         const rawMode = mode === 'steer' || mode === 'follow' ? mode : settingsStore.busySendBehavior
         const sendMode = currentSessionCaps.value.steer ? rawMode : 'follow'
         const sent = sendMode === 'follow'
-            ? await chatState.followMessage(busyPayloadText)
-            : await chatState.steerMessage(busyPayloadText)
+            ? await chatState.followMessage(busyPayloadText, undefined, busyImageAttachments)
+            : await chatState.steerMessage(busyPayloadText, undefined, busyImageAttachments)
         if (!sent) {
             // API 失败：恢复输入框文本与附件，方便修改后重发（消息未入队，不会静默丢失）
             if (chatInputRef.value) {
@@ -459,6 +488,31 @@ const handleSend = async (mode?: BusySendBehavior) => {
     // /follow-up /steer /abort 在 idle 也走控制 API，避免 POST /chat 返回 JSON 而非 SSE
     if (await trySendDeliveryCommand(inputText, rawAttachments)) return
 
+    // 先校验有效载荷（先于 commitNewSession），防止空文件或损坏 0 字节纯图附件创建孤儿空会话后静默丢失
+    const { text: resolvedSendText, imageAttachments } = splitAttachmentsPayload(inputText, rawAttachments)
+    const validImageBlocks = buildPromptImageBlocks(imageAttachments)
+    if (!resolvedSendText.trim() && validImageBlocks.length === 0) {
+        if (chatInputRef.value) {
+            chatInputRef.value.inputText = inputText
+            chatInputRef.value.attachments = rawAttachments
+        }
+        if (imageAttachments.length > 0) {
+            useToast().error('Invalid image attachment format', 5000)
+        } else if (hasAttachments) {
+            useToast().warning(t('chat.emptyAttachment'))
+        }
+        return
+    }
+
+    if (imageAttachments.length > 0 && !currentSessionCaps.value.imageAttachments) {
+        if (chatInputRef.value) {
+            chatInputRef.value.inputText = inputText
+            chatInputRef.value.attachments = rawAttachments
+        }
+        useToast().warning(t('chat.imageAttachmentRejected'))
+        return
+    }
+
     // Determine session key
     let targetSessionKey = chatState.sessionKey
     const isNew = isNewSession(route)
@@ -469,6 +523,10 @@ const handleSend = async (mode?: BusySendBehavior) => {
         // 新会话：使用 chatState 中的 agentsSelectedId
         const agentId = chatState.agentsSelectedId
         if (!agentId) {
+            if (chatInputRef.value) {
+                chatInputRef.value.inputText = inputText
+                chatInputRef.value.attachments = rawAttachments
+            }
             useToast().warning('请先创建一个智能体')
             return
         }
@@ -522,25 +580,7 @@ const handleSend = async (mode?: BusySendBehavior) => {
     // 已有会话的普通发送已在入口记过，这里跳过，避免重复调用。
     if (isNew) pushInputHistory(inputText, targetSessionKey)
 
-    // Process attachments:
-    // - Images: Keep as attachments
-    // - Files: Append content to inputText
-    const imageAttachments: any[] = []
-
-    // Process file content appending
-    let appendedText = ''
-    for (const att of rawAttachments) {
-        if (att.mimeType.startsWith('image/')) {
-            imageAttachments.push(att)
-        } else if (att.content) {
-            appendedText += `\n=== File Content: ${att.name || "attachment"} ===\n${att.content}\n==============================\n`
-        }
-    }
-
-    if (appendedText) {
-        if (inputText) inputText += '\n'
-        inputText += appendedText
-    }
+    inputText = resolvedSendText
 
     // Send message with explicit sessionKey (+ 新会话页暂存的模型/思考覆盖)
     await chatState.sendMessage(inputText, [...imageAttachments], targetSessionKey, chatOverrides)

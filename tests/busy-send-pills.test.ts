@@ -26,9 +26,9 @@ function extractFn(source: string, name: string): string {
     return source.slice(start, end === -1 ? undefined : end)
 }
 
-test('ChatInput: busy + 有文字且非命令文本时渲染 steer/follow 双胶囊按钮并携带显式 mode 发送', () => {
-    // 双通道分支必须以「busy + 输入框有文字 + 非命令文本」为条件，且两个按钮各自携带显式 mode
-    assert.match(chatInputSource, /v-if="isBusy && inputText\.trim\(\) && !busyCommandText"/)
+test('ChatInput: busy + 有文字或附件且非命令文本时渲染 steer/follow 双胶囊按钮并携带显式 mode 发送', () => {
+    // 双通道分支必须以「busy + 输入框有文字或附件 + 非命令文本」为条件，且两个按钮各自携带显式 mode
+    assert.match(chatInputSource, /v-if="isBusy && \(inputText\.trim\(\) \|\| attachments\.length > 0\) && !busyCommandText"/)
     assert.match(chatInputSource, /onSend\('steer'\)/)
     assert.match(chatInputSource, /onSend\('follow'\)/)
     // emit 签名携带可选 mode
@@ -88,8 +88,8 @@ test('注册表↔HomeView 对齐：每个标注 intercept 的核心客户端命
 test('ChatInput: 原 send/stop 按钮退为 v-else 分支（不再承担 busy+有文字 的发送）', () => {
     const sendArea = chatInputSource.slice(chatInputSource.indexOf('<!-- Send'))
     assert.ok(sendArea.includes('v-else'), 'single send/stop button must be the else branch of the dual-pill branch')
-    // 停止图标条件保持不变：busy + 无文字 → StopIcon
-    assert.match(sendArea, /StopIcon v-if="isBusy && !inputText\.trim\(\)"/)
+    // 停止图标条件：仅 busy + 无文字 + 无附件 → StopIcon
+    assert.match(sendArea, /StopIcon v-if="isBusy && !inputText\.trim\(\) && attachments\.length === 0"/)
 })
 
 test('ChatInput: 主色高亮跟随 busySendBehavior 设置（steer→warning / follow→primary）', () => {
@@ -103,9 +103,9 @@ test('HomeView: handleSend 显式 mode 优先，无 mode 回落 busySendBehavior
     const fn = extractFn(homeViewSource, 'handleSend')
     assert.match(fn, /mode\?: BusySendBehavior/)
     assert.match(fn, /mode === 'steer' \|\| mode === 'follow' \? mode : settingsStore\.busySendBehavior/)
-    // 回落逻辑驱动 steerMessage/followMessage 分流（与旧行为一致，且携带追加后的非图片附件内容）
-    assert.match(fn, /sendMode === 'follow'\s*\n\s*\? await chatState\.followMessage\(busyPayloadText\)/)
-    assert.match(fn, /: await chatState\.steerMessage\(busyPayloadText\)/)
+    // 回落逻辑驱动 steerMessage/followMessage 分流（携带追加后的非图片附件内容与图片附件）
+    assert.match(fn, /sendMode === 'follow'\s*\n\s*\? await chatState\.followMessage\(busyPayloadText, undefined, busyImageAttachments\)/)
+    assert.match(fn, /: await chatState\.steerMessage\(busyPayloadText, undefined, busyImageAttachments\)/)
 })
 
 test('设置项保留：busySendBehavior 仍在 store 中作为发送键默认通道（未被误删）', () => {

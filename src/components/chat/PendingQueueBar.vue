@@ -14,8 +14,15 @@ const expanded = ref(false)
 /** 扩展受保护回执（busy 期入队：对话流不渲染为用户气泡，仅本条可见且不可删） */
 const isProtectedReceipt = (item: PendingItem) => item.source === 'extension'
 
-/** 回执条目预览：优先使用服务端结构化 queuePreview，缺省显示原文 */
-const reportPreview = (item: PendingItem) => item.queuePreview || item.text
+/** 排队条目预览文案：扩展回执优先 queuePreview；普通条目兼顾纯图与图文混发 */
+const itemPreview = (item: PendingItem) => {
+    if (isProtectedReceipt(item)) return item.queuePreview || item.text
+    const imgTag = (item.imageCount ?? 0) > 0
+        ? t('chat.pendingQueue.imageTag', { n: item.imageCount })
+        : ''
+    if (item.text && imgTag) return `${item.text} · ${imgTag}`
+    return item.text || imgTag
+}
 </script>
 
 <template>
@@ -44,8 +51,8 @@ const reportPreview = (item: PendingItem) => item.queuePreview || item.text
                     <span v-else class="badge badge-ghost badge-xs shrink-0 font-normal">
                         {{ item.mode === 'follow' ? t('chat.pendingQueue.followBadge') : t('chat.pendingQueue.steerBadge') }}
                     </span>
-                    <span class="min-w-0 flex-1 truncate text-base-content/70" :title="item.text">
-                        {{ isProtectedReceipt(item) ? reportPreview(item) : item.text }}
+                    <span class="min-w-0 flex-1 truncate text-base-content/70" :title="itemPreview(item)">
+                        {{ itemPreview(item) }}
                     </span>
                     <button v-if="!isProtectedReceipt(item)" type="button"
                         class="btn btn-ghost btn-xs btn-circle shrink-0 text-base-content/50 hover:text-error"

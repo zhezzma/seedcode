@@ -452,6 +452,7 @@ export default {
             followBadge: '排队中',
             steerBadge: '插入中',
             extensionBadge: '扩展回执',
+            imageTag: '图片 ×{n}',
             removeHint: '从服务端队列移除，该消息将不再发送',
         },
         busySend: {
@@ -532,6 +533,7 @@ export default {
         shareImageFailed: '分享图片失败: {detail}',
         videoAttachmentRejected: "视频文件不能作为附件发送：请把视频放进工作区，用 {'@'}相对路径 或绝对路径告诉 AI",
         imageAttachmentRejected: '当前会话不支持图片附件，可上传文本或代码文件',
+        emptyAttachment: '附件内容为空，无法发送',
     },
     voice: {
         listening: '我在听...',

@@ -28,23 +28,24 @@ test('useChatState: message_start user 回显命中队头时立即出队转正�
     const handler = extractFn(chatStateSource, 'handleSSEEvent')
     assert.match(handler, /case 'message_start': \{/)
     assert.match(handler, /extractUserText\(echoMsg\.content\)/)
-    assert.match(handler, /consumeQueueHead\(sessionData\.pendingQueue, echoText\)/)
+    assert.match(handler, /extractUserImageCount\(echoMsg\.content\)/)
+    assert.match(handler, /consumeQueueHead\(sessionData\.pendingQueue, echoText, echoImageCount\)/)
     assert.match(handler, /sessionData\.pendingQueue = consumed\.rest/)
     // 服务端权威：本地不再持久化队列
     assert.ok(!handler.includes('persistPendingQueue'), 'queue persistence must be gone')
     // 转正：回显内容 append 为正式 user 气泡
     assert.match(handler, /content: echoMsg\.content/)
-    // 在途发送判别先于队头转正：sendMessage / retry / edit 登记的文本命中时整个跳过
-    //（乐观气泡/乐观分支已覆盖；否则 retry/edit 的历史消息与排队条目同文本时，
+    // 在途发送判别先于队头转正：sendMessage / retry / edit 登记的指纹命中时整个跳过
+    //（乐观气泡/乐观分支已覆盖；否则 retry/edit 的历史消息与排队条目同内容时，
     // 队头误吃本回显并重复 append；删除排队消息后同文本发送则兜底误补双气泡）。
     // 先验存在再比顺序：否则行文本漂移时 indexOf 返回 -1、-1 < 任意位置恒真（vacuous-pass）
-    const inFlightPos = handler.indexOf('const inFlightEcho = echoText ? consumeInFlightSend(sessionData, echoText) : false')
-    const queueHeadPos = handler.indexOf('consumeQueueHead(sessionData.pendingQueue, echoText)')
+    const inFlightPos = handler.indexOf('const inFlightEcho = echoKey ? consumeInFlightSend(sessionData, echoKey) : false')
+    const queueHeadPos = handler.indexOf('consumeQueueHead(sessionData.pendingQueue, echoText, echoImageCount)')
     assert.ok(inFlightPos >= 0, 'in-flight judgment missing')
     assert.ok(queueHeadPos > inFlightPos, 'in-flight judgment must precede queue-head promotion')
-    // 转正与兜底两分支都必须过 inFlightEcho 门禁
-    assert.match(handler, /echoText && !inFlightEcho \? consumeQueueHead/)
-    assert.match(handler, /else if \(echoText && !inFlightEcho\)/)
+    // 转正与兜底两分支都必须过 inFlightEcho 门禁（echoKey 覆盖纯文本、图文与纯图）
+    assert.match(handler, /echoKey && !inFlightEcho[\s\S]*?\? consumeQueueHead\(sessionData\.pendingQueue, echoText, echoImageCount\)/)
+    assert.match(handler, /else if \(echoKey && !inFlightEcho\)/)
 })
 
 test('useChatState: retry/edit 经 beginBranchRewriteSSE 登记回显守卫文本', () => {
@@ -63,16 +64,16 @@ test('useChatState: retry/edit 经 beginBranchRewriteSSE 登记回显守卫文�
     // retry：守卫文本 = 目标 user 消息原文（assistant 条目上溯最近 user 消息）
     const retryFn = extractFn(chatStateSource, 'retryMessage')
     assert.match(retryFn, /inFlightEchoText/)
-    // edit：守卫文本 = 新文本
+    // edit：守卫文本 = 新文本（保留原图数量指纹）
     const editFn = extractFn(chatStateSource, 'editMessage')
-    assert.match(editFn, /inFlightEchoText: newText/)
+    assert.match(editFn, /inFlightEchoText: buildUserEchoKey\(newText, editImageCount\)/)
 })
 
 test('useChatState: sendMessage 登记在途发送文本，run 生命周期兑底清零', () => {
     // 正常 sendMessage 启动即登记：本 run 的 user 回显凭乐观气泡覆盖，
-    // 不得走 removedEcho 补齐（否则删除排队消息后同文本发送双气泡）
+    // 不得在乐观气泡之外补双气泡
     const sendFn = extractFn(chatStateSource, 'sendMessage')
-    assert.match(sendFn, /sessionData\.inFlightSendTexts = \[text\]/)
+    assert.match(sendFn, /sessionData\.inFlightSendTexts = \[buildUserEchoKey\(text, imageBlocks\.length\)\]/)
     // run 生命周期兑底清零（done/error/abort 后残留会压制后续同文本 drain 的合法补齐）。
     // resetStreamState 是 function 声明，extractFn 只识别 const 声明，手动截取
     const resetStart = chatStateSource.indexOf('function resetStreamState')
@@ -90,7 +91,7 @@ test('useChatState: steerMessage/followMessage 捕获服务端 entryId + queueRe
         // id/queueRev 来自服务端响应（账本签发）；未入队（id 缺失或 managedExternally）不加排队气泡
         assert.match(fn, /apiPost<\{[\s\S]*?id\?: string \| null[\s\S]*?queueRev\?: number[\s\S]*?\}>/)
         assert.match(fn, /if \((?:result\?\.managedExternally \|\| )?!result\?\.id\) return true/)
-        assert.match(fn, new RegExp(`enqueuePendingItem\\(targetKey, result\\.id, message, '${mode}', result\\.queueRev\\)`))
+        assert.match(fn, new RegExp(`enqueuePendingItem\\(targetKey, result\\.id, message, '${mode}', result\\.queueRev, imageBlocks\\)`))
         assert.match(fn, /return false/, `${name} must signal failure`)
     }
 })
@@ -117,7 +118,7 @@ test('useChatState: enqueuePendingItem 按 entryId 去重 + queueRev 门禁（�
     const start = chatStateSource.indexOf('function enqueuePendingItem')
     assert.ok(start >= 0, 'enqueuePendingItem not found')
     const fn = chatStateSource.slice(start, chatStateSource.indexOf('\nfunction ', start + 1))
-    assert.match(fn, /sd\.pendingQueue\.some\(entry => entry\.id === id\)/)
+    assert.match(fn, /sd\.pendingQueue\.findIndex\(entry => entry\.id === id\)/)
     assert.match(fn, /sd\.queueRev > queueRev/)
 })
 

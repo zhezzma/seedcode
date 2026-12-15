@@ -452,6 +452,7 @@ export default {
             followBadge: 'Queued',
             steerBadge: 'Injecting',
             extensionBadge: 'Extension',
+            imageTag: '{n} image(s)',
             removeHint: 'Remove from the server queue; the message will not be sent',
         },
         busySend: {
@@ -532,6 +533,7 @@ export default {
         shareImageFailed: 'Failed to share image: {detail}',
         videoAttachmentRejected: "Video files cannot be sent as attachments: put the video in the workspace and reference it with an {'@'}relative path or an absolute path",
         imageAttachmentRejected: 'Image attachments are not supported in this session; text/code files are allowed',
+        emptyAttachment: 'Attachment content is empty and cannot be sent',
     },
     voice: {
         listening: 'Listening...',

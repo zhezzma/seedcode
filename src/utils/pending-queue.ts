@@ -21,13 +21,19 @@
  * 精确匹配失效——条目残留由下一个 queue_state 快照权威修正，无害。
  */
 
+import type { PromptImageBlock } from './prompt-images.ts'
+
 export type PendingSendMode = 'follow' | 'steer'
 
 export interface PendingItem {
     /** 服务端排队账本签发的 entryId（删除/对账的唯一凭据） */
     id: string
-    /** 原始文本（与服务端账本 raw 一致） */
+    /** 原始文本（与服务端账本 raw 一致；纯图消息可为空串） */
     text: string
+    /** 附带图片数量（服务端 queue_state 轻量广播字段，非零时携带） */
+    imageCount?: number
+    /** 本机刚入队时保留的图片块副本，供排队气泡展示缩略图（不经 WS 广播，刷新后按 imageCount 降级展示） */
+    images?: PromptImageBlock[]
     mode: PendingSendMode
     /** 本地展示用时间戳（快照下发时不携带，落地时取当下） */
     timestamp: number
@@ -43,6 +49,7 @@ export interface ServerQueueEntry {
     id: string
     mode: 'steer' | 'followUp'
     text: string
+    imageCount?: number
     source?: 'user' | 'extension'
     queuePreview?: string
 }
@@ -67,7 +74,20 @@ export function applyQueueSnapshot(
     if (typeof queueRev === 'number' && typeof target.queueRev === 'number' && queueRev <= target.queueRev) {
         return
     }
-    const next = toPendingItems(entries)
+    // 保留本机刚入队条目的本地图片缩略图（WS 快照仅广播 imageCount，不含多 MB base64）
+    const prevImagesById = new Map<string, PromptImageBlock[]>()
+    for (const prev of target.pendingQueue) {
+        if (prev.images && prev.images.length > 0) {
+            prevImagesById.set(prev.id, prev.images)
+        }
+    }
+    const next = toPendingItems(entries).map((item) => {
+        const localImages = prevImagesById.get(item.id)
+        if (localImages && (item.imageCount ?? 0) > 0) {
+            return { ...item, images: localImages }
+        }
+        return item
+    })
     if (typeof queueRev === 'number') {
         target.queueRev = queueRev
     }
@@ -123,23 +143,47 @@ export function extractUserText(content: unknown): string {
     return parts.join('\n')
 }
 
+/** 统计 SSE / 历史 user content 数组内的图片块数量 */
+export function extractUserImageCount(content: unknown): number {
+    if (!Array.isArray(content)) return 0
+    let count = 0
+    for (const block of content) {
+        if (block && typeof block === 'object' && (block as any).type === 'image') {
+            count += 1
+        }
+    }
+    return count
+}
+
+/** 构造在途发送与回显对账键：纯文本消息保持原文（零变化），带图消息附带图片数量以支持纯图/图文精确区分 */
+export function buildUserEchoKey(text: string, imageCount = 0): string {
+    if (imageCount > 0) {
+        return `${text}\u0000[images:${imageCount}]`
+    }
+    return text
+}
+
 /**
  * 服务端 steer / followUp 是两条独立队列：steer 在当前 run 内注入、followUp 在本轮
- * 结束后 drain，投递顺序不保证全局 FIFO。故按「各自队头 + 文本精确匹配」识别回显；
- * 两条队头同文本时取更早入队者（回退全局 FIFO）。未命中返回 null（交给服务端快照修正）。
+ * 结束后 drain，投递顺序不保证全局 FIFO。故按「各自队头 + 文本与图片数精确匹配」识别回显；
+ * 两条队头同指纹时取更早入队者（回退全局 FIFO）。未命中返回 null（交给服务端快照修正）。
  */
 export function consumeQueueHead(
     queue: PendingItem[],
     text: string,
+    imageCount = 0,
 ): { item: PendingItem; rest: PendingItem[] } | null {
-    if (!text || queue.length === 0) return null
+    if ((!text && imageCount <= 0) || queue.length === 0) return null
+
+    const matchesItem = (item: PendingItem) =>
+        item.text === text && (item.imageCount ?? 0) === imageCount
 
     const steerHead = queue.findIndex(i => i.mode === 'steer')
     const followHead = queue.findIndex(i => i.mode === 'follow')
 
     let idx = -1
-    if (steerHead >= 0 && queue[steerHead].text === text) idx = steerHead
-    if (followHead >= 0 && queue[followHead].text === text && (idx < 0 || followHead < idx)) {
+    if (steerHead >= 0 && matchesItem(queue[steerHead])) idx = steerHead
+    if (followHead >= 0 && matchesItem(queue[followHead]) && (idx < 0 || followHead < idx)) {
         idx = followHead
     }
     if (idx < 0) return null
@@ -147,7 +191,7 @@ export function consumeQueueHead(
     return { item: queue[idx], rest: [...queue.slice(0, idx), ...queue.slice(idx + 1)] }
 }
 
-/** 服务端快照载荷 → 本地展示模型（mode 归一；timestamp 仅展示排序用；source 透传） */
+/** 服务端快照载荷 → 本地展示模型（mode 归一；timestamp 仅展示排序用；source 与 imageCount 透传） */
 export function toPendingItems(entries: ServerQueueEntry[] | null | undefined): PendingItem[] {
     if (!Array.isArray(entries)) return []
     return entries
@@ -156,12 +200,18 @@ export function toPendingItems(entries: ServerQueueEntry[] | null | undefined): 
             && typeof entry.id === 'string' && entry.id.length > 0
             && typeof entry.text === 'string'
             && (entry.mode === 'steer' || entry.mode === 'followUp'))
-        .map(entry => ({
-            id: entry.id,
-            mode: entry.mode === 'followUp' ? 'follow' as const : 'steer' as const,
-            text: entry.text,
-            timestamp: Date.now(),
-            ...(entry.source === 'extension' ? { source: 'extension' as const } : {}),
-            ...(typeof entry.queuePreview === 'string' && entry.queuePreview ? { queuePreview: entry.queuePreview } : {}),
-        }))
+        .map(entry => {
+            const imageCount = typeof entry.imageCount === 'number' && entry.imageCount > 0
+                ? Math.floor(entry.imageCount)
+                : 0
+            return {
+                id: entry.id,
+                mode: entry.mode === 'followUp' ? 'follow' as const : 'steer' as const,
+                text: entry.text,
+                ...(imageCount > 0 ? { imageCount } : {}),
+                timestamp: Date.now(),
+                ...(entry.source === 'extension' ? { source: 'extension' as const } : {}),
+                ...(typeof entry.queuePreview === 'string' && entry.queuePreview ? { queuePreview: entry.queuePreview } : {}),
+            }
+        })
 }

@@ -747,11 +747,11 @@ defineExpose({
                         <SparklesIcon class="h-4 w-4" />
                     </button>
                     <!-- Send / Stop / busy 双通道 -->
-                    <!-- busy + 输入框有文字 + 非命令文本：显式双选——「插入」立即注入当前回复(steer) /
+                    <!-- busy + 输入框有文字或附件 + 非命令文本：显式双选——「插入」立即注入当前回复(steer) /
                          「排队」作为后续追问(follow-up)。主色跟随 busySendBehavior 设置；
                          小屏（<sm）退化为纯图标。发送键（由设置决定）不携带 mode，默认通道由设置决定。
                          命令文本（/xxx）走既有命令分支，mode 不被消费 → 回退下方原发送按钮 -->
-                    <template v-if="isBusy && inputText.trim() && !busyCommandText">
+                    <template v-if="isBusy && (inputText.trim() || attachments.length > 0) && !busyCommandText">
                         <button v-if="sessionCapabilities.steer" @click="onSend('steer')"
                             class="btn btn-sm rounded-full gap-1 font-normal transition-all hover:scale-105 active:scale-95 w-8 p-0 sm:w-auto sm:px-3"
                             :class="busySteerEmphasized ? 'btn-warning shadow-md hover:shadow-lg' : 'btn-ghost border border-base-content/20 hover:border-base-content/40 hover:bg-base-300'"
@@ -771,7 +771,7 @@ defineExpose({
                     <button v-else @click="onSend()"
                         class="btn btn-circle btn-sm btn-primary shadow-md hover:shadow-lg transition-all hover:scale-105 active:scale-95"
                         :disabled="disabled || ((!inputText.trim() && attachments.length === 0) && !isBusy)">
-                        <StopIcon v-if="isBusy && !inputText.trim()" class="h-5 w-5" />
+                        <StopIcon v-if="isBusy && !inputText.trim() && attachments.length === 0" class="h-5 w-5" />
                         <PaperAirplaneIcon v-else class="h-5 w-5 -rotate-45 translate-x-0.5 translate-y-px" />
                     </button>
                 </div>

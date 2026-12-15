@@ -5,7 +5,7 @@ import { apiGet, apiPost, apiDelete } from './api-client'
 import { startChatSSE, attachSessionSSE, startRetrySSE, startEditSSE, type ChatPromptBody, type SSEConnection, type SSEEventHandler } from './sse-client'
 import { AgentInfo, useAgentsState } from './useAgentsState'
 import { applyAttachMessageState, getLastMessageEntryId, markActiveStreamBlock, markContentIndex, markLiveStreamBlock, replayPartialBlocks, remountLocalReceipts, shouldAttachSession, type LocalReceipt } from '../utils/chat-attach'
-import { buildPromptImageBlocks } from '../utils/prompt-images'
+import { buildPromptImageBlocks, type PromptImageBlock } from '../utils/prompt-images'
 import { blocksTextSignature, hasAssistantTextContent, hasAssistantToolCalls, solidifyAssistantContent } from '../utils/chat-solidify'
 import { findToolBlockInMessages } from '../utils/tool-event-target'
 import { isAbortErrorMessage } from '../utils/chatMessageRender'
@@ -18,8 +18,10 @@ import { onServerMessage } from './notify-server-connection'
 import { i18n } from '../i18n'
 import {
     applyQueueSnapshot,
+    buildUserEchoKey,
     consumeQueueHead,
     consumeInFlightSend,
+    extractUserImageCount,
     extractUserText,
     type PendingItem,
     type PendingSendMode,
@@ -378,11 +380,37 @@ function getSessionData(key: string): ChatSessionData {
  *  保证），快照已含本条目时跳过 append，避免同一气泡出现两次。
  *  queueRev 门禁：本地已应用「比登记更新」的快照（消息入队后立即被 drain/删除），
  *  append 会复活已消费条目的幻影气泡，直接跳过（后续无快照修正它，不能加）。 */
-function enqueuePendingItem(targetKey: string, id: string, text: string, mode: PendingSendMode, queueRev?: number) {
+function enqueuePendingItem(
+    targetKey: string,
+    id: string,
+    text: string,
+    mode: PendingSendMode,
+    queueRev?: number,
+    images?: PromptImageBlock[],
+) {
     const sd = getSessionData(targetKey)
-    if (sd.pendingQueue.some(entry => entry.id === id)) return
+    const imageCount = images?.length ?? 0
+    const existingIdx = sd.pendingQueue.findIndex(entry => entry.id === id)
+    if (existingIdx >= 0) {
+        // WS 快照早于 HTTP 响应落地时补挂本机缩略图副本，不重复新增条目
+        if (imageCount > 0 && !sd.pendingQueue[existingIdx].images?.length) {
+            const next = [...sd.pendingQueue]
+            next[existingIdx] = { ...next[existingIdx], imageCount, images }
+            sd.pendingQueue = next
+        }
+        return
+    }
     if (typeof queueRev === 'number' && typeof sd.queueRev === 'number' && sd.queueRev > queueRev) return
-    sd.pendingQueue = [...sd.pendingQueue, { id, text, mode, timestamp: Date.now() }]
+    sd.pendingQueue = [
+        ...sd.pendingQueue,
+        {
+            id,
+            text,
+            ...(imageCount > 0 ? { imageCount, images } : {}),
+            mode,
+            timestamp: Date.now(),
+        },
+    ]
 }
 
 
@@ -457,11 +485,9 @@ const sendMessage = async (message?: string, attachments?: ChatAttachment[], ses
         }]
     }
 
-    // 在途本地发送登记：本 run 的 user 回显凭乐观气泡覆盖，不走 removedEcho 补齐
-    //（否则删除排队消息后发送同文本新消息会被残留缓存误补成双气泡，done 全量
-    // 刷新才自愈）。整体替换：新 run 起旧 run 的在途文本已死（其回显要么已处理
-    // 要么永不到来）
-    sessionData.inFlightSendTexts = [text]
+    // 在途本地发送登记：本 run 的 user 回显凭乐观气泡覆盖，避免在乐观气泡之外补双气泡。
+    // 整体替换：新 run 起旧 run 的在途文本已死（其回显要么已处理要么永不到来）
+    sessionData.inFlightSendTexts = [buildUserEchoKey(text, imageBlocks.length)]
 
     const runId = generateUUID()
     sessionData.chatSending = true
@@ -689,14 +715,18 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
             const echoMsg = data?.message
             if (echoMsg?.role === 'user') {
                 const echoText = extractUserText(echoMsg.content)
+                const echoImageCount = extractUserImageCount(echoMsg.content)
+                const echoKey = buildUserEchoKey(echoText, echoImageCount)
                 // 在途本地发送（sendMessage / retry / edit 登记）的回显：乐观气泡 / 乐观分支
-                // 已覆盖，整个跳过——不得转正排队条目，也不得走 removedEcho 补齐。
-                // 判别必须先于队头：否则 retry/edit 的历史消息与排队条目同文本时，队头误吃
+                // 已覆盖，整个跳过——不得转正排队条目，也不得重复补齐。
+                // 判别必须先于队头：否则 retry/edit 的历史消息与排队条目同内容时，队头误吃
                 // 本回显并重复 append；sendMessage 的 busy 命令文本与排队同文本时同理误吃。
                 // 条目未被消费时留在队内（服务端仍排队，自身 drain 回显照常转正）
-                const inFlightEcho = echoText ? consumeInFlightSend(sessionData, echoText) : false
+                const inFlightEcho = echoKey ? consumeInFlightSend(sessionData, echoKey) : false
                 // 即时出队（无 RTT）；模板展开改写导致未命中时，由服务端 queue_state 快照权威修正
-                const consumed = echoText && !inFlightEcho ? consumeQueueHead(sessionData.pendingQueue, echoText) : null
+                const consumed = echoKey && !inFlightEcho
+                    ? consumeQueueHead(sessionData.pendingQueue, echoText, echoImageCount)
+                    : null
                 if (consumed) {
                     sessionData.pendingQueue = consumed.rest
                     sessionData.chatMessages = [...sessionData.chatMessages, {
@@ -705,7 +735,7 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
                         timestamp: typeof echoMsg.timestamp === 'number' ? echoMsg.timestamp : consumed.item.timestamp,
                         id: generateUUID(),
                     }]
-                } else if (echoText && !inFlightEcho) {
+                } else if (echoKey && !inFlightEcho) {
                     // 非本机在途发送的 user 回显（未被队头消费）：
                     // 1) WS queue_state 快照先于 SSE 回显到达导致条目已提前出队时的 drain 补齐；
                     // 2) 服务端自发提交的 user 条目（如 goal 续跑链的 turnMessage / 扩展 appendMessage）。
@@ -1218,22 +1248,38 @@ const selectAgent = (agentId: string) => {
     state.agentsSelectedId = agentId
 }
 
-const steerMessage = async (message: string, sessionKey?: string): Promise<boolean> => {
+const steerMessage = async (
+    message: string,
+    sessionKey?: string,
+    attachments?: ChatAttachment[],
+): Promise<boolean> => {
     const targetKey = sessionKey || state.sessionKey
     if (!targetKey) {
         console.error('[useChatState] steerMessage called without sessionKey')
         return false
     }
 
+    const imageBlocks = buildPromptImageBlocks(attachments)
+    if (!message.trim() && imageBlocks.length === 0) {
+        if (attachments && attachments.length > 0) {
+            useToast().error('Invalid image attachment format', 5000)
+        }
+        return false
+    }
+
     try {
         // 打断注入：服务端入 steering 队列，当前 run 内被消费；
         // 入队成功返回服务端账本签发的 entryId（凭它做单条删除/对账）
-        const result = await apiPost<{ id?: string | null; queueRev?: number }>(`/api/chat/${targetKey}/steer`, {
+        const payload: Record<string, unknown> = {
             text: message,
             requestId: createRuntimeId('req'),
-        })
+        }
+        if (imageBlocks.length > 0) {
+            payload.images = imageBlocks
+        }
+        const result = await apiPost<{ id?: string | null; queueRev?: number }>(`/api/chat/${targetKey}/steer`, payload)
         if (!result?.id) return true // 未入队（扩展命令被立即执行）：无排队气泡，消息已生效
-        enqueuePendingItem(targetKey, result.id, message, 'steer', result.queueRev)
+        enqueuePendingItem(targetKey, result.id, message, 'steer', result.queueRev, imageBlocks)
     } catch (err: any) {
         console.error('Failed to steer:', err)
         // 404/409 是 api-client 的静默错误码（无全局 toast），此处显式提示；
@@ -1247,24 +1293,40 @@ const steerMessage = async (message: string, sessionKey?: string): Promise<boole
     return true
 }
 
-const followMessage = async (message: string, sessionKey?: string): Promise<boolean> => {
+const followMessage = async (
+    message: string,
+    sessionKey?: string,
+    attachments?: ChatAttachment[],
+): Promise<boolean> => {
     const targetKey = sessionKey || state.sessionKey
     if (!targetKey) {
         console.error('[useChatState] followMessage called without sessionKey')
         return false
     }
 
+    const imageBlocks = buildPromptImageBlocks(attachments)
+    if (!message.trim() && imageBlocks.length === 0) {
+        if (attachments && attachments.length > 0) {
+            useToast().error('Invalid image attachment format', 5000)
+        }
+        return false
+    }
+
     try {
         // 控制面：排队到当前 run 结束后再投递；转正信号同 steer（回显 + 服务端快照修正）
+        const payload: Record<string, unknown> = {
+            text: message,
+            requestId: createRuntimeId('req'),
+        }
+        if (imageBlocks.length > 0) {
+            payload.images = imageBlocks
+        }
         const result = await apiPost<{
             id?: string | null
             queueRev?: number
             managedExternally?: boolean
             reason?: string
-        }>(`/api/chat/${targetKey}/follow-up`, {
-            text: message,
-            requestId: createRuntimeId('req'),
-        })
+        }>(`/api/chat/${targetKey}/follow-up`, payload)
         if (typeof result?.reason === 'string' && result.reason.trim()) {
             useToast().info(result.reason.trim(), 3000)
         }
@@ -1275,7 +1337,7 @@ const followMessage = async (message: string, sessionKey?: string): Promise<bool
             return true
         }
         if (!result?.id) return true
-        enqueuePendingItem(targetKey, result.id, message, 'follow', result.queueRev)
+        enqueuePendingItem(targetKey, result.id, message, 'follow', result.queueRev, imageBlocks)
     } catch (err: any) {
         console.error('Failed to follow-up:', err)
         if ([404, 409].includes(err?.code)) {
@@ -1409,7 +1471,10 @@ const retryMessage = async (entryId: string, sessionKey?: string) => {
     if (entryIndex >= 0) {
         let idx = entryIndex
         while (idx >= 0 && sessionData.chatMessages[idx].role !== 'user') idx--
-        if (idx >= 0) echoGuardText = extractUserText(sessionData.chatMessages[idx].content)
+        if (idx >= 0) {
+            const targetContent = sessionData.chatMessages[idx].content
+            echoGuardText = buildUserEchoKey(extractUserText(targetContent), extractUserImageCount(targetContent))
+        }
     }
 
     beginBranchRewriteSSE(targetKey, {
@@ -1447,16 +1512,25 @@ const editMessage = async (entryId: string, newText: string, sessionKey?: string
     const sessionData = getSessionData(targetKey)
     const snapshot = { messages: sessionData.chatMessages.map(m => ({ ...m })), toolMessages: sessionData.chatToolMessages }
 
+    const editTarget = sessionData.chatMessages.find(m => m.entryId === entryId)
+    const editImageCount = extractUserImageCount(editTarget?.content)
+
     beginBranchRewriteSSE(targetKey, {
         snapshot,
-        // 回显守卫文本：/edit 以新文本重发（回显即 newText），同文本撞车时凭此跳过回显处理
-        inFlightEchoText: newText,
+        // 回显守卫文本：/edit 以新文本（并保留原图）重发，同内容撞车时凭此跳过回显处理
+        inFlightEchoText: buildUserEchoKey(newText, editImageCount),
         beginOptimistic: (sd) => {
             // Keep the user message but update its text, remove everything after it
             const entryIndex = sd.chatMessages.findIndex(m => m.entryId === entryId)
             if (entryIndex >= 0) {
-                // Update the user message content in-place
-                sd.chatMessages[entryIndex].content = newText
+                // 保留原多模态消息中的图片块（与服务端 /edit 保留原图语义一致），避免编辑后乐观气泡丢图
+                const prevContent = sd.chatMessages[entryIndex].content
+                const preservedImages = Array.isArray(prevContent)
+                    ? prevContent.filter((b: any) => b && typeof b === 'object' && b.type === 'image')
+                    : []
+                sd.chatMessages[entryIndex].content = preservedImages.length > 0
+                    ? [{ type: 'text', text: newText }, ...preservedImages]
+                    : newText
                 // Remove all messages after the user message (assistant responses on this branch)
                 sd.chatMessages = sd.chatMessages.slice(0, entryIndex + 1)
             }
