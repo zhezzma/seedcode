@@ -19,6 +19,7 @@
  */
 import { ref, watch, onMounted, onBeforeUnmount, useTemplateRef, computed, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
+import type * as monaco from 'monaco-editor'
 import {
     fetchFileVersions,
     fetchDiff,
@@ -31,8 +32,16 @@ import { useWorkspaceGit } from '../../composables/useWorkspaceGit'
 import { useToast } from '../../composables/useToast'
 import { useWorkspaceViewer } from '../../composables/useWorkspaceViewer'
 import { notifyGitFileSaved } from '../../utils/gitSaveRefresh'
-import { monaco, languageFromPath, monacoThemeFromDaisy, ensureMonacoThemeSync } from './monaco-setup'
+import { languageFromPath } from './monaco-languages'
 import MarkdownRenderer from '../chat/MarkdownRenderer.vue'
+
+type MonacoSetup = typeof import('./monaco-setup')
+let monacoSetupPromise: Promise<MonacoSetup> | null = null
+const loadMonacoSetup = (): Promise<MonacoSetup> =>
+    (monacoSetupPromise ??= import('./monaco-setup').catch((err) => {
+        monacoSetupPromise = null
+        throw err
+    }))
 
 const props = defineProps<{
     agentId: string
@@ -64,17 +73,20 @@ function readSideBySidePref(): boolean {
 }
 const sideBySide = ref(readSideBySidePref())
 
+let monacoSetup: MonacoSetup | null = null
 let diffEditor: monaco.editor.IStandaloneDiffEditor | null = null
 let originalModel: monaco.editor.ITextModel | null = null
 let modifiedModel: monaco.editor.ITextModel | null = null
 let modifiedDisposer: monaco.IDisposable | null = null
 let resizeObserver: ResizeObserver | null = null
+let loadSeq = 0
+let unmounted = false
 
 // ── 编辑态（仅 editable 时有意义）──
 const isSaving = ref(false)
 const isDirty = ref(false)
-/** 上一次 load / save 落地后的工作区侧内容；modified 侧与之比对得 dirty。 */
-let baselineAfter = ''
+/** 上一次 load / save 落地时的 modified model 版本号；O(1) 比对得 dirty。 */
+let baselineVersionId = 0
 
 /** 可编辑门控：仅 unstaged / untracked 的右侧是工作区文件（可写回）；
  *  staged / commit 的右侧分别是 index / commit 内容 → 保持只读（同 VSCode）。
@@ -91,32 +103,39 @@ const isReadOnly = computed(() => !editable.value)
 const dirtyPath = computed(() =>
     props.repo === '.' ? props.file : `${props.repo}/${props.file}`)
 
-function ensureEditor() {
-    if (diffEditor || !containerRef.value) return
-    diffEditor = monaco.editor.createDiffEditor(containerRef.value, {
-        theme: monacoThemeFromDaisy(),
-        // 创建时 result 未到（editable=false）→ 只读；load 落地后按 editable 恢复。
-        // fetch 期间保持只读，避免用户输入被随后的 setValue 打丢（同 WorkspaceFileView）。
-        readOnly: !editable.value,
-        originalEditable: false,
-        renderSideBySide: sideBySide.value,
-        automaticLayout: false,
-        minimap: { enabled: false },
-        scrollBeyondLastLine: false,
-        fontSize: 13,
-        fontFamily: 'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace',
-        renderLineHighlight: 'line',
-        wordWrap: 'off',
-        smoothScrolling: true,
-        // diff 专属
-        ignoreTrimWhitespace: false,
-        renderOverviewRuler: true,
-    })
-    // Ctrl/Cmd+S → save（绑 modified 侧；original 恒只读无需快捷键）。
-    // Monaco 默认把 Ctrl+S 给 cmd palette 用，addCommand 直接覆盖。
-    diffEditor.getModifiedEditor().addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
-        void save()
-    })
+async function ensureEditor(seq: number): Promise<MonacoSetup | null> {
+    if (diffEditor && monacoSetup) return monacoSetup
+    const setup = await loadMonacoSetup()
+    if (unmounted || seq !== loadSeq || !containerRef.value) return null
+    monacoSetup = setup
+    setup.ensureMonacoThemeSync()
+    if (!diffEditor) {
+        diffEditor = setup.monaco.editor.createDiffEditor(containerRef.value, {
+            theme: setup.monacoThemeFromDaisy(),
+            // 创建时 result 未到（editable=false）→ 只读；load 落地后按 editable 恢复。
+            // fetch 期间保持只读，避免用户输入被随后的 setValue 打丢（同 WorkspaceFileView）。
+            readOnly: !editable.value,
+            originalEditable: false,
+            renderSideBySide: sideBySide.value,
+            automaticLayout: false,
+            minimap: { enabled: false },
+            scrollBeyondLastLine: false,
+            fontSize: 13,
+            fontFamily: 'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace',
+            renderLineHighlight: 'line',
+            wordWrap: 'off',
+            smoothScrolling: true,
+            // diff 专属
+            ignoreTrimWhitespace: false,
+            renderOverviewRuler: true,
+        })
+        // Ctrl/Cmd+S → save（绑 modified 侧；original 恒只读无需快捷键）。
+        // Monaco 默认把 Ctrl+S 给 cmd palette 用，addCommand 直接覆盖。
+        diffEditor.getModifiedEditor().addCommand(setup.monaco.KeyMod.CtrlCmd | setup.monaco.KeyCode.KeyS, () => {
+            void save()
+        })
+    }
+    return setup
 }
 
 function disposeEditor() {
@@ -133,6 +152,7 @@ function disposeEditor() {
 }
 
 async function load() {
+    const seq = ++loadSeq
     loading.value = true
     error.value = null
     result.value = null
@@ -151,17 +171,25 @@ async function load() {
             file: props.file,
             ref: props.refSha,
         })
-        if (!isCurrent(localProps)) return
+        if (unmounted || seq !== loadSeq || !isCurrent(localProps)) return
         if (r.binary) {
             modifiedDisposer?.dispose()
             modifiedDisposer = null
+            // 先解除编辑器对旧 model 的引用再 dispose，避免旧文本滞留内存与 TextModel got disposed
+            diffEditor?.setModel(null)
+            originalModel?.dispose()
+            modifiedModel?.dispose()
+            originalModel = null
+            modifiedModel = null
+            baselineVersionId = 0
+            isDirty.value = false
             result.value = r
             content.value = ''
             return // 二进制：模板走占位分支，不喂 diff editor
         }
 
-        ensureEditor()
-        if (!diffEditor) return
+        const setup = await ensureEditor(seq)
+        if (!setup || !diffEditor || !isCurrent(localProps)) return
 
         const lang = languageFromPath(props.file)
         const prevOriginal = originalModel
@@ -169,8 +197,8 @@ async function load() {
         let nextOriginal: monaco.editor.ITextModel | null = null
         let nextModified: monaco.editor.ITextModel | null = null
         try {
-            nextOriginal = monaco.editor.createModel(r.before ?? '', lang)
-            nextModified = monaco.editor.createModel(r.after ?? '', lang)
+            nextOriginal = setup.monaco.editor.createModel(r.before ?? '', lang)
+            nextModified = setup.monaco.editor.createModel(r.after ?? '', lang)
             diffEditor.setModel({ original: nextOriginal, modified: nextModified })
         } catch (err) {
             try {
@@ -195,22 +223,24 @@ async function load() {
         content.value = r.after ?? ''
         // load 落地后按门控恢复可编辑（创建时是只读，fetch 期间输入不被打丢）
         diffEditor.updateOptions({ readOnly: !editable.value })
-        // dirty 基线重置：新 load 的 after 即基线；监听须在 createModel 之后 attach，
+        // dirty 基线重置：记录新 model 版本号；监听须在 createModel 之后 attach，
         // 避免 createModel 之外的早期内容变化被当成编辑。
-        baselineAfter = r.after ?? ''
+        baselineVersionId = modifiedModel.getAlternativeVersionId()
+        isDirty.value = false
         modifiedDisposer = modifiedModel.onDidChangeContent(() => {
             if (!modifiedModel) return
-            content.value = modifiedModel.getValue()
-            isDirty.value = content.value !== baselineAfter
+            isDirty.value = modifiedModel.getAlternativeVersionId() !== baselineVersionId
+            if (previewMode.value) {
+                content.value = modifiedModel.getValue()
+            }
         })
-        isDirty.value = false
     } catch (e: any) {
-        if (!isCurrent(localProps)) return
+        if (unmounted || seq !== loadSeq || !isCurrent(localProps)) return
         result.value = null
         diffEditor?.updateOptions({ readOnly: true })
         error.value = e?.message || String(e)
     } finally {
-        if (isCurrent(localProps)) loading.value = false
+        if (!unmounted && seq === loadSeq && isCurrent(localProps)) loading.value = false
     }
 }
 
@@ -249,7 +279,17 @@ const svgSrcDoc = computed(() => {
 })
 function togglePreview() {
     if (previewKind.value === null) return
-    previewMode.value = !previewMode.value
+    const next = !previewMode.value
+    if (next && !loading.value && modifiedModel) {
+        content.value = modifiedModel.getValue()
+    }
+    previewMode.value = next
+}
+
+/** 按需读取 modified 侧实时全文（供父组件 ⋮ 菜单复制/发送用，避免每次击键 getValue()）。 */
+function getContent(): string {
+    if (loading.value || result.value?.binary || error.value !== null) return ''
+    return modifiedModel?.getValue() ?? content.value
 }
 
 // 退出预览时以容器真实尺寸显式重排：display:none 往返后 monaco 的自我引用测量
@@ -268,21 +308,32 @@ watch(previewMode, async (on) => {
 async function save(): Promise<boolean> {
     if (!diffEditor || !editable.value || isSaving.value || loading.value) return false
     if (!modifiedModel) return false
+    const savedVersionId = modifiedModel.getAlternativeVersionId()
+    if (savedVersionId === baselineVersionId) return true
     const next = modifiedModel.getValue()
-    if (next === baselineAfter) return true
     const agentAtStart = props.agentId
     const wsPathAtStart = dirtyPath.value
+    const seqAtStart = loadSeq
+    const modelAtStart = modifiedModel
     isSaving.value = true
     try {
         await saveFile(agentAtStart, wsPathAtStart, next)
-        if (agentAtStart === props.agentId && wsPathAtStart === dirtyPath.value) {
-            baselineAfter = next
-            isDirty.value = modifiedModel.getValue() !== baselineAfter
-            // git 刷新守门同 WorkspaceFileView：save 往返期间可能已切 agent
-            // （ensureAgent → reset 过），旧 agent 的刷新不得写进新 agent 的 store。
-            if (git.currentAgentId === agentAtStart) {
-                notifyGitFileSaved({ git, agentId: agentAtStart, path: wsPathAtStart })
-            }
+        if (
+            !unmounted
+            && seqAtStart === loadSeq
+            && modifiedModel === modelAtStart
+            && agentAtStart === props.agentId
+            && wsPathAtStart === dirtyPath.value
+        ) {
+            baselineVersionId = savedVersionId
+            isDirty.value = modifiedModel.getAlternativeVersionId() !== baselineVersionId
+            content.value = previewMode.value ? modifiedModel.getValue() : next
+        }
+        // git 刷新守门同 WorkspaceFileView：文件已成功落盘，即便期间切了 staged/commit
+        // 或其他文件，只要 store 仍归属本 agent 就应刷新 git；若已切 agent（ensureAgent
+        // → reset 过），旧 agent 的刷新不得写进新 agent 的 store。
+        if (git.currentAgentId === agentAtStart) {
+            notifyGitFileSaved({ git, agentId: agentAtStart, path: wsPathAtStart })
         }
         toast.success(t('workspace.fileSaved'))
         return true
@@ -315,9 +366,7 @@ const showEmptyDiff = computed(() => {
 })
 
 onMounted(() => {
-    ensureEditor()
     setupResizeObserver()
-    ensureMonacoThemeSync()
     load()
 })
 
@@ -328,7 +377,7 @@ watch(
         // 以新路径写进全局 dirty 槽（fetch 失败时不重置则永久残留）。重拉落地后
         // 按新 baseline 重算。WorkspaceFileView 修过一模一样的 bug（同款防护）。
         isDirty.value = false
-        baselineAfter = ''
+        baselineVersionId = 0
         // 预览模式与内容同步重置：避免切到不可预览文件后 Preview 按钮消失但 iframe 残留
         //（同 WorkspaceFileView 的 path 切换重置）。
         previewMode.value = false
@@ -348,6 +397,8 @@ watch(
 )
 
 onBeforeUnmount(() => {
+    unmounted = true
+    loadSeq++
     // 组件卸载时主动清一次全局 dirty 槽（viewer.close() 也会干，这里是底）。
     viewer.setDirty(null)
     resizeObserver?.disconnect()
@@ -372,8 +423,9 @@ defineExpose({
     previewMode,
     togglePreview,
     getUnifiedDiff,
-    /** modified 侧实时内容（onDidChangeContent 同步）：viewer ⋮ 菜单「复制内容」用 */
+    /** modified 侧内容（load/save/preview 时同步）；实时全文请优先调 getContent() */
     content,
+    getContent,
     isDirty,
     isSaving,
     save,

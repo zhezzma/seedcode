@@ -116,13 +116,7 @@ export const triggerNotify = (title: string, body: string, sessionKey: string) =
         }
         else {
             showInAppNotification(title, body, sessionKey)
-            Notification.requestPermission().then((permission) => {
-                if (permission === 'granted') {
-                    showNativeNotification(title, body, sessionKey)
-                } else {
-                    showInAppNotification(title, body, sessionKey)
-                }
-            })
+            void Notification.requestPermission()
         }
     } catch (error) {
         console.error('Notification logic error:', error)

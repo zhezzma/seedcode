@@ -4,7 +4,6 @@ import assert from 'node:assert/strict'
 import {
     extractUserText,
     consumeQueueHead,
-    consumeRemovedEcho,
     consumeInFlightSend,
     toPendingItems,
     applyQueueSnapshot,
@@ -170,97 +169,33 @@ test('applyQueueSnapshot applies when either side has no rev yet (bootstrap)', (
     assert.deepEqual(sd2.pendingQueue, [])
 })
 
-// ==================== 快照移除缓存 + 回显补齐（consumeRemovedEcho） ====================
-// 服务端 WS 删除快照恒先于 SSE 回显到达（账本监听器先注册，广播早于 SSE 转发）：
-// 快照先撤掉排队条目，随后的 message_start 回显 consumeQueueHead 必然 miss——
-// 回显凭移除缓存补齐正式气泡，否则长 run 期间消息在聊天区隐身。
+// ==================== 在途本地发送判别（防本机发送回显双气泡回归） ====================
+// 判别凭据：正常 sendMessage / retry / edit 启动时登记在途文本，回显命中在途登记即跳过
+// 队头转正与兜底补齐（乐观气泡/乐观分支已覆盖）；非本地发起的 drain 回显不命中在途登记。
 
-test('applyQueueSnapshot records removed entries for echo compensation', () => {
-    const sd: any = {
-        pendingQueue: [
-            { id: 'a', mode: 'steer', text: 'x', timestamp: 1 },
-            { id: 'b', mode: 'follow', text: 'y', timestamp: 1 },
-        ],
-        queueRev: 5,
-    }
-    applyQueueSnapshot(sd, 6, [{ id: 'b', mode: 'followUp', text: 'y' }])
-    assert.deepEqual(sd.queueRemovedEchoes?.map((e: any) => e.text), ['x'])
-})
-
-test('stale snapshots rejected by rev gate must not pollute the removal cache', () => {
-    const sd: any = { pendingQueue: [{ id: 'a', mode: 'steer', text: 'x', timestamp: 1 }], queueRev: 9 }
-    applyQueueSnapshot(sd, 8, []) // 旧快照被门禁丢弃：缓存不得记录其移除
-    assert.ok((sd.queueRemovedEchoes ?? []).every((e: any) => e.text !== 'x'))
-    assert.equal(sd.pendingQueue.length, 1)
-    assert.equal(sd.queueRev, 9)
-})
-
-test('consumeRemovedEcho consumes one matching entry per echo (multi same-text)', () => {
-    const sd: any = { pendingQueue: [], queueRemovedEchoes: [{ text: 'x', at: Date.now() }, { text: 'x', at: Date.now() }] }
-    assert.equal(consumeRemovedEcho(sd, 'x'), true)
-    assert.equal(consumeRemovedEcho(sd, 'x'), true)
-    assert.equal(consumeRemovedEcho(sd, 'x'), false)
-})
-
-test('consumeRemovedEcho ignores expired entries (no false bubble for coincidental prompt)', () => {
-    const stale = Date.now() - 61_000
-    const sd: any = { pendingQueue: [], queueRemovedEchoes: [{ text: 'x', at: stale }] }
-    assert.equal(consumeRemovedEcho(sd, 'x'), false)
-    // 缓存本身不被过期条目破坏
-    assert.equal(sd.queueRemovedEchoes.length, 1)
-})
-
-test('consumeRemovedEcho returns false for empty text or missing buffer', () => {
-    assert.equal(consumeRemovedEcho({ pendingQueue: [] }, 'x'), false)
-    assert.equal(consumeRemovedEcho({ pendingQueue: [], queueRemovedEchoes: [{ text: 'x', at: Date.now() }] }, ''), false)
-})
-
-test('applyQueueSnapshot prunes expired echoes and caps the buffer', () => {
-    const stale = Date.now() - 61_000
-    const sd: any = { pendingQueue: [], queueRev: 1, queueRemovedEchoes: [{ text: 'stale', at: stale }] }
-    // 一次移除 40 条，超过 CAP=32：只剩最新 32 条，过期条目已被清琀
-    const entries = Array.from({ length: 40 }, (_, i) => ({ id: `e${i}`, mode: 'steer' as const, text: `t${i}` }))
-    applyQueueSnapshot(sd, 2, [])
-    assert.equal(sd.queueRemovedEchoes?.length, 0)
-    sd.pendingQueue = entries.map(e => ({ ...e, timestamp: 2 }))
-    applyQueueSnapshot(sd, 3, [])
-    assert.ok(sd.queueRemovedEchoes.length <= 32)
-    assert.ok(sd.queueRemovedEchoes.every((e: any) => e.text !== 'stale'))
-})
-
-// ==================== 在途本地发送判别（removedEcho 误补双气泡回归） ====================
-// 根因：applyQueueSnapshot 把手动 DELETE / abort 清账的条目也记入 queueRemovedEchoes，
-// 但这些条目永不投递、永无回显。残留文本（TTL 内）与后续正常 sendMessage 回显
-// 同文本时 consumeRemovedEcho 误命中 → 回显处理器在乐观气泡之外补了第二个正式气泡。
-// 判别凭据：正常 sendMessage 启动时登记在途文本，回显命中在途登记即跳过补齐。
-
-test('删除排队消息后发送同文本新消息：回显凭在途登记跳过 removedEcho 补齐（不双气泡）', () => {
-    // 复现时序：busy 排队 X → 删除 X（快照移除 → removedEchoes 记入 X）→
-    // 中止 → idle 发送同文本 X（正常 sendMessage：乐观气泡 + 在途登记）→ 回显 X
+test('删除排队消息后发送同文本新消息：回显凭在途登记跳过补齐（不双气泡）', () => {
+    // 复现时序：busy 排队 X → 删除 X（快照移除）→ 中止 → idle 发送同文本 X（正常 sendMessage：乐观气泡 + 在途登记）→ 回显 X
     const target: QueueSnapshotTarget & { inFlightSendTexts?: string[] } = { pendingQueue: [] }
     target.pendingQueue = [item({ id: 'e1', text: 'X' })]
     applyQueueSnapshot(target, 2, [])
-    assert.deepEqual(target.queueRemovedEchoes?.map(e => e.text), ['X'])
+    assert.equal(target.pendingQueue.length, 0)
 
     // 正常 sendMessage 启动：登记在途发送文本（整体替换）
     target.inFlightSendTexts = ['X']
 
     // 回显到达：队列已空，consumeQueueHead miss
     assert.equal(consumeQueueHead(target.pendingQueue, 'X'), null)
-    // 在途登记命中 → 调用方必须跳过 removedEcho 补齐（乐观气泡已覆盖）
+    // 在途登记命中 → 调用方必须跳过兜底补齐（乐观气泡已覆盖）
     assert.equal(consumeInFlightSend(target, 'X'), true)
     // 登记一次性消费：同文本的第二条回显不再被在途登记误判
     assert.equal(consumeInFlightSend(target, 'X'), false)
 })
 
-test('在途登记不影响非本地发起的 drain 回显（removedEcho 补齐保持）', () => {
-    // 排队 X 在途 → drain（WS 快照先移除）→ removedEchoes 记入 X；
-    // 本窗口没有为 X 发起过 sendMessage（drain 是服务端行为，无在途登记）
+test('在途登记不影响非本地发起的 drain 回显', () => {
+    // 排队 X 在途 → drain（WS 快照先移除）→ 本窗口没有为 X 发起过 sendMessage（drain 是服务端行为，无在途登记）
     const target: QueueSnapshotTarget & { inFlightSendTexts?: string[] } = { pendingQueue: [] }
     target.pendingQueue = [item({ id: 'e1', text: 'X' })]
     applyQueueSnapshot(target, 2, [])
 
     assert.equal(consumeInFlightSend(target, 'X'), false)
-    // removedEcho 补齐照常命中（长 run 隐身窗口的补齐链路不受影响）
-    assert.equal(consumeRemovedEcho(target, 'X'), true)
 })

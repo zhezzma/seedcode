@@ -65,11 +65,11 @@ const { saveBlob, saveUrlToSystemFile } = await import(
     pathToFileURL(path.join(repoRoot, 'src/utils/fileDownload.ts')).href
 )
 
-test('saveBlob（Android Tauri）：大文件绕开 fs 插件 writeFile，改走 write_download_file 传 base64', async () => {
+test('saveBlob（Android Tauri）：绕开 fs 插件 writeFile，按 4MB 分块走 write_download_chunk 传 base64（含空 Blob 与跨块边界）', async () => {
     // 根因回归：Android 上 wry 读不了自定义协议请求体，fs 插件 writeFile 的
     // Uint8Array 被 IPC 序列化成 JSON 数字数组——32MB 文件膨胀成 100MB+ 字符串，
-    // Array.from + JSON.stringify 全程同步冻结 WebView 主线程数十秒。
-    // 修复后安卓分支必须改走自家 base64 命令，且不再发 plugin:fs|write_file。
+    // Array.from + JSON.stringify 全程同步冻结 WebView 主线程数十秒；
+    // 整块 write_download_file 已收口移除，统一按 4MB 分块走 write_download_chunk。
     invokeCalls.length = 0
     setNavigator(ANDROID_WV_UA)
 
@@ -77,16 +77,41 @@ test('saveBlob（Android Tauri）：大文件绕开 fs 插件 writeFile，改走
     const savedPath = await saveBlob(blob, 'app-release-signed.apk')
 
     assert.equal(invokeCalls.length, 1, `expected exactly 1 invoke, got ${JSON.stringify(invokeCalls.map(c => c.cmd))}`)
-    assert.equal(invokeCalls[0].cmd, 'write_download_file')
-    // 载荷：文件名 + 剥掉 data URL 前缀的纯 base64（与 write_share_cache_file 同款契约）
+    assert.equal(invokeCalls[0].cmd, 'write_download_chunk')
+    // 载荷：文件名 + 剥掉 data URL 前缀的纯 base64 + 首块 append=false
     assert.deepEqual(invokeCalls[0].args, {
         fileName: 'app-release-signed.apk',
         base64Data: 'AAEC/w==',
+        append: false,
     })
-    // 绝不能再走 fs 插件 writeFile（JSON 数字数组 IPC 的冻结源头）
+    // 绝不能再走 fs 插件 writeFile 或已移除的 write_download_file
     assert.ok(!invokeCalls.some(c => c.cmd === 'plugin:fs|write_file'))
-    // 返回落盘绝对路径（供 toast 展示）
+    assert.ok(!invokeCalls.some(c => c.cmd === 'write_download_file'))
     assert.equal(savedPath, '/storage/emulated/0/Download/mock.apk')
+
+    // 空 Blob 边界：单次 append=false 空块调用建出空文件
+    invokeCalls.length = 0
+    const emptySaved = await saveBlob(new Blob([]), 'empty.bin')
+    assert.equal(invokeCalls.length, 1)
+    assert.equal(invokeCalls[0].cmd, 'write_download_chunk')
+    assert.deepEqual(invokeCalls[0].args, {
+        fileName: 'empty.bin',
+        base64Data: '',
+        append: false,
+    })
+    assert.equal(emptySaved, '/storage/emulated/0/Download/mock.apk')
+
+    // 超过 4MB 的大 Blob：切为首块 append=false + 后续 append=true
+    invokeCalls.length = 0
+    const largeBlob = new Blob([new Uint8Array(4 * 1024 * 1024 + 3)])
+    await saveBlob(largeBlob, 'large.bin')
+    assert.equal(invokeCalls.length, 2)
+    assert.equal(invokeCalls[0].cmd, 'write_download_chunk')
+    assert.equal((invokeCalls[0].args as any).append, false)
+    assert.equal((invokeCalls[0].args as any).base64Data.length, Math.ceil((4 * 1024 * 1024) / 3) * 4)
+    assert.equal(invokeCalls[1].cmd, 'write_download_chunk')
+    assert.equal((invokeCalls[1].args as any).append, true)
+    assert.equal((invokeCalls[1].args as any).base64Data.length, 4)
 })
 
 test('saveBlob（桌面 Tauri）：仍走 fs 插件 writeFile 原始字节通道，零回归', async () => {
@@ -104,6 +129,7 @@ test('saveBlob（桌面 Tauri）：仍走 fs 插件 writeFile 原始字节通道
     // path 放在 headers（fs 插件 writeFile 的既有契约），目标为 Download 直写
     const headers = (invokeCalls[0].options as { headers?: Record<string, string> })?.headers ?? {}
     assert.equal(headers.path, 'notes.txt')
+    assert.ok(!invokeCalls.some(c => c.cmd === 'write_download_chunk'))
     assert.ok(!invokeCalls.some(c => c.cmd === 'write_download_file'))
     assert.equal(savedPath, 'notes.txt')
 })
@@ -194,25 +220,44 @@ test('saveUrlToSystemFile（Android Tauri）：非 2xx 解析服务端 {error} �
     }
 })
 
+test('saveUrlToSystemFile（Android Tauri）：响应体无流（!reader）直接抛明确错误，不退回整块 OOM 路径', async () => {
+    invokeCalls.length = 0
+    setNavigator(ANDROID_WV_UA)
+    const originalFetch = (globalThis as any).fetch
+    ;(globalThis as any).fetch = async () => ({
+        ok: true,
+        status: 200,
+        body: null,
+        blob: async () => new Blob([new Uint8Array([1, 2, 3])]),
+    })
+    try {
+        await assert.rejects(
+            saveUrlToSystemFile('http://gw/x', undefined, 'no-stream.bin'),
+            /Streaming response body is unavailable/,
+        )
+        assert.equal(invokeCalls.length, 0)
+    } finally {
+        ;(globalThis as any).fetch = originalFetch
+    }
+})
+
 // ─── 结构 / 配置一致性 ───
 
-test('lib.rs：write_download_file 命令存在、已注册、base64 解码、安卓写公共下载目录', () => {
-    assert.match(libRs, /fn write_download_file/)
-    assert.match(libRs, /write_download_file,/, 'must be registered in generate_handler')
-    assert.match(libRs, /decode\(base64_data\)/)
+test('lib.rs：冗余的整块 write_download_file 已收口删除，由 write_download_chunk 统一承载', () => {
+    assert.doesNotMatch(libRs, /fn write_download_file/)
+    assert.doesNotMatch(libRs, /^\s*write_download_file,\s*$/m)
+    assert.match(libRs, /fn write_download_chunk/)
+    assert.match(libRs, /write_download_chunk,/, 'must be registered in generate_handler')
+    assert.match(libRs, /decode\(&base64_data\)/)
+    assert.match(libRs, /drop\(base64_data\);/)
     // 安卓 home_dir 在 tauri 解析为外置存储根 /storage/emulated/0，join("Download")
     // 即公共下载目录——与前端旧 getTauriDownloadTarget 的落点严格一致
     assert.match(libRs, /home_dir\(\)[\s\S]{0,120}join\("Download"\)/)
     // 桌面分支解析 download_dir（双分支都要在对应平台编译）
     assert.match(libRs, /download_dir\(\)/)
-})
-
-test('lib.rs：write_download_chunk 命令存在、已注册、append/truncate 二选一、与整块共用目标路径', () => {
-    assert.match(libRs, /fn write_download_chunk/)
-    assert.match(libRs, /write_download_chunk,/, 'must be registered in generate_handler')
-    // append 与 truncate 互斥，不能同时置位（std 在部分平台报错）
+    // append 与 truncate 互斥，不能同时置位（std 在部分平台报错）；仅首块 !append 建目录
+    assert.match(libRs, /if !append \{\s*if let Some\(dir\) = path\.parent\(\) \{\s*std::fs::create_dir_all\(dir\)/)
     assert.match(libRs, /if append \{\s*options\.append\(true\);\s*\} else \{\s*options\.truncate\(true\);/)
-    // 分块与整块共用目录/消毒逻辑，落点一致
     assert.match(libRs, /fn download_target_path/)
     assert.match(libRs, /download_target_path\(&app, &file_name\)/)
 })

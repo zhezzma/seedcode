@@ -10,25 +10,54 @@ const { t } = useI18n()
 const visible = isDesktopTauri
 
 // 最大化状态跟随窗口 resize 事件同步（启动即 maximized，靠初始读取对齐图标）
+const RESIZE_SYNC_DEBOUNCE_MS = 100
 const isMaximized = ref(false)
 let win: TauriWindow | null = null
 let unlistenResize: (() => void) | null = null
+let resizeTimer: ReturnType<typeof setTimeout> | null = null
+let disposed = false
+
+const scheduleSyncMaximized = () => {
+    if (disposed) return
+    if (resizeTimer !== null) clearTimeout(resizeTimer)
+    resizeTimer = setTimeout(async () => {
+        resizeTimer = null
+        if (disposed || !win) return
+        try {
+            const maximized = await win.isMaximized()
+            if (!disposed) isMaximized.value = maximized
+        } catch {
+            // 窗口销毁/切换瞬间的 IPC 异常忽略即可
+        }
+    }, RESIZE_SYNC_DEBOUNCE_MS)
+}
 
 onMounted(async () => {
     if (!visible) return
-    const { getCurrentWindow } = await import('@tauri-apps/api/window')
-    win = getCurrentWindow()
     try {
-        isMaximized.value = await win.isMaximized()
-        unlistenResize = await win.onResized(async () => {
-            isMaximized.value = await win!.isMaximized()
-        })
+        const { getCurrentWindow } = await import('@tauri-apps/api/window')
+        if (disposed) return
+        win = getCurrentWindow()
+        const maximized = await win.isMaximized()
+        if (disposed) return
+        isMaximized.value = maximized
+        const unlisten = await win.onResized(scheduleSyncMaximized)
+        if (disposed) {
+            unlisten()
+            return
+        }
+        unlistenResize = unlisten
     } catch (e) {
         console.error('[window-controls] init failed', e)
     }
 })
 
 onUnmounted(() => {
+    disposed = true
+    if (resizeTimer !== null) {
+        clearTimeout(resizeTimer)
+        resizeTimer = null
+    }
     unlistenResize?.()
     unlistenResize = null
 })

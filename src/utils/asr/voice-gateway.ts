@@ -183,7 +183,7 @@ export class VoiceGatewayASRService implements ASREngine {
             return
         }
 
-        const listenerHandle = await Promise.resolve(this.ws.addListener((msg: any) => {
+        this.listenerCleanup = this.ws.addListener((msg: any) => {
             if (msg.type === 'Text') {
                 try {
                     const message = JSON.parse(msg.data as string)
@@ -241,29 +241,7 @@ export class VoiceGatewayASRService implements ASREngine {
 
                 this.cleanup()
             }
-        }) as any)
-
-        this.listenerCleanup = this.resolveListenerCleanup(listenerHandle)
-    }
-
-    private resolveListenerCleanup(listenerHandle: any): (() => void) | null {
-        if (typeof listenerHandle === 'function') {
-            return listenerHandle
-        }
-
-        if (listenerHandle && typeof listenerHandle.unlisten === 'function') {
-            return () => {
-                listenerHandle.unlisten()
-            }
-        }
-
-        if (listenerHandle && typeof listenerHandle.remove === 'function') {
-            return () => {
-                listenerHandle.remove()
-            }
-        }
-
-        return null
+        })
     }
 
     private cleanup(): void {

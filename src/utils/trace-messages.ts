@@ -25,7 +25,7 @@ export function projectTraceEntriesToMessages(
         if (!entry || typeof entry !== 'object') continue
         const role = entry.role
         if (role === 'toolResult') {
-            const callId = entry.toolCallId || entry.id
+            const callId = entry.toolCallId
             const target = callId ? toolBlocksById.get(callId) : undefined
             if (target && target.type === 'tool') {
                 target.toolResult = entry.content
@@ -73,7 +73,7 @@ export function projectTraceEntriesToMessages(
             }
         }
         out.push({
-            id: raw?.id || entry.id || entry.entryId || `trace-${i}`,
+            id: raw?.id || entry.id || `trace-${i}`,
             role,
             blocks,
             timestamp: entry.timestamp ?? raw?.timestamp,

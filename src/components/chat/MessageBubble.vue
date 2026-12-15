@@ -371,7 +371,7 @@ const extBlockViewMap = computed(() => {
                         <!-- A2UI Action Block（用户对交互面板的操作记录） -->
                         <div v-else-if="block.type === 'a2ui-action'" class="my-1 min-w-[240px] max-w-sm">
                             <div
-                                class="collapse collapse-arrow border border-base-content/10 bg-base-200/50 backdrop-blur-sm shadow-sm rounded-lg">
+                                class="collapse collapse-arrow border border-base-content/10 bg-base-200/50 shadow-sm rounded-lg">
                                 <input type="checkbox" />
                                 <div class="collapse-title p-2 min-h-0 flex items-center gap-2">
                                     <span class="text-lg opacity-80">⚡</span>
@@ -441,7 +441,7 @@ const extBlockViewMap = computed(() => {
                             </div>
                             <!-- Download Button -->
                             <button @click.stop="downloadImage(imgBlock.src)"
-                                class="absolute top-2 right-2 p-1.5 rounded-full bg-black/40 text-white backdrop-blur-sm border border-white/20 hover:bg-black/60 md:opacity-0 group-hover/att:opacity-100 transition-opacity z-10"
+                                class="absolute top-2 right-2 p-1.5 rounded-full bg-black/40 text-white border border-white/20 hover:bg-black/60 md:opacity-0 group-hover/att:opacity-100 transition-opacity z-10"
                                 :title="$t('chat.downloadImage')">
                                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2"
                                     stroke="currentColor" class="w-4 h-4">
@@ -577,7 +577,7 @@ const extBlockViewMap = computed(() => {
                             </div>
                             <!-- Download Button -->
                             <button @click.stop="downloadImage(resolveDisplayImageSrc(imgBlock.source))"
-                                class="absolute top-2 right-2 p-1.5 rounded-full bg-black/40 text-white backdrop-blur-sm border border-white/20 hover:bg-black/60 md:opacity-0 group-hover/att:opacity-100 transition-opacity z-10"
+                                class="absolute top-2 right-2 p-1.5 rounded-full bg-black/40 text-white border border-white/20 hover:bg-black/60 md:opacity-0 group-hover/att:opacity-100 transition-opacity z-10"
                                 :title="$t('chat.downloadImage')">
                                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2"
                                     stroke="currentColor" class="w-4 h-4">

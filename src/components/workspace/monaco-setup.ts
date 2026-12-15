@@ -18,6 +18,12 @@ import JsonWorker from 'monaco-editor/esm/vs/language/json/json.worker?worker'
 import CssWorker from 'monaco-editor/esm/vs/language/css/css.worker?worker'
 import HtmlWorker from 'monaco-editor/esm/vs/language/html/html.worker?worker'
 import TsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker'
+export {
+    EXT_TO_LANG,
+    languageFromPath,
+    guessLanguageFromContent,
+    resolveLanguageId,
+} from './monaco-languages'
 
 declare global {
     interface Window {
@@ -35,52 +41,6 @@ if (typeof self !== 'undefined' && !self.MonacoEnvironment) {
             return new EditorWorker()
         },
     }
-}
-
-/** 文件扩展名 → Monaco language id */
-const EXT_TO_LANG: Record<string, string> = {
-    ts: 'typescript', tsx: 'typescript',
-    js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript',
-    vue: 'html', // monaco 内置没有 vue，用 html 高亮 template / script 标签
-    py: 'python',
-    rs: 'rust',
-    go: 'go',
-    java: 'java',
-    kt: 'kotlin',
-    swift: 'swift',
-    rb: 'ruby',
-    php: 'php',
-    cs: 'csharp',
-    cpp: 'cpp', cc: 'cpp', cxx: 'cpp',
-    c: 'c', h: 'c',
-    css: 'css', scss: 'scss', sass: 'scss', less: 'less',
-    html: 'html', htm: 'html',
-    xml: 'xml', svg: 'xml',
-    json: 'json',
-    yaml: 'yaml', yml: 'yaml',
-    md: 'markdown', markdown: 'markdown',
-    sql: 'sql',
-    sh: 'shell', bash: 'shell', zsh: 'shell',
-    ps1: 'powershell',
-    dockerfile: 'dockerfile',
-    ini: 'ini',
-    toml: 'ini',
-    conf: 'ini',
-    r: 'r',
-    dart: 'dart',
-    lua: 'lua',
-    perl: 'perl',
-}
-
-export function languageFromPath(path: string): string {
-    if (!path) return 'plaintext'
-    const fileName = path.replace(/\\/g, '/').split('/').pop() || path
-    const lower = fileName.toLowerCase()
-    // 无扩展名的特殊文件
-    if (lower === 'dockerfile') return 'dockerfile'
-    if (lower === 'makefile') return 'makefile'
-    const ext = lower.includes('.') ? lower.split('.').pop()! : ''
-    return EXT_TO_LANG[ext] || 'plaintext'
 }
 
 /** 根据 daisyUI 当前主题决定 Monaco 主题 */
@@ -103,52 +63,6 @@ export function ensureMonacoThemeSync(): void {
         attributes: true,
         attributeFilter: ['data-theme'],
     })
-}
-
-/** 无路径时（纯文本预览）按内容特征猜 monaco language id。
- *  仅做轻量启发式：JSON / HTML / XML，其余回退 plaintext（够用，避免引入完整语言探测）。 */
-export function guessLanguageFromContent(text: string): string {
-    if (!text) return 'plaintext'
-    const firstLine = text.trimStart().split('\n')[0]?.trim() ?? ''
-    if (/^<!doctype\s+html/i.test(firstLine) || /^<html[\s>]/i.test(firstLine)) return 'html'
-    if (/^<\?xml\s/i.test(firstLine)) return 'xml'
-    if (/^<(template|script|style)[\s>]/i.test(firstLine)) return 'html'
-    if (/^\s*[{\[]/.test(firstLine)) {
-        try { JSON.parse(text.trimStart()); return 'json' } catch { /* not json */ }
-    }
-    return 'plaintext'
-}
-
-/** 代码块语言标签（markdown fence 的 info string）→ monaco language id。
- *  标签是语言「名」（python / javascript），不是文件扩展名，故独立于 EXT_TO_LANG。
- *  纯查表、不调 monaco 运行时：既避免在 worker / 测试上下文拉起 monaco，也保证可测。
- *  未知标签回退 plaintext（monaco 不认的语言 id 不会报错，但显式回退更可控）。 */
-const LANG_LABEL_TO_ID: Record<string, string> = {
-    javascript: 'javascript', js: 'javascript', jsx: 'javascript', mjs: 'javascript',
-    typescript: 'typescript', ts: 'typescript', tsx: 'typescript',
-    python: 'python', py: 'python',
-    rust: 'rust', rs: 'rust',
-    go: 'go', golang: 'go',
-    java: 'java', kotlin: 'kotlin', swift: 'swift',
-    ruby: 'ruby', rb: 'ruby', php: 'php',
-    csharp: 'csharp', 'c#': 'csharp', cs: 'csharp',
-    cpp: 'cpp', 'c++': 'cpp', cc: 'cpp', cxx: 'cpp', c: 'c', h: 'c',
-    css: 'css', scss: 'scss', sass: 'scss', less: 'less',
-    html: 'html', htm: 'html', xml: 'xml', svg: 'xml',
-    json: 'json', yaml: 'yaml', yml: 'yaml',
-    markdown: 'markdown', md: 'markdown',
-    sql: 'sql',
-    shell: 'shell', sh: 'shell', bash: 'shell', zsh: 'shell', shellscript: 'shell',
-    powershell: 'powershell', ps1: 'powershell',
-    dockerfile: 'dockerfile',
-    ini: 'ini', toml: 'ini', conf: 'ini',
-    r: 'r', dart: 'dart', lua: 'lua', perl: 'perl',
-    plaintext: 'plaintext', text: 'plaintext', txt: 'plaintext',
-}
-
-export function resolveLanguageId(label: string): string {
-    const l = (label || '').trim().toLowerCase()
-    return l ? (LANG_LABEL_TO_ID[l] ?? 'plaintext') : 'plaintext'
 }
 
 /** 文件查看器共享的编辑器排版/显示配置。

@@ -25,7 +25,7 @@ serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 
 tokio = { version = "1", features = ["sync", "time", "macros"] }
-tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
+tokio-tungstenite = { version = "0.28", features = ["native-tls"] }
 futures-util = "0.3"
 # seedui:// 协议 handler 路径 percent 解码（web-static.ts 对齐）；依赖树里 tauri/url 已带，零额外编译
 percent-encoding = "2"

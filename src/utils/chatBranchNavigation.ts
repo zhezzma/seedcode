@@ -19,10 +19,6 @@ export interface SessionTreeEntry {
     id: string
     parentId: string | null
     type: string
-    message?: {
-        role?: string
-        [key: string]: any
-    } | null
     [key: string]: any
 }
 

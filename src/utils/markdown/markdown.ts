@@ -12,17 +12,24 @@ const syncRenderer = createMarkdownItInstance({
     }
 })
 
+const renderMermaidHtml = async (renderedHtml: string): Promise<string> => {
+    if (!renderedHtml.includes('mermaid-loading')) {
+        return renderedHtml
+    }
+    const { initializeMermaid, renderMermaidDiagrams } = await import('./mermaid-render')
+    initializeMermaid()
+    return renderMermaidDiagrams(renderedHtml)
+}
+
 const md = {
-    // 异步渲染：先同步渲染，仅含 mermaid 图表时按需懒加载 mermaid 渲染模块
+    // 异步渲染：先同步渲染，仅含待渲染 mermaid 图表时按需懒加载 mermaid 渲染模块
     render: async (text: string): Promise<string> => {
         const renderedHtml = syncRenderer.render(text || "", { source: text })
-        if (!renderedHtml.includes('mermaid-diagram')) {
-            return renderedHtml
-        }
-        const { initializeMermaid, renderMermaidDiagrams } = await import('./mermaid-render')
-        initializeMermaid()
-        return renderMermaidDiagrams(renderedHtml)
+        return renderMermaidHtml(renderedHtml)
     },
+
+    // 直接消费已有 syncHtml 做 mermaid 异步渲染，避免二次 markdown-it parse/highlight
+    renderMermaidHtml,
 
     // 同步渲染方法（不处理mermaid图表）
     renderSync: (text: string): string => {

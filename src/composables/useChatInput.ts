@@ -1,4 +1,4 @@
-import { computed, ref, watch, nextTick } from 'vue'
+import { computed, ref, watch, nextTick, toRaw } from 'vue'
 import { SpeechRecognitionService } from '../utils/asr/speechRecognition'
 import { takeAudioControl, releaseAudioControl } from '../utils/audioManager'
 import { useUiSettingsStore } from '../stores/setting'
@@ -375,7 +375,15 @@ watch(inputText, (val) => {
 
 // 附件草稿 watch（模块级，只注册一次）：与 inputText 同款按 session 持久化（图片 dataUrl / 文件内容）。
 // 所有增删/清空/恢复均替换数组引用且无原地修改条目属性，无需 deep 递归追踪大 base64 字段。
+// 记录 restoreSessionDraft 刚写入的数组引用：Vue watch 默认 pre-flush（微任务异步触发），
+// 按引用跳过可避免切会话恢复附件时触发冗余回写与 MB 级 JSON.stringify。
+let lastRestoredAttachments: typeof attachments.value | null = null
 watch(attachments, (list) => {
+    if (toRaw(list) === lastRestoredAttachments) {
+        lastRestoredAttachments = null
+        return
+    }
+    lastRestoredAttachments = null
     useInputHistoryStore().setDraftAttachments(_sessionKeyResolver?.() || newSessionDraftKeyFor(useUiSettingsStore().activeGatewayId), list)
 })
 
@@ -522,8 +530,10 @@ const restoreSessionDraft = () => {
     const key = _sessionKeyResolver?.() || newSessionDraftKeyFor(useUiSettingsStore().activeGatewayId)
     const historyStore = useInputHistoryStore()
     inputText.value = historyStore.getDraft(key)
-    // 附件草稿恢复：id 是运行时标识，重新生成
-    attachments.value = historyStore.getDraftAttachments(key).map(a => ({ ...a, id: createRuntimeId('attachment') }))
+    // 附件草稿恢复：id 是运行时标识，重新生成；记录 raw 数组引用以跳过 watch(attachments) 的冗余回写
+    const restoredAttachments = historyStore.getDraftAttachments(key).map(a => ({ ...a, id: createRuntimeId('attachment') }))
+    lastRestoredAttachments = restoredAttachments
+    attachments.value = restoredAttachments
     // 切换会话退出历史浏览态
     historyIndex.value = -1
     savedDraft.value = ''

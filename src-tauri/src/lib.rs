@@ -56,7 +56,7 @@ fn is_windows_reserved_device_name(name: &str) -> bool {
     )
 }
 
-/// 写盘文件名消毒（write_share_cache_file / write_download_file / write_download_chunk 共用）：
+/// 写盘文件名消毒（write_share_cache_file / write_download_chunk 共用）：
 /// JS 层已消毒，这里是防路径穿越与非法落盘名的最后一道兜底。
 /// - `/`、`\`、`:`、Windows 非法字符 `< > " | ? *`、控制字符 → `_`：`Path::join` 不规范化
 ///   `..`，且在 Windows 上遇到 `D:` 盘符前缀或 `\\server\share` UNC 前缀会**整体替换基目录**
@@ -86,20 +86,52 @@ fn sanitize_file_name(file_name: &str) -> Result<String, String> {
     Ok(cleaned.to_string())
 }
 
+#[cfg(desktop)]
+const MAX_CLIPBOARD_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+
+#[cfg(desktop)]
+async fn run_clipboard_op<F>(app: tauri::AppHandle, op: F) -> Result<(), String>
+where
+    F: FnOnce(&mut arboard::Clipboard) -> Result<(), arboard::Error> + Send + 'static,
+{
+    #[cfg(target_os = "macos")]
+    {
+        // macOS 保守保留在主线程执行，防止部分版本 NSPasteboard 主线程断言失败
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            let res = arboard::Clipboard::new()
+                .and_then(|mut clipboard| op(&mut clipboard))
+                .map_err(|err| err.to_string());
+            let _ = tx.send(res);
+        })
+        .map_err(|err| err.to_string())?;
+        rx.await.map_err(|err| err.to_string())?
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        tauri::async_runtime::spawn_blocking(move || {
+            arboard::Clipboard::new()
+                .and_then(|mut clipboard| op(&mut clipboard))
+                .map_err(|err| err.to_string())
+        })
+        .await
+        .map_err(|err| err.to_string())?
+    }
+}
+
 // 原生剪贴板写入。WebView 的 navigator.clipboard 异步写入会被 Windows
 // 剪贴板历史服务（Win+V）排除，前端复制统一走这两个命令；
 // 移动端不支持原生写入，返回错误由前端回退 WebView API。
 #[tauri::command]
-fn write_clipboard_text(text: String) -> Result<(), String> {
+async fn write_clipboard_text(app: tauri::AppHandle, text: String) -> Result<(), String> {
     #[cfg(desktop)]
     {
-        arboard::Clipboard::new()
-            .and_then(|mut clipboard| clipboard.set_text(text))
-            .map_err(|err| err.to_string())
+        run_clipboard_op(app, move |clipboard| clipboard.set_text(text)).await
     }
     #[cfg(mobile)]
     {
-        let _ = text;
+        let _ = (app, text);
         Err("write_clipboard_text is only supported on desktop".into())
     }
 }
@@ -126,12 +158,25 @@ async fn write_clipboard_image(
             let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
                 return Err("write_clipboard_image expects raw RGBA bytes".into());
             };
+            if bytes.len() > MAX_CLIPBOARD_IMAGE_BYTES {
+                return Err(format!(
+                    "clipboard image exceeds max size of {} bytes (got {})",
+                    MAX_CLIPBOARD_IMAGE_BYTES,
+                    bytes.len()
+                ));
+            }
             let width = parse_clipboard_dim(request.headers(), "x-width")?;
             let height = parse_clipboard_dim(request.headers(), "x-height")?;
             let expected_len = width
                 .checked_mul(height)
                 .and_then(|pixels| pixels.checked_mul(4))
                 .ok_or_else(|| "image dimensions overflow".to_string())?;
+            if expected_len > MAX_CLIPBOARD_IMAGE_BYTES {
+                return Err(format!(
+                    "clipboard image exceeds max size of {} bytes (got {})",
+                    MAX_CLIPBOARD_IMAGE_BYTES, expected_len
+                ));
+            }
             if width == 0 || height == 0 || bytes.len() != expected_len {
                 return Err(format!(
                     "invalid RGBA buffer length: got {}, expected {} ({}x{})",
@@ -144,40 +189,15 @@ async fn write_clipboard_image(
             (bytes.clone(), width, height)
         };
 
-        #[cfg(target_os = "macos")]
-        {
-            // macOS 保守保留在主线程执行，防止部分版本 NSPasteboard 主线程断言失败
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            app.run_on_main_thread(move || {
-                let image = arboard::ImageData {
-                    width,
-                    height,
-                    bytes: std::borrow::Cow::Owned(rgba),
-                };
-                let res = arboard::Clipboard::new()
-                    .and_then(|mut clipboard| clipboard.set_image(image))
-                    .map_err(|err| err.to_string());
-                let _ = tx.send(res);
-            })
-            .map_err(|err| err.to_string())?;
-            rx.await.map_err(|err| err.to_string())?
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = app;
-            tauri::async_runtime::spawn_blocking(move || {
-                let image = arboard::ImageData {
-                    width,
-                    height,
-                    bytes: std::borrow::Cow::Owned(rgba),
-                };
-                arboard::Clipboard::new()
-                    .and_then(|mut clipboard| clipboard.set_image(image))
-                    .map_err(|err| err.to_string())
-            })
-            .await
-            .map_err(|err| err.to_string())?
-        }
+        run_clipboard_op(app, move |clipboard| {
+            let image = arboard::ImageData {
+                width,
+                height,
+                bytes: std::borrow::Cow::Owned(rgba),
+            };
+            clipboard.set_image(image)
+        })
+        .await
     }
     #[cfg(mobile)]
     {
@@ -189,16 +209,18 @@ async fn write_clipboard_image(
 // 选中复制（Ctrl+C / 右键菜单）拦截后用的富文本写入：text + html 双格式，
 // 粘贴到支持 HTML 的目标不失格式。见 src/utils/clipboard.ts 的 installNativeCopyInterceptor。
 #[tauri::command]
-fn write_clipboard_html(text: String, html: String) -> Result<(), String> {
+async fn write_clipboard_html(
+    app: tauri::AppHandle,
+    text: String,
+    html: String,
+) -> Result<(), String> {
     #[cfg(desktop)]
     {
-        arboard::Clipboard::new()
-            .and_then(|mut clipboard| clipboard.set_html(html, Some(text)))
-            .map_err(|err| err.to_string())
+        run_clipboard_op(app, move |clipboard| clipboard.set_html(html, Some(text))).await
     }
     #[cfg(mobile)]
     {
-        let _ = (text, html);
+        let _ = (app, text, html);
         Err("write_clipboard_html is only supported on desktop".into())
     }
 }
@@ -237,7 +259,7 @@ async fn write_share_cache_file(
     .map_err(|err| err.to_string())?
 }
 
-// 下载落盘目标路径（write_download_file / write_download_chunk 共用）：
+// 下载落盘目标路径（write_download_chunk 使用）：
 // 文件名消毒兜底防路径穿越（见 sanitize_file_name）；
 // 目录对齐前端旧 getTauriDownloadTarget：Android 的 home_dir 在 tauri 解析为
 // 外置存储根 /storage/emulated/0，join("Download") 即公共下载目录；桌面 download_dir。
@@ -254,42 +276,14 @@ fn download_target_path(
     } else {
         app.path().download_dir().map_err(|err| err.to_string())?
     };
-    std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
     Ok(dir.join(safe_name))
 }
 
-// 下载文件落盘（整块）：base64 解码后写进系统下载目录，返回绝对路径（供前端 toast）。
-// 为什么不走 fs 插件 writeFile：Android 上 wry 读不了自定义协议请求体，IPC 被迫走
-// postMessage JSON 数字数组——大文件（如 32MB APK）的 Uint8Array 被 Array.from +
-// JSON.stringify 展开成百 MB 字符串，同步冻结 WebView 主线程数十秒；base64 串过
-// IPC 体积仅 4/3、无逐元素序列化（与上方 write_share_cache_file 同款规避）。
-// 桌面 fs 插件仍走原始字节通道（octet-stream 无膨胀），前端只在本命令路由安卓。
-// 注意：本命令要求整块过 IPC，百 MB 级文件会 OOM（见下方 write_download_chunk），
-// 前端大文件下载已改走流式分块通道。
-#[tauri::command]
-async fn write_download_file(
-    app: tauri::AppHandle,
-    file_name: String,
-    base64_data: String,
-) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        use base64::Engine as _;
-        let path = download_target_path(&app, &file_name)?;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(base64_data)
-            .map_err(|err| err.to_string())?;
-        std::fs::write(&path, bytes).map_err(|err| err.to_string())?;
-        Ok(path.to_string_lossy().to_string())
-    })
-    .await
-    .map_err(|err| err.to_string())?
-}
-
-// 下载流式分块落盘：整块路径（write_download_file）要求 WebView 一次性持有
-// blob + 4/3 体积 base64 串再过 IPC，大文件（如 237MB debug APK）渲染进程堆峰值
-// ~3.7×文件大小，Android 直接 OOM 崩溃。前端改为 fetch 流式读取、4MB 分块中转，
-// 本命令按块语义写：append=false 首块建文件并截断（重名覆盖），true 追加；
-// 返回最终绝对路径（每块都返回，供 toast）。
+// 下载流式分块落盘：Android 上 wry 读不了自定义协议请求体，fs 插件 writeFile
+// 被迫走 postMessage JSON 数字数组（大文件膨胀 3-4 倍并冻结 WebView 主线程）；
+// 整块 base64 过 IPC 则会让百 MB 文件触发 WebView 堆峰值 ~3.7× OOM。
+// 前端统一改为 4MB 分块经本命令逐块落盘（append=false 首块建目录+建文件并截断，
+// true 追加）；保持无状态命令不建句柄池；解码后显式释放 base64 字符串降低峰值内存。
 #[tauri::command]
 async fn write_download_chunk(
     app: tauri::AppHandle,
@@ -302,8 +296,14 @@ async fn write_download_chunk(
         use std::io::Write as _;
         let path = download_target_path(&app, &file_name)?;
         let bytes = base64::engine::general_purpose::STANDARD
-            .decode(base64_data)
+            .decode(&base64_data)
             .map_err(|err| err.to_string())?;
+        drop(base64_data);
+        if !append {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
+            }
+        }
         let mut options = std::fs::OpenOptions::new();
         options.create(true).write(true);
         // append 与 truncate 互斥（std 同时置位在部分平台报错），按块语义二选一
@@ -482,18 +482,34 @@ pub fn run() {
     // UI 仍可加载，由前端自身呈现服务端连接失败态，而非误导性的"资源缺失"诊断页。
     // 未打包服务端的构建（纯客户端/Android）目录不存在，handler 返回 404 提示页，
     // 但那些构建的窗口走嵌入资产，不会请求本协议。
+    // 用异步版注册 + spawn_blocking 有界线程池：避免同步版在 Windows UI 线程阻塞，
+    // 也避免每请求新建 OS 线程；OnceLock 仅缓存成功解析的 resource_dir（失败不缓存，后续请求可重试），
+    // web 目录仍每请求重新解析以完整保留 -HostUpdateServer 热更新语义。
+    static SEEDUI_RESOURCE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     let builder =
         tauri::Builder::default().register_asynchronous_uri_scheme_protocol("seedui", |ctx, request, responder| {
             // AppHandle 的 clone 是 Arc 级轻量、UriSchemeResponder 内部为 Send 闭包，
-            // 两者与 request 都可安全 move 进工作线程交付
+            // 两者与 request 都可安全 move 进 blocking 池交付
             let app = ctx.app_handle().clone();
-            std::thread::spawn(move || {
-                let resource_dir = app
-                    .path()
-                    .resource_dir()
-                    .unwrap_or_else(|_| PathBuf::from("."));
-                let web_dir = crate::server::resolve_seedagent_dir(&resource_dir, "web/index.html")
-                    .map(|d| d.join("web"));
+            tauri::async_runtime::spawn_blocking(move || {
+                let resource_dir: Option<&std::path::Path> =
+                    if let Some(dir) = SEEDUI_RESOURCE_DIR.get() {
+                        Some(dir.as_path())
+                    } else {
+                        match app.path().resource_dir() {
+                            Ok(dir) => {
+                                let _ = SEEDUI_RESOURCE_DIR.set(dir);
+                                SEEDUI_RESOURCE_DIR.get().map(PathBuf::as_path)
+                            }
+                            Err(err) => {
+                                log::warn!("[ui] failed to resolve resource_dir: {err}");
+                                None
+                            }
+                        }
+                    };
+                let web_dir =
+                    crate::server::resolve_seedagent_dir(resource_dir, "web/index.html")
+                        .map(|d| d.join("web"));
                 let resp = ui::serve_from_web_dir(web_dir.as_deref(), request.uri().path());
                 responder.respond(resp);
             });
@@ -574,8 +590,11 @@ pub fn run() {
 
             app.manage(notify::init(app.handle()));
             let server_manager = server::init(app.handle());
+            let start_server = server_manager.is_bundled();
             app.manage(server_manager);
-            server::start_background(app.handle());
+            if start_server {
+                server::start_background(app.handle());
+            }
             Ok(())
         })
         .on_window_event(|_window, event| match event {
@@ -597,12 +616,10 @@ pub fn run() {
             write_clipboard_image,
             write_clipboard_html,
             write_share_cache_file,
-            write_download_file,
             write_download_chunk,
             open_in_terminal,
             notify::notify_connect,
             notify::notify_disconnect,
-            notify::notify_send,
             notify::notify_check,
             server::server_status,
             server::server_restart

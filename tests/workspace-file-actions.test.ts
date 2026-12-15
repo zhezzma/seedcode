@@ -290,10 +290,11 @@ test('FileTreeNode: 删除后用 viewer.current 检查，路径匹配则关闭 v
     assert.match(src, /viewer\.close\(\)/, 'must close viewer on match')
 })
 
-test('AgentFileTreeNode: 删除后用 viewer.current 检查，类型为 agent-file 才处理', () => {
-    const src = read('src/components/workspace/AgentFileTreeNode.vue')
+test('FileTreeNode (scope=agent): 删除后用 viewer.current 检查，类型为 agent-file 才处理', () => {
+    const src = read('src/components/workspace/FileTreeNode.vue')
     assert.match(src, /useWorkspaceViewer/, 'must read viewer composable')
-    assert.match(src, /cur\.type !== 'agent-file'/, 'agent-file scope must check type=agent-file')
+    assert.match(src, /isAgent\.value \? 'agent-file' : 'file'/, 'agent-file scope must check type=agent-file')
+    assert.match(src, /cur\.type !== expectedType/, 'must guard viewer current type against scope')
 })
 
 test('WorkspaceTabFiles: 根目录 toolbar 提供 New File / New Dir 按钮', () => {

@@ -24,15 +24,14 @@ function userEchoBranch(): string {
     return source.slice(start, end)
 }
 
-test('user 回显三级消费链：队列转正 → removedEcho 补齐 → 兜底追加（goal 续跑条目）', () => {
+test('user 回显消费链：队列转正 → 兜底追加（WS 快照先行 drain / goal 续跑条目）', () => {
     const body = userEchoBranch()
     assert.match(body, /consumeQueueHead\(sessionData\.pendingQueue, echoText\)/, '第 1 级：steer/follow-up 队列转正')
-    assert.match(body, /consumeRemovedEcho\(sessionData, echoText\)/, '第 2 级：removedEcho 补齐')
-    // 兜底分支：前两级都不命中 && 非本机在途回显 → 追加正式气泡
+    // 兜底分支：队列未命中 && 非本机在途回显 → 追加正式气泡
     assert.match(
         body,
         /else if \(echoText && !inFlightEcho\) \{[\s\S]*?role: 'user',[\s\S]*?content: echoMsg\.content/,
-        '第 3 级兜底：服务端自发 user 条目（goal 续跑等）追加为正式气泡',
+        '兜底分支：WS 快照先行 drain 与服务端自发 user 条目（goal 续跑等）追加为正式气泡',
     )
 })
 

@@ -19,10 +19,11 @@
  *
  * defineExpose 给父组件用：
  *   isDirty / isSaving / isBinary / isTruncated / isReadOnly / mediaKind
- *   previewMode / togglePreview / content / save
+ *   previewMode / togglePreview / content / getContent / save
  */
 import { ref, watch, onMounted, onBeforeUnmount, useTemplateRef, computed, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
+import type * as monaco from 'monaco-editor'
 import {
     fetchFile, saveFile,
     fetchAgentFile, saveAgentFile,
@@ -34,8 +35,16 @@ import { useToast } from '../../composables/useToast'
 import { useWorkspaceViewer } from '../../composables/useWorkspaceViewer'
 import { useWorkspaceGit } from '../../composables/useWorkspaceGit'
 import { notifyGitFileSaved } from '../../utils/gitSaveRefresh'
-import { monaco, languageFromPath, guessLanguageFromContent, resolveLanguageId, monacoThemeFromDaisy, ensureMonacoThemeSync, MONACO_FILE_EDITOR_OPTIONS } from './monaco-setup'
+import { languageFromPath, guessLanguageFromContent, resolveLanguageId } from './monaco-languages'
 import MarkdownRenderer from '../chat/MarkdownRenderer.vue'
+
+type MonacoSetup = typeof import('./monaco-setup')
+let monacoSetupPromise: Promise<MonacoSetup> | null = null
+const loadMonacoSetup = (): Promise<MonacoSetup> =>
+    (monacoSetupPromise ??= import('./monaco-setup').catch((err) => {
+        monacoSetupPromise = null
+        throw err
+    }))
 
 const props = defineProps<{
     /** agentId：workspace/agent scope 需要（走 agent-scoped API）；absolute/text 不用（传空串）。 */
@@ -87,14 +96,15 @@ const mediaObjectUrl = ref<string | null>(null)
 /** 预览模式（html/svg iframe、md 渲染器）—— true 时预览渲染替换编辑器。
  *  父组件通过 togglePreview() 控制。 */
 const previewMode = ref(false)
-/** 当前 model 的内容（响应式跟随 monaco onDidChangeModelContent 同步） */
+/** 当前预览/加载内容（仅在 load/save 与 previewMode=true 时同步，避免每次击键 O(N) 拼接全文） */
 const content = ref('')
-/** 上一次 load/save 后的原始内容；用于 dirty 比对 */
-const baselineContent = ref('')
-const isDirty = computed(() => content.value !== baselineContent.value)
+/** dirty 态：O(1) 比对 model.getAlternativeVersionId() !== baselineVersionId */
+const isDirty = ref(false)
+let baselineVersionId = 0
 /** 只读条件：强制 readonly / 二进制 / 截断 / load 失败 / 媒体 */
 const isReadOnly = computed(() => props.readonly || isBinary.value || isTruncated.value || mediaKind.value !== null || error.value !== null)
 
+let monacoSetup: MonacoSetup | null = null
 let editor: monaco.editor.IStandaloneCodeEditor | null = null
 /** 当前媒体加载的中止器：切文件/卸载时 abort 旧下载。防两个泄露窗口：
  *  a) 卸载后 fetch 仍完成 → objectURL 无人 revoke（视频量级下被放大）；
@@ -106,19 +116,26 @@ let resizeObserver: ResizeObserver | null = null
 let loadSeq = 0
 let unmounted = false
 
-function ensureEditor() {
-    if (editor || !containerRef.value) return
-    editor = monaco.editor.create(containerRef.value, {
-        value: '',
-        language: 'plaintext',
-        theme: monacoThemeFromDaisy(),
-        readOnly: false, // 默认就能编辑（VSCode 风格）
-        ...MONACO_FILE_EDITOR_OPTIONS,
-    })
-    // Ctrl/Cmd+S → save。Monaco 默认会把 Ctrl+S 给 cmd palette 用，addCommand 直接覆盖。
-    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
-        save()
-    })
+async function ensureEditor(seq: number): Promise<MonacoSetup | null> {
+    if (editor && monacoSetup) return monacoSetup
+    const setup = await loadMonacoSetup()
+    if (unmounted || seq !== loadSeq || !containerRef.value) return null
+    monacoSetup = setup
+    setup.ensureMonacoThemeSync()
+    if (!editor) {
+        editor = setup.monaco.editor.create(containerRef.value, {
+            value: '',
+            language: 'plaintext',
+            theme: setup.monacoThemeFromDaisy(),
+            readOnly: false, // 默认就能编辑（VSCode 风格）
+            ...setup.MONACO_FILE_EDITOR_OPTIONS,
+        })
+        // Ctrl/Cmd+S → save。Monaco 默认会把 Ctrl+S 给 cmd palette 用，addCommand 直接覆盖。
+        editor.addCommand(setup.monaco.KeyMod.CtrlCmd | setup.monaco.KeyCode.KeyS, () => {
+            save()
+        })
+    }
+    return setup
 }
 
 function disposeEditor() {
@@ -136,16 +153,26 @@ function attachModelChangeListener() {
     modelChangeDisposer?.dispose()
     if (!editor) return
     modelChangeDisposer = editor.onDidChangeModelContent(() => {
-        if (!editor) return
-        content.value = editor.getValue()
+        const model = editor?.getModel()
+        if (!model) return
+        isDirty.value = model.getAlternativeVersionId() !== baselineVersionId
+        if (previewMode.value) {
+            content.value = model.getValue()
+        }
     })
+}
+
+/** 按需读取实时全文（供父组件 ⋮ 菜单复制/发送用，避免每次击键 getValue()）。 */
+function getContent(): string {
+    if (loading.value || isBinary.value || mediaKind.value !== null || error.value !== null) return ''
+    return editor?.getValue() ?? content.value
 }
 
 /** text 只读预览模式：直接用 props.content 初始化 model，不 fetch、不 save、不 dirty。
  *  由 isTextMode 分支调用（工具结果预览 / 代码块全屏）。 */
 async function loadText() {
     const seq = ++loadSeq
-    loading.value = false
+    loading.value = !editor || !monacoSetup
     const wasHidden = isBinary.value || mediaKind.value !== null || previewMode.value
     mediaAbort?.abort()
     mediaAbort = null
@@ -158,29 +185,43 @@ async function loadText() {
     isBinary.value = false
     isTruncated.value = false
     previewMode.value = false
-    if (wasHidden || !containerRef.value || containerRef.value.clientWidth === 0 || containerRef.value.clientHeight === 0) {
-        await nextTick()
+    isDirty.value = false
+    baselineVersionId = 0
+    content.value = ''
+    try {
+        if (wasHidden || !containerRef.value || containerRef.value.clientWidth === 0 || containerRef.value.clientHeight === 0) {
+            await nextTick()
+            if (unmounted || seq !== loadSeq) return
+        }
+        const setup = await ensureEditor(seq)
+        if (!setup || !editor) return
+        const text = props.content ?? ''
+        const lang = props.language ? resolveLanguageId(props.language) : guessLanguageFromContent(text)
+        modelChangeDisposer?.dispose()
+        modelChangeDisposer = null
+        let model = editor.getModel()
+        if (model) {
+            setup.monaco.editor.setModelLanguage(model, lang)
+            model.setValue(text)
+        } else {
+            model = setup.monaco.editor.createModel(text, lang)
+            editor.setModel(model)
+        }
+        baselineVersionId = model.getAlternativeVersionId()
+        isDirty.value = false
+        content.value = text
+        attachModelChangeListener()
+        editor.updateOptions({ readOnly: isReadOnly.value })
+        editor.setScrollPosition({ scrollTop: 0 })
+        const el = containerRef.value
+        if (el && el.clientWidth > 0 && el.clientHeight > 0) {
+            editor?.layout({ width: el.clientWidth, height: el.clientHeight })
+        }
+    } catch (e: any) {
         if (unmounted || seq !== loadSeq) return
-    }
-    ensureEditor()
-    if (!editor) return
-    const text = props.content ?? ''
-    const lang = props.language ? resolveLanguageId(props.language) : guessLanguageFromContent(text)
-    const model = editor.getModel()
-    if (model) {
-        monaco.editor.setModelLanguage(model, lang)
-        model.setValue(text)
-    } else {
-        editor.setModel(monaco.editor.createModel(text, lang))
-    }
-    attachModelChangeListener()
-    content.value = text
-    baselineContent.value = text
-    editor.updateOptions({ readOnly: isReadOnly.value })
-    editor.setScrollPosition({ scrollTop: 0 })
-    const el = containerRef.value
-    if (el && el.clientWidth > 0 && el.clientHeight > 0) {
-        editor?.layout({ width: el.clientWidth, height: el.clientHeight })
+        error.value = e?.message || String(e)
+    } finally {
+        if (!unmounted && seq === loadSeq) loading.value = false
     }
 }
 
@@ -190,9 +231,12 @@ async function loadFile(path: string) {
         loading.value = false
         mediaAbort?.abort()
         mediaAbort = null
+        modelChangeDisposer?.dispose()
+        modelChangeDisposer = null
         if (editor) editor.setValue('')
+        isDirty.value = false
+        baselineVersionId = 0
         content.value = ''
-        baselineContent.value = ''
         return
     }
     loading.value = true
@@ -230,8 +274,11 @@ async function loadFile(path: string) {
             mediaKind.value = kind
             mediaObjectUrl.value = URL.createObjectURL(blob)
             // 媒体不过 monaco；baseline/content 置空以免误报 dirty。
+            modelChangeDisposer?.dispose()
+            modelChangeDisposer = null
+            isDirty.value = false
+            baselineVersionId = 0
             content.value = ''
-            baselineContent.value = ''
             editor?.updateOptions({ readOnly: true })
             return
         } catch (e: any) {
@@ -251,32 +298,39 @@ async function loadFile(path: string) {
         if (data.binary) {
             isBinary.value = true
             // 占位空内容 + 强制只读（若此前已创建 editor，清空其 model 避免旧文本滞留内存）
-            if (editor) {
+            modelChangeDisposer?.dispose()
+            modelChangeDisposer = null
+            if (editor && monacoSetup) {
                 const model = editor.getModel()
                 if (model) {
-                    monaco.editor.setModelLanguage(model, 'plaintext')
+                    monacoSetup.monaco.editor.setModelLanguage(model, 'plaintext')
                     model.setValue('')
                 }
                 editor.updateOptions({ readOnly: true })
             }
+            isDirty.value = false
+            baselineVersionId = 0
             content.value = ''
-            baselineContent.value = ''
             return
         }
-        ensureEditor()
-        if (!editor) return
-        const model = editor.getModel()
+        const setup = await ensureEditor(seq)
+        if (!setup || !editor) return
         const lang = languageFromPath(path)
         isTruncated.value = data.truncated
+        modelChangeDisposer?.dispose()
+        modelChangeDisposer = null
+        let model = editor.getModel()
         if (model) {
-            monaco.editor.setModelLanguage(model, lang)
+            setup.monaco.editor.setModelLanguage(model, lang)
             model.setValue(data.content)
         } else {
-            editor.setModel(monaco.editor.createModel(data.content, lang))
+            model = setup.monaco.editor.createModel(data.content, lang)
+            editor.setModel(model)
         }
-        attachModelChangeListener()
+        baselineVersionId = model.getAlternativeVersionId()
+        isDirty.value = false
         content.value = data.content
-        baselineContent.value = data.content
+        attachModelChangeListener()
         // truncated 文件强制只读，正常文件可编辑
         editor.updateOptions({ readOnly: isReadOnly.value })
         editor.setScrollPosition({ scrollTop: 0 })
@@ -294,28 +348,38 @@ async function save(): Promise<boolean> {
     if (!editor || isSaving.value || loading.value) return false
     if (isReadOnly.value) return false
     if (!isDirty.value) return true
-    // 三联快照：仅当 await 后 props 未变，才可以把中途的 next 记录为新 baseline。
+    const model = editor.getModel()
+    if (!model) return false
+    // 快照防过期：仅当 await 后未卸载、loadSeq/model/模式与 props 均未变，才可以把中途的 savedVersionId 记录为新 baseline。
     const pathAtStart = props.path
     const agentAtStart = props.agentId
     const scopeAtStart = scope.value
-    const next = editor.getValue()
+    const seqAtStart = loadSeq
+    const modelAtStart = model
+    const savedVersionId = model.getAlternativeVersionId()
+    const next = model.getValue()
     isSaving.value = true
     try {
         await saveByScope(agentAtStart, pathAtStart, next)
         if (
-            pathAtStart === props.path
+            !unmounted
+            && seqAtStart === loadSeq
+            && !isTextMode.value
+            && editor?.getModel() === modelAtStart
+            && pathAtStart === props.path
             && agentAtStart === props.agentId
             && scopeAtStart === scope.value
         ) {
-            baselineContent.value = next
-            content.value = next
-            // 通知 git store：保存改了 worktree → status 与 repos 下拉摘要都可能变。
-            // 守门：仅 workspace scope（agent scope 与 git 无关）且 store 仍归属本
-            // agent（save 网络往返期间可能已切 agent，此时组件已卸载、props 冻结）。
-            // 归属门控与 fire-and-forget 语义见 notifyGitFileSaved（utils/gitSaveRefresh）。
-            if (scopeAtStart === 'workspace' && git.currentAgentId === agentAtStart) {
-                notifyGitFileSaved({ git, agentId: agentAtStart, path: pathAtStart })
-            }
+            baselineVersionId = savedVersionId
+            isDirty.value = modelAtStart.getAlternativeVersionId() !== baselineVersionId
+            content.value = previewMode.value ? modelAtStart.getValue() : next
+        }
+        // 通知 git store：保存改了 worktree → status 与 repos 下拉摘要都可能变。
+        // 守门：仅 workspace scope（agent scope 与 git 无关）且 store 仍归属本
+        // agent（save 网络往返期间可能已切 agent，此时组件已卸载、props 冻结）。
+        // 归属门控与 fire-and-forget 语义见 notifyGitFileSaved（utils/gitSaveRefresh）。
+        if (scopeAtStart === 'workspace' && git.currentAgentId === agentAtStart) {
+            notifyGitFileSaved({ git, agentId: agentAtStart, path: pathAtStart })
         }
         toast.success(t('workspace.fileSaved'))
         return true
@@ -340,7 +404,11 @@ const svgSrcDoc = computed(() => {
 })
 function togglePreview() {
     if (previewKind.value === null) return
-    previewMode.value = !previewMode.value
+    const next = !previewMode.value
+    if (next && !loading.value && editor) {
+        content.value = editor.getValue()
+    }
+    previewMode.value = next
 }
 
 // 容器尺寸变化时（splitter 拖动 / 父级 flex 变化）通知 monaco 重排
@@ -358,25 +426,25 @@ function setupResizeObserver() {
 
 onMounted(() => {
     setupResizeObserver()
-    ensureMonacoThemeSync()
     if (isTextMode.value) void loadText()
     else loadFile(props.path)
 })
 
-// path / agentId / scope 变化即重拉
-// 同步重置 content/baseline：避免上一个文件的 dirty 状态在 fetch await 窗口内被
+// path / agentId / scope / 模式 变化即重拉
+// 同步重置 isDirty/baselineVersionId/content：避免上一个文件的 dirty 状态在 fetch await 窗口内被
 // `[isDirty, props.path]` watcher 误认为新文件的 dirty → viewer.dirty 错挂。
 // 预览模式也重置：避免从 html 切到别的文件后 Preview 按钮消失但 iframe 残留。
-watch(() => [props.agentId, props.path, scope.value], () => {
+watch(() => [props.agentId, props.path, scope.value, isTextMode.value], () => {
     if (isTextMode.value) return // text 模式不 fetch
+    isDirty.value = false
+    baselineVersionId = 0
     content.value = ''
-    baselineContent.value = ''
     previewMode.value = false
     loadFile(props.path)
 })
 
-// text 模式：content / language 变化重新展示（不 fetch）
-watch(() => [props.content, props.language], () => {
+// text 模式：content / language / 模式 变化重新展示（不 fetch）
+watch(() => [props.content, props.language, isTextMode.value], () => {
     if (!isTextMode.value) return
     void loadText()
 })
@@ -420,6 +488,7 @@ defineExpose({
     previewMode,
     togglePreview,
     content,
+    getContent,
     save,
 })
 </script>

@@ -33,7 +33,7 @@ test('WorkspaceTabFiles: 调用 tree composable + viewer.openFile', () => {
     assert.match(src, /useAgentFiles/, 'must use agent-files composable')
     assert.match(src, /CollapsibleSection/, 'must use shared CollapsibleSection')
     assert.match(src, /openAgentFile/, 'must dispatch viewer.openAgentFile for agent entries')
-    assert.match(src, /AgentFileTreeNode/, 'must render AgentFileTreeNode for agent dir')
+    assert.match(src, /<FileTreeNode[^>]*scope="agent"/, 'must render FileTreeNode with scope="agent" for agent dir')
     // 防回归：点击 tree 切文件前需要 dirty 确认
     assert.match(src, /useConfirm/, 'must import useConfirm to gate file switching when viewer is dirty')
     assert.match(src, /viewer\.dirty/, 'must read viewer.dirty before switching files')
@@ -47,8 +47,9 @@ test('FileTreeNode: 递归、区分 file/dir/symlink、isGitRepo 徽章', () => 
     assert.match(src, /symlink/, 'must handle symlink type')
     assert.match(src, /<FileTreeNode/, 'must self-recurse in template')
     assert.match(src, /onClick\(entry\)|onClick\(props\.entry\)/, 'must dispatch click to parent')
-    // 上下文菜单 wiring
-    assert.match(src, /scope:\s*'workspace'/, 'must build menu items with workspace scope')
+    // 上下文菜单 wiring（支持 workspace / agent 双 scope，默认 workspace）
+    assert.match(src, /props\.scope \?\? 'workspace'/, 'must default scope to workspace')
+    assert.match(src, /scope:\s*scope\.value/, 'must build menu items with resolved scope')
     assert.match(src, /@contextmenu="onRowContextMenu"/, 'row must register contextmenu handler')
     assert.match(src, /lg:hidden[\s\S]{0,400}EllipsisVerticalIcon/,
         'kebab button must be mobile-only (lg:hidden + EllipsisVerticalIcon)')
@@ -159,21 +160,14 @@ test('CollapsibleSection: header + body + maxHeight + count + actions slot', () 
     )
 })
 
-test('AgentFileTreeNode: 递归、不渲染 git 徽章', () => {
-    const src = read('src/components/workspace/AgentFileTreeNode.vue')
-    assert.match(src, /defineOptions\(\{ name: 'AgentFileTreeNode'/, 'must declare name for self-recursion')
-    assert.match(src, /<AgentFileTreeNode/, 'must self-recurse in template')
-    assert.match(src, /useAgentFiles/, 'must use agent-files composable, not workspace-tree')
-    assert.doesNotMatch(src, /isGitRepo/, 'must NOT render git badge in agent tree')
-    // 上下文菜单 wiring：scope=agent
-    assert.match(src, /scope:\s*'agent'/, 'agent tree must build menu items with agent scope')
-    assert.match(src, /@contextmenu="onRowContextMenu"/, 'row must register contextmenu handler')
-    assert.match(src, /lg:hidden[\s\S]{0,400}EllipsisVerticalIcon/, 'kebab button must be mobile-only')
-    assert.match(src, /e\.stopPropagation\(\)/, 'kebab click must stop propagation to row click')
-    assert.match(src, /e\.preventDefault\(\)/, 'contextmenu handler must preventDefault')
-    // a11y：kebab 作为菜单触发器
-    assert.match(src, /aria-label="\$t\('workspace\.menu\.more'\)"/, 'kebab must have aria-label for screen readers')
-    assert.match(src, /aria-haspopup="menu"/, 'kebab must declare aria-haspopup=menu')
+test('FileTreeNode (scope=agent): 合并 AgentFileTreeNode，走 useAgentFiles 且不渲染 git 徽章', () => {
+    const src = read('src/components/workspace/FileTreeNode.vue')
+    assert.match(src, /defineOptions\(\{ name: 'FileTreeNode'/, 'must declare name for self-recursion')
+    assert.match(src, /<FileTreeNode[\s\S]*?:scope="scope"/, 'must self-recurse and forward scope in template')
+    assert.match(src, /useAgentFiles/, 'must use agent-files composable for agent scope')
+    assert.match(src, /!isAgent && entry\.isGitRepo/, 'must NOT render git badge in agent scope')
+    assert.match(src, /if \(!isAgent\.value\)\s*\{\s*void git\.refreshWorktreeState/, 'agent scope must not refresh git store')
+    assert.match(src, /isAgent\.value \? 'agent-file' : 'file'/, 'agent scope onDeleted must match agent-file viewer type')
 })
 
 test('RepoSelector: 显示分支徽章 + ahead/behind + dropdown', () => {
@@ -263,12 +257,16 @@ test('WorkspaceFileView: 默认可编辑 + 保存 + dirty 追踪，无 view/edit
     assert.match(src, /saveAgentFile/, 'must save via agent scope endpoint')
     // 防回归：save() 必须带 loading guard，避免 load 窗口内写旧内容到新路径
     assert.match(src, /loading\.value/, 'save() must guard against in-flight load')
-    // 防回归：props 变化必须同步重置 content/baseline，避免 viewer.dirty 错挂新路径
+    // 防回归：props 变化必须同步重置 isDirty/baselineVersionId/content，避免 viewer.dirty 错挂新路径
     assert.match(
         src,
-        /watch\(\(\) => \[props\.agentId, props\.path[^]+?content\.value = ''[^]+?baselineContent\.value = ''/,
-        'switching props must reset content/baseline before loadFile'
+        /watch\(\(\) => \[props\.agentId, props\.path, scope\.value, isTextMode\.value\][^]+?isDirty\.value = false[^]+?baselineVersionId = 0[^]+?content\.value = ''/,
+        'switching props must reset dirty/baseline/content before loadFile'
     )
+    // O(1) dirty 判定（不每次击键 getValue() 拼接全文）与 Monaco 按需异步加载
+    assert.match(src, /getAlternativeVersionId\(\)/, 'must track dirty via O(1) model alternativeVersionId')
+    assert.match(src, /import\('\.\/monaco-setup'\)/, 'must lazy-load monaco-setup on demand')
+    assert.doesNotMatch(src, /^import\s+\{[^}]*monaco[^}]*\}\s+from\s+'\.\/monaco-setup'/m, 'must not statically value-import monaco from monaco-setup')
     // 防回归：fetch 期间 editor 临时只读（避免输入被 setValue 覆盖）
     assert.match(src, /editor\?\.updateOptions\(\{ readOnly: true \}\)/,
         'must temporarily set readOnly during load to avoid losing edits')
@@ -351,6 +349,20 @@ test('WorkspaceFileView: 向 viewer 同步 dirty 状态', () => {
     assert.match(src, /viewer\.setDirty/, 'must propagate dirty state to viewer')
 })
 
+test('WorkspaceFileView: save()/loadText()/getContent()/togglePreview() 竞态与 loading 守卫', () => {
+    const src = read('src/components/workspace/WorkspaceFileView.vue')
+    assert.match(src, /const seqAtStart = loadSeq[\s\S]{0,120}const modelAtStart = model/)
+    assert.match(src, /!unmounted[\s\S]{0,120}seqAtStart === loadSeq[\s\S]{0,120}!isTextMode\.value[\s\S]{0,120}editor\?\.getModel\(\) === modelAtStart/)
+    assert.match(src, /async function loadText\(\)[\s\S]{0,160}loading\.value = !editor \|\| !monacoSetup[\s\S]*?try \{[\s\S]*?await ensureEditor\(seq\)[\s\S]*?\} catch \(e: any\) \{[\s\S]*?error\.value =[\s\S]*?\} finally \{[\s\S]*?seq === loadSeq[\s\S]*?loading\.value = false/)
+    assert.match(src, /function getContent\(\): string \{\s*if \(loading\.value \|\|/)
+    assert.match(src, /function togglePreview\(\)[\s\S]{0,160}if \(next && !loading\.value && editor\)/)
+})
+
+test('MarkdownRenderer: cancelScheduledRender 守卫 cancelAnimationFrame 并始终归零句柄', () => {
+    const src = read('src/components/chat/MarkdownRenderer.vue')
+    assert.match(src, /if \(pendingRenderRafId !== null\) \{\s*if \(typeof cancelAnimationFrame === 'function'\) \{\s*cancelAnimationFrame\(pendingRenderRafId\)\s*\}\s*pendingRenderRafId = null/)
+})
+
 test('WorkspaceFileView: text 模式接受 language prop 并在 loadText 优先使用', () => {
     const src = read('src/components/workspace/WorkspaceFileView.vue')
     // 接受可选 language prop（代码块全屏按 fence 语言高亮，而非内容猜）
@@ -361,10 +373,21 @@ test('WorkspaceFileView: text 模式接受 language prop 并在 loadText 优先�
     assert.match(src, /resolveLanguageId/, 'must resolve fence label via shared resolveLanguageId')
 })
 
-test('monaco-setup: 导出 resolveLanguageId（代码块语言标签 → monaco id，未知回退 plaintext）', () => {
-    const src = read('src/components/workspace/monaco-setup.ts')
-    assert.match(src, /export function resolveLanguageId/, 'must export resolveLanguageId')
-    assert.match(src, /plaintext/, 'must fall back to plaintext for unknown labels')
+test('monaco-languages & monaco-setup: 导出 resolveLanguageId（代码块语言标签 → monaco id，未知回退 plaintext）', async () => {
+    const langSrc = read('src/components/workspace/monaco-languages.ts')
+    assert.match(langSrc, /export function resolveLanguageId/, 'monaco-languages must export resolveLanguageId')
+    assert.match(langSrc, /plaintext/, 'must fall back to plaintext for unknown labels')
+    const setupSrc = read('src/components/workspace/monaco-setup.ts')
+    assert.match(setupSrc, /export\s*\{[\s\S]*?resolveLanguageId[\s\S]*?\}\s*from\s*'\.\/monaco-languages'/, 'monaco-setup must re-export resolveLanguageId')
+    // 零依赖纯模块可直接 import 做行为断言
+    const { resolveLanguageId, languageFromPath, guessLanguageFromContent } = await import('../src/components/workspace/monaco-languages.ts')
+    assert.equal(resolveLanguageId('typescript'), 'typescript')
+    assert.equal(resolveLanguageId('py'), 'python')
+    assert.equal(resolveLanguageId('c++'), 'cpp')
+    assert.equal(resolveLanguageId('unknown-lang'), 'plaintext')
+    assert.equal(languageFromPath('src/app.tsx'), 'typescript')
+    assert.equal(languageFromPath('Dockerfile'), 'dockerfile')
+    assert.equal(guessLanguageFromContent('{"a": 1}'), 'json')
 })
 
 test('markdown: 代码块全屏读取 fence 语言并透传给 openText', () => {
@@ -531,7 +554,7 @@ test('RepoSelector: 嵌套仓库（不在 /repos 列表）合成仅名字的展�
 test('WorkspacePanel: Git tab 空白右键菜单三个批量动作复用 useGitBulkActions', () => {
     const src = read('src/components/workspace/WorkspacePanel.vue')
     // git tab 分支下追加：暂存所有 / 取消所有暂存 / 丢弃所有
-    assert.match(src, /panelTab\.value === 'git'/, 'git-tab branch must add bulk actions to the blank-area menu')
+    assert.match(src, /panel\.activeTab\.value === 'git'/, 'git-tab branch must add bulk actions to the blank-area menu')
     assert.match(src, /useGitBulkActions/, 'must reuse the shared bulk-actions factory (not raw git API calls)')
     assert.match(src, /agentId: \(\) => props\.agentId/, 'must wire live agent getter')
     assert.match(src, /repo: \(\) => panel\.getRepoForAgent\(props\.agentId\)/, 'must read the selected repo at action time')
@@ -589,16 +612,14 @@ test('WorkspaceViewer: close 等待保存落地后再走丢弃确认', () => {
     )
 })
 
-test('FileTreeNode/AgentFileTreeNode: 删除改名级联失效 + dirty 确认后才关 viewer', () => {
-    for (const f of ['src/components/workspace/FileTreeNode.vue', 'src/components/workspace/AgentFileTreeNode.vue']) {
-        const src = read(f)
-        assert.match(src, /invalidatePrefix\(deletedPath\)/, `${f} must cascade-invalidate subtree cache`)
-        assert.match(
-            src,
-            /viewer\.dirty\.value\?\.path === cur\.path[\s\S]*?confirm\(/,
-            `${f} must confirm before closing viewer with unsaved changes`,
-        )
-    }
+test('FileTreeNode: 删除改名级联失效 + dirty 确认后才关 viewer（workspace 与 agent 共用）', () => {
+    const src = read('src/components/workspace/FileTreeNode.vue')
+    assert.match(src, /invalidatePrefix\(deletedPath\)/, 'FileTreeNode must cascade-invalidate subtree cache')
+    assert.match(
+        src,
+        /viewer\.dirty\.value\?\.path === cur\.path[\s\S]*?confirm\(/,
+        'FileTreeNode must confirm before closing viewer with unsaved changes',
+    )
 })
 
 test('HomeView: PC panel 与 drawer panel 双实例互斥', () => {
@@ -625,6 +646,8 @@ test('AgentOverview: 改绑 workspace 后失效三个 workspace store + 清仓�
     // viewer 是全局单槽：改绑后同相对路径指向新 workspace 的另一个文件，
     // 不关闭的话保存会写错地方
     assert.match(src, /onWorkspaceUpdated[\s\S]*?wsViewer\.close\(\)/, 'must close viewer on rebind (same rel-path would hit new workspace)')
+    // PERF-19：清工具卡与扩展共享的 workspace root / repos 路径缓存
+    assert.match(src, /onWorkspaceUpdated[\s\S]*?clearWorkspacePathCaches\(\)/, 'must clear shared workspace path caches on rebind')
 })
 
 // ── 三轮审核回归点（store 守护强化 + useConfirm 单槽语义）──

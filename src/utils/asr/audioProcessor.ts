@@ -17,7 +17,7 @@ export class AudioProcessor {
             // For now, we rely on the browser's ability to handle this or the backend service tolerance.
             // However, Fun-ASR strictly requires 16000Hz.
             // If the context is not 16000, we need to handle it.
-            this.context = new (window.AudioContext || (window as any).webkitAudioContext)({
+            this.context = new AudioContext({
                 sampleRate: 16000,
             });
 

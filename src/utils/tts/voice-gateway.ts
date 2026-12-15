@@ -2,7 +2,7 @@ import WebSocket from '@tauri-apps/plugin-websocket'
 
 import { useUiSettingsStore } from '../../stores/setting'
 import { createRuntimeId } from '../runtime-id'
-import { TTSEngine } from './types'
+import type { PcmTTSEngine } from './types'
 
 export const DEFAULT_VOICE_GATEWAY_TTS_MODEL = 'gemini-3.1-flash-tts-preview'
 export const DEFAULT_VOICE_GATEWAY_TTS_VOICE = 'Aoede'
@@ -23,35 +23,6 @@ export function buildVoiceGatewayTtsUrl(baseUrl: string, token: string): string 
     return `${normalizedBaseUrl}/ws/tts?provider=gemini&token=${encodeURIComponent(token)}`
 }
 
-export function pcm16ToWav(samples: Uint8Array, sampleRate: number, numChannels: number, bitDepth: number): Uint8Array {
-    const buffer = new ArrayBuffer(44 + samples.length)
-    const view = new DataView(buffer)
-
-    writeString(view, 0, 'RIFF')
-    view.setUint32(4, 36 + samples.length, true)
-    writeString(view, 8, 'WAVE')
-    writeString(view, 12, 'fmt ')
-    view.setUint32(16, 16, true)
-    view.setUint16(20, 1, true)
-    view.setUint16(22, numChannels, true)
-    view.setUint32(24, sampleRate, true)
-    view.setUint32(28, sampleRate * numChannels * (bitDepth / 8), true)
-    view.setUint16(32, numChannels * (bitDepth / 8), true)
-    view.setUint16(34, bitDepth, true)
-    writeString(view, 36, 'data')
-    view.setUint32(40, samples.length, true)
-
-    const bytes = new Uint8Array(buffer)
-    bytes.set(samples, 44)
-    return bytes
-}
-
-function writeString(view: DataView, offset: number, value: string): void {
-    for (let i = 0; i < value.length; i++) {
-        view.setUint8(offset + i, value.charCodeAt(i))
-    }
-}
-
 interface VoiceGatewayTtsConfig {
     token: string
     model: string
@@ -60,8 +31,7 @@ interface VoiceGatewayTtsConfig {
     language: 'zh' | 'en'
 }
 
-export class VoiceGatewayTTS implements TTSEngine {
-    // Voice Gateway TTS currently streams raw PCM16 chunks; ttsPromise() wraps them into WAV for blob callers.
+export class VoiceGatewayTTS implements PcmTTSEngine {
     readonly streamFormat = 'pcm' as const
 
     private getConfig(): VoiceGatewayTtsConfig {
@@ -229,9 +199,8 @@ export class VoiceGatewayTTS implements TTSEngine {
             return
         }
 
-        let listenerHandle: any
         try {
-            listenerHandle = await Promise.resolve(ws.addListener(async (msg: any) => {
+            listenerCleanup = ws.addListener(async (msg: any) => {
                 if (finished) {
                     return
                 }
@@ -286,7 +255,7 @@ export class VoiceGatewayTTS implements TTSEngine {
                         fail(new Error(`Voice Gateway TTS connection closed: ${code ?? 'unknown'} ${reason ?? ''}`.trim()))
                     }
                 }
-            }) as any)
+            })
         } catch (err) {
             if (!finished && !signal?.aborted) {
                 fail(err)
@@ -295,8 +264,6 @@ export class VoiceGatewayTTS implements TTSEngine {
             }
             return
         }
-
-        listenerCleanup = resolveListenerCleanup(listenerHandle)
 
         if (finished || signal?.aborted) {
             disconnect()
@@ -311,69 +278,4 @@ export class VoiceGatewayTTS implements TTSEngine {
             }
         }
     }
-
-    async ttsPromise(text: string, signal?: AbortSignal): Promise<Blob> {
-        return new Promise((resolve, reject) => {
-            if (signal?.aborted) {
-                reject(new Error('Aborted'))
-                return
-            }
-
-            const chunks: Uint8Array[] = []
-            let settled = false
-
-            const onAbort = () => {
-                if (settled) return
-                settled = true
-                reject(new Error('Aborted'))
-            }
-
-            const settle = (fn: () => void) => {
-                if (settled) return
-                settled = true
-                signal?.removeEventListener('abort', onAbort)
-                fn()
-            }
-
-            signal?.addEventListener('abort', onAbort, { once: true })
-
-            this.stream(text, {
-                onChunk: (data) => chunks.push(data),
-                onEnd: () => {
-                    const totalLength = chunks.reduce((sum, chunk) => sum + chunk.length, 0)
-                    const pcm = new Uint8Array(totalLength)
-                    let offset = 0
-
-                    for (const chunk of chunks) {
-                        pcm.set(chunk, offset)
-                        offset += chunk.length
-                    }
-
-                    const wav = pcm16ToWav(pcm, 24000, 1, 16)
-                    settle(() => resolve(new Blob([wav] as BlobPart[], { type: 'audio/wav' })))
-                },
-                onError: (err) => settle(() => reject(err)),
-            }, signal).catch((err) => settle(() => reject(err)))
-        })
-    }
-}
-
-function resolveListenerCleanup(listenerHandle: any): (() => void) | null {
-    if (typeof listenerHandle === 'function') {
-        return listenerHandle
-    }
-
-    if (listenerHandle && typeof listenerHandle.unlisten === 'function') {
-        return () => {
-            listenerHandle.unlisten()
-        }
-    }
-
-    if (listenerHandle && typeof listenerHandle.remove === 'function') {
-        return () => {
-            listenerHandle.remove()
-        }
-    }
-
-    return null
 }

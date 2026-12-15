@@ -12,7 +12,7 @@ import {
     ArrowRightStartOnRectangleIcon,
 } from '@heroicons/vue/24/outline'
 import { FolderIcon } from '@heroicons/vue/24/solid'
-import { SIDEBAR_ITEMS } from '../config/navigation'
+import { SIDEBAR_ITEMS, type NavItem } from '../config/navigation'
 import { isDesktopTauri } from '../utils/environment'
 import SessionActionMenu from './chat/SessionActionMenu.vue'
 import SessionInfoModal from './chat/SessionInfoModal.vue'
@@ -26,7 +26,6 @@ import { NEW_SESSION_ROUTE_NAME } from '../utils/route-helpers'
 import { SessionRow, useSessionsState, getSessionCapabilities } from '../composables/useSessionsState'
 import { useChatState } from '../composables/useChatState'
 import { useAgentsState } from '../composables/useAgentsState'
-import { useNavActive } from '../composables/useNavActive'
 import { useUiSettingsStore } from '../stores/setting'
 import { useI18n } from 'vue-i18n'
 import { gatewayEpoch, getExtensionViewsBySlot, invokeCreateActionView } from '../extensions/extension-runtime'
@@ -366,6 +365,100 @@ const sessionGroups = computed(() => {
     return sorted
 })
 
+// 各 tab 的行菜单配置：
+// - 对话：置顶/取消置顶仅普通会话有效（后端 pin 只作用于普通列表）
+// - 归档仅对话 tab 的普通会话可用：任务会话（计划 tab）不支持归档
+// - 已归档行（归档 tab 全部 + 计划 tab 中已归档项）显示取消归档
+// - 回收站行：恢复/重命名/信息（删除/归档/置顶对软删会话无意义）；群行例外
+//   不给重命名（改的是壳会话名，恢复后被群库名打回——改名走群 PATCH）
+const getSessionMenuItems = (session: {
+    pinned?: boolean
+    archived?: boolean
+    capabilities?: Partial<SessionCapabilities>
+    deleteAction?: SessionDeleteActionMeta
+}): SessionMenuItem[] => {
+    const caps = getSessionCapabilities(session)
+    if (sessionTab.value === 'trash') {
+        const trashItems: SessionMenuItem[] = [
+            { key: 'restore', label: t('sidebar.restore') },
+        ]
+        if (caps.rename !== false) {
+            trashItems.push({ key: 'rename', label: t('sidebar.rename') })
+        }
+        if (caps.sessionInfo !== false) {
+            trashItems.push({ key: 'info', label: t('sidebar.viewInfo') })
+        }
+        return trashItems
+    }
+
+    const items: SessionMenuItem[] = []
+    if (caps.rename !== false) {
+        items.push({
+            key: 'rename',
+            label: t('sidebar.rename'),
+        })
+    }
+
+    if (currentTabDef.value?.pinnable) {
+        items.push({
+            key: session.pinned ? 'unpin' : 'pin',
+            label: session.pinned ? t('sidebar.unpin') : t('sidebar.pin'),
+        })
+    }
+
+    if (caps.sessionInfo !== false) {
+        items.push({
+            key: 'info',
+            label: t('sidebar.viewInfo'),
+        })
+    }
+
+    if (session.archived) {
+        items.push({
+            key: 'unarchive',
+            label: t('sidebar.unarchive'),
+        })
+    } else if (currentTabDef.value?.archivable) {
+        items.push({
+            key: 'archive',
+            label: t('sidebar.archive'),
+        })
+    }
+
+    const deleteLabel = session.deleteAction?.label
+        ? resolveLocalizedLabel(session.deleteAction.label, locale.value, '')
+        : ''
+    items.push({
+        key: 'delete',
+        label: deleteLabel || t('common.delete'),
+        tone: 'danger',
+    })
+    return items
+}
+
+// 会话行右键菜单：通过稳定化 ref setter 绑定对应行的 SessionActionMenu，避免切会话重渲时 ref 抖动
+const sessionMenuRefs = new Map<string, { openMenu: () => void }>()
+const sessionMenuRefSetters = new Map<string, (el: unknown) => void>()
+const getSessionMenuRefSetter = (key: string) => {
+    let setter = sessionMenuRefSetters.get(key)
+    if (!setter) {
+        setter = (el: unknown) => {
+            if (el) {
+                sessionMenuRefs.set(key, el as { openMenu: () => void })
+                sessionMenuRefSetters.set(key, setter!)
+            } else {
+                sessionMenuRefs.delete(key)
+                sessionMenuRefSetters.delete(key)
+            }
+        }
+        sessionMenuRefSetters.set(key, setter)
+    }
+    return setter
+}
+const openSessionContextMenu = (key: string) => {
+    sessionMenuRefs.get(key)?.openMenu()
+}
+
 // 列表渲染模型：分组开 → 组头与行交错；关 → 纯行。
 // 组头/行共用一个 v-for，行模板无需按两种视图复制
 type SessionGroupItem = { kind: 'group', key: string, label: string, groupKey: string, ownerExtensionId?: string }
@@ -380,6 +473,8 @@ type SessionRowItem = {
     ownerExtensionId?: string
     capabilities?: Partial<SessionCapabilities>
     deleteAction?: SessionDeleteActionMeta
+    menuItems: SessionMenuItem[]
+    setMenuRef: (el: unknown) => void
 }
 type SessionListItem = SessionGroupItem | SessionRowItem
 const toSessionItem = (session: DisplaySession): SessionRowItem => ({
@@ -393,6 +488,8 @@ const toSessionItem = (session: DisplaySession): SessionRowItem => ({
     ownerExtensionId: session.ownerExtensionId,
     capabilities: session.capabilities,
     deleteAction: session.deleteAction,
+    menuItems: getSessionMenuItems(session),
+    setMenuRef: getSessionMenuRefSetter(session.key),
 })
 
 // 组的展开/收起状态：按 tab 独立记忆互不干扰（仅会话内记忆，不持久化）
@@ -540,6 +637,8 @@ watch(createMenuOpen, (open) => {
 
 onBeforeUnmount(() => {
     detachCreateMenuListeners()
+    sessionMenuRefs.clear()
+    sessionMenuRefSetters.clear()
 })
 
 watch([isCollapsed, () => route.fullPath, hasMultipleCreateActions], () => {
@@ -645,90 +744,6 @@ const handlePurgeDeleted = async () => {
     }
 }
 
-// 各 tab 的行菜单配置：
-// - 对话：置顶/取消置顶仅普通会话有效（后端 pin 只作用于普通列表）
-// - 归档仅对话 tab 的普通会话可用：任务会话（计划 tab）不支持归档
-// - 已归档行（归档 tab 全部 + 计划 tab 中已归档项）显示取消归档
-// - 回收站行：恢复/重命名/信息（删除/归档/置顶对软删会话无意义）；群行例外
-//   不给重命名（改的是壳会话名，恢复后被群库名打回——改名走群 PATCH）
-const getSessionMenuItems = (session: {
-    pinned?: boolean
-    archived?: boolean
-    capabilities?: Partial<SessionCapabilities>
-    deleteAction?: SessionDeleteActionMeta
-}): SessionMenuItem[] => {
-    const caps = getSessionCapabilities(session)
-    if (sessionTab.value === 'trash') {
-        const trashItems: SessionMenuItem[] = [
-            { key: 'restore', label: t('sidebar.restore') },
-        ]
-        if (caps.rename !== false) {
-            trashItems.push({ key: 'rename', label: t('sidebar.rename') })
-        }
-        if (caps.sessionInfo !== false) {
-            trashItems.push({ key: 'info', label: t('sidebar.viewInfo') })
-        }
-        return trashItems
-    }
-
-    const items: SessionMenuItem[] = []
-    if (caps.rename !== false) {
-        items.push({
-            key: 'rename',
-            label: t('sidebar.rename'),
-        })
-    }
-
-    if (currentTabDef.value?.pinnable) {
-        items.push({
-            key: session.pinned ? 'unpin' : 'pin',
-            label: session.pinned ? t('sidebar.unpin') : t('sidebar.pin'),
-        })
-    }
-
-    if (caps.sessionInfo !== false) {
-        items.push({
-            key: 'info',
-            label: t('sidebar.viewInfo'),
-        })
-    }
-
-    if (session.archived) {
-        items.push({
-            key: 'unarchive',
-            label: t('sidebar.unarchive'),
-        })
-    } else if (currentTabDef.value?.archivable) {
-        items.push({
-            key: 'archive',
-            label: t('sidebar.archive'),
-        })
-    }
-
-    const deleteLabel = session.deleteAction?.label
-        ? resolveLocalizedLabel(session.deleteAction.label, locale.value, '')
-        : ''
-    items.push({
-        key: 'delete',
-        label: deleteLabel || t('common.delete'),
-        tone: 'danger',
-    })
-    return items
-}
-
-// 会话行右键菜单：通过 ref 打开对应行的 SessionActionMenu
-const sessionMenuRefs = new Map<string, { openMenu: () => void }>()
-const setSessionMenuRef = (key: string, el: unknown) => {
-    if (el) {
-        sessionMenuRefs.set(key, el as { openMenu: () => void })
-    } else {
-        sessionMenuRefs.delete(key)
-    }
-}
-const openSessionContextMenu = (key: string) => {
-    sessionMenuRefs.get(key)?.openMenu()
-}
-
 const startRename = async (session: { key: string, label: string }) => {
     renamingKey.value = session.key
     renameText.value = session.label
@@ -817,12 +832,23 @@ const handleSessionMenuSelect = async (session: { key: string, label: string, de
 const navItems = SIDEBAR_ITEMS
 const sidebarPageViews = computed(() => getExtensionViewsBySlot('sidebar-page'))
 
-const { isItemActive } = useNavActive()
+const isItemActive = (item: NavItem) => {
+    if (item.route === 'home') {
+        return route.name === NEW_SESSION_ROUTE_NAME
+    }
+    if (item.route === route.name) {
+        if (item.query && Object.keys(item.query).length > 0) {
+            return Object.keys(item.query).every((k) => route.query[k] === item.query![k])
+        }
+        return true
+    }
+    return false
+}
 
 const isExtPageActive = (entry: ExtensionUiManifestEntry) =>
     route.name === 'extension-view' && route.params.extId === entry.extensionId && route.params.viewId === entry.id
 
-const handleNavClick = (item: any) => {
+const handleNavClick = (item: NavItem) => {
     if (item.route) {
         router.push({ name: item.route, query: item.query })
         closeSidebarDrawer()
@@ -1082,8 +1108,8 @@ const handleExtPageClick = (entry: ExtensionUiManifestEntry) => {
                                 :title="$t('sidebar.referencedTooltip', { count: session.referencedBy })">
                                 {{ $t('sidebar.referencedBadge', { count: session.referencedBy }) }}
                             </span>
-                            <SessionActionMenu :ref="(el) => setSessionMenuRef(session.key, el)"
-                                :actions="getSessionMenuItems(session)" :menu-id="`recent:${session.key}`"
+                            <SessionActionMenu :ref="session.setMenuRef"
+                                :actions="session.menuItems" :menu-id="`recent:${session.key}`"
                                 :title="$t('sidebar.more')" @select="handleSessionMenuSelect(session, $event)" />
                         </template>
                     </a>

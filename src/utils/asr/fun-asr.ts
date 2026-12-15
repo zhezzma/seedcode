@@ -10,6 +10,8 @@ export class FunASRService implements ASREngine {
     private ws: WebSocket | null = null;
     private isConnected: boolean = false;
     private taskId: string = '';
+    private unlisten: (() => void) | null = null;
+    private stopTimer: ReturnType<typeof setTimeout> | null = null;
 
     // 简单的结果状态管理
     private sessionTranscript: string = '';
@@ -36,6 +38,9 @@ export class FunASRService implements ASREngine {
     }
 
     async start(onResult: (text: string, isFinal: boolean) => void): Promise<void> {
+        if (this.stopTimer) {
+            this.cleanup();
+        }
 
         if (this.isConnected) {
             console.warn('FunASR is already running.');
@@ -67,7 +72,7 @@ export class FunASRService implements ASREngine {
                 }
             });
 
-            this.ws.addListener((msg: any) => {
+            this.unlisten = this.ws.addListener((msg: any) => {
                 if (msg.type === 'Text') {
                     try {
                         const message = JSON.parse(msg.data as string);
@@ -112,7 +117,8 @@ export class FunASRService implements ASREngine {
     async stop(): Promise<void> {
         if (!this.isConnected) return;
 
-        if (this.ws) {
+        const ws = this.ws;
+        if (ws) {
             const finishTaskMessage = {
                 header: {
                     action: 'finish-task',
@@ -124,19 +130,40 @@ export class FunASRService implements ASREngine {
                 }
             };
             try {
-                await this.ws.send(JSON.stringify(finishTaskMessage));
+                await ws.send(JSON.stringify(finishTaskMessage));
             } catch (e) {
                 console.error('Error sending finish-task:', e);
             }
         }
 
+        // 跨 await 保护：等待期间若已 cleanup 或已被新 start() 建立新连接，绝不误杀
+        if (!this.isConnected || this.ws !== ws) return;
+
         // 短暂延迟后完全断开
-        setTimeout(() => {
+        this.clearStopTimer();
+        this.stopTimer = setTimeout(() => {
+            this.stopTimer = null;
             this.cleanup();
         }, 1000);
     }
 
+    private clearStopTimer() {
+        if (this.stopTimer) {
+            clearTimeout(this.stopTimer);
+            this.stopTimer = null;
+        }
+    }
+
     private cleanup() {
+        this.clearStopTimer();
+        if (this.unlisten) {
+            try {
+                this.unlisten();
+            } catch (e) {
+                console.warn('Error removing websocket listener:', e);
+            }
+            this.unlisten = null;
+        }
         if (this.ws) {
             try {
                 this.ws.disconnect(); // Tauri plugin uses disconnect()

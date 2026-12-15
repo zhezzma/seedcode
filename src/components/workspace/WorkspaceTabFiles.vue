@@ -26,7 +26,6 @@ import { useConfirm } from '../../composables/useConfirm'
 import { runNewFileFlow, runNewDirFlow, runUploadFlow } from '../../composables/useFileActions'
 import type { TreeEntry } from '../../composables/workspace-api'
 import FileTreeNode from './FileTreeNode.vue'
-import AgentFileTreeNode from './AgentFileTreeNode.vue'
 import CollapsibleSection from './CollapsibleSection.vue'
 
 const props = defineProps<{ agentId: string }>()
@@ -225,8 +224,8 @@ function onBlankAreaClick(e: MouseEvent) {
                 {{ agentFiles.errorAt('') }}
             </div>
             <div v-else-if="agentRootResult">
-                <AgentFileTreeNode v-for="entry in agentRootResult.entries" :key="entry.path" :entry="entry"
-                    :agent-id="agentId" :on-click="onClickAgentEntry" :depth="0" />
+                <FileTreeNode v-for="entry in agentRootResult.entries" :key="entry.path" :entry="entry"
+                    :agent-id="agentId" scope="agent" :on-click="onClickAgentEntry" :depth="0" />
                 <div v-if="agentRootResult.truncated" class="px-3 py-2 text-xs text-warning">
                     ⚠ {{ $t('workspace.truncated') }}
                 </div>

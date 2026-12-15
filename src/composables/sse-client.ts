@@ -155,9 +155,8 @@ async function fetchSSE(
             try {
                 const text = await response.text()
                 const parsed = JSON.parse(text)
-                // 服务端 fail() 信封是 { ok:false, error }（response.ts），无 message 字段；
-                // 只读 message 会让 busy 409 / entry 404 的真实原因被吞，用户只见 "HTTP 409"
-                const detail = parsed?.message ?? parsed?.error
+                // 服务端 fail() 信封是 { ok:false, error }（response.ts）
+                const detail = parsed?.error
                 if (detail) errorMessage = String(detail)
             } catch {
                 // ignore

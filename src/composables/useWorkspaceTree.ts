@@ -3,7 +3,7 @@
  *
  * 避免重复请求；refresh() 清空缓存但保留 expanded 状态（不折叠用户已展开的目录）。
  */
-import { reactive } from 'vue'
+import { reactive, markRaw } from 'vue'
 import { fetchTree, type TreeResult } from './workspace-api.ts'
 
 interface CacheEntry {
@@ -100,7 +100,7 @@ export function createTreeStore(fetcher: TreeFetcher) {
                 // （invalidate、并发 loadPath 先到者被后到者淘汰）→ 丢弃响应不写缓存。
                 // 注意经 reactive 代理读回的对象引用 !== 原 entry，身份比对必须走 seq。
                 if (myEpoch !== agentEpoch || state.cache[path]?.seq !== mySeq) return
-                state.cache[path] = { seq: mySeq, loading: false, error: null, result: r }
+                state.cache[path] = { seq: mySeq, loading: false, error: null, result: markRaw(r) }
             } catch (err: any) {
                 if (myEpoch !== agentEpoch || state.cache[path]?.seq !== mySeq) return
                 state.cache[path] = {

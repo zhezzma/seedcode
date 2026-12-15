@@ -46,8 +46,9 @@ test('row menu items are capability-aware', () => {
 
 test('AppSidebar uses SessionActionMenu for session row actions', () => {
     assert.match(sidebarSource, /import SessionActionMenu from '\.\/chat\/SessionActionMenu\.vue'/)
+    assert.match(sidebarSource, /menuItems: getSessionMenuItems\(session\)/)
     assert.match(sidebarSource, /<SessionActionMenu[\s\S]*?@select="handleSessionMenuSelect\(session, \$event\)"/)
-    assert.match(sidebarSource, /:actions="getSessionMenuItems\(session\)"/)
+    assert.match(sidebarSource, /:actions="session\.menuItems"/)
 })
 
 test('session rows open context menu on right-click and keep rename input behavior', () => {

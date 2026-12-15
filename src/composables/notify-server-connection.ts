@@ -76,7 +76,6 @@ async function checkTauriConnection() {
             connectServer()
         }
     } catch (err) {
-        // 旧 exe 热更新前端时可能尚未注册 notify_check 命令，回退为仅断线时重连
         console.warn('[notify-server-connection] notify_check failed, falling back:', err)
         if (!isConnected.value) {
             connectServer()

@@ -60,15 +60,16 @@ test('lib.rs: 写盘命令共用 sanitize_file_name——分隔符/盘符/非法
     assert.ok(sanitizeFn.includes(`'"'`), 'sanitize_file_name 应替换双引号')
     assert.doesNotMatch(libProd, /file_name\.replace\(\['\/', '\\\\'\], "_"\)/, '旧的可绕过消毒必须移除')
 
-    // write_download_file 与 write_download_chunk 应先校验文件名/目标路径再做 base64 解码
-    for (const fnName of ['write_download_file', 'write_download_chunk']) {
-        const body = extractBracedBlock(libProd, new RegExp(`fn ${fnName}\\([\\s\\S]*?-> Result<String, String>\\s*\\{`))
-        assert.ok(body, `${fnName} 函数体应可提取`)
-        const pathIdx = body.indexOf('download_target_path(&app, &file_name)?')
-        const decodeIdx = body.indexOf('.decode(base64_data)')
-        assert.ok(pathIdx !== -1 && decodeIdx !== -1, `${fnName} 应包含路径校验与 base64 解码`)
-        assert.ok(pathIdx < decodeIdx, `${fnName} 应在 base64 解码前校验文件名`)
-    }
+    // write_download_chunk 应先校验文件名/目标路径再做 base64 解码，解码后显式释放 base64_data
+    assert.doesNotMatch(libProd, /fn write_download_file\(/, '冗余整块命令 write_download_file 应已移除')
+    const chunkBody = extractBracedBlock(libProd, /fn write_download_chunk\([\s\S]*?-> Result<String, String>\s*\{/)
+    assert.ok(chunkBody, 'write_download_chunk 函数体应可提取')
+    const pathIdx = chunkBody.indexOf('download_target_path(&app, &file_name)?')
+    const decodeIdx = chunkBody.indexOf('.decode(&base64_data)')
+    const dropIdx = chunkBody.indexOf('drop(base64_data);')
+    assert.ok(pathIdx !== -1 && decodeIdx !== -1 && dropIdx !== -1, 'write_download_chunk 应包含路径校验、base64 解码与显式释放')
+    assert.ok(pathIdx < decodeIdx, 'write_download_chunk 应在 base64 解码前校验文件名')
+    assert.ok(decodeIdx < dropIdx, 'write_download_chunk 应在解码后立即释放 base64_data')
 })
 
 test('lib.rs: CloseRequested 仅在 hide() 成功时阻止关闭——失败记日志并放行，绝不 unwrap 或把窗口锁死', () => {

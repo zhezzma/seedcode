@@ -96,6 +96,7 @@ function setupGlobalMermaidEventHandlers() {
         const scaleStep = 0.1
         // 根据按钮类型执行不同操作
         if (button.classList.contains('mermaid-zoom-in')) {
+            if (!container) return;
             // 获取容器的中心点
             const rect = container.getBoundingClientRect();
             const centerX = rect.width / 2;
@@ -108,16 +109,16 @@ function setupGlobalMermaidEventHandlers() {
             // 计算缩放比例变化
             const scaleFactor = scale / oldScale;
 
-            // 调整平移值，使缩放以容器中心为中心点
-            const newX = currentX - ((centerX / oldScale) * (scaleFactor - 1));
-            const newY = currentY - ((centerY / oldScale) * (scaleFactor - 1));
+            // 从当前容器读取平移值，避免多图之间共享拖动状态导致缩放漂移
+            const translateX = parseFloat(container.dataset.translateX || '0');
+            const translateY = parseFloat(container.dataset.translateY || '0');
+            const newX = translateX - ((centerX / oldScale) * (scaleFactor - 1));
+            const newY = translateY - ((centerY / oldScale) * (scaleFactor - 1));
 
-            if (container) {
-                updateContainerTransform(container, scale, newX, newY);
-            }
+            updateContainerTransform(container, scale, newX, newY);
         }
         else if (button.classList.contains('mermaid-zoom-out')) {
-            if (scale > scaleStep) {
+            if (container && scale > scaleStep) {
                 // 获取容器的中心点
                 const rect = container.getBoundingClientRect();
                 const centerX = rect.width / 2;
@@ -130,22 +131,19 @@ function setupGlobalMermaidEventHandlers() {
                 // 计算缩放比例变化
                 const scaleFactor = scale / oldScale;
 
-                // 调整平移值，使缩放以容器中心为中心点
-                const newX = currentX - ((centerX / oldScale) * (scaleFactor - 1));
-                const newY = currentY - ((centerY / oldScale) * (scaleFactor - 1));
+                // 从当前容器读取平移值，避免多图之间共享拖动状态导致缩放漂移
+                const translateX = parseFloat(container.dataset.translateX || '0');
+                const translateY = parseFloat(container.dataset.translateY || '0');
+                const newX = translateX - ((centerX / oldScale) * (scaleFactor - 1));
+                const newY = translateY - ((centerY / oldScale) * (scaleFactor - 1));
 
-                if (container) {
-                    updateContainerTransform(container, scale, newX, newY);
-                }
+                updateContainerTransform(container, scale, newX, newY);
             }
         }
         else if (button.classList.contains('mermaid-reset')) {
             scale = 1;
-            // 重置为居中位置，而不是0,0
-            currentX = 0;
-            currentY = 0;
             if (container) {
-                updateContainerTransform(container, scale, currentX, currentY);
+                updateContainerTransform(container, scale, 0, 0);
             }
         }
         else if (button.classList.contains('mermaid-toggle-code')) {

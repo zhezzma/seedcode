@@ -12,7 +12,6 @@ import { useScrollManager } from '../composables/useScrollManager'
 import type { BranchInfo } from '../components/chat/MessageBubble.vue'
 import { useTTS } from '../composables/useTTS'
 import ChatHeader from '../components/chat/ChatHeader.vue'
-import MessageBubble from '../components/chat/MessageBubble.vue'
 import VirtualMessageList from '../components/chat/VirtualMessageList.vue'
 import ChatInput from '../components/chat/ChatInput.vue'
 import ChatDockArea from '../components/chat/ChatDockArea.vue'
@@ -119,7 +118,6 @@ const {
     settledMessages,
     isLoading,
     isBusy,
-    streamingText,
 } = useChatMessages(chatState as any)
 
 const { setLightboxSources } = useMediaPreview()
@@ -163,7 +161,6 @@ const {
     messages: processedMessages,
     isLoading,
     isBusy,
-    streamingText,
     state: chatState as any,
 })
 
@@ -648,6 +645,8 @@ const editMessage = async (msg: DisplayMessage, newText: string) => {
     }
 }
 
+let navigateScrollTimer: ReturnType<typeof setTimeout> | null = null
+
 const navigateBranch = async (msg: DisplayMessage, direction: 'prev' | 'next') => {
     const info = getBranchInfo(msg)
     if (!info) return
@@ -685,7 +684,13 @@ const navigateBranch = async (msg: DisplayMessage, direction: 'prev' | 'next') =
     }
     // 切换后强制滚动到底部（延迟确保 DOM 渲染完成）
     scrollToBottom(true)
-    setTimeout(() => scrollToBottom(true), 200)
+    if (navigateScrollTimer !== null) {
+        clearTimeout(navigateScrollTimer)
+    }
+    navigateScrollTimer = setTimeout(() => {
+        navigateScrollTimer = null
+        scrollToBottom(true)
+    }, 200)
 }
 
 // 原有的复杂 Session Tree 监听逻辑全部移除
@@ -819,6 +824,14 @@ onMounted(async () => {
 onUnmounted(() => {
     document.removeEventListener('click', handleClickOutside)
     window.removeEventListener('keydown', handleWorkspaceShortcut)
+    if (flashTimer !== null) {
+        clearTimeout(flashTimer)
+        flashTimer = null
+    }
+    if (navigateScrollTimer !== null) {
+        clearTimeout(navigateScrollTimer)
+        navigateScrollTimer = null
+    }
     setLightboxSources([])
 })
 

@@ -1,6 +1,6 @@
 import { generateSecMsGecToken, TRUSTED_CLIENT_TOKEN, CHROMIUM_FULL_VERSION } from './drm.ts'
 import { isTauri } from '../environment.ts'
-import { TTSEngine } from './types'
+import type { CompressedTTSEngine } from './types'
 
 type configure = {
   voice?: string
@@ -12,7 +12,7 @@ type configure = {
   timeout?: number
 }
 
-class EdgeTTS implements TTSEngine {
+class EdgeTTS implements CompressedTTSEngine {
   readonly streamFormat = 'compressed' as const
   private voice: string
   private lang: string
@@ -150,7 +150,7 @@ class EdgeTTS implements TTSEngine {
       }
 
       try {
-        const listenerHandle = await Promise.resolve(ws.addListener((msg: any) => {
+        listenerCleanup = ws.addListener((msg: any) => {
           if (msg.type === 'Text') {
             const event = { data: msg.data } as MessageEvent
             if (messageHandler) messageHandler(event)
@@ -168,15 +168,7 @@ class EdgeTTS implements TTSEngine {
               pendingClose = event
             }
           }
-        }) as any)
-
-        if (typeof listenerHandle === 'function') {
-          listenerCleanup = listenerHandle
-        } else if (listenerHandle && typeof listenerHandle.unlisten === 'function') {
-          listenerCleanup = () => listenerHandle.unlisten()
-        } else if (listenerHandle && typeof listenerHandle.remove === 'function') {
-          listenerCleanup = () => listenerHandle.remove()
-        }
+        })
 
         if (signal?.aborted) {
           adapter.close()

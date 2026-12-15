@@ -64,10 +64,6 @@ watch([() => props.active, () => props.text], ([act]) => {
     dotsOn.value = act
     if (act) idleTimer = setTimeout(() => { dotsOn.value = false }, THINKING_IDLE_MS)
 }, { immediate: true })
-onBeforeUnmount(() => {
-    if (idleTimer !== undefined) clearTimeout(idleTimer)
-})
-
 // 用 rAF 合并一帧内的多次滚到底部：流式热路径每个 delta 都会走到这里，
 // 若每 delta 直接读布局+写 scrollTop 会造成强制 reflow 且高频 delta 下重复滚动；
 // rAF 回调天然合并同帧多次调度，一帧最多滚一次
@@ -80,6 +76,14 @@ const scrollToBottom = () => {
         if (el) el.scrollTop = el.scrollHeight
     })
 }
+
+onBeforeUnmount(() => {
+    if (idleTimer !== undefined) clearTimeout(idleTimer)
+    if (followRafId) {
+        cancelAnimationFrame(followRafId)
+        followRafId = 0
+    }
+})
 
 // 展开瞬间定位到最新内容：直播跟随本来就是"看最新"，从顶部看起不符合预期
 watch(expanded, (open) => {

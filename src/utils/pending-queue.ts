@@ -11,13 +11,11 @@
  *   queue_state 快照，多窗口收敛；
  * - DELETE 响应：单条删除后返回删除后的权威快照。
  *
- * 本模块仅保留三件本地职责：
+ * 本模块仅保留两件本地职责：
  * - consumeQueueHead：message_start(role=user) 回显命中队头时立即出队转正
  *   （无 RTT 的即时反馈；随后到达的 queue_state 快照是权威修正）；
- * - consumeRemovedEcho：回显 miss 时检查该文本是否刚被权威快照移除，命中则补齐
- *   正式气泡（乐观气泡不存在的 drain 场景专用）；
- * - consumeInFlightSend / toPendingItems：在途本地发送判别（removedEcho 误补
- *   双气泡的隔离凭据，见下方函数注释）+ 服务端快照载荷 → 本地展示模型。
+ * - consumeInFlightSend / toPendingItems：在途本地发送判别（防止本机发送回显
+ *   误补双气泡的隔离凭据，见下方函数注释）+ 服务端快照载荷 → 本地展示模型。
  *
  * 注意：回显文本是服务端展开后的文本，模板/skill 展开改写时 consumeQueueHead
  * 精确匹配失效——条目残留由下一个 queue_state 快照权威修正，无害。
@@ -55,29 +53,11 @@ export interface ServerQueueEntry {
  * DELETE 响应与 WS 广播走不同 TCP 连接，到达顺序无保证：跨操作的旧快照
  * 可能晚于新快照到达，无门禁时会复活已删条目。queueRev 由服务端账本
  * 单调递增，只应用比本地新的快照；无 rev（异常路径/旧载荷）保守应用。
- *
- * 附带维护 queueRemovedEchoes（近期被快照移除的条目文本）：服务端 WS 删除
- * 快照恒先于 SSE 回显到达（账本监听器先注册，_emit 同步广播早于 SSE 转发），
- * message_start 的 consumeQueueHead 必然 miss——回显凭此缓存补齐正式气泡，
- * 避免「条目被快照撤了、消息气泡也没了」的长 run 隐身窗口。
  */
 export interface QueueSnapshotTarget {
     queueRev?: number
     pendingQueue: PendingItem[]
-    /** 近期被快照移除的条目（回显补齐气泡的比对缓存，applyQueueSnapshot 自动维护） */
-    queueRemovedEchoes?: RemovedEcho[]
 }
-
-export interface RemovedEcho {
-    /** 原始文本（与回显 extractUserText 结果比对） */
-    text: string
-    /** 移除时刻（ms）：过期剔除，防普通消息撞文误补气泡 */
-    at: number
-}
-
-/** 回显补齐缓存保留窗口：正常 drain→回显延迟为亚秒级，过期条目视为陈旧 */
-const REMOVED_ECHO_TTL_MS = 60_000
-const REMOVED_ECHO_CAP = 32
 
 export function applyQueueSnapshot(
     target: QueueSnapshotTarget,
@@ -88,35 +68,10 @@ export function applyQueueSnapshot(
         return
     }
     const next = toPendingItems(entries)
-    // 记录被本快照移除的条目（按 id 差集），供回显补齐气泡；过期条目顺带清琀
-    const now = Date.now()
-    const nextIds = new Set(next.map(item => item.id))
-    const removed = target.pendingQueue
-        .filter(item => !nextIds.has(item.id))
-        .map(item => ({ text: item.text, at: now }))
-    const aliveEchoes = (target.queueRemovedEchoes ?? []).filter(e => now - e.at < REMOVED_ECHO_TTL_MS)
-    target.queueRemovedEchoes = [...aliveEchoes, ...removed].slice(-REMOVED_ECHO_CAP)
     if (typeof queueRev === 'number') {
         target.queueRev = queueRev
     }
     target.pendingQueue = next
-}
-
-/**
- * 回显补齐：consumeQueueHead miss 时，检查该文本是否刚被权威快照移除。
- * 命中则消费一条缓存并返回 true（调用方照常 append 正式 user 气泡）。
- * 只消费一条：同文本多条被连续 drain 时，每条回显各补一个气泡。
- * TTL 外不命中：防普通 sendMessage 的回显文本恰与陈旧条目相同时重复补
- * 气泡（乐观气泡已覆盖，误补会双气泡，done 全量刷新才自愈）。
- */
-export function consumeRemovedEcho(target: QueueSnapshotTarget, text: string): boolean {
-    const buffer = target.queueRemovedEchoes
-    if (!buffer || !text) return false
-    const now = Date.now()
-    const idx = buffer.findIndex(e => e.text === text && now - e.at < REMOVED_ECHO_TTL_MS)
-    if (idx < 0) return false
-    target.queueRemovedEchoes = [...buffer.slice(0, idx), ...buffer.slice(idx + 1)]
-    return true
 }
 
 // ==================== 在途本地发送判别 ====================

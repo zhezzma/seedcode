@@ -18,6 +18,7 @@ import { useWorkspaceGit } from '../../../composables/useWorkspaceGit'
 import { useAgentFiles } from '../../../composables/useAgentFiles'
 import { useWorkspaceViewer } from '../../../composables/useWorkspaceViewer'
 import { useWorkspacePanel } from '../../../composables/useWorkspacePanel'
+import { clearWorkspacePathCaches } from '../../../utils/open-workspace-path'
 
 
 // Props
@@ -65,6 +66,8 @@ const onWorkspaceUpdated = async () => {
         if (wsAgentFiles.currentAgentId === id) wsAgentFiles.reset()
         // 旧 workspace 里记住的仓库选择一并清除，避免 Git tab 对着不存在的仓库报错。
         wsPanelStore.clearRepoForAgent(id)
+        // 清工具卡与扩展共享的 workspace root / repos 路径缓存，防止继续解析到旧 workspace
+        clearWorkspacePathCaches()
     }
     toast.success(t('workspaceBinding.rebindDone'))
 }

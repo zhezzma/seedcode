@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import {
-    assertExtensionApiPathAllowed,
     ensureLayeredExtensionCss,
     isSafeApiEndpoint,
     resolveExtensionApiPath,
@@ -207,57 +206,61 @@ test('static isolation scan: seedcode/src/ contains zero hardcoded extension IDs
     assert.deepEqual(violations, [])
 })
 
-test('assertExtensionApiPathAllowed enforces strict cross-extension boundary (including //, .., reverse-proxy subpath, malformed %, and non-slash relative)', () => {
+test('resolveExtensionApiPath enforces strict cross-extension boundary (including //, .., reverse-proxy subpath, malformed %, and non-slash relative)', () => {
     const gw = 'https://gw.example.com:8443'
-    assert.equal(
-        assertExtensionApiPathAllowed('tunnel', ' /api/extensions/tunnel/status ', gw),
-        'https://gw.example.com:8443/api/extensions/tunnel/status',
+    assert.deepEqual(
+        resolveExtensionApiPath('tunnel', ' /api/extensions/tunnel/status ', gw),
+        { target: '/api/extensions/tunnel/status', isRelative: true, sameOrigin: true },
     )
-    assert.equal(
-        assertExtensionApiPathAllowed('tunnel', '/api/extensions/ui-manifest', gw),
-        'https://gw.example.com:8443/api/extensions/ui-manifest',
+    assert.deepEqual(
+        resolveExtensionApiPath('tunnel', '/api/extensions/ui-manifest', gw),
+        { target: '/api/extensions/ui-manifest', isRelative: true, sameOrigin: true },
     )
-    assert.equal(
-        assertExtensionApiPathAllowed('tunnel', '/api/sessions', gw),
-        'https://gw.example.com:8443/api/sessions',
+    assert.deepEqual(
+        resolveExtensionApiPath('tunnel', '/api/sessions', gw),
+        { target: '/api/sessions', isRelative: true, sameOrigin: true },
     )
-    assert.equal(
-        assertExtensionApiPathAllowed('tunnel', 'HTTPS://other-host.example/api/extensions/goal/x', gw),
-        'https://other-host.example/api/extensions/goal/x',
+    assert.deepEqual(
+        resolveExtensionApiPath('tunnel', 'HTTPS://other-host.example/api/extensions/goal/x', gw),
+        { target: 'https://other-host.example/api/extensions/goal/x', isRelative: false, sameOrigin: false },
     )
 
     // Reverse-proxy subpath preservation & stripping before cross-extension check
     const proxiedGw = 'https://example.com/seedagent'
-    assert.equal(
-        assertExtensionApiPathAllowed('tunnel', '/api/extensions/tunnel/status?x=1', proxiedGw),
-        'https://example.com/seedagent/api/extensions/tunnel/status?x=1',
+    assert.deepEqual(
+        resolveExtensionApiPath('tunnel', '/api/extensions/tunnel/status?x=1', proxiedGw),
+        { target: '/api/extensions/tunnel/status?x=1', isRelative: true, sameOrigin: true },
     )
-    assert.throws(() => assertExtensionApiPathAllowed('tunnel', '/api/extensions/goal/clear', proxiedGw), /not allowed/)
+    assert.deepEqual(
+        resolveExtensionApiPath('tunnel', 'https://example.com/seedagent/api/extensions/tunnel/status?x=1', proxiedGw),
+        { target: 'https://example.com/seedagent/api/extensions/tunnel/status?x=1', isRelative: false, sameOrigin: true },
+    )
+    assert.throws(() => resolveExtensionApiPath('tunnel', '/api/extensions/goal/clear', proxiedGw), /not allowed/)
     assert.throws(
-        () => assertExtensionApiPathAllowed('tunnel', 'https://example.com/seedagent/api/extensions/goal/clear', proxiedGw),
+        () => resolveExtensionApiPath('tunnel', 'https://example.com/seedagent/api/extensions/goal/clear', proxiedGw),
         /not allowed/,
     )
     assert.throws(
-        () => assertExtensionApiPathAllowed('tunnel', '/../api/extensions/goal/clear', proxiedGw),
+        () => resolveExtensionApiPath('tunnel', '/../api/extensions/goal/clear', proxiedGw),
         /not allowed/,
     )
 
     // Reject authority-like relative paths (no silent '/' prepend) & backslash paths
-    assert.throws(() => assertExtensionApiPathAllowed('tunnel', '.evil.com/leak', gw), /must start with "\/"/)
-    assert.throws(() => assertExtensionApiPathAllowed('tunnel', '@evil.com/leak', gw), /must start with "\/"/)
-    assert.throws(() => assertExtensionApiPathAllowed('tunnel', 'api/extensions/tunnel/status', gw), /must start with "\/"/)
-    assert.throws(() => assertExtensionApiPathAllowed('tunnel', '/\\evil.com/leak', gw), /must start with "\/"/)
+    assert.throws(() => resolveExtensionApiPath('tunnel', '.evil.com/leak', gw), /must start with "\/"/)
+    assert.throws(() => resolveExtensionApiPath('tunnel', '@evil.com/leak', gw), /must start with "\/"/)
+    assert.throws(() => resolveExtensionApiPath('tunnel', 'api/extensions/tunnel/status', gw), /must start with "\/"/)
+    assert.throws(() => resolveExtensionApiPath('tunnel', '/\\evil.com/leak', gw), /must start with "\/"/)
 
     // Cross-extension & encoding bypass attempts
-    assert.throws(() => assertExtensionApiPathAllowed('tunnel', '/api/extensions/goal/clear', gw), /not allowed/)
-    assert.throws(() => assertExtensionApiPathAllowed('tunnel', '//gw.example.com:8443/api/extensions/goal/clear', gw), /not allowed/)
-    assert.throws(() => assertExtensionApiPathAllowed('tunnel', 'HTTPS://GW.EXAMPLE.COM:8443/api/extensions/goal/clear', gw), /not allowed/)
-    assert.throws(() => assertExtensionApiPathAllowed('tunnel', '/api/extensions/tunnel/../goal/clear', gw), /not allowed/)
-    assert.throws(() => assertExtensionApiPathAllowed('tunnel', '/api/extensions/tunnel/%2e%2e/goal/clear', gw), /not allowed/)
-    assert.throws(() => assertExtensionApiPathAllowed('tunnel', '/api/extensions/tunnel%2f..%2fgoal/clear', gw), /not allowed/)
-    assert.throws(() => assertExtensionApiPathAllowed('tunnel', '/api/extensions//%67oal/clear', gw), /not allowed/)
-    assert.throws(() => assertExtensionApiPathAllowed('tunnel', '/api/extensions/%ZZ/clear', gw), /malformed percent-encoding/i)
-    assert.throws(() => assertExtensionApiPathAllowed('tunnel', '/api/extensions/%E0%A4%A/clear', gw), /malformed percent-encoding/i)
+    assert.throws(() => resolveExtensionApiPath('tunnel', '/api/extensions/goal/clear', gw), /not allowed/)
+    assert.throws(() => resolveExtensionApiPath('tunnel', '//gw.example.com:8443/api/extensions/goal/clear', gw), /not allowed/)
+    assert.throws(() => resolveExtensionApiPath('tunnel', 'HTTPS://GW.EXAMPLE.COM:8443/api/extensions/goal/clear', gw), /not allowed/)
+    assert.throws(() => resolveExtensionApiPath('tunnel', '/api/extensions/tunnel/../goal/clear', gw), /not allowed/)
+    assert.throws(() => resolveExtensionApiPath('tunnel', '/api/extensions/tunnel/%2e%2e/goal/clear', gw), /not allowed/)
+    assert.throws(() => resolveExtensionApiPath('tunnel', '/api/extensions/tunnel%2f..%2fgoal/clear', gw), /not allowed/)
+    assert.throws(() => resolveExtensionApiPath('tunnel', '/api/extensions//%67oal/clear', gw), /not allowed/)
+    assert.throws(() => resolveExtensionApiPath('tunnel', '/api/extensions/%ZZ/clear', gw), /malformed percent-encoding/i)
+    assert.throws(() => resolveExtensionApiPath('tunnel', '/api/extensions/%E0%A4%A/clear', gw), /malformed percent-encoding/i)
 })
 
 test('resolveExtensionApiPath distinguishes fast relative path, slow normalized path, and rejects cross-extension access', () => {

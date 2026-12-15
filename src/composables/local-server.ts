@@ -3,7 +3,7 @@
  * Rust 侧 server.rs 通过 server://status 事件推送，前端启动时 invoke server_status 拉取一次
  * （reload 后会错过早期事件，必须主动拉）。
  */
-import { reactive } from 'vue'
+import { effectScope, reactive, watch, type EffectScope } from 'vue'
 import { useUiSettingsStore, LOCAL_GATEWAY_ID } from '../stores/setting.ts'
 import { gatewaySwitchTargetUrl } from '../utils/route-helpers'
 import { isTauri } from './notify-server-connection'
@@ -55,13 +55,40 @@ function syncSettings() {
     }
 }
 
+const readyWaiters = new Set<() => void>()
+// 模块级单例 watcher 必须托管在 detached effectScope(true) 中：
+// waitForLocalServerReady() 可能在组件 setup 同步期（如 HomeView immediate watch）首次被调用，
+// 若直接调用 watch() 会绑定到瞬态组件作用域，路由切走卸载后 watcher 静默销毁且句柄仍非空。
+let bootingWatchScope: EffectScope | null = null
+
+function clearBootingWatch() {
+    if (bootingWatchScope) {
+        bootingWatchScope.stop()
+        bootingWatchScope = null
+    }
+}
+
+function flushReadyWaiters() {
+    if (isLocalServerBooting()) return
+    if (readyWaiters.size === 0) {
+        clearBootingWatch()
+        return
+    }
+    const waiters = [...readyWaiters]
+    readyWaiters.clear()
+    clearBootingWatch()
+    for (const resolve of waiters) {
+        resolve()
+    }
+}
+
 function applyStatus(s: Partial<ServerStatus>) {
     Object.assign(localServer, s)
     if (localServer.state === 'running') everRunning = true
-    // local 条目保活/自洁：bundled 构建确保有托管条目可切；未打包构建剔除
-    // （store 迁移时会建 local 条目，Web/Android 上留着会污染账号菜单）
+    // local 条目保活/自洁：bundled 构建确保有托管条目可切；未打包构建剔除残留的 local 条目
     useUiSettingsStore().reconcileLocalGateway(localServer.bundled)
     syncSettings()
+    flushReadyWaiters()
 }
 
 /** 本次页面会话中服务端是否至少 Running 过一次（之后的崩溃重启不再挡 UI，走既有容错）。 */
@@ -83,10 +110,21 @@ export function isLocalServerBootFailed(): boolean {
 }
 
 /** 等待内置服务端离开初始启动窗口（Running 或 Failed）；非 local 模式立即返回。 */
-export async function waitForLocalServerReady(): Promise<void> {
-    while (isLocalServerBooting()) {
-        await new Promise((r) => setTimeout(r, 150))
-    }
+export function waitForLocalServerReady(): Promise<void> {
+    if (!isLocalServerBooting()) return Promise.resolve()
+    return new Promise((resolve) => {
+        readyWaiters.add(resolve)
+        if (!bootingWatchScope) {
+            bootingWatchScope = effectScope(true)
+            bootingWatchScope.run(() => {
+                watch(isLocalServerBooting, (booting) => {
+                    if (!booting) {
+                        flushReadyWaiters()
+                    }
+                })
+            })
+        }
+    })
 }
 
 let loaded = false
@@ -99,8 +137,7 @@ export function ensureLocalServerLoaded(): Promise<void> {
     if (!isTauri) {
         loaded = true
         // 纯 Web 构建没有内嵌服务端，applyStatus 的事件/invoke 路径永远不跑，
-        // 迁移时无条件创建的 local 空壳条目必须在这里主动剔除，
-        // 否则幽灵行永久残留（激活它会被 effectiveGatewayMode 强制降级 remote）
+        // 若配置中残留 local 条目，必须在这里主动剔除，避免账号菜单出现无效条目
         useUiSettingsStore().reconcileLocalGateway(false)
         return Promise.resolve()
     }
@@ -118,7 +155,7 @@ export function ensureLocalServerLoaded(): Promise<void> {
                     url: p.url ?? null,
                     token: p.token ?? null,
                     pid: p.pid ?? null,
-                    lastError: p.last_error ?? p.lastError ?? null,
+                    lastError: p.last_error ?? null,
                     dataDir: p.data_dir ?? null,
                 })
             })
@@ -170,8 +207,6 @@ export function gatewaySwitchBlockReason(entry: { type: 'local' | 'remote'; apiB
  *   数据加载会先用旧远程值拉数据，出现"刷新后仍显示远程数据、需再手动刷新"的问题。
  * reload 前若路由停在 /chat/<sessionKey>，先改写到 /new：各服务器会话互不相通，
  * 保留旧 key 会让 reload 后的路由指向对端不存在的会话。
- * file: 协议分支不 reload 也不改写：保持 URL 与路由状态一致（该分支在
- * Tauri v2 实际不可达，属遗留防御，勿单独给 file: 加 replaceState）。
  */
 export function switchGateway(id: string) {
     const settings = useUiSettingsStore()
@@ -182,17 +217,15 @@ export function switchGateway(id: string) {
     // （gatewaySwitchBlockReason）已保证切 local 时 localServer.url/token 就绪；
     // remote 条目在 setActiveGateway 内已同步生效值，此处对其是 no-op
     syncSettings()
-    if (window.location.protocol !== 'file:') {
-        const targetUrl = gatewaySwitchTargetUrl(window.location.pathname)
-        if (targetUrl) {
-            // 同步改写地址后立即 reload：vue-router 状态不需要（也来不及）同步；
-            // try 防御极端 webview 抛异常，确保后面的 reload 仍能执行
-            try {
-                history.replaceState(null, '', targetUrl)
-            } catch {
-                // 忽略：最坏情况是 reload 后仍停在旧 /chat/<key>
-            }
+    const targetUrl = gatewaySwitchTargetUrl(window.location.pathname)
+    if (targetUrl) {
+        // 同步改写地址后立即 reload：vue-router 状态不需要（也来不及）同步；
+        // try 防御极端 webview 抛异常，确保后面的 reload 仍能执行
+        try {
+            history.replaceState(null, '', targetUrl)
+        } catch {
+            // 忽略：最坏情况是 reload 后仍停在旧 /chat/<key>
         }
-        window.location.reload()
     }
+    window.location.reload()
 }

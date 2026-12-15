@@ -18,12 +18,10 @@ import { i18n } from '../i18n'
 import {
     applyQueueSnapshot,
     consumeQueueHead,
-    consumeRemovedEcho,
     consumeInFlightSend,
     extractUserText,
     type PendingItem,
     type PendingSendMode,
-    type RemovedEcho,
     type ServerQueueEntry,
 } from '../utils/pending-queue'
 import router from '../router'
@@ -69,12 +67,9 @@ export interface ChatSessionData {
     pendingQueue: PendingItem[]
     /** 队列快照版本号：applyQueueSnapshot 乱序防护门禁 */
     queueRev?: number
-    /** 近期被快照移除的条目（WS 快照先于 SSE 回显时补齐正式气泡的比对缓存） */
-    queueRemovedEchoes?: RemovedEcho[]
     /** 当前 run 的在途本地发送文本（sendMessage / retry / edit 启动时登记）：user 回显与
-     * removedEcho 缓存或排队条目同文本时凭此跳过回显处理（否则删除排队消息后发送同文本
-     * 新消息、或 retry/edit 历史消息与排队同文本时，会误补第二个气泡）。
-     * 随 run 生命周期在 resetStreamState 兑底清零 */
+     * 排队条目同文本或本机发送回显到达时凭此跳过回显处理（乐观气泡/乐观分支已覆盖，
+     * 避免重复 append 第二个气泡）。随 run 生命周期在 resetStreamState 兑底清零 */
     inFlightSendTexts?: string[]
     /** 会话内本地回执（!! bash-receipt：服务端不存档）：chatMessages 被服务端
      * 权威数据整体替换后由 remountLocalReceipts 重挂（见 utils/chat-attach.ts） */
@@ -707,27 +702,11 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
                         timestamp: typeof echoMsg.timestamp === 'number' ? echoMsg.timestamp : consumed.item.timestamp,
                         id: generateUUID(),
                     }]
-                } else if (echoText && !inFlightEcho && consumeRemovedEcho(sessionData, echoText)) {
-                    // 服务端 WS 删除快照恒先于本回显到达（账本监听器先注册，广播早于 SSE 转发），
-                    // 条目已被权威快照出队；回显即证明消息已实际投递 → 照常补齐正式气泡，
-                    // 避免长 run 期间消息在聊天区隐身（直到 done 全量刷新才出现）。
-                    // 补齐必须过在途发送判别（inFlightEcho）：正常 sendMessage 启动时已登记文本，
-                    // 回显命中在途登记即证明这是本地发送自己的回显（乐观气泡已覆盖）——否则手动
-                    // 删除排队消息后发送同文本新消息，残留缓存误命中，在乐观气泡之外补第二个
-                    // 气泡（双气泡，done 全量刷新才自愈）
-                    sessionData.chatMessages = [...sessionData.chatMessages, {
-                        role: 'user',
-                        content: echoMsg.content,
-                        timestamp: typeof echoMsg.timestamp === 'number' ? echoMsg.timestamp : Date.now(),
-                        id: generateUUID(),
-                    }]
                 } else if (echoText && !inFlightEcho) {
-                    // 服务端自发提交的 user 条目（不属任何本地账本）：如 goal 续跑链的
-                    // turnMessage 条目（引擎收尾边界原子提交，不经 steer/follow-up 队列）、
-                    // 扩展 appendMessage。不追加的话：续跑对话缺 user 侧，且连续 assistant
-                    // 消息被展示层合并气泡（assistantMsgMerge）挤成一个大泡。
-                    // 三个消费面（在途登记/队列/removedEcho）都不命中才到这里——本机发送
-                    // 的回显恒被 inFlightEcho 拦下（乐观气泡已覆盖），无双气泡风险
+                    // 非本机在途发送的 user 回显（未被队头消费）：
+                    // 1) WS queue_state 快照先于 SSE 回显到达导致条目已提前出队时的 drain 补齐；
+                    // 2) 服务端自发提交的 user 条目（如 goal 续跑链的 turnMessage / 扩展 appendMessage）。
+                    // 本机发送的回显恒被 inFlightEcho 拦下（乐观气泡已覆盖），无双气泡风险
                     sessionData.chatMessages = [...sessionData.chatMessages, {
                         role: 'user',
                         content: echoMsg.content,
@@ -1097,6 +1076,10 @@ const abortChat = async (sessionKey?: string) => {
                     sd.chatToolMessages = []
                     // 本地回执（!!）不在 durable 内，替换后重挂
                     remountLocalReceipts(sd)
+                    // 会话已空闲且刚落地完整快照：标记历史新鲜，消除紧随其后的 attach 空闲 done 重复拉取 /messages + /entries
+                    if (!result.isStreaming) {
+                        historyLoadedAt.set(targetKey, performance.now())
+                    }
                 }
                 if (typeof result.isStreaming === 'boolean') {
                     sd.chatSending = result.isStreaming

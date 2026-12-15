@@ -96,12 +96,14 @@ fn resolve_web_file(web_dir: &Path, path: &str) -> Option<PathBuf> {
     if !candidate.starts_with(web_dir) {
         return None;
     }
-    // 符号链接/junction 防御：两侧 canonicalize 后组件级比对（Windows 上
+    // 符号链接/junction 防御：先对 candidate 做 canonicalize，SPA 未命中时直接短路
+    // 省去多余的 web_dir.canonicalize() 系统调用；两侧均成功后组件级比对（Windows 上
     // canonicalize 产生设备路径前缀形态，两侧一致、比较自洽）；校验与读取间
     // 文件消失的竞态按不存在处理
-    match (candidate.canonicalize(), web_dir.canonicalize()) {
-        (Ok(c), Ok(w)) if c.starts_with(&w) => {}
-        _ => return None,
+    let canonical_candidate = candidate.canonicalize().ok()?;
+    let canonical_web_dir = web_dir.canonicalize().ok()?;
+    if !canonical_candidate.starts_with(&canonical_web_dir) {
+        return None;
     }
     if !candidate.is_file() {
         return None;

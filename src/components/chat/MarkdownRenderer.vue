@@ -26,6 +26,28 @@ const { openLightbox, downloadImage, downloadMedia } = useMediaPreview()
 const renderedHtml = ref('')
 const contentElement = ref<HTMLElement | null>(null)
 let renderSeq = 0
+let pendingRenderRafId: number | null = null
+
+const cancelScheduledRender = () => {
+    if (pendingRenderRafId !== null) {
+        if (typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(pendingRenderRafId)
+        }
+        pendingRenderRafId = null
+    }
+}
+
+const scheduleRender = () => {
+    if (pendingRenderRafId !== null) return
+    if (typeof requestAnimationFrame === 'undefined') {
+        void renderContent(props.content)
+        return
+    }
+    pendingRenderRafId = requestAnimationFrame(() => {
+        pendingRenderRafId = null
+        void renderContent(props.content)
+    })
+}
 
 const downloadIcon = '<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3" /></svg>'
 
@@ -357,13 +379,13 @@ const renderContent = async (text: string) => {
     const seq = ++renderSeq
     const normalizedText = text || ''
     try {
-        // 先同步渲染确保立即可见；无 mermaid 图表时单次渲染直接结束
+        // 先同步渲染确保立即可见；无待渲染 mermaid 图表时单次渲染直接结束
         const syncHtml = md.renderSync(normalizedText)
         await setRenderedHtml(syncHtml, seq)
-        if (seq !== renderSeq || !syncHtml.includes('mermaid-diagram')) return
+        if (seq !== renderSeq || !syncHtml.includes('mermaid-loading')) return
 
-        // 仅含 mermaid 图表时按需异步渲染，并在 await 后丢弃过期结果
-        const rendered = await md.render(normalizedText)
+        // 仅含待渲染 mermaid 图表时按需异步渲染，直接消费 syncHtml 并在 await 后丢弃过期结果
+        const rendered = await md.renderMermaidHtml(syncHtml)
         if (seq !== renderSeq) return
         if (rendered && rendered !== syncHtml) {
             await setRenderedHtml(rendered, seq)
@@ -378,16 +400,21 @@ const renderContent = async (text: string) => {
     }
 }
 
-watch([() => props.content, () => settings.apiBaseUrl], ([newContent, newBase], [, oldBase]) => {
+watch(() => props.content, () => {
+    scheduleRender()
+})
+
+watch(() => settings.apiBaseUrl, (newBase, oldBase) => {
     // 服务器切换：缓存 blob 来自旧 origin，全部作废重拉（否则命中旧图）；
-    // 在途旧请求一并中止——否则完成后把旧 origin 的 objectURL 写回缓存，
-    // 新渲染命中旧图直到下次作废
+    // 在途旧请求与已排队的 rAF 一并中止——否则完成后把旧 origin 的 objectURL 写回缓存
     if (oldBase !== undefined && oldBase !== newBase) {
+        cancelScheduledRender()
+        ++renderSeq
         absoluteImageAbort?.abort()
         for (const u of absoluteImageObjectUrls.values()) URL.revokeObjectURL(u)
         absoluteImageObjectUrls.clear()
+        void renderContent(props.content)
     }
-    void renderContent(newContent)
 })
 
 watch(locale, () => {
@@ -395,10 +422,12 @@ watch(locale, () => {
 })
 
 onMounted(() => {
+    cancelScheduledRender()
     void renderContent(props.content)
 })
 
 onUnmounted(() => {
+    cancelScheduledRender()
     ++renderSeq
     disposeDetachedMedia(pendingDetachedMedia)
     pendingDetachedMedia = null

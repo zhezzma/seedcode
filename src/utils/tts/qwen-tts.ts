@@ -1,11 +1,10 @@
 import { useUiSettingsStore } from '../../stores/setting'
-import { TTSEngine } from './types'
-import { pcm16ToWav } from './voice-gateway'
+import type { PcmTTSEngine } from './types'
 import WebSocket from '@tauri-apps/plugin-websocket';
 
 const SESSION_TIMEOUT_MS = 15000
 
-export class QwenTTS implements TTSEngine {
+export class QwenTTS implements PcmTTSEngine {
     readonly streamFormat = 'pcm' as const
 
     constructor() { }
@@ -160,9 +159,8 @@ export class QwenTTS implements TTSEngine {
             }
         }
 
-        let listenerHandle: any
         try {
-            listenerHandle = await Promise.resolve(ws.addListener((msg: any) => {
+            listenerCleanup = ws.addListener((msg: any) => {
                 if (finished) return;
 
                 if (msg.type === 'Text') {
@@ -201,7 +199,7 @@ export class QwenTTS implements TTSEngine {
                         }
                     }
                 }
-            }) as any);
+            });
         } catch (err) {
             if (!finished && !signal?.aborted) {
                 fail(err)
@@ -209,14 +207,6 @@ export class QwenTTS implements TTSEngine {
                 disconnect()
             }
             return
-        }
-
-        if (typeof listenerHandle === 'function') {
-            listenerCleanup = listenerHandle
-        } else if (listenerHandle && typeof listenerHandle.unlisten === 'function') {
-            listenerCleanup = () => listenerHandle.unlisten()
-        } else if (listenerHandle && typeof listenerHandle.remove === 'function') {
-            listenerCleanup = () => listenerHandle.remove()
         }
 
         if (finished || signal?.aborted) {
@@ -249,52 +239,5 @@ export class QwenTTS implements TTSEngine {
                 await sendEvent({ type: "session.finish" })
             }, 1000)
         }
-    }
-
-
-    async ttsPromise(text: string, signal?: AbortSignal): Promise<Blob> {
-        return new Promise((resolve, reject) => {
-            if (signal?.aborted) {
-                reject(new Error('Aborted'))
-                return
-            }
-
-            const chunks: Uint8Array[] = []
-            let settled = false
-
-            const onAbort = () => {
-                if (settled) return
-                settled = true
-                reject(new Error('Aborted'))
-            }
-
-            const settle = (fn: () => void) => {
-                if (settled) return
-                settled = true
-                signal?.removeEventListener('abort', onAbort)
-                fn()
-            }
-
-            signal?.addEventListener('abort', onAbort, { once: true })
-
-            this.stream(text, {
-                onChunk: (data) => chunks.push(data),
-                onEnd: () => {
-                    // Concatenate all chunks
-                    const totalLength = chunks.reduce((acc, chunk) => acc + chunk.length, 0)
-                    const concatenated = new Uint8Array(totalLength)
-                    let offset = 0
-                    for (const chunk of chunks) {
-                        concatenated.set(chunk, offset)
-                        offset += chunk.length
-                    }
-
-                    // Add WAV header
-                    const wavData = pcm16ToWav(concatenated, 24000, 1, 16)
-                    settle(() => resolve(new Blob([wavData] as any, { type: 'audio/wav' })))
-                },
-                onError: (err) => settle(() => reject(err))
-            }, signal).catch((err) => settle(() => reject(err)))
-        })
     }
 }

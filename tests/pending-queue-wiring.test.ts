@@ -34,20 +34,17 @@ test('useChatState: message_start user 回显命中队头时立即出队转正�
     assert.ok(!handler.includes('persistPendingQueue'), 'queue persistence must be gone')
     // 转正：回显内容 append 为正式 user 气泡
     assert.match(handler, /content: echoMsg\.content/)
-    // WS 删除快照恒先于 SSE 回显：consume miss 时凭快照移除缓存补齐正式气泡
-    //（否则长 run 期间 steer 消息在聊天区隐身，直到 done 全量刷新才出现）
-    assert.match(handler, /consumeRemovedEcho\(sessionData, echoText\)/)
     // 在途发送判别先于队头转正：sendMessage / retry / edit 登记的文本命中时整个跳过
     //（乐观气泡/乐观分支已覆盖；否则 retry/edit 的历史消息与排队条目同文本时，
-    // 队头误吃本回显并重复 append；删除排队消息后同文本发送则 removedEcho 误补双气泡）。
+    // 队头误吃本回显并重复 append；删除排队消息后同文本发送则兜底误补双气泡）。
     // 先验存在再比顺序：否则行文本漂移时 indexOf 返回 -1、-1 < 任意位置恒真（vacuous-pass）
     const inFlightPos = handler.indexOf('const inFlightEcho = echoText ? consumeInFlightSend(sessionData, echoText) : false')
     const queueHeadPos = handler.indexOf('consumeQueueHead(sessionData.pendingQueue, echoText)')
     assert.ok(inFlightPos >= 0, 'in-flight judgment missing')
     assert.ok(queueHeadPos > inFlightPos, 'in-flight judgment must precede queue-head promotion')
-    // 转正与补齐两分支都必须过 inFlightEcho 门禁
+    // 转正与兜底两分支都必须过 inFlightEcho 门禁
     assert.match(handler, /echoText && !inFlightEcho \? consumeQueueHead/)
-    assert.match(handler, /!inFlightEcho && consumeRemovedEcho/)
+    assert.match(handler, /else if \(echoText && !inFlightEcho\)/)
 })
 
 test('useChatState: retry/edit 经 beginBranchRewriteSSE 登记回显守卫文本', () => {
@@ -245,7 +242,6 @@ test('utils/pending-queue: 存储层已删除，仅保留纯函数 + 快照映�
     assert.match(pendingQueueSource, /export function toPendingItems/)
     assert.match(pendingQueueSource, /export function applyQueueSnapshot/)
     assert.match(pendingQueueSource, /export function consumeQueueHead/)
-    assert.match(pendingQueueSource, /export function consumeRemovedEcho/)
     assert.match(pendingQueueSource, /export function extractUserText/)
 })
 

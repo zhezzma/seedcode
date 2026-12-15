@@ -36,6 +36,7 @@ appInit.init()
 const router = useRouter()
 const sessionsState = useSessionsState()
 let unlistenFocus: (() => void) | null = null
+let disposed = false
 
 const MOBILE_BACKGROUND_RELOAD_MS = 60_000
 const FOREGROUND_RELOAD_GRACE_MS = 1_200
@@ -109,8 +110,8 @@ const handleForeground = () => {
         }
 
         const resumeAction = await resolveForegroundResumeAction()
-        // await（含网络往返）期间可能刚收到通知点击：再查一次抑制窗口，避免 reload 冲掉刚发生的跳转
-        if (isForegroundReloadSuppressed()) {
+        // await（含网络往返）期间可能已卸载或刚收到通知点击：再查一次守卫与抑制窗口
+        if (disposed || isForegroundReloadSuppressed()) {
             return
         }
         if (resumeAction === 'go-home') {
@@ -132,24 +133,30 @@ onMounted(async () => {
         if (!isTauriApp) return;
 
         // Listen for app focus event (e.g. switching back from background)
-        unlistenFocus = await listen('tauri://focus', () => {
+        const unlisten = await listen('tauri://focus', () => {
+            if (disposed) return
             handleForeground()
             console.log('App focused, checking connection...')
             import('./composables/notify-server-connection').then(({ checkConnection }) => {
-                checkConnection()
+                if (!disposed) checkConnection()
             })
         })
+        if (disposed) {
+            unlisten()
+            return
+        }
+        unlistenFocus = unlisten
     } catch (e) {
         console.error('Failed to setup focus listener', e)
     }
 })
 
 onUnmounted(() => {
+    disposed = true
     document.removeEventListener('visibilitychange', markBackgrounded)
     cancelPendingForegroundReload()
-    if (unlistenFocus) {
-        unlistenFocus()
-    }
+    unlistenFocus?.()
+    unlistenFocus = null
 })
 </script>
 

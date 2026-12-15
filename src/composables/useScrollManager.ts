@@ -27,8 +27,6 @@ export interface ScrollManagerOptions {
     isLoading: ComputedRef<boolean | undefined>
     /** 是否正在生成回复（LLM busy 状态） */
     isBusy: ComputedRef<boolean | undefined>
-    /** 流式输出文本引用（内容变化时自动滚动到底部） */
-    streamingText: ComputedRef<any>
     /** Chat 状态对象（需要 sessionKey 和 sessionsMap 属性） */
     state: {
         sessionKey?: string
@@ -296,11 +294,17 @@ export function useScrollManager(options: ScrollManagerOptions) {
     /** 组件是否已卸载，用于阻断在途 nextTick 回调补挂新定时器 */
     let unmounted = false
 
-    // 托管所有 setTimeout 句柄，在重入 / 切会话 / 卸载时统一回收
+    // 托管所有 setTimeout / rAF 句柄，在重入 / 切会话 / 卸载时统一回收
     let saveThrottleTimer: ReturnType<typeof setTimeout> | null = null
-    let autoScrollReleaseTimer: ReturnType<typeof setTimeout> | null = null
+    let autoScrollReleaseRafId: number | null = null
+    let autoScrollReleaseFallbackTimer: ReturnType<typeof setTimeout> | null = null
+    let messagesSyncRafId: number | null = null
     let restoreTimer: ReturnType<typeof setTimeout> | null = null
     let delayedScrollBottomTimer: ReturnType<typeof setTimeout> | null = null
+    /** 单调代际号：防止在途 scrollToBottom nextTick 在用户主动打断 / 切会话 / 恢复位置后仍覆写 scrollTop */
+    let autoScrollSeq = 0
+    /** 消息列表 rAF 二次对齐代际号：切会话 / 新一轮消息更新 / 卸载时作废在途微任务与 rAF */
+    let messagesSyncSeq = 0
 
     const clearSaveThrottleTimer = () => {
         if (saveThrottleTimer !== null) {
@@ -310,9 +314,25 @@ export function useScrollManager(options: ScrollManagerOptions) {
     }
 
     const clearAutoScrollReleaseTimer = () => {
-        if (autoScrollReleaseTimer !== null) {
-            clearTimeout(autoScrollReleaseTimer)
-            autoScrollReleaseTimer = null
+        if (autoScrollReleaseRafId !== null) {
+            if (typeof cancelAnimationFrame === 'function') {
+                cancelAnimationFrame(autoScrollReleaseRafId)
+            }
+            autoScrollReleaseRafId = null
+        }
+        if (autoScrollReleaseFallbackTimer !== null) {
+            clearTimeout(autoScrollReleaseFallbackTimer)
+            autoScrollReleaseFallbackTimer = null
+        }
+    }
+
+    const clearMessagesSyncRaf = () => {
+        ++messagesSyncSeq
+        if (messagesSyncRafId !== null) {
+            if (typeof cancelAnimationFrame === 'function') {
+                cancelAnimationFrame(messagesSyncRafId)
+            }
+            messagesSyncRafId = null
         }
     }
 
@@ -331,8 +351,10 @@ export function useScrollManager(options: ScrollManagerOptions) {
     }
 
     const clearAllTimers = () => {
+        ++autoScrollSeq
         clearSaveThrottleTimer()
         clearAutoScrollReleaseTimer()
+        clearMessagesSyncRaf()
         clearRestoreTimer()
         clearDelayedScrollBottomTimer()
     }
@@ -492,6 +514,38 @@ export function useScrollManager(options: ScrollManagerOptions) {
         }
     }
 
+    const releaseAutoScrollByUserIntent = () => {
+        if (isRestoringSavedPosition) return
+        if (!isAutoScrolling.value && autoScrollReleaseRafId === null && autoScrollReleaseFallbackTimer === null) return
+        ++autoScrollSeq
+        clearAutoScrollReleaseTimer()
+        isAutoScrolling.value = false
+    }
+
+    const handleUserWheel = (e: WheelEvent) => {
+        if (e.deltaY < 0) releaseAutoScrollByUserIntent()
+    }
+
+    const handleUserTouchOrPointerStart = () => {
+        releaseAutoScrollByUserIntent()
+    }
+
+    const bindContainerListeners = (el: HTMLElement | null) => {
+        if (!el) return
+        el.addEventListener('scroll', handleScroll, { passive: true })
+        el.addEventListener('wheel', handleUserWheel, { passive: true })
+        el.addEventListener('touchstart', handleUserTouchOrPointerStart, { passive: true })
+        el.addEventListener('pointerdown', handleUserTouchOrPointerStart, { passive: true })
+    }
+
+    const unbindContainerListeners = (el: HTMLElement | null) => {
+        if (!el) return
+        el.removeEventListener('scroll', handleScroll)
+        el.removeEventListener('wheel', handleUserWheel)
+        el.removeEventListener('touchstart', handleUserTouchOrPointerStart)
+        el.removeEventListener('pointerdown', handleUserTouchOrPointerStart)
+    }
+
     // ── 滚动到底部 ───────────────────────────────────────────────────
 
     /**
@@ -510,12 +564,13 @@ export function useScrollManager(options: ScrollManagerOptions) {
         const el = containerRef.value
         if (!el) return
 
+        const seq = ++autoScrollSeq
         clearAutoScrollReleaseTimer()
         isAutoScrolling.value = true
         if (force) userScrolledUp.value = false
 
         nextTick(() => {
-            if (unmounted) return
+            if (unmounted || seq !== autoScrollSeq || !isAutoScrolling.value) return
             const currentEl = containerRef.value
             if (!currentEl) {
                 isAutoScrolling.value = false
@@ -526,15 +581,22 @@ export function useScrollManager(options: ScrollManagerOptions) {
             if (Math.abs(currentEl.scrollTop - targetScrollTop) > 2) {
                 currentEl.scrollTop = targetScrollTop
             }
-            // 延迟释放自动滚动标志，让浏览器完成渲染
-            clearAutoScrollReleaseTimer()
-            autoScrollReleaseTimer = setTimeout(() => {
-                autoScrollReleaseTimer = null
+            // 单帧 rAF 释放自动滚动标志：避免流式高频 delta 期间 200ms 持续锁死导致用户无法上滑中断
+            const finishAutoScroll = () => {
+                autoScrollReleaseRafId = null
+                autoScrollReleaseFallbackTimer = null
+                if (unmounted || seq !== autoScrollSeq) return
                 isAutoScrolling.value = false
                 if (isNearBottom()) {
                     userScrolledUp.value = false
                 }
-            }, 200)
+            }
+            clearAutoScrollReleaseTimer()
+            if (typeof requestAnimationFrame === 'function') {
+                autoScrollReleaseRafId = requestAnimationFrame(finishAutoScroll)
+            } else {
+                autoScrollReleaseFallbackTimer = setTimeout(finishAutoScroll, 16)
+            }
         })
     }
 
@@ -569,6 +631,7 @@ export function useScrollManager(options: ScrollManagerOptions) {
         const el = containerRef.value
         if (!el) return false
 
+        ++autoScrollSeq
         clearRestoreTimer()
         clearAutoScrollReleaseTimer()
         clearDelayedScrollBottomTimer()
@@ -687,10 +750,10 @@ export function useScrollManager(options: ScrollManagerOptions) {
      * 在 HomeView 的 onMounted 中调用，确保 containerRef 已就绪。
      */
     const setupScrollWatchers = () => {
-        // 绑定当前容器的 scroll / resize 监听
+        // 绑定当前容器的 scroll / 用户滚动意图 / resize 监听
         const el = containerRef.value
         if (el) {
-            el.addEventListener('scroll', handleScroll, { passive: true })
+            bindContainerListeners(el)
             bindContainerResizeObserver(el)
         }
 
@@ -702,8 +765,8 @@ export function useScrollManager(options: ScrollManagerOptions) {
 
         // 容器 ref 变化时重新绑定（理论上不常触发，作为安全保障）
         watch(containerRef, (newEl, oldEl) => {
-            if (oldEl) oldEl.removeEventListener('scroll', handleScroll)
-            if (newEl) newEl.addEventListener('scroll', handleScroll, { passive: true })
+            unbindContainerListeners(oldEl)
+            bindContainerListeners(newEl)
             bindContainerResizeObserver(newEl)
 
             if (newEl) {
@@ -779,9 +842,29 @@ export function useScrollManager(options: ScrollManagerOptions) {
         // - processedMessages 每次 delta / 消息变化均返回新数组引用，浅 watch 即可覆盖流式增长，
         //   避免 { deep: true } 在每个 chunk 递归遍历数百条历史消息与工具结果
         // - /reset 清空后若内容已不溢出，立即隐藏 FAB
+        // - MarkdownRenderer 在 rAF 中合帧提交新高度：nextTick 后补 1 帧 rAF（+ nextTick）二次对齐，
+        //   避免 Markdown 渲染落盘后漏滚
         watch(messages, () => {
+            clearMessagesSyncRaf()
+            const syncSeq = messagesSyncSeq
             nextTick(() => {
-                if (!unmounted) syncScrollStateAfterNonUserChange()
+                if (unmounted || syncSeq !== messagesSyncSeq) return
+                syncScrollStateAfterNonUserChange()
+                if (typeof requestAnimationFrame !== 'function') return
+                // 延后一微任务再挂 rAF，使该帧回调排在 scrollToBottom 的释放 rAF 之后，
+                // 避免首轮已触发 scrollToBottom 时被 isAutoScrolling.value 误判跳过
+                nextTick(() => {
+                    if (unmounted || syncSeq !== messagesSyncSeq) return
+                    messagesSyncRafId = requestAnimationFrame(() => {
+                        messagesSyncRafId = null
+                        if (unmounted || syncSeq !== messagesSyncSeq) return
+                        nextTick(() => {
+                            if (!unmounted && syncSeq === messagesSyncSeq && !isAutoScrolling.value && !userScrolledUp.value) {
+                                syncScrollStateAfterNonUserChange()
+                            }
+                        })
+                    })
+                })
             })
         })
 
@@ -799,14 +882,13 @@ export function useScrollManager(options: ScrollManagerOptions) {
             }
         })
 
-        // 组件卸载时清理：清除所有定时器、移除 scroll / resize 监听
+        // 组件卸载时清理：清除所有定时器与 rAF、移除 scroll / 用户意图 / resize 监听
         onUnmounted(() => {
             unmounted = true
             clearAllTimers()
             isAutoScrolling.value = false
             isRestoringSavedPosition = false
-            const el = containerRef.value
-            if (el) el.removeEventListener('scroll', handleScroll)
+            unbindContainerListeners(containerRef.value)
             if (typeof window !== 'undefined') {
                 window.removeEventListener('resize', handleViewportResize)
                 window.visualViewport?.removeEventListener('resize', handleViewportResize)

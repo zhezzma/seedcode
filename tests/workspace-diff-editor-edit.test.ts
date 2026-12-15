@@ -40,11 +40,12 @@ test('DiffEditor: readOnly 随 editable 切换，original 侧恒只读', () => {
     assert.match(src, /originalEditable: false/, 'original side must stay read-only')
 })
 
-test('DiffEditor: dirty 追踪（modified 侧 vs load 时的 after baseline）', () => {
+test('DiffEditor: dirty 追踪（modified 侧 O(1) alternativeVersionId vs baseline）', () => {
     const src = read('src/components/workspace/WorkspaceDiffEditor.vue')
     // model 级监听（onDidChangeContent，随 load 重建 attach、随 model dispose 失效）
     assert.match(src, /modifiedModel\.onDidChangeContent\(/, 'must track modified model changes')
-    assert.match(src, /baselineAfter/, 'must keep an after-baseline for dirty compare')
+    assert.match(src, /baselineVersionId/, 'must keep a baseline version id for O(1) dirty compare')
+    assert.match(src, /getAlternativeVersionId\(\)/, 'must compare via model.getAlternativeVersionId()')
 })
 
 test('DiffEditor: save 写回工作区文件（saveFile，workspace 相对路径）+ 快照防过期写入', () => {
@@ -145,7 +146,7 @@ test('DiffEditor: 切文件时同步重置 dirty（fetch 窗口内不得错挂�
     const watcher = src.match(/watch\(\s*\(\) => \[props\.agentId, props\.repo[\s\S]*?\n\)/)
     assert.ok(watcher, 'props watcher must exist')
     assert.match(watcher[0], /isDirty\.value = false/, 'props watcher must reset isDirty synchronously')
-    assert.match(watcher[0], /baselineAfter = ''/, 'props watcher must reset baseline')
+    assert.match(watcher[0], /baselineVersionId = 0/, 'props watcher must reset baseline')
     // dirty 重置必须先于 load() 调用（同步段 vs 异步体）
     const resetIdx = watcher[0].indexOf('isDirty.value = false')
     const loadIdx = watcher[0].indexOf('load()')
@@ -179,9 +180,18 @@ test('GitTab: discard 后 diff 分支尊重 dirty buffer（deleted 确认 / reve
         'reverted diff must skip reload when buffer is dirty')
 })
 
-test('DiffEditor: expose content（viewer ⋮ 菜单复制 modified 侧实时内容用）', () => {
+test('DiffEditor: expose content & getContent（viewer ⋮ 菜单复制 modified 侧实时内容用）', () => {
     const src = read('src/components/workspace/WorkspaceDiffEditor.vue')
     const expose = src.match(/defineExpose\(\{[\s\S]*?\n\}\)/)
     assert.ok(expose, 'defineExpose must exist')
-    assert.match(expose[0], /\bcontent\b/, 'must expose content ref (modified side live value)')
+    assert.match(expose[0], /\bcontent\b/, 'must expose content ref')
+    assert.match(expose[0], /\bgetContent\b/, 'must expose getContent getter for live modified model value')
+})
+
+test('DiffEditor: save() 校验 loadSeq/modifiedModel/unmounted 且 loading 期不泄漏旧内容', () => {
+    const src = read('src/components/workspace/WorkspaceDiffEditor.vue')
+    assert.match(src, /const seqAtStart = loadSeq[\s\S]{0,120}const modelAtStart = modifiedModel/)
+    assert.match(src, /!unmounted[\s\S]{0,80}seqAtStart === loadSeq[\s\S]{0,80}modifiedModel === modelAtStart/)
+    assert.match(src, /function getContent\(\): string \{\s*if \(loading\.value \|\|/)
+    assert.match(src, /function togglePreview\(\)[\s\S]{0,160}if \(next && !loading\.value && modifiedModel\)/)
 })

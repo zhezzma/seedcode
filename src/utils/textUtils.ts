@@ -24,11 +24,11 @@ export function cleanTextForTTS(text: string): string {
     // 2. Remove inline code `...`
     cleaned = cleaned.replace(/`[^`]+`/g, '')
 
-    // 3. Remove markdown links [text](url) -> keep text
-    cleaned = cleaned.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-
-    // 4. Remove markdown images ![alt](url)
+    // 3. Remove markdown images ![alt](url) before links so ![alt](url) isn't turned into !alt
     cleaned = cleaned.replace(/!\[[^\]]*\]\([^)]+\)/g, '')
+
+    // 4. Remove markdown links [text](url) -> keep text (including empty [](url) left by nested image badges)
+    cleaned = cleaned.replace(/\[([^\]]*)\]\([^)]+\)/g, '$1')
 
     // 5. Remove markdown emphasis markers (**, *, __, _)
     cleaned = cleaned.replace(/(\*\*|__)(.*?)\1/g, '$2')  // bold

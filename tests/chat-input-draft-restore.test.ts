@@ -45,3 +45,16 @@ test('session switch restores attachment drafts with regenerated runtime ids', (
         'restoreSessionDraft should restore attachments from the store and regenerate runtime ids',
     )
 })
+
+test('attachment restore skips redundant persistence by comparing toRaw(list) with lastRestoredAttachments', () => {
+    assert.match(
+        chatInputSource,
+        /import\s*\{[^}]*\btoRaw\b[^}]*\}\s*from\s*'vue'/,
+        'useChatInput must import toRaw from vue',
+    )
+    assert.match(
+        chatInputSource,
+        /if\s*\(toRaw\(list\)\s*===\s*lastRestoredAttachments\)/,
+        'watch(attachments) must unwrap Vue reactive Proxy via toRaw(list) when matching lastRestoredAttachments',
+    )
+})

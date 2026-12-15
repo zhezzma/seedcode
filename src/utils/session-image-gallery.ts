@@ -1,8 +1,11 @@
+import MarkdownIt from 'markdown-it'
 import type { DisplayBlock, DisplayMessage } from '../composables/useChatMessages.ts'
-import { createMarkdownItInstance } from './markdown/markdown-config.ts'
+import markdownItCarousel from './markdown/markdown-it-carousel.ts'
 import { resolveMediaUrl } from './media-url.ts'
 
-const galleryMarkdown = createMarkdownItInstance()
+const galleryMarkdown = new MarkdownIt({ linkify: true, breaks: true })
+    .disable('code')
+    .use(markdownItCarousel)
 const MARKDOWN_IMAGE_CACHE_MAX = 500
 const markdownImageCache = new Map<string, string[]>()
 
@@ -54,8 +57,11 @@ export const resolveDisplayImageSrc = (
 ): string => {
     if (!source) return ''
 
-    const url = source.url || (source.type === 'url' ? source.data : '')
-    if (url) return apiBaseUrl ? (resolveMediaUrl(url, apiBaseUrl) || '') : url
+    if (source.type === 'url') {
+        const url = source.url || ''
+        if (!url) return ''
+        return apiBaseUrl ? (resolveMediaUrl(url, apiBaseUrl) || '') : url
+    }
 
     const data = source.data || ''
     if (!data) return ''

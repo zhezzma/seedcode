@@ -36,11 +36,6 @@ const tree = useWorkspaceTree()
 const git = useWorkspaceGit()
 const agentFiles = useAgentFiles()
 
-const panelTab = computed<'agent' | 'files' | 'git'>(() => {
-    const tab = panel.activeTab.value
-    return tab === 'files' || tab === 'git' ? tab : 'agent'
-})
-
 // ─── Agent 切换隔离 ──────────────────────────────────────────────
 // 数据所有权显式化：三个 store 各自记录 currentAgentId，调用 ensureAgent(id) 在跨 agent 访问
 // 时主动 reset，不依赖 watch immediate / 其它实例。——这是唯一的清理路径。
@@ -135,16 +130,14 @@ const gitBulk = useGitBulkActions({
 function onPanelContextMenu(e: MouseEvent) {
     // Agent tab 是表单内容（原生 input/select）：右键交给浏览器原生菜单（复制/粘贴），
     // 自定义菜单里的刷新动作也与该 tab 无关。
-    // 门控与渲染同源 panelTab（activeTab 原值在普通 agent 残留 groups 时与本面板
-    // 实际渲染的 tab 脱节，会让表单上的右键误弹自定义刷新菜单）
-    if (props.mobile || e.defaultPrevented || panelTab.value === 'agent') return
+    if (props.mobile || e.defaultPrevented || panel.activeTab.value === 'agent') return
     e.preventDefault()
     const items: ContextMenuItem[] = [{
         label: t('common.refresh'),
         icon: ArrowPathIcon,
         action: () => refreshAll(props.agentId, () => props.agentId),
     }]
-    if (panelTab.value === 'files') {
+    if (panel.activeTab.value === 'files') {
         // 空白处即 workspace 根：终端直接开在根目录；root 未加载时禁用（无法拼绝对路径）。
         // 与文件行菜单同一 gating（buildFileMenuItems 的 showLocalOpen）：仅 Tauri 桌面 + local
         // 网关展示——remote/浏览器下 root 是远端机器的路径，开本地终端无意义且必然报错。
@@ -184,7 +177,7 @@ function onPanelContextMenu(e: MouseEvent) {
                 }),
             },
         )
-    } else if (panelTab.value === 'git') {
+    } else if (panel.activeTab.value === 'git') {
         items.push(
             {
                 label: t('workspace.git.stageAll'),
@@ -229,17 +222,17 @@ function onPanelContextMenu(e: MouseEvent) {
             <div class="flex items-center justify-between border-b border-base-300 px-2 py-2 shrink-0"
                 :data-tauri-drag-region="isDesktopTauri ? 'deep' : undefined">
                 <div class="tabs tabs-sm">
-                    <a class="tab tab-bordered gap-1" :class="{ 'tab-active': panelTab === 'agent' }"
+                    <a class="tab tab-bordered gap-1" :class="{ 'tab-active': panel.activeTab.value === 'agent' }"
                         @click="panel.setTab('agent')">
                         <UserCircleIcon class="h-4 w-4" />
                         <span>{{ $t('workspace.tabAgent') }}</span>
                     </a>
-                    <a class="tab tab-bordered gap-1" :class="{ 'tab-active': panelTab === 'files' }"
+                    <a class="tab tab-bordered gap-1" :class="{ 'tab-active': panel.activeTab.value === 'files' }"
                         @click="panel.setTab('files')">
                         <FolderIcon class="h-4 w-4" />
                         <span>{{ $t('workspace.tabFiles') }}</span>
                     </a>
-                    <a class="tab tab-bordered gap-1" :class="{ 'tab-active': panelTab === 'git' }"
+                    <a class="tab tab-bordered gap-1" :class="{ 'tab-active': panel.activeTab.value === 'git' }"
                         @click="panel.setTab('git')">
                         <CodeBracketIcon class="h-4 w-4" />
                         <span>{{ $t('workspace.tabGit') }}</span>
@@ -263,10 +256,10 @@ function onPanelContextMenu(e: MouseEvent) {
                  滑动管控下放到 tab 内部：history / agent-files 等顶底区需要在 tab 内加 sticky，
                  所以外层不能走 overflow-y-auto。 -->
             <div class="flex-1 min-h-0 overflow-hidden">
-                <AgentDetail v-if="panelTab === 'agent'" :key="'agent-' + agentId"
+                <AgentDetail v-if="panel.activeTab.value === 'agent'" :key="'agent-' + agentId"
                     :agent-id="agentId" :show-header="false" :compact="true" @back="panel.setTab('files')"
                     @deleted="panel.setTab('files')" />
-                <WorkspaceTabFiles v-else-if="panelTab === 'files'" :key="'files-' + agentId"
+                <WorkspaceTabFiles v-else-if="panel.activeTab.value === 'files'" :key="'files-' + agentId"
                     :agent-id="agentId" />
                 <WorkspaceTabGit v-else :key="'git-' + agentId" :agent-id="agentId" />
             </div>

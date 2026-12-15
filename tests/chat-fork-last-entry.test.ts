@@ -91,7 +91,9 @@ test('MessageBubble 两处 fork 按钮受 isLoading 控制隐藏（仅流式中�
 // ==================== Bug 2: 桌面端点击遮罩应能关闭通用扩展轨迹抽屉 ====================
 
 test('ExtensionOverlayHost 遮罩点击可关闭抽屉', () => {
-    const source = readFileSync(path.resolve(testDir, '../src/components/extensions/ExtensionOverlayHost.vue'), 'utf8')
-    assert.ok(source.includes('@click="activeTraceDrawer = null"'), '轨迹抽屉遮罩应支持点击关闭')
-    assert.ok(!source.includes('sm:pointer-events-none'), '桌面端遮罩不应穿透点击')
+    const overlaySource = readFileSync(path.resolve(testDir, '../src/components/extensions/ExtensionOverlayHost.vue'), 'utf8')
+    const drawerSource = readFileSync(path.resolve(testDir, '../src/components/extensions/ExtensionTraceDrawer.vue'), 'utf8')
+    assert.ok(overlaySource.includes('@close="activeTraceDrawer = null"'), '宿主应响应轨迹抽屉关闭事件')
+    assert.ok(drawerSource.includes(`@click="emit('close')"`), '轨迹抽屉遮罩应支持点击关闭')
+    assert.ok(!drawerSource.includes('sm:pointer-events-none'), '桌面端遮罩不应穿透点击')
 })

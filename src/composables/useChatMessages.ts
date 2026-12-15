@@ -34,13 +34,19 @@ export interface DisplayBlock {
     toolError?: string
     toolDetails?: any
     error?: string // For top-level message errors
-    source?: {
-        type: 'base64' | 'url'
-        media_type?: string
-        data?: string
-        url?: string
-        name?: string
-    }
+    source?:
+        | {
+            type: 'url'
+            media_type?: string
+            url?: string
+            name?: string
+        }
+        | {
+            type: 'base64'
+            media_type?: string
+            data?: string
+            name?: string
+        }
     // A2UI 相关字段
     a2uiComponents?: A2UIComponent[]
     a2uiDataModel?: Record<string, any>
@@ -105,10 +111,9 @@ export function createContentConverter(
         // 预处理1：去掉包裹完整 <a2ui>...</a2ui> 的 markdown 代码块围栏（已闭合）
         let text = rawText.replace(/```[^\n]*\n\s*(<a2ui>[\s\S]*?<\/a2ui>)\s*\n?```/g, '$1')
 
-        // 预处理2：流式场景——代码块尚未闭合时，去掉包裹 <a2ui> 开标签的围栏前缀。
-        // 同时覆盖 <a2ui> 尚未完整输出的情况（如流式推送了 <a、<a2、<a2u 等前缀片段），
-        // 避免在标签到达完整前被渲染为 Markdown 代码块（闪烁根本原因）。
-        text = text.replace(/```[^\n]*\n(\s*(?:<a2ui>|<a2ui|<a2u|<a2|<a))/g, '$1')
+        // 预处理2：流式场景——代码块尚未闭合时，去掉包裹 <a2ui> 开标签的围栏前缀，
+        // 避免闭合前先被渲染为 Markdown 代码块再跳变。
+        text = text.replace(/```[^\n]*\n(\s*<a2ui>)/g, '$1')
 
         const a2uiRegex = /<a2ui>([\s\S]*?)<\/a2ui>/g
         const blocks: DisplayBlock[] = []
@@ -367,12 +372,17 @@ export function createContentConverter(
                     const resolvedUrl = resolveMediaUrl(item.url, settings.apiBaseUrl)
                     blocks.push({
                         type: 'image',
-                        source: {
-                            type: item.url ? 'url' : 'base64',
-                            media_type: item.mimeType,
-                            data: item.data || resolvedUrl,
-                            url: resolvedUrl
-                        }
+                        source: resolvedUrl
+                            ? {
+                                type: 'url',
+                                media_type: item.mimeType,
+                                url: resolvedUrl,
+                            }
+                            : {
+                                type: 'base64',
+                                media_type: item.mimeType,
+                                data: item.data,
+                            }
                     })
                 } else if (item.type === 'thinking') {
                     // 过滤掉空的或仅包含空白的思考过程；
@@ -786,7 +796,6 @@ export function useChatMessages(state: ChatStateShape) {
 
     const isLoading = computed(() => state.chatLoading)
     const isBusy = computed(() => state.chatSending || Boolean(state.chatRunId))
-    const streamingText = computed(() => state.chatStream)
 
 
 
@@ -795,6 +804,5 @@ export function useChatMessages(state: ChatStateShape) {
         settledMessages,
         isLoading,
         isBusy,
-        streamingText,
     }
 }

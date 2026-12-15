@@ -3,7 +3,6 @@ export const FORBIDDEN_HOST_LAYER_RE =
 
 const ABSOLUTE_URL_RE = /^(?:https?:)?\/\//i
 const FAST_SAFE_WHITESPACE_OR_CTRL_RE = /[\s\u0000-\u001f\u007f]/
-const CLEAN_HTTP_BASE_RE = /^https?:\/\/[a-z0-9.-]+(?::\d+)?(?:\/[^?#\s\u0000-\u001f\u007f%\\]*)?$/
 
 /**
  * 纯安全相对路径快判定（零 new URL()）：
@@ -22,24 +21,6 @@ export function isFastSafeRelativePath(trimmed: string): boolean {
     const pathOnly = trimmed.split(/[?#]/, 1)[0]
     for (const seg of pathOnly.split('/')) {
         if (seg === '.' || seg === '..') return false
-    }
-    return true
-}
-
-function isCleanHttpBaseUrl(base: string): boolean {
-    if (!CLEAN_HTTP_BASE_RE.test(base)) return false
-    if (base.includes('//', 8)) return false
-    const schemeEnd = base.indexOf('://')
-    const afterScheme = base.slice(schemeEnd + 3)
-    const slashIdx = afterScheme.indexOf('/')
-    const hostPort = slashIdx >= 0 ? afterScheme.slice(0, slashIdx) : afterScheme
-    if ((base.startsWith('http://') && hostPort.endsWith(':80')) || (base.startsWith('https://') && hostPort.endsWith(':443'))) {
-        return false
-    }
-    if (slashIdx >= 0) {
-        for (const seg of afterScheme.slice(slashIdx).split('/')) {
-            if (seg === '.' || seg === '..') return false
-        }
     }
     return true
 }
@@ -193,40 +174,6 @@ export function resolveExtensionApiPath(
     assertNoCrossExtensionAccess(extensionId, effectivePath)
 
     return { target: targetUrl.toString(), isRelative: false, sameOrigin: true }
-}
-
-/**
- * 边界守卫：经 URL 规范化（支持反代子路径前缀、大小写不敏感绝对 URL、逐段安全 percent-decode、
- * 消解 .. / // / %2f）后，拒绝非 `/` 开头的相对路径与畸形 `%` 编码，并禁止任意扩展通过
- * ctx.api.* 跨界请求其他扩展专属路由（/api/extensions/<otherId>/*）；放行 /api/extensions/ui-manifest 与自身路由。
- *
- * 返回规范化后的完整请求 URL 字符串，供调用方直接透传给 fetch / api-client（消除守卫与请求间解析分叉）。
- */
-export function assertExtensionApiPathAllowed(
-    extensionId: string,
-    rawPath: string,
-    apiBaseUrl = 'http://localhost',
-): string {
-    const resolved = resolveExtensionApiPath(extensionId, rawPath, apiBaseUrl)
-    if (!resolved.isRelative) {
-        return resolved.target
-    }
-    const cleanBase = (apiBaseUrl || '').trim().replace(/\/+$/, '')
-    if (isCleanHttpBaseUrl(cleanBase)) {
-        return `${cleanBase}${resolved.target}`
-    }
-    const fallbackOrigin =
-        typeof window !== 'undefined' && window.location?.origin
-            ? window.location.origin
-            : 'http://localhost'
-    let baseUrlObj: URL
-    try {
-        baseUrlObj = new URL(cleanBase || fallbackOrigin, fallbackOrigin)
-    } catch {
-        baseUrlObj = new URL('http://localhost')
-    }
-    const basePath = baseUrlObj.pathname.replace(/\/+$/, '')
-    return new URL(`${baseUrlObj.origin}${basePath}${resolved.target}`).toString()
 }
 
 /**

@@ -74,6 +74,7 @@ export function useAppInit() {
         // ?agent=<id>（冷刷新/书签直接落在 /new?agent=x 时，路由 watcher 先于本 init
         // 执行，当时列表为空无法命中，这里兜底补选并校验存在性）> 用户上次在欢迎页
         // 明确选择的 agent（settingsStore 持久化，校验存在性）> 第一个 agent。
+        let commandsPromise: Promise<void>
         if (!chatState.agentsSelectedId && agentsState.agentsList.length > 0) {
             const requestedAgent = isNewSession(route) && typeof route.query.agent === 'string'
                 ? route.query.agent
@@ -89,10 +90,10 @@ export function useAppInit() {
                 : knownRemembered ? rememberedAgent : agentsState.agentsList[0].id
             chatState.selectAgent(targetAgentId)
             setCurrentAgent(targetAgentId)
-            await loadCommands(targetAgentId)
+            commandsPromise = loadCommands(targetAgentId)
         } else {
             setCurrentAgent(chatState.agentsSelectedId || undefined)
-            await loadCommands(chatState.agentsSelectedId || undefined)
+            commandsPromise = loadCommands(chatState.agentsSelectedId || undefined)
         }
 
         // 先注册切 agent 监听再首拉清单（绑定调用方 EffectScope 且幂等去重，避免多次 init 泄漏 watcher）
@@ -108,10 +109,15 @@ export function useAppInit() {
             )
         stopAgentManifestWatch = callerScope ? (callerScope.run(registerWatch) ?? null) : registerWatch()
 
-        // 并行发起扩展 UI 清单拉取与 WS 连接，避免首屏 WS 握手被清单 HTTP 请求串行阻塞
+        // 并行发起命令列表拉取、扩展 UI 清单拉取与 WS 连接，避免首屏 WS 握手与清单拉取被命令 HTTP 请求串行阻塞
         const manifestPromise = refreshExtensionUiManifest(chatState.agentsSelectedId || undefined, { forceGlobal: true })
         connectServer()
-        await manifestPromise
+        const tailResults = await Promise.allSettled([commandsPromise, manifestPromise])
+        for (const r of tailResults) {
+            if (r.status === 'rejected') {
+                console.error('[AppInit] 启动并行任务失败:', r.reason)
+            }
+        }
     }
 
     return {

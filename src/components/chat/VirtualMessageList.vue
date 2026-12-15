@@ -47,6 +47,14 @@ const emit = defineEmits<{
     (e: 'navigate-branch', msg: DisplayMessage, dir: 'prev' | 'next'): void
 }>()
 
+// 稳定事件转发函数，避免 v-for 模板每次渲染为每行生成新箭头闭包导致 MessageBubble 无效重渲
+const handleCopy = (msg: DisplayMessage) => emit('copy', msg)
+const handleReadAloud = (msg: DisplayMessage) => emit('read-aloud', msg)
+const handleRetry = (msg: DisplayMessage) => emit('retry', msg)
+const handleFork = (msg: DisplayMessage) => emit('fork', msg)
+const handleEdit = (msg: DisplayMessage, newText: string) => emit('edit', msg, newText)
+const handleNavigateBranch = (msg: DisplayMessage, dir: 'prev' | 'next') => emit('navigate-branch', msg, dir)
+
 // ──────────────────────────────────────────────────────────────────────────
 // 常量
 // ──────────────────────────────────────────────────────────────────────────
@@ -143,6 +151,30 @@ const enrichedItems = computed(() => {
         isLast: i === tailIndex,
         isBranchTail: branchTailFlags[i],
     }))
+})
+
+// 按 entryId 缓存 branchInfo，流式 token 期间内容与索引不变时复用对象引用
+let prevBranchInfoMap = new Map<string, BranchInfo | null>()
+const branchInfoMap = computed(() => {
+    const map = new Map<string, BranchInfo | null>()
+    for (const msg of props.messages) {
+        const entryId = msg.entryId
+        if (!entryId || map.has(entryId)) continue
+        const next = props.getBranchInfo(msg)
+        const prev = prevBranchInfoMap.get(entryId)
+        if (
+            next && prev &&
+            next.currentIndex === prev.currentIndex &&
+            next.siblings.length === prev.siblings.length &&
+            next.siblings.every((id, idx) => id === prev.siblings[idx])
+        ) {
+            map.set(entryId, prev)
+        } else {
+            map.set(entryId, next)
+        }
+    }
+    prevBranchInfoMap = map
+    return map
 })
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -387,6 +419,17 @@ let prevKeys: string[] = []
 watch(
     () => enrichedItems.value.map(i => i.key),
     (newKeys) => {
+        // 流式 token 期间长度与所有 key 均未变化，零分配早退
+        if (prevKeys.length === newKeys.length) {
+            let same = true
+            for (let i = 0; i < newKeys.length; i++) {
+                if (prevKeys[i] !== newKeys[i]) {
+                    same = false
+                    break
+                }
+            }
+            if (same) return
+        }
         // 仅当长度相同且变化的 key 数量很少时才做高度迁移（流式重命名场景）。
         // 如果大量 key 变化（会话切换），跳过迁移以避免破坏已有的高度数据。
         if (prevKeys.length === newKeys.length) {
@@ -494,11 +537,12 @@ onBeforeUnmount(() => {
                     :is-last-message="item.isLast"
                     :is-branch-tail="item.isBranchTail"
                     :flash="!!item.msg.entryId && item.msg.entryId === flashEntryId"
-                    :branch-info="getBranchInfo(item.msg)" @copy="emit('copy', item.msg)"
-                    @read-aloud="emit('read-aloud', item.msg)"
-                    @retry="emit('retry', item.msg)" @fork="emit('fork', item.msg)"
-                    @edit="(msg, text) => emit('edit', msg, text)"
-                    @navigate-branch="(msg, dir) => emit('navigate-branch', msg, dir)" />
+                    :branch-info="item.msg.entryId ? (branchInfoMap.get(item.msg.entryId) ?? null) : null"
+                    @copy="handleCopy"
+                    @read-aloud="handleReadAloud"
+                    @retry="handleRetry" @fork="handleFork"
+                    @edit="handleEdit"
+                    @navigate-branch="handleNavigateBranch" />
             </div>
 
             <!-- 占位符：行卸载时保持滚动高度稳定 -->

@@ -143,10 +143,10 @@ test('Viewer: 独立 Copy 按钮移除（复制逻辑收进 ⋮ 菜单）', () =
 })
 
 test('Viewer: 菜单实参接线（编辑器实时内容 getter + confirm-aware onClose）', () => {
-    assert.match(wv, /fileContent: \(\) => fileViewRef\.value\?\.content \?\? ''/,
-        'file content getter must read the editor live value')
-    assert.match(wv, /diffContent: \(\) => diffViewRef\.value\?\.content \?\? ''/,
-        'diff content getter must read the modified side live value')
+    assert.match(wv, /fileContent: \(\) => fileViewRef\.value\?\.getContent\?\.\(\) \?\? fileViewRef\.value\?\.content \?\? ''/,
+        'file content getter must prefer live getContent() with content fallback')
+    assert.match(wv, /diffContent: \(\) => diffViewRef\.value\?\.getContent\?\.\(\) \?\? diffViewRef\.value\?\.content \?\? ''/,
+        'diff content getter must prefer live getContent() with content fallback')
     assert.match(wv, /onClose: close/, 'onClose must be the confirm-aware close (dirty 不静默丢弃)')
 })
 

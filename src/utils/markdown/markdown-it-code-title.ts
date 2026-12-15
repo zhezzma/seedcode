@@ -121,7 +121,7 @@ const renderCode = (
       <button class="code-preview-button${isSvg ? ' active' : ''}" title="Preview">
         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
       </button>` : ''}
-      <button data-clipboard-text="${clipboardContent}" class="code-fullscreen-button" title="Fullscreen">
+      <button class="code-fullscreen-button" title="Fullscreen">
         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"></path></svg>
       </button>
       <button data-clipboard-text="${clipboardContent}" class="code-copy-button ${options.buttonClass}" style="${options.buttonStyle}" title="Copy code">
@@ -310,12 +310,6 @@ let activeOnCopySuccess: Options['onCopySuccess']
 let activeOnCopyError: Options['onCopyError']
 let activeOnFullscreen: Options['onFullscreen']
 
-const isNonEmptyCallback = (fn: unknown): fn is (...args: any[]) => any => {
-  if (typeof fn !== 'function') return false
-  const body = fn.toString().replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, '').trim()
-  return !/^(?:function\s*\([^)]*\)|\([^)]*\)\s*=>|\w+\s*=>)\s*\{\s*\}$/.test(body)
-}
-
 // sandbox="allow-same-origin"（无 allow-scripts）使父文档可读取 frame 文档以自适应高度，
 // 同时内嵌脚本因缺少 allow-scripts 无法执行
 export const resizeCodePreview = (iframe: HTMLIFrameElement) => {
@@ -376,7 +370,8 @@ const toggleCodePreview = (button: HTMLElement) => {
 };
 
 const fullscreenCodeContent = (button: HTMLElement) => {
-  const code = button.dataset.clipboardText || ''
+  const copyBtn = button.closest('.code-header-right')?.querySelector('.code-copy-button') as HTMLElement | null
+  const code = copyBtn?.dataset.clipboardText || ''
   activeOnFullscreen?.(code, button)
 };
 
@@ -441,14 +436,14 @@ export default (md: any, options: Options) => {
   )
   md.renderer.rules.fence = renderCode(md.renderer.rules.fence, options)
 
-  // 仅当调用方传入非空回调时更新，避免无参 createMarkdownItInstance() 锁死或覆盖真实回调
-  if (isNonEmptyCallback(options?.onCopySuccess)) {
+  // 仅当调用方显式传入回调时更新，避免无参 createMarkdownItInstance() 覆盖真实回调
+  if (typeof options?.onCopySuccess === 'function') {
     activeOnCopySuccess = options.onCopySuccess
   }
-  if (isNonEmptyCallback(options?.onCopyError)) {
+  if (typeof options?.onCopyError === 'function') {
     activeOnCopyError = options.onCopyError
   }
-  if (isNonEmptyCallback(options?.onFullscreen)) {
+  if (typeof options?.onFullscreen === 'function') {
     activeOnFullscreen = options.onFullscreen
   }
 

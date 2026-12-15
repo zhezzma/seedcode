@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { activeHostLocale } from '../extensions/extension-registry.ts'
 import { gatewayHostLabel } from '../utils/gateway-url.ts'
+import { createRuntimeId } from '../utils/runtime-id.ts'
 import { type SendShortcut, DEFAULT_SEND_SHORTCUT, normalizeSendShortcut } from '../utils/send-shortcut.ts'
 
 export type ASREngineType = 'fun-asr' | 'voice-gateway'
@@ -107,13 +108,7 @@ const resolveGatewayName = (type: GatewayType, name: string, apiBaseUrl: string)
     return gatewayHostLabel(apiBaseUrl) || DEFAULT_REMOTE_GATEWAY_NAME
 }
 
-const generateGatewayId = (): string => {
-    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-        return crypto.randomUUID()
-    }
-    // 兜底：老运行环境无 crypto.randomUUID（node:test 的旧版本 / 非安全上下文 http）
-    return `gw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
-}
+const generateGatewayId = (): string => createRuntimeId('gw')
 
 const defaultAsrConfigs = (): EngineConfig<ASREngineType>[] => ([
     { engine: 'fun-asr', baseUrl: '', token: '', model: '' },
@@ -315,7 +310,6 @@ const loadConfig = (): UiSettings => {
         const saved = localStorage.getItem(CONFIG_KEY)
         if (saved) {
             const parsed = JSON.parse(saved)
-            delete parsed.lastActiveSessionKey
 
             const defaults = getDefaultSettings()
             // workspacePanel 需要深合并，防止子对象字段缺省时丢失默认值

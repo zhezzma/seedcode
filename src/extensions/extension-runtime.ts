@@ -426,9 +426,6 @@ function subscribeSharedEnvChange(listener: () => void): () => void {
             if (typeof mql.addEventListener === 'function') {
                 mql.addEventListener('change', onMediaChange)
                 stopMediaQuery = () => mql.removeEventListener('change', onMediaChange)
-            } else if (typeof mql.addListener === 'function') {
-                mql.addListener(onMediaChange)
-                stopMediaQuery = () => mql.removeListener(onMediaChange)
             }
         }
         stopSharedEnvWatch = () => {

@@ -68,7 +68,7 @@ onBeforeUnmount(() => {
 
                 <!-- Previous image -->
                 <button v-if="canNavigateLightbox" @click.stop="showPreviousImage"
-                    class="fixed left-3 sm:left-6 top-1/2 -translate-y-1/2 btn btn-ghost btn-circle bg-white/10 text-white hover:bg-white/20 backdrop-blur-md z-[60]"
+                    class="fixed left-3 sm:left-6 top-1/2 -translate-y-1/2 btn btn-ghost btn-circle bg-white/10 text-white hover:bg-white/20 z-[60]"
                     :title="t('chat.previousImage')" :aria-label="t('chat.previousImage')">
                     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2"
                         stroke="currentColor" class="w-7 h-7">
@@ -78,7 +78,7 @@ onBeforeUnmount(() => {
 
                 <!-- Next image -->
                 <button v-if="canNavigateLightbox" @click.stop="showNextImage"
-                    class="fixed right-3 sm:right-6 top-1/2 -translate-y-1/2 btn btn-ghost btn-circle bg-white/10 text-white hover:bg-white/20 backdrop-blur-md z-[60]"
+                    class="fixed right-3 sm:right-6 top-1/2 -translate-y-1/2 btn btn-ghost btn-circle bg-white/10 text-white hover:bg-white/20 z-[60]"
                     :title="t('chat.nextImage')" :aria-label="t('chat.nextImage')">
                     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2"
                         stroke="currentColor" class="w-7 h-7">
@@ -90,7 +90,7 @@ onBeforeUnmount(() => {
                 <div class="fixed top-4 right-4 flex items-center gap-2 z-[60]">
                     <!-- Share -->
                     <button v-if="canShareImage" @click.stop="shareImage(lightboxSrc)"
-                        class="btn btn-ghost btn-circle bg-white/10 text-white hover:bg-white/20 backdrop-blur-md"
+                        class="btn btn-ghost btn-circle bg-white/10 text-white hover:bg-white/20"
                         :title="t('chat.shareImage')">
                         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2"
                             stroke="currentColor" class="w-6 h-6">
@@ -100,7 +100,7 @@ onBeforeUnmount(() => {
                     </button>
                     <!-- Copy -->
                     <button v-if="!isMobileDevice" @click.stop="copyImageToClipboard(lightboxSrc)"
-                        class="btn btn-ghost btn-circle bg-white/10 text-white hover:bg-white/20 backdrop-blur-md"
+                        class="btn btn-ghost btn-circle bg-white/10 text-white hover:bg-white/20"
                         :title="t('chat.copyImage')">
                         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2"
                             stroke="currentColor" class="w-6 h-6">
@@ -110,7 +110,7 @@ onBeforeUnmount(() => {
                     </button>
                     <!-- Download -->
                     <button @click.stop="downloadImage(lightboxSrc)"
-                        class="btn btn-ghost btn-circle bg-white/10 text-white hover:bg-white/20 backdrop-blur-md"
+                        class="btn btn-ghost btn-circle bg-white/10 text-white hover:bg-white/20"
                         :title="t('chat.downloadImage')">
                         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2"
                             stroke="currentColor" class="w-6 h-6">
@@ -120,7 +120,7 @@ onBeforeUnmount(() => {
                     </button>
                     <!-- Close -->
                     <button @click.stop="closeLightbox"
-                        class="btn btn-ghost btn-circle bg-white/10 text-white hover:bg-white/20 backdrop-blur-md"
+                        class="btn btn-ghost btn-circle bg-white/10 text-white hover:bg-white/20"
                         :title="t('common.close')">
                         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2"
                             stroke="currentColor" class="w-6 h-6">

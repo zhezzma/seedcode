@@ -260,6 +260,16 @@ function buildInlineFor(group: GitGroup, change: FileChange) {
     return buildGitInlineActions(callbacksFor(group, change))
 }
 
+// 稳定回调引用传给 StatusGroup，避免 commit textarea 每次按键触发父组件重渲时
+// 因内联箭头函数引用变化导致 StatusGroup 全量重渲文件行。
+const onClickStagedChange = (c: FileChange) => openDiff('staged', c)
+const buildStagedItems = (c: FileChange) => buildItemsFor('staged', c)
+const buildStagedInlineActions = (c: FileChange) => buildInlineFor('staged', c)
+const onToggleStagedGroup = (o: boolean) => panel.setStatusGroup('staged', o)
+const buildUnstagedItems = (c: FileChange) => buildItemsFor('unstaged', c)
+const buildUnstagedInlineActions = (c: FileChange) => buildInlineFor('unstaged', c)
+const onToggleUnstagedGroup = (o: boolean) => panel.setStatusGroup('unstaged', o)
+
 // ── Commit bar ──
 const commitMessage = computed({
     get: () => selectedRepo.value ? git.getCommitMessage(selectedRepo.value) : '',
@@ -399,10 +409,10 @@ async function onPrimary() {
                      unstage all。受控展开状态 跳出到 panel.statusGroups。 -->
                 <StatusGroup :title="$t('workspace.staged')" :changes="git.status.value.staged"
                     :open="panel.statusGroups.value.staged"
-                    :on-click="(c) => openDiff('staged', c)"
-                    :build-items="(c) => buildItemsFor('staged', c)"
-                    :build-inline-actions="(c) => buildInlineFor('staged', c)"
-                    @toggle="(o: boolean) => panel.setStatusGroup('staged', o)">
+                    :on-click="onClickStagedChange"
+                    :build-items="buildStagedItems"
+                    :build-inline-actions="buildStagedInlineActions"
+                    @toggle="onToggleStagedGroup">
                     <template #actions>
                         <button type="button" class="btn btn-ghost btn-xs btn-square"
                             :disabled="git.mutating.value" :aria-label="$t('workspace.git.unstageAll')"
@@ -417,9 +427,9 @@ async function onPrimary() {
                     :always-show="true"
                     :open="panel.statusGroups.value.unstaged"
                     :on-click="openUnstagedDiff"
-                    :build-items="(c) => buildItemsFor('unstaged', c)"
-                    :build-inline-actions="(c) => buildInlineFor('unstaged', c)"
-                    @toggle="(o: boolean) => panel.setStatusGroup('unstaged', o)">
+                    :build-items="buildUnstagedItems"
+                    :build-inline-actions="buildUnstagedInlineActions"
+                    @toggle="onToggleUnstagedGroup">
                     <template #actions>
                         <button type="button" class="btn btn-ghost btn-xs btn-square"
                             :disabled="git.mutating.value || unstagedAndUntracked.length === 0"

@@ -52,6 +52,57 @@ const diffViewRef = useTemplateRef<InstanceType<typeof WorkspaceDiffEditor>>('di
 
 const target = computed(() => viewer.current.value)
 
+/** file / agent-file / absolute / text 共用同一个 WorkspaceFileView 实例，
+ *  避免跨 scope / text 切换时反复销毁重建 Monaco Editor。 */
+const fileViewProps = computed(() => {
+    const tgt = target.value
+    if (!tgt) return null
+    if (tgt.type === 'file') {
+        return {
+            agentId: props.agentId,
+            path: tgt.path,
+            scope: 'workspace' as const,
+            content: undefined,
+            language: undefined,
+            readonly: false,
+        }
+    }
+    if (tgt.type === 'agent-file') {
+        return {
+            agentId: props.agentId,
+            path: tgt.path,
+            scope: 'agent' as const,
+            content: undefined,
+            language: undefined,
+            readonly: false,
+        }
+    }
+    if (tgt.type === 'absolute') {
+        // absolute：任意绝对路径（工具调用返回）或 /assets URL，不需要 agentId；
+        // 文本走 /api/files/open，图片由 fetchRawFile 分流（/assets 直连公开端点）
+        return {
+            agentId: '',
+            path: tgt.path,
+            scope: 'absolute' as const,
+            content: undefined,
+            language: undefined,
+            readonly: false,
+        }
+    }
+    if (tgt.type === 'text') {
+        // text：纯文本只读预览（工具结果 / 代码块全屏），复用 WorkspaceFileView + readonly，无路径/agentId
+        return {
+            agentId: '',
+            path: '',
+            scope: 'workspace' as const,
+            content: tgt.content,
+            language: tgt.language,
+            readonly: true,
+        }
+    }
+    return null
+})
+
 const breadcrumb = computed(() => {
     const tgt = target.value
     if (!tgt) return ''
@@ -175,8 +226,8 @@ function onMoreMenuClick(e: MouseEvent) {
         buildViewerMenuItems({
             agentId: props.agentId,
             target: tgt,
-            fileContent: () => fileViewRef.value?.content ?? '',
-            diffContent: () => diffViewRef.value?.content ?? '',
+            fileContent: () => fileViewRef.value?.getContent?.() ?? fileViewRef.value?.content ?? '',
+            diffContent: () => diffViewRef.value?.getContent?.() ?? diffViewRef.value?.content ?? '',
             getUnifiedDiff: () => diffViewRef.value?.getUnifiedDiff() ?? Promise.resolve(''),
             onClose: close,
         }),
@@ -341,16 +392,7 @@ watch(target, () => {
         </ViewHeader>
 
         <div class="flex-1 min-h-0 overflow-hidden">
-            <WorkspaceFileView v-if="target?.type === 'file'" ref="fileViewRef" :agent-id="agentId"
-                :path="target.path" scope="workspace" />
-            <WorkspaceFileView v-else-if="target?.type === 'agent-file'" ref="fileViewRef" :agent-id="agentId"
-                :path="target.path" scope="agent" />
-            <!-- absolute：任意绝对路径（工具调用返回）或 /assets URL，不需要 agentId；
-                 文本走 /api/files/open，图片由 fetchRawFile 分流（/assets 直连公开端点） -->
-            <WorkspaceFileView v-else-if="target?.type === 'absolute'" ref="fileViewRef" agent-id=""
-                :path="target.path" scope="absolute" />
-            <!-- text：纯文本只读预览（工具结果 / 代码块全屏），复用 WorkspaceFileView + readonly，无路径/agentId -->
-            <WorkspaceFileView v-else-if="target?.type === 'text'" ref="fileViewRef" agent-id="" path="" :content="target.content" :language="target.language" readonly />
+            <WorkspaceFileView v-if="fileViewProps" ref="fileViewRef" v-bind="fileViewProps" />
             <WorkspaceDiffEditor v-else-if="target?.type === 'diff'" ref="diffViewRef" :agent-id="agentId"
                 :repo="target.repo" :mode="target.mode" :file="target.file" :ref-sha="target.ref" />
         </div>

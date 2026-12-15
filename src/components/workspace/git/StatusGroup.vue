@@ -100,7 +100,7 @@ function onInlineClick(e: MouseEvent, action: InlineAction) {
         </div>
         <div v-if="open && changes.length > 0">
             <!-- 行容器加 .group：让行内按钮可以用 lg:group-hover 控制 PC 上的可见性。 -->
-            <div v-for="(change, idx) in changes" :key="`${change.path}-${idx}`"
+            <div v-for="change in changes" :key="`${change.path}:${change.status}`"
                 class="group flex items-center gap-2 text-xs px-3 py-1 hover:bg-base-300 font-mono cursor-pointer"
                 :title="change.path" @click="onClick(change)" @contextmenu="onRowContextMenu($event, change)">
                 <span class="w-3 shrink-0" :class="statusClass(change.status)">{{ change.status }}</span>

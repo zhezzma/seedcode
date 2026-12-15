@@ -7,7 +7,7 @@ import { isTauri } from './environment.ts'
  * - 文件名 / 扩展名归一：getImageExtension / ensureFileExtension
  * - WebView 下载兜底判定：shouldUseWebDownloadFallbackForUserAgent
  * - 落盘 / 触发下载：saveBlob
- *   - Tauri：写入系统 Download 目录（Android 走 write_download_file 自家命令，桌面走 fs 插件）
+ *   - Tauri：写入系统 Download 目录（Android 走 write_download_chunk 4MB 分块自家命令，桌面走 fs 插件）
  *   - 浏览器：创建 <a download> 锚点触发；iOS/Android WebView 退回 location.href
  *   返回落盘的目标描述（path），供调用方做 toast 提示。
  */
@@ -116,19 +116,38 @@ const blobToBase64 = (blob: Blob): Promise<string> =>
         reader.readAsDataURL(blob)
     })
 
+/** 流式分块中转的单块大小：4MB 原始字节 → base64 后 ~5.3MB IPC 载荷。
+ *  块太小（网络分片级 64KB）237MB 文件要发 ~3800 次 invoke，往返开销吃掉吞吐；
+ *  块太大（整文件）就退回 OOM 老路。4MB ≈ 60 次 invoke，JS 堆峰值 ~13MB。 */
+const STREAM_CHUNK_BYTES = 4 * 1024 * 1024
+
 /** 落盘 Blob，返回保存路径（供 toast）。Tauri 写 Download 目录，浏览器走锚点下载。
  *  Android 例外：fs 插件 writeFile 在 Android 走 postMessage JSON 数字数组 IPC（wry
  *  读不了自定义协议请求体，原始字节通道被硬编码禁用），大文件的 Uint8Array 被
  *  Array.from + JSON.stringify 展开成百 MB 字符串、同步冻结 WebView 主线程数十秒——
- *  改走自家 write_download_file 命令传 base64，Rust 解码一次落盘，返回绝对路径。
+ *  改走自家 write_download_chunk 命令按 4MB 分块传 base64（原整块 write_download_file
+ *  已收口合并，避免大 Blob 整块转 base64 过 IPC OOM），Rust 解码落盘并返回绝对路径。
  *  桌面仍走 fs 插件原始字节通道（octet-stream 无膨胀），零回归。 */
 export async function saveBlob(blob: Blob, fileName: string): Promise<string> {
     if (isTauri()) {
         if (isAndroidTauri()) {
-            return await invoke<string>('write_download_file', {
-                fileName,
-                base64Data: await blobToBase64(blob),
-            })
+            if (blob.size === 0) {
+                return await invoke<string>('write_download_chunk', {
+                    fileName,
+                    base64Data: '',
+                    append: false,
+                })
+            }
+            let savedPath = ''
+            for (let offset = 0; offset < blob.size; offset += STREAM_CHUNK_BYTES) {
+                const slice = blob.slice(offset, offset + STREAM_CHUNK_BYTES)
+                savedPath = await invoke<string>('write_download_chunk', {
+                    fileName,
+                    base64Data: await blobToBase64(slice),
+                    append: offset > 0,
+                })
+            }
+            return savedPath
         }
         const bytes = new Uint8Array(await blob.arrayBuffer())
         const target = getTauriDownloadTarget(fileName)
@@ -138,11 +157,6 @@ export async function saveBlob(blob: Blob, fileName: string): Promise<string> {
     downloadBlobInBrowser(blob, fileName)
     return fileName
 }
-
-/** 流式分块中转的单块大小：4MB 原始字节 → base64 后 ~5.3MB IPC 载荷。
- *  块太小（网络分片级 64KB）237MB 文件要发 ~3800 次 invoke，往返开销吃掉吞吐；
- *  块太大（整文件）就退回 OOM 老路。4MB ≈ 60 次 invoke，JS 堆峰值 ~13MB。 */
-const STREAM_CHUNK_BYTES = 4 * 1024 * 1024
 
 /** 流式下载 URL 到系统下载目录（Tauri 走分块中转，浏览器退回锚点），返回落盘路径。
  *  替代「整文件 blob → base64 → 一次 invoke」的旧路：237MB debug APK 那种大文件
@@ -170,8 +184,7 @@ export async function saveUrlToSystemFile(
     }
     const reader = response.body?.getReader()
     if (!reader) {
-        // 理论不可达（Chromium fetch 必有 body 流）；兑底退整块路径
-        return saveBlob(await response.blob(), fileName)
+        throw new Error('Streaming response body is unavailable')
     }
     let append = false
     let savedPath = ''

@@ -16,6 +16,7 @@ import {
     EllipsisVerticalIcon,
 } from '@heroicons/vue/24/outline'
 import { useWorkspaceTree } from '../../composables/useWorkspaceTree'
+import { useAgentFiles } from '../../composables/useAgentFiles'
 import { useWorkspaceGit } from '../../composables/useWorkspaceGit'
 import { useContextMenu } from '../../composables/useContextMenu'
 import { buildFileMenuItems } from '../../composables/useFileActions'
@@ -30,36 +31,43 @@ const props = defineProps<{
     entry: TreeEntry
     agentId: string
     onClick: (entry: TreeEntry) => void
-    onClickRepoBadge: (entry: TreeEntry) => void
+    onClickRepoBadge?: (entry: TreeEntry) => void
+    /** 默认 workspace（走 useWorkspaceTree、显示 git 徽章、mutation 刷新 git）；
+     *  agent 走 useAgentFiles、不渲染 git 徽章、不触发 git 刷新。 */
+    scope?: 'workspace' | 'agent'
     depth?: number
 }>()
 
-const tree = useWorkspaceTree()
+const scope = computed<'workspace' | 'agent'>(() => props.scope ?? 'workspace')
+const isAgent = computed(() => scope.value === 'agent')
+const workspaceTree = useWorkspaceTree()
+const agentFiles = useAgentFiles()
+const tree = computed(() => isAgent.value ? agentFiles : workspaceTree)
 const git = useWorkspaceGit()
 const ctxMenu = useContextMenu()
 const viewer = useWorkspaceViewer()
 const { confirm } = useConfirm()
 const { t } = useI18n()
-const expanded = computed(() => tree.isExpanded(props.entry.path))
-const children = computed(() => tree.entriesAt(props.entry.path)?.entries || [])
-const isLoadingChildren = computed(() => tree.isLoading(props.entry.path))
-/** root 从本组件使用的 useWorkspaceTree 实例拿，透入菜单工厂。
+const expanded = computed(() => tree.value.isExpanded(props.entry.path))
+const children = computed(() => tree.value.entriesAt(props.entry.path)?.entries || [])
+const isLoadingChildren = computed(() => tree.value.isLoading(props.entry.path))
+/** root 从本组件使用的 tree composable 实例拿，透入菜单工厂。
  *  不要让 useFileActions 去 cross-module import composable—HMR 下会出现 singleton 分裂。 */
-const rootDir = computed(() => tree.entriesAt('')?.root ?? null)
+const rootDir = computed(() => tree.value.entriesAt('')?.root ?? null)
 
 const padding = computed(() => `${(props.depth ?? 0) * 12 + 8}px`)
 const childPadding = computed(() => `${((props.depth ?? 0) + 1) * 12 + 8}px`)
 
 function onBadgeClick(e: MouseEvent) {
     e.stopPropagation()
-    props.onClickRepoBadge(props.entry)
+    props.onClickRepoBadge?.(props.entry)
 }
 
 function onRowContextMenu(e: MouseEvent) {
     e.preventDefault()
     ctxMenu.openAt(
         buildFileMenuItems({
-            agentId: props.agentId, entry: props.entry, scope: 'workspace',
+            agentId: props.agentId, entry: props.entry, scope: scope.value,
             root: rootDir.value, onMutated, onDeleted,
         }),
         { x: e.clientX, y: e.clientY },
@@ -70,7 +78,7 @@ function onKebabClick(e: MouseEvent) {
     e.stopPropagation()
     ctxMenu.openAtElement(
         buildFileMenuItems({
-            agentId: props.agentId, entry: props.entry, scope: 'workspace',
+            agentId: props.agentId, entry: props.entry, scope: scope.value,
             root: rootDir.value, onMutated, onDeleted,
         }),
         e.currentTarget as HTMLElement,
@@ -79,22 +87,25 @@ function onKebabClick(e: MouseEvent) {
 
 /** mutation 后重拉受影响的父目录。root='' 代表根。
  *  走 invalidate + loadPath、不走全量 refresh，保留其他已展开路径的缓存。
- *  另外 workspace 磁盘变了 → git status / repos 摘要可能变（新建=untracked、
- *  删除/改名=条目消失）；未打开过 Git tab 时 refreshWorktreeState 内部 no-op。 */
+ *  workspace 磁盘变了 → git status / repos 摘要可能变（新建=untracked、
+ *  删除/改名=条目消失）；agent 配置目录与 git 无关，不刷新 git。 */
 async function onMutated(parent: string) {
-    tree.invalidate(parent)
-    await tree.loadPath(props.agentId, parent)
-    void git.refreshWorktreeState(props.agentId)
+    tree.value.invalidate(parent)
+    await tree.value.loadPath(props.agentId, parent)
+    if (!isAgent.value) {
+        void git.refreshWorktreeState(props.agentId)
+    }
 }
 
 /** 删除与改名共用的收尾（useFileActions 对两个流程都会调 onDeleted(旧路径)）：
  *  1) 级联失效旧路径前缀下的树缓存与展开态 —— 否则同路径复用（重建同名目录 /
  *     改回原名）时 loadPath 缓存命中 → 幽灵文件；
- *  2) viewer 正看着该路径时关闭；有未保存改动先确认，避免 buffer 静默丢失。 */
+ *  2) viewer 正看着该 scope 下匹配路径时关闭；有未保存改动先确认，避免 buffer 静默丢失。 */
 async function onDeleted(deletedPath: string) {
-    tree.invalidatePrefix(deletedPath)
+    tree.value.invalidatePrefix(deletedPath)
     const cur = viewer.current.value
-    if (!cur || cur.type !== 'file') return
+    const expectedType = isAgent.value ? 'agent-file' : 'file'
+    if (!cur || cur.type !== expectedType) return
     if (cur.path !== deletedPath && !cur.path.startsWith(deletedPath + '/')) return
     if (viewer.dirty.value?.path === cur.path) {
         const ok = await confirm(t('workspace.unsavedChanges'), t('common.confirm'))
@@ -119,7 +130,7 @@ async function onDeleted(deletedPath: string) {
 
             <span class="truncate flex-1">{{ entry.name }}</span>
 
-            <span v-if="entry.isGitRepo" class="badge badge-sm badge-ghost shrink-0 cursor-pointer"
+            <span v-if="!isAgent && entry.isGitRepo && onClickRepoBadge" class="badge badge-sm badge-ghost shrink-0 cursor-pointer"
                 @click="onBadgeClick">⎇ git</span>
 
             <!-- kebab：仅移动端可见（lg:hidden）；PC 走右键菜单避免每行图标污染。
@@ -139,7 +150,7 @@ async function onDeleted(deletedPath: string) {
 
         <template v-if="entry.type === 'dir' && expanded">
             <FileTreeNode v-for="child in children" :key="child.path" :entry="child" :agent-id="agentId"
-                :on-click="onClick" :on-click-repo-badge="onClickRepoBadge" :depth="(depth ?? 0) + 1" />
+                :scope="scope" :on-click="onClick" :on-click-repo-badge="onClickRepoBadge" :depth="(depth ?? 0) + 1" />
         </template>
     </div>
 </template>

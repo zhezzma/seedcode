@@ -187,23 +187,30 @@ test('assistant 带 errorMessage 时未完成工具收敛为 error 终态，非 
     assert.equal(msgs[0].blocks[1].error, 'Provider 502')
 })
 
-test('ExtensionOverlayHost 通用轨迹抽屉支持次级头、状态/轮次、错误态、compaction 重拉与实时防重入', () => {
+test('ExtensionOverlayHost 懒加载 ExtensionTraceDrawer 且通用轨迹抽屉支持次级头、状态/轮次、错误态、compaction 重拉与实时防重入', () => {
     const overlaySrc = readFileSync(resolve('src/components/extensions/ExtensionOverlayHost.vue'), 'utf-8')
+    const traceDrawerSrc = readFileSync(resolve('src/components/extensions/ExtensionTraceDrawer.vue'), 'utf-8')
     const apiSrc = readFileSync(resolve('src/composables/api-client.ts'), 'utf-8')
     const runtimeSrc = readFileSync(resolve('src/extensions/extension-runtime.ts'), 'utf-8')
 
+    // 宿主按需懒加载 + v-if="activeTraceDrawer" 挂载，卸载清理状态机与 A2UI surface 前缀
+    assert.match(overlaySrc, /defineAsyncComponent\(\(\) => import\('\.\/ExtensionTraceDrawer\.vue'\)\)/)
+    assert.match(overlaySrc, /<ExtensionTraceDrawer[\s\S]*?v-if="activeTraceDrawer"[\s\S]*?@close="activeTraceDrawer = null"/)
+    assert.match(traceDrawerSrc, /onBeforeUnmount\([\s\S]*?cleanupTraceSubscription\(\)/)
+    assert.match(traceDrawerSrc, /clearSurfacesByPrefix\('trace:'\)/)
+
     // 通用次级头：headerView 与状态徽标/轮次同排，不硬编码具体扩展
-    assert.match(overlaySrc, /v-if="showTraceSubHeader"/)
-    assert.match(overlaySrc, /class="contents"[\s\S]*?:module="activeTraceDrawer\.options\.headerView"/)
-    assert.match(overlaySrc, /activeTraceStatusBadge/)
-    assert.match(overlaySrc, /Turn \{\{ activeTraceTurns \}\}/)
+    assert.match(traceDrawerSrc, /v-if="showTraceSubHeader"/)
+    assert.match(traceDrawerSrc, /class="contents"[\s\S]*?:module="drawer\.options\.headerView"/)
+    assert.match(traceDrawerSrc, /activeTraceStatusBadge/)
+    assert.match(traceDrawerSrc, /Turn \{\{ activeTraceTurns \}\}/)
     // 通用错误态、空态、compaction total 收缩重拉、delta 防重入、消息操作接线
-    assert.match(overlaySrc, /traceLoadError/)
-    assert.match(overlaySrc, /res\.total < reqOffset/)
-    assert.match(overlaySrc, /traceDeltaPending/)
-    assert.match(overlaySrc, /:is-busy="traceActive"/)
-    assert.match(overlaySrc, /@copy="copyTraceMessage"/)
-    assert.match(overlaySrc, /@read-aloud="readAloudTraceMessage"/)
+    assert.match(traceDrawerSrc, /traceLoadError/)
+    assert.match(traceDrawerSrc, /res\.total < reqOffset/)
+    assert.match(traceDrawerSrc, /traceDeltaPending/)
+    assert.match(traceDrawerSrc, /:is-busy="traceActive"/)
+    assert.match(traceDrawerSrc, /@copy="copyTraceMessage"/)
+    assert.match(traceDrawerSrc, /@read-aloud="readAloudTraceMessage"/)
     // api-client & extension-runtime 统一透传 silent
     assert.match(apiSrc, /export async function apiPut<T = any>\(path: string, body\?: any, silent = false\)/)
     assert.match(apiSrc, /export async function apiPatch<T = any>\(path: string, body\?: any, silent = false\)/)
@@ -211,4 +218,13 @@ test('ExtensionOverlayHost 通用轨迹抽屉支持次级头、状态/轮次、�
     assert.match(runtimeSrc, /return apiPut\(path, body, o\?\.silent\)/)
     assert.match(runtimeSrc, /return apiPatch\(path, body, o\?\.silent\)/)
     assert.match(runtimeSrc, /return apiDelete\(path, o\?\.silent\)/)
+
+    // Transition 200ms 延迟卸载防护：离开瞬间立刻 cleanup() + 模块级代际号避免误清重开实例的 trace: surface
+    assert.match(traceDrawerSrc, /<script lang="ts">[\s\S]*?let latestTraceDrawerGen = 0[\s\S]*?<\/script>/)
+    assert.match(traceDrawerSrc, /const instanceGen = \+\+latestTraceDrawerGen/)
+    assert.match(traceDrawerSrc, /if \(instanceGen === latestTraceDrawerGen\) \{\s*clearSurfacesByPrefix\('trace:'\)\s*\}/)
+    assert.match(traceDrawerSrc, /defineExpose\(\{\s*cleanup\s*\}\)/)
+    assert.match(overlaySrc, /@before-leave="onTraceDrawerBeforeLeave"/)
+    assert.match(overlaySrc, /ref="traceDrawerRef"/)
+    assert.match(overlaySrc, /traceDrawerRef\.value\?\.cleanup\?\.\(\)/)
 })

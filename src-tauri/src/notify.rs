@@ -23,8 +23,13 @@ pub enum NotifyCommand {
         origin: String,
     },
     Disconnect,
-    Send(String),
     Check(oneshot::Sender<bool>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConnectFailureKind {
+    Error,
+    Timeout,
 }
 
 pub struct NotifyState {
@@ -121,7 +126,6 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> NotifyState {
 
     tauri::async_runtime::spawn(async move {
         let mut connection_task: Option<tauri::async_runtime::JoinHandle<()>> = None;
-        let mut ws_tx_channel: Option<mpsc::Sender<String>> = None;
         let mut check_tx_channel: Option<mpsc::Sender<()>> = None;
 
         while let Some(cmd) = rx.recv().await {
@@ -132,9 +136,7 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> NotifyState {
                         h.abort();
                     }
 
-                    let (internal_tx, mut internal_rx) = mpsc::channel::<String>(32);
                     let (check_tx, mut check_rx) = mpsc::channel::<()>(1);
-                    ws_tx_channel = Some(internal_tx);
                     check_tx_channel = Some(check_tx);
 
                     let app_clone = app_handle.clone();
@@ -145,10 +147,20 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> NotifyState {
                     // Spawn reconnection loop
                     connection_task = Some(tauri::async_runtime::spawn(async move {
                         let mut backoff = 1000u64;
+                        let mut last_failure_kind: Option<ConnectFailureKind> = None;
+                        let mut consecutive_failures: u32 = 0;
                         let context = NotifyContext::new(app_clone.clone());
 
                         loop {
-                            log::info!("[Rust Notify] Connecting to {}", url_clone);
+                            if consecutive_failures == 0 {
+                                log::info!("[Rust Notify] Connecting to {}", url_clone);
+                            } else {
+                                log::debug!(
+                                    "[Rust Notify] Reconnecting to {} (attempt {})",
+                                    url_clone,
+                                    consecutive_failures + 1
+                                );
+                            }
 
                             let mut request = match url_clone.clone().into_client_request() {
                                 Ok(r) => r,
@@ -185,25 +197,19 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> NotifyState {
                                 }
                             }
 
-                            let connect_res = tokio::select! {
-                                res = tokio::time::timeout(
-                                    CONNECT_TIMEOUT,
-                                    tokio_tungstenite::connect_async(request),
-                                ) => res,
-                                check = check_rx.recv() => {
-                                    if check.is_none() {
-                                        return;
-                                    }
-                                    log::info!("[Rust Notify] Check triggered during connect handshake; retrying immediately");
-                                    backoff = 1000;
-                                    continue;
-                                }
-                            };
+                            // 握手期不监听 check_rx：避免切回前台触发的 Check 中断正在进行的 TCP/TLS 握手
+                            let connect_res = tokio::time::timeout(
+                                CONNECT_TIMEOUT,
+                                tokio_tungstenite::connect_async(request),
+                            )
+                            .await;
 
                             match connect_res {
                                 Ok(Ok((ws_stream, _))) => {
                                     log::info!("[Rust Notify] Connected");
                                     backoff = 1000;
+                                    last_failure_kind = None;
+                                    consecutive_failures = 0;
                                     while check_rx.try_recv().is_ok() {}
                                     let _ =
                                         app_clone.emit("notify://connection-state", "connected");
@@ -231,7 +237,7 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> NotifyState {
                                                 }
                                                 match tokio::time::timeout(
                                                     WRITE_TIMEOUT,
-                                                    write.send(tokio_tungstenite::tungstenite::Message::Ping(vec![])),
+                                                    write.send(tokio_tungstenite::tungstenite::Message::Ping(Default::default())),
                                                 )
                                                 .await
                                                 {
@@ -265,7 +271,7 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> NotifyState {
                                                 }
                                                 match tokio::time::timeout(
                                                     WRITE_TIMEOUT,
-                                                    write.send(tokio_tungstenite::tungstenite::Message::Ping(vec![])),
+                                                    write.send(tokio_tungstenite::tungstenite::Message::Ping(Default::default())),
                                                 )
                                                 .await
                                                 {
@@ -286,26 +292,6 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> NotifyState {
                                                 }
                                             }
 
-                                            // Write to WS
-                                            Some(msg) = internal_rx.recv() => {
-                                                match tokio::time::timeout(
-                                                    WRITE_TIMEOUT,
-                                                    write.send(tokio_tungstenite::tungstenite::Message::Text(msg)),
-                                                )
-                                                .await
-                                                {
-                                                    Ok(Ok(())) => {}
-                                                    Ok(Err(e)) => {
-                                                        log::warn!("[Rust Notify] Send error: {}", e);
-                                                        break;
-                                                    }
-                                                    Err(_) => {
-                                                        log::warn!("[Rust Notify] Send write timed out");
-                                                        break;
-                                                    }
-                                                }
-                                            }
-
                                             // Read from WS
                                             msg_result = read.next() => {
                                                 match msg_result {
@@ -313,14 +299,30 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> NotifyState {
                                                         awaiting_pong = false;
                                                         probe_deadline = None;
                                                         // Check for notifications (system notification)
-                                                        context.check_notification(&text);
+                                                        context.check_notification(text.as_str());
                                                         // Forward to frontend (for in-app toast)
-                                                        let _ = app_clone.emit("notify://message", &text);
+                                                        let _ = app_clone.emit("notify://message", text.as_str());
+                                                    }
+                                                    Some(Ok(tokio_tungstenite::tungstenite::Message::Ping(_))) => {
+                                                        awaiting_pong = false;
+                                                        probe_deadline = None;
+                                                        // tungstenite 读到 Ping 后会自动在内部写缓冲排入 Pong，
+                                                        // split 后 read 侧不会主动冲刷 write 半部；flush() 即可发出该 Pong
+                                                        match tokio::time::timeout(WRITE_TIMEOUT, write.flush()).await {
+                                                            Ok(Ok(())) => {}
+                                                            Ok(Err(e)) => {
+                                                                log::warn!("[Rust Notify] Pong flush error: {}", e);
+                                                                break;
+                                                            }
+                                                            Err(_) => {
+                                                                log::warn!("[Rust Notify] Pong flush timed out");
+                                                                break;
+                                                            }
+                                                        }
                                                     }
                                                     Some(Ok(
                                                         tokio_tungstenite::tungstenite::Message::Binary(_)
-                                                        | tokio_tungstenite::tungstenite::Message::Pong(_)
-                                                        | tokio_tungstenite::tungstenite::Message::Ping(_),
+                                                        | tokio_tungstenite::tungstenite::Message::Pong(_),
                                                     )) => {
                                                         awaiting_pong = false;
                                                         probe_deadline = None;
@@ -328,7 +330,7 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> NotifyState {
                                                     Some(Ok(tokio_tungstenite::tungstenite::Message::Close(frame))) => {
                                                         // Check for auth failure (code 4401)
                                                         if let Some(ref f) = frame {
-                                                            if f.code == tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::from(4401) {
+                                                            if f.code == tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::from(4401u16) {
                                                                 log::error!("[Rust Notify] Authentication failed (4401). Stopping.");
                                                                 let _ = app_clone.emit("notify://connection-state", "auth_failed");
                                                                 return; // Don't reconnect
@@ -354,19 +356,33 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> NotifyState {
                                         app_clone.emit("notify://connection-state", "disconnected");
                                 }
                                 Ok(Err(e)) => {
-                                    log::warn!("[Rust Notify] Connect error: {}", e);
-                                    let _ =
-                                        app_clone.emit("notify://connection-error", e.to_string());
+                                    consecutive_failures = consecutive_failures.saturating_add(1);
+                                    if last_failure_kind != Some(ConnectFailureKind::Error) {
+                                        log::warn!("[Rust Notify] Connect error: {}", e);
+                                        last_failure_kind = Some(ConnectFailureKind::Error);
+                                    } else {
+                                        log::debug!(
+                                            "[Rust Notify] Connect error (attempt {}): {}",
+                                            consecutive_failures,
+                                            e
+                                        );
+                                    }
                                 }
                                 Err(_) => {
-                                    log::warn!(
-                                        "[Rust Notify] Connect timed out after {}s",
-                                        CONNECT_TIMEOUT.as_secs()
-                                    );
-                                    let _ = app_clone.emit(
-                                        "notify://connection-error",
-                                        "connect timed out",
-                                    );
+                                    consecutive_failures = consecutive_failures.saturating_add(1);
+                                    if last_failure_kind != Some(ConnectFailureKind::Timeout) {
+                                        log::warn!(
+                                            "[Rust Notify] Connect timed out after {}s",
+                                            CONNECT_TIMEOUT.as_secs()
+                                        );
+                                        last_failure_kind = Some(ConnectFailureKind::Timeout);
+                                    } else {
+                                        log::debug!(
+                                            "[Rust Notify] Connect timed out after {}s (attempt {})",
+                                            CONNECT_TIMEOUT.as_secs(),
+                                            consecutive_failures
+                                        );
+                                    }
                                 }
                             }
 
@@ -390,21 +406,8 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> NotifyState {
                     if let Some(h) = connection_task.take() {
                         h.abort();
                     }
-                    ws_tx_channel = None;
                     check_tx_channel = None;
                     let _ = app_handle.emit("notify://connection-state", "disconnected");
-                }
-                NotifyCommand::Send(msg) => {
-                    match ws_tx_channel.as_ref().map(|tx| tx.try_send(msg)) {
-                        Some(Ok(())) | None => {}
-                        Some(Err(mpsc::error::TrySendError::Full(_))) => {
-                            log::warn!("[Rust Notify] Outbound WS send queue full; dropping message");
-                        }
-                        Some(Err(mpsc::error::TrySendError::Closed(_))) => {
-                            log::warn!("[Rust Notify] Outbound WS channel closed; dropping message");
-                            ws_tx_channel = None;
-                        }
-                    }
                 }
                 NotifyCommand::Check(reply) => {
                     let active = match check_tx_channel.as_ref().map(|tx| tx.try_send(())) {
@@ -446,18 +449,6 @@ pub async fn notify_disconnect(state: tauri::State<'_, NotifyState>) -> Result<(
     state
         .tx
         .send(NotifyCommand::Disconnect)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn notify_send(
-    state: tauri::State<'_, NotifyState>,
-    message: String,
-) -> Result<(), String> {
-    state
-        .tx
-        .send(NotifyCommand::Send(message))
         .await
         .map_err(|e| e.to_string())
 }

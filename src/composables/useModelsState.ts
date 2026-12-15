@@ -343,7 +343,7 @@ const syncModels = async (providerId: string) => {
             provider.models = res.models
         }
 
-        return { created: res?.models?.length || provider.models?.length || 0, updated: 0 }
+        return { created: res?.models?.length || provider.models?.length || 0 }
     } catch (err: any) {
         console.error('Sync failed:', err)
         throw err

@@ -10,8 +10,30 @@ export const INPUT_DRAFT_ATTACHMENTS_MAX_LENGTH = 2 * 1024 * 1024
 /** 附件草稿落盘总预算：防止多会话累计撑爆 localStorage 配额（超预算从最早写入的会话开始整会话淘汰，仅影响落盘） */
 export const INPUT_DRAFT_ATTACHMENTS_TOTAL_MAX_LENGTH = 4 * 1024 * 1024
 
-/** 序列化超限的 session key：内存保留但跳过落盘（persist 时排除），刷新后丢。模块级：随 store 生命周期，勿在加载路径写入 */
-const unpersistableDraftAttachmentKeys = new Set<string>()
+/** 按 store 实例隔离的元数据（不跨 createPinia() 串状态）：
+ *  - unpersistableKeySets：序列化超限的 session key，内存保留但跳过落盘，刷新后丢；
+ *  - serializedAttachmentCaches：每个 session 附件草稿的已序列化 JSON 串缓存，
+ *    供 setDraftAttachments 判重与 persistDraftAttachments 直接复用，避免重复 MB 级 JSON.stringify。 */
+const unpersistableKeySets = new WeakMap<object, Set<string>>()
+const serializedAttachmentCaches = new WeakMap<object, Map<string, string>>()
+
+const getUnpersistableKeys = (store: object): Set<string> => {
+    let keys = unpersistableKeySets.get(store)
+    if (!keys) {
+        keys = new Set<string>()
+        unpersistableKeySets.set(store, keys)
+    }
+    return keys
+}
+
+const getSerializedAttachmentCache = (store: object): Map<string, string> => {
+    let cache = serializedAttachmentCaches.get(store)
+    if (!cache) {
+        cache = new Map<string, string>()
+        serializedAttachmentCaches.set(store, cache)
+    }
+    return cache
+}
 
 /** 按网关条目 id 取 /new 草稿哨兵 key（id 由调用方从激活条目取：store 不感知网关，避免循环依赖）。 */
 export const newSessionDraftKeyFor = (gatewayId: string): string => `__new_session_${gatewayId}__`
@@ -199,12 +221,19 @@ export const useInputHistoryStore = defineStore('input-history', {
                 const target = storage ?? getStorage()
                 if (!target) return
 
-                // 每条仅序列化一次并累计精确总长，淘汰只做 O(1) 减法，避免 while 内外重复全量 JSON.stringify
+                // 优先复用按实例缓存的已序列化附件串，并累计精确总长；淘汰只做 O(1) 减法
+                const unpersistableKeys = getUnpersistableKeys(this)
+                const serializedCache = getSerializedAttachmentCache(this)
                 const entries: string[] = []
                 let totalLength = 2 // "{}"
                 for (const [k, v] of Object.entries(this.draftAttachments)) {
-                    if (unpersistableDraftAttachmentKeys.has(k)) continue
-                    const entry = `${JSON.stringify(k)}:${JSON.stringify(v)}`
+                    if (unpersistableKeys.has(k)) continue
+                    let serializedValue = serializedCache.get(k)
+                    if (serializedValue === undefined) {
+                        serializedValue = JSON.stringify(v)
+                        serializedCache.set(k, serializedValue)
+                    }
+                    const entry = `${JSON.stringify(k)}:${serializedValue}`
                     totalLength += entry.length + (entries.length > 0 ? 1 : 0)
                     entries.push(entry)
                 }
@@ -277,8 +306,12 @@ export const useInputHistoryStore = defineStore('input-history', {
                 // 与加载侧 normalize 对齐：图片走 dataUrl、文件走 content，两者必居其一
                 .filter(a => a.dataUrl || a.content)
 
+            const unpersistableKeys = getUnpersistableKeys(this)
+            const serializedCache = getSerializedAttachmentCache(this)
+
             if (value.length === 0) {
-                unpersistableDraftAttachmentKeys.delete(key)
+                unpersistableKeys.delete(key)
+                serializedCache.delete(key)
                 if (key in this.draftAttachments) {
                     delete this.draftAttachments[key]
                     this.persistDraftAttachments()
@@ -288,19 +321,28 @@ export const useInputHistoryStore = defineStore('input-history', {
 
             const serialized = JSON.stringify(value)
 
-            // 去重早退（含超限内存副本的重复写入）：不得触碰 unpersistable 标记
-            if (key in this.draftAttachments && JSON.stringify(this.draftAttachments[key]) === serialized) return
+            // 去重早退（含超限内存副本的重复写入）：复用序列化缓存，不得触碰 unpersistable 标记
+            if (key in this.draftAttachments) {
+                let existingSerialized = serializedCache.get(key)
+                if (existingSerialized === undefined) {
+                    existingSerialized = JSON.stringify(this.draftAttachments[key])
+                    serializedCache.set(key, existingSerialized)
+                }
+                if (existingSerialized === serialized) return
+            }
+
+            serializedCache.set(key, serialized)
 
             if (serialized.length > INPUT_DRAFT_ATTACHMENTS_MAX_LENGTH) {
                 // 超限：内存保留（切会话可从 store 恢复），仅跳过落盘（刷新后丢）；
                 // 立即 persistDraftAttachments 一次以排除残留的旧存储条目
-                unpersistableDraftAttachmentKeys.add(key)
+                unpersistableKeys.add(key)
                 this.draftAttachments[key] = value
                 this.persistDraftAttachments()
                 return
             }
 
-            unpersistableDraftAttachmentKeys.delete(key)
+            unpersistableKeys.delete(key)
             this.draftAttachments[key] = value
             this.persistDraftAttachments()
         },
@@ -314,7 +356,8 @@ export const useInputHistoryStore = defineStore('input-history', {
             const hasAttachments = key in this.draftAttachments
             if (!hasHistory && !hasDraft && !hasAttachments) return
 
-            unpersistableDraftAttachmentKeys.delete(key)
+            getUnpersistableKeys(this).delete(key)
+            getSerializedAttachmentCache(this).delete(key)
             if (hasHistory) {
                 delete this.histories[key]
                 this.persistHistories()
@@ -337,7 +380,8 @@ export const useInputHistoryStore = defineStore('input-history', {
             this.histories = {}
             this.drafts = {}
             this.draftAttachments = {}
-            unpersistableDraftAttachmentKeys.clear()
+            getUnpersistableKeys(this).clear()
+            getSerializedAttachmentCache(this).clear()
             if (hadHistories) this.persistHistories()
             if (hadDrafts) this.persistDrafts()
             if (hadAttachments) this.persistDraftAttachments()

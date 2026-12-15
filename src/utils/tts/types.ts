@@ -1,11 +1,21 @@
-export interface TTSEngine {
-    readonly streamFormat: 'pcm' | 'compressed'
+export interface TTSStreamCallbacks {
+    onChunk: (data: Uint8Array) => void
+    onEnd: () => void
+    onError: (err: any) => void
+}
 
-    stream(text: string, callbacks: {
-        onChunk: (data: Uint8Array) => void,
-        onEnd: () => void,
-        onError: (err: any) => void
-    }, signal?: AbortSignal): Promise<void>
+export interface PcmTTSEngine {
+    readonly streamFormat: 'pcm'
+
+    stream(text: string, callbacks: TTSStreamCallbacks, signal?: AbortSignal): Promise<void>
+}
+
+export interface CompressedTTSEngine {
+    readonly streamFormat: 'compressed'
+
+    stream(text: string, callbacks: TTSStreamCallbacks, signal?: AbortSignal): Promise<void>
 
     ttsPromise(text: string, signal?: AbortSignal): Promise<Blob>
 }
+
+export type TTSEngine = PcmTTSEngine | CompressedTTSEngine

@@ -26,6 +26,11 @@ test('frontend skips web notifications inside Tauri (Rust already sends system n
     assert.match(useNotifySource, /new Notification\(title, \{/)
 })
 
+test('default permission branch notifies once in-app and only requests permission for future messages', () => {
+    assert.match(useNotifySource, /void Notification\.requestPermission\(\)/)
+    assert.doesNotMatch(useNotifySource, /Notification\.requestPermission\(\)\.then\(/)
+})
+
 test('App.vue drops notification tap resolution and keeps mobile foreground reload guard', () => {
     assert.doesNotMatch(appSource, /onAction/)
     assert.doesNotMatch(appSource, /notificationMap/)

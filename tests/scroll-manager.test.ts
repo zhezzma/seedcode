@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 
 import {
     getScrollStateAfterNonUserChange,
@@ -141,4 +143,18 @@ test('does not suppress auto bottom sync when no saved-position restore is activ
         }),
         false,
     )
+})
+
+test('scrollToBottom guards in-flight nextTick with autoScrollSeq and schedules post-rAF messages sync', () => {
+    const src = readFileSync(resolve('src/composables/useScrollManager.ts'), 'utf8')
+    assert.match(src, /let autoScrollSeq = 0/)
+    assert.match(src, /const seq = \+\+autoScrollSeq/)
+    assert.match(src, /if \(unmounted \|\| seq !== autoScrollSeq \|\| !isAutoScrolling\.value\) return/)
+    assert.match(src, /releaseAutoScrollByUserIntent[\s\S]{0,200}\+\+autoScrollSeq/)
+    assert.match(src, /clearAllTimers[\s\S]{0,120}\+\+autoScrollSeq/)
+    assert.match(src, /restoreScrollPosition[\s\S]{0,260}\+\+autoScrollSeq/)
+    assert.match(src, /if \(autoScrollReleaseRafId !== null\) \{\s*if \(typeof cancelAnimationFrame === 'function'\) \{\s*cancelAnimationFrame\(autoScrollReleaseRafId\)\s*\}\s*autoScrollReleaseRafId = null/)
+    assert.match(src, /let messagesSyncRafId: number \| null = null/)
+    assert.match(src, /clearAllTimers[\s\S]{0,200}clearMessagesSyncRaf\(\)/)
+    assert.match(src, /watch\(messages,[\s\S]*?messagesSyncRafId = requestAnimationFrame\([\s\S]*?!isAutoScrolling\.value && !userScrolledUp\.value[\s\S]*?syncScrollStateAfterNonUserChange\(\)/)
 })

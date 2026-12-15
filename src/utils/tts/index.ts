@@ -1,4 +1,4 @@
-import { TTSEngine } from './types'
+import type { TTSEngine } from './types'
 import { QwenTTS } from './qwen-tts'
 import { EdgeTTS } from './edge-tts'
 import { VoiceGatewayTTS } from './voice-gateway'
