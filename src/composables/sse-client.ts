@@ -17,6 +17,9 @@
  */
 
 import { getApiUrl, getAuthToken } from './api-client'
+import type { PromptImageBlock } from '../utils/prompt-images'
+
+export type { PromptImageBlock }
 
 // ==================== Types ====================
 
@@ -39,7 +42,7 @@ export type SSEEventHandler = (event: SSEEvent) => void
 /** POST /api/chat/:sessionId/chat 请求体（允许扩展通过 registerPromptOptionsProvider 附加字段） */
 export interface ChatPromptBody {
     prompt: string
-    images?: string[]
+    images?: PromptImageBlock[]
     provider?: string
     model?: string
     thinkingLevel?: string

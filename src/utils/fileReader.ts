@@ -295,6 +295,9 @@ export async function readExcelFile(file: File): Promise<string> {
  */
 export async function readFile(file: File): Promise<string> {
     assertFileSizeLimit(file.size);
+    if (file.type?.startsWith('image/')) {
+        return await readFileDataUrlAsync(file);
+    }
     const extension = file.name.split('.').pop()?.toLowerCase();
 
     switch (extension) {

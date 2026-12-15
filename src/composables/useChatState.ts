@@ -5,6 +5,7 @@ import { apiGet, apiPost, apiDelete } from './api-client'
 import { startChatSSE, attachSessionSSE, startRetrySSE, startEditSSE, type ChatPromptBody, type SSEConnection, type SSEEventHandler } from './sse-client'
 import { AgentInfo, useAgentsState } from './useAgentsState'
 import { applyAttachMessageState, getLastMessageEntryId, markActiveStreamBlock, markContentIndex, markLiveStreamBlock, replayPartialBlocks, remountLocalReceipts, shouldAttachSession, type LocalReceipt } from '../utils/chat-attach'
+import { buildPromptImageBlocks } from '../utils/prompt-images'
 import { blocksTextSignature, hasAssistantTextContent, hasAssistantToolCalls, solidifyAssistantContent } from '../utils/chat-solidify'
 import { findToolBlockInMessages } from '../utils/tool-event-target'
 import { isAbortErrorMessage } from '../utils/chatMessageRender'
@@ -414,30 +415,32 @@ const sendMessage = async (message?: string, attachments?: ChatAttachment[], ses
     }
 
     const text = message || ''
-    const images = attachments?.filter(a => a.dataUrl).map(a => a.dataUrl) || []
+    const imageBlocks = buildPromptImageBlocks(attachments)
 
-    if (!text.trim() && images.length === 0) return
+    if (!text.trim() && imageBlocks.length === 0) {
+        if (attachments && attachments.length > 0) {
+            useToast().error('Invalid image attachment format', 5000)
+        }
+        return
+    }
 
     const sessionData = getSessionData(targetKey)
     const sessionId = targetKey
 
     // Prepare optimistic content (text + images)
     let optimisticContent: any = text
-    if (images.length > 0) {
+    if (imageBlocks.length > 0) {
         const blocks: any[] = []
         if (text) {
             blocks.push({ type: 'text', text })
         }
-        images.forEach(webUrl => {
-            const matches = webUrl.match(/^data:([^;]+);base64,(.+)$/)
-            if (matches) {
-                blocks.push({
-                    type: 'image',
-                    mimeType: matches[1],
-                    data: matches[2]
-                })
-            }
-        })
+        for (const img of imageBlocks) {
+            blocks.push({
+                type: 'image',
+                mimeType: img.source.mediaType,
+                data: img.source.data,
+            })
+        }
         optimisticContent = blocks
     }
 
@@ -467,8 +470,8 @@ const sendMessage = async (message?: string, attachments?: ChatAttachment[], ses
 
     // Start SSE
     const body: ChatPromptBody = { prompt: text }
-    if (images.length > 0) {
-        body.images = images
+    if (imageBlocks.length > 0) {
+        body.images = imageBlocks
     }
     // 覆盖的模型格式见 splitModelId
     if (overrides?.model) {
