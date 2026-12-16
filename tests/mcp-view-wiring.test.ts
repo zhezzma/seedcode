@@ -316,3 +316,107 @@ test('i18n：新键 zh/en 双语齐备', () => {
         assert.ok(en.includes(key), `en missing ${key}`)
     }
 })
+
+test('stdio env 键值对编辑器在位（行编辑 + 添加/删除 + 掩码提示 + 继承开关）', () => {
+    // 行编辑：v-for 渲染键/值两列，删除按钮 splice
+    assert.match(view, /v-for="\(pair, index\) in form\.envPairs"/)
+    assert.match(view, /v-model="pair\.key"/)
+    assert.match(view, /v-model="pair\.value"/)
+    assert.match(view, /form\.envPairs\.splice\(index, 1\)/)
+    // 添加一行空键值对
+    assert.match(view, /form\.envPairs\.push\(\{ key: '', value: '' \}\)/)
+    // 掩码语义：值出现 *** 时提示（不修改保存 = 保留原值）
+    assert.match(view, /form\.envPairs\.some\(p => p\.value === SECRET_MASK\)/)
+    // 继承服务端环境变量开关（缺省 true，仅 false 下发）
+    assert.match(view, /v-model="form\.inheritEnv"/)
+})
+
+test('高级参数折叠区在位（请求超时 + 按传输类型切换的调优字段 + data-testid）', () => {
+    assert.ok(view.includes('data-testid="mcp-form-advanced"'))
+    // 顶层请求超时（两种传输通用）
+    assert.match(view, /v-model="form\.requestTimeoutMs"/)
+    // 通用消息大小上限
+    assert.match(view, /v-model="form\.maxMessageBytes"/)
+    // stdio 专属：stderr 缓冲 + 退出超时
+    assert.match(view, /v-model="form\.maxStderrBytes"/)
+    assert.match(view, /v-model="form\.closeTimeoutMs"/)
+    // http 专属：GET 流开关 + 重连三件套
+    assert.match(view, /v-model="form\.openGetStream"/)
+    assert.match(view, /v-model="form\.reconnectInitialDelayMs"/)
+    assert.match(view, /v-model="form\.reconnectMaxDelayMs"/)
+    assert.match(view, /v-model="form\.reconnectMaxRetries"/)
+    // 折叠区内随传输类型切换（不是两套独立表单字段）
+    assert.match(view, /data-testid="mcp-form-advanced"[\s\S]*?<template v-if="form\.transportKind === 'stdio'">/)
+    for (const testid of [
+        'mcp-form-request-timeout',
+        'mcp-form-max-message-bytes',
+        'mcp-form-max-stderr-bytes',
+        'mcp-form-close-timeout',
+        'mcp-form-open-get-stream',
+        'mcp-form-reconnect-initial',
+        'mcp-form-reconnect-max-delay',
+        'mcp-form-reconnect-retries',
+    ]) {
+        assert.ok(view.includes(`data-testid="${testid}"`), `missing ${testid}`)
+    }
+})
+
+test('描述文本域在位（description 下发空串 = 显式清除）', () => {
+    assert.match(view, /v-model="form\.description"/)
+    assert.match(utils, /description: form\.description\.trim\(\),/)
+})
+
+test('序列化语义：env 掩码回传/空行丢弃、布尔缺省省略、调优空值不下发（源码断言）', () => {
+    // env：*** 掩码原样回传（服务端按同键回退真值）——与 headers/clientSecret 同语义
+    assert.match(utils, /env\[pair\.key\.trim\(\)\] = pair\.value\.trim\(\)/)
+    // inheritEnv/openGetStream：服务端缺省 true，仅显式 false 才下发
+    assert.match(utils, /form\.inheritEnv === false \? \{ inheritEnv: false \}/)
+    assert.match(utils, /form\.openGetStream === false \? \{ openGetStream: false \}/)
+    // 调优数字：空 = 不下发（用服务端缺省），非空才 Number() 下发
+    assert.match(utils, /maxMessageBytes !== '' \? \{ maxMessageBytes: Number\(maxMessageBytes\) \}/)
+    // 请求超时例外：空 = null 显式清除（服务端 undefined 是部分更新保留语义，
+    // 发 undefined 会让已配置值永远清不掉）
+    assert.match(utils, /requestTimeoutMs !== '' \? \{ requestTimeoutMs: Number\(requestTimeoutMs\) \} : \{ requestTimeoutMs: null \}/)
+    // reconnect：任一非空才下发对象
+    assert.match(utils, /initialDelayMs !== '' \|\| maxDelayMs !== '' \|\| maxRetries !== ''/)
+    // description 恒为字符串（空串 = 显式清除）
+    assert.match(utils, /description: form\.description\.trim\(\),/)
+})
+
+test('env/高级参数 i18n 键 zh/en 双侧齐全', () => {
+    for (const source of [zh, en]) {
+        for (const key of [
+            'description:',
+            'descriptionPlaceholder:',
+            'descriptionHint:',
+            'env:',
+            'envHint:',
+            'addEnv:',
+            'envMaskedHint:',
+            'inheritEnv:',
+            'inheritEnvHint:',
+            'advanced:',
+            'requestTimeoutMs:',
+            'requestTimeoutMsHint:',
+            'requestTimeoutInvalid:',
+            'maxMessageBytes:',
+            'maxMessageBytesHint:',
+            'maxMessageBytesInvalid:',
+            'maxStderrBytes:',
+            'maxStderrBytesHint:',
+            'maxStderrBytesInvalid:',
+            'closeTimeoutMs:',
+            'closeTimeoutMsHint:',
+            'closeTimeoutInvalid:',
+            'openGetStream:',
+            'openGetStreamHint:',
+            'reconnectInitialDelayMs:',
+            'reconnectMaxDelayMs:',
+            'reconnectMaxRetries:',
+            'reconnectHint:',
+            'reconnectInvalid:',
+        ]) {
+            assert.ok(source.includes(key), `missing mcp.form.${key}`)
+        }
+    }
+})

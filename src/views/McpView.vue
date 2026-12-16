@@ -29,6 +29,7 @@ import {
     ChatBubbleLeftRightIcon,
     ClipboardDocumentCheckIcon,
     EllipsisVerticalIcon,
+    AdjustmentsHorizontalIcon,
 } from '@heroicons/vue/24/outline'
 import ViewHeader from '../components/ViewHeader.vue'
 import { apiGet, apiPost, apiPut, apiDelete } from '../composables/api-client'
@@ -1032,6 +1033,16 @@ onUnmounted(() => {
                             :placeholder="t('mcp.form.displayNamePlaceholder')" />
                     </div>
 
+                    <!-- 服务器一句话说明（下发空串 = 显式清除；连接前即可进 codemode namespace 摘要） -->
+                    <div class="form-control w-full">
+                        <label class="label"><span class="label-text">{{ t('mcp.form.description') }}<span
+                                class="opacity-50">（{{ t('common.optional') }}）</span></span></label>
+                        <textarea v-model="form.description" class="textarea textarea-bordered w-full" rows="2"
+                            :placeholder="t('mcp.form.descriptionPlaceholder')" data-testid="mcp-form-description" />
+                        <label class="label"><span class="label-text-alt opacity-50">{{ t('mcp.form.descriptionHint')
+                            }}</span></label>
+                    </div>
+
                     <div class="form-control w-full">
                         <label class="label"><span class="label-text">{{ t('mcp.form.transport') }}</span></label>
                         <div class="join w-full">
@@ -1086,6 +1097,46 @@ onUnmounted(() => {
                                     （{{ t('common.optional') }}）</span></span>
                             </label>
                             <input v-model="form.cwd" type="text" class="input input-bordered w-full font-mono" />
+                        </div>
+
+                        <!-- 环境变量：键值对行编辑（空行保存时丢弃；值 *** 为服务端脱敏回显） -->
+                        <div class="form-control w-full">
+                            <label class="label"><span class="label-text">{{ t('mcp.form.env') }}<span
+                                    class="opacity-50">（{{ t('common.optional') }}）</span></span></label>
+                            <div v-for="(pair, index) in form.envPairs" :key="index"
+                                class="flex gap-2 items-center mb-2">
+                                <input v-model="pair.key" type="text"
+                                    class="input input-bordered input-sm w-40 font-mono" placeholder="API_KEY"
+                                    data-testid="mcp-form-env-key" />
+                                <input v-model="pair.value" type="text"
+                                    class="input input-bordered input-sm flex-1 font-mono" placeholder="value"
+                                    data-testid="mcp-form-env-value" />
+                                <button class="btn btn-ghost btn-sm" :title="t('common.delete')"
+                                    @click="form.envPairs.splice(index, 1)">
+                                    <XMarkIcon class="w-4 h-4" />
+                                </button>
+                            </div>
+                            <button class="btn btn-ghost btn-xs" data-testid="mcp-form-env-add"
+                                @click="form.envPairs.push({ key: '', value: '' })">
+                                <PlusIcon class="w-3 h-3" />
+                                {{ t('mcp.form.addEnv') }}
+                            </button>
+                            <label v-if="form.envPairs.some(p => p.value === SECRET_MASK)" class="label">
+                                <span class="label-text-alt text-base-content/60">{{ t('mcp.form.envMaskedHint')
+                                    }}</span>
+                            </label>
+                            <label v-else class="label"><span class="label-text-alt opacity-50">{{
+                                t('mcp.form.envHint') }}</span></label>
+                        </div>
+
+                        <!-- 是否继承服务端环境变量（npx/uvx 需要 PATH；关闭可完全隔离） -->
+                        <div class="form-control w-full">
+                            <label class="label cursor-pointer justify-start gap-3">
+                                <span class="label-text">{{ t('mcp.form.inheritEnv') }}</span>
+                                <input v-model="form.inheritEnv" type="checkbox" class="toggle toggle-primary toggle-sm"
+                                    data-testid="mcp-form-inherit-env" />
+                                <span class="label-text-alt opacity-50">{{ t('mcp.form.inheritEnvHint') }}</span>
+                            </label>
                         </div>
                     </template>
 
@@ -1308,6 +1359,111 @@ onUnmounted(() => {
                             </div>
                         </div>
                     </template>
+
+                    <!-- 高级参数（可选调优）：空 = 用服务端缺省；请求超时为顶层字段（两种传输通用），
+                         其余随传输类型切换；所有非法值由前端提前拦（服务端仍是最终裁判） -->
+                    <details class="rounded-lg border border-base-300 p-3" data-testid="mcp-form-advanced">
+                        <summary class="cursor-pointer select-none text-sm font-medium flex items-center gap-1 opacity-80">
+                            <AdjustmentsHorizontalIcon class="w-4 h-4" />
+                            <span>{{ t('mcp.form.advanced') }}</span>
+                        </summary>
+                        <div class="mt-3 space-y-3">
+                            <div class="flex flex-col sm:flex-row gap-2">
+                                <div class="form-control w-full sm:flex-1">
+                                    <label class="label"><span class="label-text">{{ t('mcp.form.requestTimeoutMs')
+                                        }}<span class="opacity-50">（{{ t('common.optional') }}）</span></span></label>
+                                    <input v-model="form.requestTimeoutMs" type="text" inputmode="numeric"
+                                        class="input input-bordered w-full font-mono" placeholder="30000"
+                                        data-testid="mcp-form-request-timeout" />
+                                    <label v-if="formErrors.includes('requestTimeoutInvalid')" class="label">
+                                        <span class="label-text-alt text-error">{{ t('mcp.form.requestTimeoutInvalid') }}</span>
+                                    </label>
+                                    <label v-else class="label"><span class="label-text-alt opacity-50">{{
+                                        t('mcp.form.requestTimeoutMsHint') }}</span></label>
+                                </div>
+                                <div class="form-control w-full sm:flex-1">
+                                    <label class="label"><span class="label-text">{{ t('mcp.form.maxMessageBytes')
+                                        }}<span class="opacity-50">（{{ t('common.optional') }}）</span></span></label>
+                                    <input v-model="form.maxMessageBytes" type="text" inputmode="numeric"
+                                        class="input input-bordered w-full font-mono" placeholder="1048576"
+                                        data-testid="mcp-form-max-message-bytes" />
+                                    <label v-if="formErrors.includes('maxMessageBytesInvalid')" class="label">
+                                        <span class="label-text-alt text-error">{{ t('mcp.form.maxMessageBytesInvalid') }}</span>
+                                    </label>
+                                    <label v-else class="label"><span class="label-text-alt opacity-50">{{
+                                        t('mcp.form.maxMessageBytesHint') }}</span></label>
+                                </div>
+                            </div>
+
+                            <template v-if="form.transportKind === 'stdio'">
+                                <div class="flex flex-col sm:flex-row gap-2">
+                                    <div class="form-control w-full sm:flex-1">
+                                        <label class="label"><span class="label-text">{{ t('mcp.form.maxStderrBytes')
+                                            }}<span class="opacity-50">（{{ t('common.optional') }}）</span></span></label>
+                                        <input v-model="form.maxStderrBytes" type="text" inputmode="numeric"
+                                            class="input input-bordered w-full font-mono" data-testid="mcp-form-max-stderr-bytes" />
+                                        <label v-if="formErrors.includes('maxStderrBytesInvalid')" class="label">
+                                            <span class="label-text-alt text-error">{{ t('mcp.form.maxStderrBytesInvalid') }}</span>
+                                        </label>
+                                        <label v-else class="label"><span class="label-text-alt opacity-50">{{
+                                            t('mcp.form.maxStderrBytesHint') }}</span></label>
+                                    </div>
+                                    <div class="form-control w-full sm:flex-1">
+                                        <label class="label"><span class="label-text">{{ t('mcp.form.closeTimeoutMs')
+                                            }}<span class="opacity-50">（{{ t('common.optional') }}）</span></span></label>
+                                        <input v-model="form.closeTimeoutMs" type="text" inputmode="numeric"
+                                            class="input input-bordered w-full font-mono" placeholder="2000"
+                                            data-testid="mcp-form-close-timeout" />
+                                        <label v-if="formErrors.includes('closeTimeoutInvalid')" class="label">
+                                            <span class="label-text-alt text-error">{{ t('mcp.form.closeTimeoutInvalid') }}</span>
+                                        </label>
+                                        <label v-else class="label"><span class="label-text-alt opacity-50">{{
+                                            t('mcp.form.closeTimeoutMsHint') }}</span></label>
+                                    </div>
+                                </div>
+                            </template>
+
+                            <template v-else>
+                                <div class="flex flex-col sm:flex-row gap-2">
+                                    <div class="form-control w-full sm:flex-1">
+                                        <label class="label"><span class="label-text">{{
+                                            t('mcp.form.reconnectInitialDelayMs') }}<span class="opacity-50">（{{
+                                                t('common.optional') }}）</span></span></label>
+                                        <input v-model="form.reconnectInitialDelayMs" type="text" inputmode="numeric"
+                                            class="input input-bordered w-full font-mono" data-testid="mcp-form-reconnect-initial" />
+                                    </div>
+                                    <div class="form-control w-full sm:flex-1">
+                                        <label class="label"><span class="label-text">{{
+                                            t('mcp.form.reconnectMaxDelayMs') }}<span class="opacity-50">（{{
+                                                t('common.optional') }}）</span></span></label>
+                                        <input v-model="form.reconnectMaxDelayMs" type="text" inputmode="numeric"
+                                            class="input input-bordered w-full font-mono" data-testid="mcp-form-reconnect-max-delay" />
+                                    </div>
+                                    <div class="form-control w-full sm:flex-1">
+                                        <label class="label"><span class="label-text">{{
+                                            t('mcp.form.reconnectMaxRetries') }}<span class="opacity-50">（{{
+                                                t('common.optional') }}）</span></span></label>
+                                        <input v-model="form.reconnectMaxRetries" type="text" inputmode="numeric"
+                                            class="input input-bordered w-full font-mono" data-testid="mcp-form-reconnect-retries" />
+                                    </div>
+                                </div>
+                                <label v-if="formErrors.includes('reconnectInvalid')" class="label -mt-2">
+                                    <span class="label-text-alt text-error">{{ t('mcp.form.reconnectInvalid') }}</span>
+                                </label>
+                                <label v-else class="label -mt-2"><span class="label-text-alt opacity-50">{{
+                                    t('mcp.form.reconnectHint') }}</span></label>
+                                <div class="form-control w-full">
+                                    <label class="label cursor-pointer justify-start gap-3">
+                                        <span class="label-text">{{ t('mcp.form.openGetStream') }}</span>
+                                        <input v-model="form.openGetStream" type="checkbox"
+                                            class="toggle toggle-primary toggle-sm" data-testid="mcp-form-open-get-stream" />
+                                    </label>
+                                    <label class="label"><span class="label-text-alt opacity-50">{{
+                                        t('mcp.form.openGetStreamHint') }}</span></label>
+                                </div>
+                            </template>
+                        </div>
+                    </details>
 
                     <div class="form-control w-full">
                         <label class="label cursor-pointer justify-start gap-3">

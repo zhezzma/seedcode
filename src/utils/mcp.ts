@@ -33,6 +33,12 @@ export interface McpStdioTransport {
     cwd?: string
     env?: Record<string, string>
     inheritEnv?: boolean
+    /** JSON-RPC 消息最大字节数（缺省上游默认）。 */
+    maxMessageBytes?: number
+    /** stderr 缓冲最大字节数（缺省上游默认）。 */
+    maxStderrBytes?: number
+    /** SIGTERM 后等待子进程退出的超时（毫秒；缺省 2000）再发 SIGKILL。 */
+    closeTimeoutMs?: number
 }
 
 /** 与服务端 McpOAuthSettings 同形（auth 细化字段全可选）。 */
@@ -58,6 +64,16 @@ export interface McpHttpTransport {
     url: string
     headers?: Record<string, string>
     auth?: McpOAuthSettingsWire
+    /** JSON-RPC 消息最大字节数（缺省上游默认）。 */
+    maxMessageBytes?: number
+    /** 初始化后是否打开 server→client GET 流（缺省 true）。 */
+    openGetStream?: boolean
+    /** SSE 流断线重连调优。 */
+    reconnect?: {
+        initialDelayMs?: number
+        maxDelayMs?: number
+        maxRetries?: number
+    }
 }
 
 export type McpTransportConfig = McpStdioTransport | McpHttpTransport
@@ -74,6 +90,8 @@ export interface McpServerCapabilitiesWire {
 export interface McpServerItem {
     id: string
     displayName: string
+    /** 配置的服务器说明（对齐服务端 McpServerStatus.description；编辑表单回填）。 */
+    description?: string
     enabled: boolean
     state: McpServerState
     lastError?: string
@@ -81,6 +99,8 @@ export interface McpServerItem {
     protocolVersion?: string
     /** 配置的协议选择（pi-mcp 1.8.0；缺省 auto）：编辑表单回填用。 */
     protocol?: 'auto' | '2026-07-28'
+    /** 配置的 JSON-RPC 请求超时（毫秒；缺省上游默认）：编辑表单回填用。 */
+    requestTimeoutMs?: number
     /** 服务器自述使用说明（InitializeResult.instructions）。 */
     instructions?: string
     /** 服务器能力位投影。 */
@@ -99,8 +119,8 @@ export interface McpServerItem {
     updatedAt: string
 }
 
-/** 编辑弹窗表单模型。extraTransport 承载 UI 不认识的传输字段（env/inheritEnv/headers），
- *  避免「编辑保存静默丢失手写配置」——原样合回，见 formToPayload。 */
+/** 编辑弹窗表单模型。extraTransport 承载 UI 不认识的传输字段，避免
+ *  「编辑保存静默丢失手写配置」——原样合回，见 formToPayload。 */
 /** http 传输的鉴权方式：无 / 静态 API Key（Authorization 等 header）/ OAuth 2.1。 */
 export type McpAuthMode = 'none' | 'apiKey' | 'oauth'
 
@@ -109,14 +129,32 @@ export interface McpHeaderPair {
     value: string
 }
 
+/** stdio 环境变量键值对（表单行；空 key/空值的行保存时丢弃）。 */
+export interface McpEnvPair {
+    key: string
+    value: string
+}
+
 export interface McpServerForm {
     id: string
     displayName: string
+    /** 服务器一句话说明（下发空串 = 显式清除；会进 codemode namespace 摘要）。 */
+    description: string
     enabled: boolean
     transportKind: McpTransportKind
     command: string
     argsText: string
     cwd: string
+    /** stdio 环境变量（空行保存时丢弃；值 *** 为服务端脱敏回显，原样回传由服务端回退真值）。 */
+    envPairs: McpEnvPair[]
+    /** 是否向子进程继承服务端环境变量（服务端缺省 true，仅 false 时下发；npx/uvx 需要 PATH）。 */
+    inheritEnv: boolean
+    /** JSON-RPC 消息最大字节数（两种传输同语义；空 = 不下发，用服务端缺省）。 */
+    maxMessageBytes: string
+    /** stdio stderr 缓冲最大字节数（空 = 不下发）。 */
+    maxStderrBytes: string
+    /** stdio SIGTERM 后等待子进程退出的超时毫秒（空 = 不下发）。 */
+    closeTimeoutMs: string
     url: string
     authMode: McpAuthMode
     apiKeyHeader: string
@@ -141,6 +179,14 @@ export interface McpServerForm {
     /** 协议选择（pi-mcp 1.8.0）：auto = 先 initialize、被拒后自动无状态发现；
      *  2026-07-28 = 只讲无状态修订（无握手无会话）。两种传输通用。 */
     protocol: 'auto' | '2026-07-28'
+    /** 初始化后是否打开 server→client GET 流（服务端缺省 true；仅 false 时下发）。 */
+    openGetStream: boolean
+    /** SSE 断线重连调优（空 = 不下发；任一字段非空则下发 reconnect 对象）。 */
+    reconnectInitialDelayMs: string
+    reconnectMaxDelayMs: string
+    reconnectMaxRetries: string
+    /** JSON-RPC 请求超时毫秒（顶层字段，两种传输通用；空 = 不下发）。 */
+    requestTimeoutMs: string
     extraTransport: Record<string, unknown>
 }
 
@@ -181,8 +227,8 @@ export function mcpToolNames(serverId: string, toolNames: string[]): Map<string,
 }
 
 /** UI 认识的传输键（之外的字段进 extraTransport 透传）。 */
-const KNOWN_STDIO_KEYS = new Set(['type', 'command', 'args', 'cwd'])
-const KNOWN_HTTP_KEYS = new Set(['type', 'url', 'headers', 'auth'])
+const KNOWN_STDIO_KEYS = new Set(['type', 'command', 'args', 'cwd', 'env', 'inheritEnv', 'maxMessageBytes', 'maxStderrBytes', 'closeTimeoutMs'])
+const KNOWN_HTTP_KEYS = new Set(['type', 'url', 'headers', 'auth', 'maxMessageBytes', 'openGetStream', 'reconnect'])
 
 /** URL.hostname 对 IPv6 返回带方括号形态（[::1]）——归一后判定 loopback（与服务端 isLoopbackHostname 同规）。 */
 function isLoopbackHostname(hostname: string): boolean {
@@ -199,11 +245,17 @@ export function emptyForm(): McpServerForm {
     return {
         id: '',
         displayName: '',
+        description: '',
         enabled: true,
         transportKind: 'stdio',
         command: '',
         argsText: '',
         cwd: '',
+        envPairs: [],
+        inheritEnv: true,
+        maxMessageBytes: '',
+        maxStderrBytes: '',
+        closeTimeoutMs: '',
         url: '',
         authMode: 'none',
         apiKeyHeader: 'Authorization',
@@ -223,8 +275,18 @@ export function emptyForm(): McpServerForm {
         agentsAll: true,
         agents: [],
         protocol: 'auto',
+        openGetStream: true,
+        reconnectInitialDelayMs: '',
+        reconnectMaxDelayMs: '',
+        reconnectMaxRetries: '',
+        requestTimeoutMs: '',
         extraTransport: {},
     }
+}
+
+/** 数字字段（文本输入）→ 字符串回填（undefined → 空 = 用服务端缺省）。 */
+function numToText(value: number | undefined): string {
+    return value !== undefined ? String(value) : ''
 }
 
 export function formFromItem(item: McpServerItem): McpServerForm {
@@ -232,10 +294,12 @@ export function formFromItem(item: McpServerItem): McpServerForm {
     const common = {
         id: item.id,
         displayName: item.displayName,
+        description: item.description ?? '',
         enabled: item.enabled,
         agentsAll: item.agents === '*',
         agents: item.agents === '*' ? [] : [...item.agents],
         protocol: item.protocol ?? 'auto',
+        requestTimeoutMs: numToText(item.requestTimeoutMs),
     }
     if (item.transport.type === 'stdio') {
         const extra: Record<string, unknown> = {}
@@ -249,6 +313,12 @@ export function formFromItem(item: McpServerItem): McpServerForm {
             command: item.transport.command,
             argsText: (item.transport.args ?? []).join(' '),
             cwd: item.transport.cwd ?? '',
+            // env 值可能是服务端脱敏的 ***（不修改则原样回传，服务端按同键回退真值）
+            envPairs: Object.entries(item.transport.env ?? {}).map(([key, value]) => ({ key, value })),
+            inheritEnv: item.transport.inheritEnv !== false,
+            maxMessageBytes: numToText(item.transport.maxMessageBytes),
+            maxStderrBytes: numToText(item.transport.maxStderrBytes),
+            closeTimeoutMs: numToText(item.transport.closeTimeoutMs),
             extraTransport: extra,
         }
     }
@@ -272,6 +342,11 @@ export function formFromItem(item: McpServerItem): McpServerForm {
         ...common,
         transportKind: 'http',
         url: item.transport.url,
+        maxMessageBytes: numToText(item.transport.maxMessageBytes),
+        openGetStream: item.transport.openGetStream !== false,
+        reconnectInitialDelayMs: numToText(item.transport.reconnect?.initialDelayMs),
+        reconnectMaxDelayMs: numToText(item.transport.reconnect?.maxDelayMs),
+        reconnectMaxRetries: numToText(item.transport.reconnect?.maxRetries),
         authMode,
         apiKeyHeader: firstKey,
         apiKeyValue: firstValue,
@@ -295,64 +370,109 @@ export function formFromItem(item: McpServerItem): McpServerForm {
 export function formToPayload(form: McpServerForm): Record<string, unknown> {
     let transport: Record<string, unknown>
     if (form.transportKind === 'stdio') {
+        // env 键值对 → 对象（空 key/空值的行丢弃；*** 掩码原样回传，服务端按同键回退真值）
+        const env: Record<string, string> = {}
+        for (const pair of form.envPairs) {
+            if (pair.key.trim() !== '' && pair.value.trim() !== '') {
+                env[pair.key.trim()] = pair.value.trim()
+            }
+        }
+        const maxMessageBytes = form.maxMessageBytes.trim()
+        const maxStderrBytes = form.maxStderrBytes.trim()
+        const closeTimeoutMs = form.closeTimeoutMs.trim()
         transport = {
             type: 'stdio',
             command: form.command.trim(),
             ...(splitArgs(form.argsText).length > 0 ? { args: splitArgs(form.argsText) } : {}),
             ...(form.cwd.trim() !== '' ? { cwd: form.cwd.trim() } : {}),
-        }
-    } else if (form.authMode === 'oauth') {
-        // OAuth 与静态 headers 互斥（服务端校验同样拒绝双写）；细化字段空值不下发（= 用服务端缺省），
-        // dcr 是服务端缺省不下发；clientSecret 的 *** 掩码原样回传，服务端按同键回退真值
-        const callbackPort = form.callbackPort.trim()
-        const callbackTimeoutMs = form.callbackTimeoutMs.trim()
-        const callbackUrl = form.callbackUrl.trim()
-        const metadataUrl = form.authServerMetadataUrl.trim()
-        const resourceUrl = form.resourceMetadataUrl.trim()
-        transport = {
-            type: 'http',
-            url: form.url.trim(),
-            auth: {
-                type: 'oauth' as const,
-                ...(form.oauthClientId.trim() !== '' ? { clientId: form.oauthClientId.trim() } : {}),
-                ...(form.oauthClientSecret.trim() !== '' ? { clientSecret: form.oauthClientSecret.trim() } : {}),
-                ...(callbackPort !== '' ? { callbackPort: Number(callbackPort) } : {}),
-                ...(callbackTimeoutMs !== '' ? { callbackTimeoutMs: Number(callbackTimeoutMs) } : {}),
-                ...(callbackUrl !== '' ? { callbackUrl } : {}),
-                ...(form.oauthScope.trim() !== '' ? { scope: form.oauthScope.trim() } : {}),
-                ...(form.clientName.trim() !== '' ? { clientName: form.clientName.trim() } : {}),
-                ...(form.clientRegistration === 'cimd' ? { clientRegistration: 'cimd' as const } : {}),
-                ...(metadataUrl !== '' ? { authServerMetadataUrl: metadataUrl } : {}),
-                ...(resourceUrl !== '' ? { resourceMetadataUrl: resourceUrl } : {}),
-                ...(form.skipIssuerValidation ? { skipIssuerValidation: true } : {}),
-            },
+            ...(Object.keys(env).length > 0 ? { env } : {}),
+            // 服务端缺省 true，仅显式关闭时下发（镜像服务端归一：raw.inheritEnv === false）
+            ...(form.inheritEnv === false ? { inheritEnv: false } : {}),
+            // 调优参数：空 = 不下发（用服务端缺省）；非法值由 validateForm 提前拦
+            ...(maxMessageBytes !== '' ? { maxMessageBytes: Number(maxMessageBytes) } : {}),
+            ...(maxStderrBytes !== '' ? { maxStderrBytes: Number(maxStderrBytes) } : {}),
+            ...(closeTimeoutMs !== '' ? { closeTimeoutMs: Number(closeTimeoutMs) } : {}),
         }
     } else {
-        const headers: Record<string, string> = {}
-        if (form.authMode === 'apiKey' && form.apiKeyValue.trim() !== '') {
-            headers[form.apiKeyHeader.trim() || 'Authorization'] = form.apiKeyValue.trim()
-        }
-        for (const header of form.extraHeaders) {
-            if (header.key.trim() !== '' && header.value.trim() !== '') {
-                // 同名自定义 Header 不允许静默覆盖主鉴权头
-                if (form.authMode === 'apiKey'
-                    && header.key.trim().toLowerCase() === form.apiKeyHeader.trim().toLowerCase()) continue
-                headers[header.key.trim()] = header.value.trim()
+        if (form.authMode === 'oauth') {
+            // OAuth 与静态 headers 互斥（服务端校验同样拒绝双写）；细化字段空值不下发（= 用服务端缺省），
+            // dcr 是服务端缺省不下发；clientSecret 的 *** 掩码原样回传，服务端按同键回退真值
+            const callbackPort = form.callbackPort.trim()
+            const callbackTimeoutMs = form.callbackTimeoutMs.trim()
+            const callbackUrl = form.callbackUrl.trim()
+            const metadataUrl = form.authServerMetadataUrl.trim()
+            const resourceUrl = form.resourceMetadataUrl.trim()
+            transport = {
+                type: 'http',
+                url: form.url.trim(),
+                auth: {
+                    type: 'oauth' as const,
+                    ...(form.oauthClientId.trim() !== '' ? { clientId: form.oauthClientId.trim() } : {}),
+                    ...(form.oauthClientSecret.trim() !== '' ? { clientSecret: form.oauthClientSecret.trim() } : {}),
+                    ...(callbackPort !== '' ? { callbackPort: Number(callbackPort) } : {}),
+                    ...(callbackTimeoutMs !== '' ? { callbackTimeoutMs: Number(callbackTimeoutMs) } : {}),
+                    ...(callbackUrl !== '' ? { callbackUrl } : {}),
+                    ...(form.oauthScope.trim() !== '' ? { scope: form.oauthScope.trim() } : {}),
+                    ...(form.clientName.trim() !== '' ? { clientName: form.clientName.trim() } : {}),
+                    ...(form.clientRegistration === 'cimd' ? { clientRegistration: 'cimd' as const } : {}),
+                    ...(metadataUrl !== '' ? { authServerMetadataUrl: metadataUrl } : {}),
+                    ...(resourceUrl !== '' ? { resourceMetadataUrl: resourceUrl } : {}),
+                    ...(form.skipIssuerValidation ? { skipIssuerValidation: true } : {}),
+                },
+            }
+        } else {
+            const headers: Record<string, string> = {}
+            if (form.authMode === 'apiKey' && form.apiKeyValue.trim() !== '') {
+                headers[form.apiKeyHeader.trim() || 'Authorization'] = form.apiKeyValue.trim()
+            }
+            for (const header of form.extraHeaders) {
+                if (header.key.trim() !== '' && header.value.trim() !== '') {
+                    // 同名自定义 Header 不允许静默覆盖主鉴权头
+                    if (form.authMode === 'apiKey'
+                        && header.key.trim().toLowerCase() === form.apiKeyHeader.trim().toLowerCase()) continue
+                    headers[header.key.trim()] = header.value.trim()
+                }
+            }
+            transport = {
+                type: 'http',
+                url: form.url.trim(),
+                ...(Object.keys(headers).length > 0 ? { headers } : {}),
             }
         }
+        // http 调优参数（两种鉴权方式通用）：空 = 不下发（用服务端缺省）；
+        // openGetStream 服务端缺省 true，仅显式关闭时下发
+        const maxMessageBytes = form.maxMessageBytes.trim()
+        const initialDelayMs = form.reconnectInitialDelayMs.trim()
+        const maxDelayMs = form.reconnectMaxDelayMs.trim()
+        const maxRetries = form.reconnectMaxRetries.trim()
         transport = {
-            type: 'http',
-            url: form.url.trim(),
-            ...(Object.keys(headers).length > 0 ? { headers } : {}),
+            ...transport,
+            ...(maxMessageBytes !== '' ? { maxMessageBytes: Number(maxMessageBytes) } : {}),
+            ...(form.openGetStream === false ? { openGetStream: false } : {}),
+            ...(initialDelayMs !== '' || maxDelayMs !== '' || maxRetries !== ''
+                ? {
+                    reconnect: {
+                        ...(initialDelayMs !== '' ? { initialDelayMs: Number(initialDelayMs) } : {}),
+                        ...(maxDelayMs !== '' ? { maxDelayMs: Number(maxDelayMs) } : {}),
+                        ...(maxRetries !== '' ? { maxRetries: Number(maxRetries) } : {}),
+                    },
+                }
+                : {}),
         }
     }
+    const requestTimeoutMs = form.requestTimeoutMs.trim()
     return {
         id: form.id.trim(),
         displayName: form.displayName.trim(),
+        // description 恒为字符串下发（空串 = 显式清除，服务端负责区分部分更新回退）
+        description: form.description.trim(),
         enabled: form.enabled,
         // protocol 始终显式下发：auto 也发，否则已存的 2026-07-28 切回 auto 不生效
         //（服务端对未携带字段有编辑保留语义）
         protocol: form.protocol,
+        // 请求超时：空 = null（显式清除，回落服务端缺省——对齐 description 空串清除；
+        // 不发 undefined 是为了保住「已配置值可在 UI 里清掉」的通路）；非法值由 validateForm 提前拦
+        ...(requestTimeoutMs !== '' ? { requestTimeoutMs: Number(requestTimeoutMs) } : { requestTimeoutMs: null }),
         transport: { ...form.extraTransport, ...transport },
         agents: form.agentsAll ? '*' : [...form.agents],
     }
@@ -407,6 +527,16 @@ export type McpFormErrorKey =
     | 'authMetadataUrlInvalid'
     | 'resourceMetadataUrlInvalid'
     | 'agentsRequired'
+    | 'requestTimeoutInvalid'
+    | 'maxMessageBytesInvalid'
+    | 'maxStderrBytesInvalid'
+    | 'closeTimeoutInvalid'
+    | 'reconnectInvalid'
+
+/** 正整数文本校验（空 = 合法，未填写用服务端缺省；非空时必须是 > 0 的整数）。 */
+function isPositiveIntText(value: string): boolean {
+    return value === '' || (/^\d+$/.test(value) && Number(value) > 0)
+}
 
 /** 表单校验：返回全部错误 key（空数组 = 通过）。 */
 export function validateForm(form: McpServerForm): McpFormErrorKey[] {
@@ -416,6 +546,10 @@ export function validateForm(form: McpServerForm): McpFormErrorKey[] {
     else if (!ID_PATTERN.test(id)) errors.push('idPattern')
     if (form.transportKind === 'stdio') {
         if (form.command.trim() === '') errors.push('commandRequired')
+        // 调优参数镜像服务端 validatePositiveNumber：非法值拦下不静默吞
+        if (!isPositiveIntText(form.maxMessageBytes.trim())) errors.push('maxMessageBytesInvalid')
+        if (!isPositiveIntText(form.maxStderrBytes.trim())) errors.push('maxStderrBytesInvalid')
+        if (!isPositiveIntText(form.closeTimeoutMs.trim())) errors.push('closeTimeoutInvalid')
     } else {
         const url = form.url.trim()
         if (url === '') errors.push('urlRequired')
@@ -477,15 +611,31 @@ export function validateForm(form: McpServerForm): McpFormErrorKey[] {
                 }
             }
         }
+        // http 调优：maxMessageBytes 正整数；重连 initialDelayMs/maxDelayMs 正整数、maxRetries >= 0 整数
+        if (!isPositiveIntText(form.maxMessageBytes.trim())) errors.push('maxMessageBytesInvalid')
+        const initialDelayMs = form.reconnectInitialDelayMs.trim()
+        const maxDelayMs = form.reconnectMaxDelayMs.trim()
+        const maxRetries = form.reconnectMaxRetries.trim()
+        if (
+            !isPositiveIntText(initialDelayMs)
+            || !isPositiveIntText(maxDelayMs)
+            || (maxRetries !== '' && !/^\d+$/.test(maxRetries))
+        ) {
+            errors.push('reconnectInvalid')
+        }
     }
+    // 顶层：JSON-RPC 请求超时（两种传输通用；镜像服务端 validatePositiveNumber）
+    if (!isPositiveIntText(form.requestTimeoutMs.trim())) errors.push('requestTimeoutInvalid')
     if (!form.agentsAll && form.agents.length === 0) errors.push('agentsRequired')
     return errors
 }
 
-/** 切换传输类型后重算表单错误（旧传输的错误键不应残留）。 */
+/** 切换传输类型后重算表单错误（旧传输的错误键不应残留；调优字段键随所属传输清理）。 */
 export function errorsForTransportKind(form: McpServerForm, previous: McpFormErrorKey[]): McpFormErrorKey[] {
     const stale: McpFormErrorKey[] =
-        form.transportKind === 'stdio' ? ['urlRequired', 'urlInvalid'] : ['commandRequired']
+        form.transportKind === 'stdio'
+            ? ['urlRequired', 'urlInvalid', 'reconnectInvalid']
+            : ['commandRequired', 'maxStderrBytesInvalid', 'closeTimeoutInvalid']
     return previous.filter((key) => !stale.includes(key))
 }
 

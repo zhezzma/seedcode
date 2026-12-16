@@ -108,20 +108,245 @@ test('formFromItem: 服务端 protocol 回填（缺省 auto），formToPayload �
     assert.equal(legacy.protocol, 'auto')
 })
 
-test('formToPayload: 未知传输字段（env/inheritEnv）原样合回，编辑不丢配置', () => {
+test('formToPayload: 未知传输字段原样合回（UI 未建模的高级字段不丢配置）', () => {
     const form = {
         ...emptyForm(),
         id: 'fs',
         command: 'npx',
-        extraTransport: { env: { TOKEN: 'secret' }, inheritEnv: false },
+        extraTransport: { someFutureField: { nested: true }, another: 42 },
     }
     const payload = formToPayload(form) as any
     assert.deepEqual(payload.transport, {
-        env: { TOKEN: 'secret' },
-        inheritEnv: false,
+        someFutureField: { nested: true },
+        another: 42,
         type: 'stdio',
         command: 'npx',
     })
+})
+
+test('formToPayload: stdio env 键值对序列化（空行丢弃、*** 掩码原样回传、空集不下发）', () => {
+    const form = {
+        ...emptyForm(),
+        id: 'mstodo',
+        command: 'npx',
+        envPairs: [
+            { key: ' API_KEY ', value: ' sk-real ' },
+            { key: 'MASKED', value: '***' },
+            { key: '', value: '无 key 的行丢弃' },
+            { key: 'EMPTY_VALUE', value: '' },
+            { key: 'LANG', value: 'C.UTF-8' },
+        ],
+        // 服务端缺省 true，仅 false 下发
+        inheritEnv: true,
+    }
+    const payload = formToPayload(form) as any
+    assert.deepEqual(payload.transport, {
+        type: 'stdio',
+        command: 'npx',
+        env: { API_KEY: 'sk-real', MASKED: '***', LANG: 'C.UTF-8' },
+    })
+
+    // 显式关闭继承（npx/uvx 需要 PATH 的场景相反面）与空 env 不下发
+    const isolated = formToPayload({ ...form, envPairs: [], inheritEnv: false }) as any
+    assert.deepEqual(isolated.transport, { type: 'stdio', command: 'npx', inheritEnv: false })
+})
+
+test('formFromItem: stdio env 回填为键值对（掩码 *** 保留），往返保真', () => {
+    const item: McpServerItem = {
+        id: 'mstodo',
+        displayName: 'MSTODO',
+        enabled: true,
+        state: 'connected',
+        toolCount: 0,
+        toolNames: [],
+        agents: '*',
+        transport: {
+            type: 'stdio',
+            command: 'npx',
+            env: { API_KEY: '***', LANG: 'C.UTF-8' },
+            inheritEnv: false,
+        },
+        updatedAt: '',
+    }
+    const form = formFromItem(item)
+    assert.deepEqual(form.envPairs, [
+        { key: 'API_KEY', value: '***' },
+        { key: 'LANG', value: 'C.UTF-8' },
+    ])
+    assert.equal(form.inheritEnv, false)
+    // 往返：掩码原样回传（服务端按同键回退真值），inheritEnv: false 保留
+    const payload = formToPayload(form) as any
+    assert.deepEqual(payload.transport.env, { API_KEY: '***', LANG: 'C.UTF-8' })
+    assert.equal(payload.transport.inheritEnv, false)
+    // 无 env 的条目：回填空列表 + 继承缺省 true
+    const bare = formFromItem({ ...item, transport: { type: 'stdio', command: 'npx' } })
+    assert.deepEqual(bare.envPairs, [])
+    assert.equal(bare.inheritEnv, true)
+})
+
+test('formToPayload: stdio 调优参数（maxMessageBytes/maxStderrBytes/closeTimeoutMs）空值不下发', () => {
+    const form = {
+        ...emptyForm(),
+        id: 'fs',
+        command: 'npx',
+        maxMessageBytes: '1048576',
+        maxStderrBytes: '',
+        closeTimeoutMs: '5000',
+    }
+    const payload = formToPayload(form) as any
+    assert.deepEqual(payload.transport, {
+        type: 'stdio',
+        command: 'npx',
+        maxMessageBytes: 1048576,
+        closeTimeoutMs: 5000,
+    })
+})
+
+test('formToPayload: http 调优参数（maxMessageBytes/openGetStream/reconnect，两种鉴权方式通用）', () => {
+    const base = {
+        ...emptyForm(),
+        id: 'r',
+        transportKind: 'http' as const,
+        url: 'https://a.b/mcp',
+        maxMessageBytes: '2097152',
+        openGetStream: true,
+        reconnectInitialDelayMs: '500',
+        reconnectMaxDelayMs: '',
+        reconnectMaxRetries: '10',
+    }
+    // none 鉴权
+    const none = formToPayload({ ...base, authMode: 'none' as const }) as any
+    assert.deepEqual(none.transport, {
+        type: 'http',
+        url: 'https://a.b/mcp',
+        maxMessageBytes: 2097152,
+        reconnect: { initialDelayMs: 500, maxRetries: 10 },
+    })
+    // oauth 鉴权同样携带（调优字段不随鉴权方式丢失）
+    const oauth = formToPayload({ ...base, authMode: 'oauth' as const }) as any
+    assert.equal(oauth.transport.maxMessageBytes, 2097152)
+    assert.deepEqual(oauth.transport.reconnect, { initialDelayMs: 500, maxRetries: 10 })
+
+    // 缺省开关不下发：openGetStream=true 不发（服务端缺省）；false 才发
+    const off = formToPayload({ ...base, openGetStream: false }) as any
+    assert.equal(off.transport.openGetStream, false)
+    const on = formToPayload(base) as any
+    assert.equal(on.transport.openGetStream, undefined)
+    // 全空 → 不产生 reconnect/maxMessageBytes 字段
+    const clean = formToPayload({
+        ...base,
+        maxMessageBytes: '',
+        reconnectInitialDelayMs: '',
+        reconnectMaxDelayMs: '',
+        reconnectMaxRetries: '',
+    }) as any
+    assert.equal(clean.transport.reconnect, undefined)
+    assert.equal(clean.transport.maxMessageBytes, undefined)
+})
+
+test('formFromItem: http 调优参数回填，往返保真（openGetStream=false 保留）', () => {
+    const item: McpServerItem = {
+        ...makeHttpItem(),
+        transport: {
+            type: 'http',
+            url: 'https://a.b/mcp',
+            maxMessageBytes: 2097152,
+            openGetStream: false,
+            reconnect: { initialDelayMs: 500, maxRetries: 10 },
+        },
+    }
+    const form = formFromItem(item)
+    assert.equal(form.maxMessageBytes, '2097152')
+    assert.equal(form.openGetStream, false)
+    assert.equal(form.reconnectInitialDelayMs, '500')
+    assert.equal(form.reconnectMaxDelayMs, '')
+    assert.equal(form.reconnectMaxRetries, '10')
+    const payload = formToPayload(form) as any
+    assert.deepEqual(payload.transport, {
+        type: 'http',
+        url: 'https://a.b/mcp',
+        maxMessageBytes: 2097152,
+        openGetStream: false,
+        reconnect: { initialDelayMs: 500, maxRetries: 10 },
+    })
+})
+
+test('formToPayload: description 恒为字符串（空串 = 显式清除）、requestTimeoutMs 空下发 null 显式清除', () => {
+    const form = { ...emptyForm(), id: 'r', command: 'npx', description: '文件系统工具', requestTimeoutMs: '60000' }
+    const payload = formToPayload(form) as any
+    assert.equal(payload.description, '文件系统工具')
+    assert.equal(payload.requestTimeoutMs, 60000)
+
+    // 空 = null（显式清除，回落服务端缺省——对齐 description 空串清除模式）：
+    // 若发 undefined，服务端的部分更新保留语义会让已配置值永远清不掉
+    const empty = formToPayload({ ...form, description: '', requestTimeoutMs: '' }) as any
+    assert.equal(empty.description, '')
+    assert.equal(empty.requestTimeoutMs, null)
+})
+
+test('formFromItem: description/requestTimeoutMs 回填（缺省空串/不下发）', () => {
+    const item: McpServerItem = {
+        ...makeHttpItem(),
+        description: 'Internal docs',
+        requestTimeoutMs: 120000,
+    }
+    const form = formFromItem(item)
+    assert.equal(form.description, 'Internal docs')
+    assert.equal(form.requestTimeoutMs, '120000')
+    const payload = formToPayload(form) as any
+    assert.equal(payload.description, 'Internal docs')
+    assert.equal(payload.requestTimeoutMs, 120000)
+
+    // 未配置时回填空串；清空保存 → null → 服务端显式清除
+    const bare = formFromItem(makeHttpItem())
+    assert.equal(bare.description, '')
+    assert.equal(bare.requestTimeoutMs, '')
+    assert.equal((formToPayload(bare) as any).requestTimeoutMs, null)
+})
+
+test('validateForm: 调优参数镜像服务端 validatePositiveNumber（非正整数拦下、空放过）', () => {
+    // stdio 三参数
+    const stdio = { ...emptyForm(), id: 'fs', command: 'npx' }
+    assert.ok(validateForm({ ...stdio, maxMessageBytes: 'abc' }).includes('maxMessageBytesInvalid'))
+    assert.ok(validateForm({ ...stdio, maxMessageBytes: '0' }).includes('maxMessageBytesInvalid'))
+    assert.ok(validateForm({ ...stdio, maxMessageBytes: '-5' }).includes('maxMessageBytesInvalid'))
+    assert.ok(validateForm({ ...stdio, maxStderrBytes: '1.5' }).includes('maxStderrBytesInvalid'))
+    assert.ok(validateForm({ ...stdio, closeTimeoutMs: 'x' }).includes('closeTimeoutInvalid'))
+    assert.deepEqual(validateForm({ ...stdio, maxMessageBytes: '1048576', maxStderrBytes: '65536', closeTimeoutMs: '5000' }), [])
+
+    // http 调优（maxMessageBytes + reconnect 三件套）
+    const http = { ...emptyForm(), id: 'r', transportKind: 'http' as const, url: 'https://a.b/mcp' }
+    assert.ok(validateForm({ ...http, maxMessageBytes: '0' }).includes('maxMessageBytesInvalid'))
+    assert.ok(validateForm({ ...http, reconnectInitialDelayMs: 'abc' }).includes('reconnectInvalid'))
+    assert.ok(validateForm({ ...http, reconnectMaxDelayMs: '0' }).includes('reconnectInvalid'))
+    assert.ok(validateForm({ ...http, reconnectMaxRetries: '-1' }).includes('reconnectInvalid'))
+    // maxRetries = 0 合法（无限重连→零重试的上界）
+    assert.deepEqual(validateForm({
+        ...http,
+        maxMessageBytes: '1048576',
+        reconnectInitialDelayMs: '500',
+        reconnectMaxDelayMs: '30000',
+        reconnectMaxRetries: '0',
+    }), [])
+
+    // 顶层请求超时（两种传输通用）
+    assert.ok(validateForm({ ...stdio, requestTimeoutMs: 'abc' }).includes('requestTimeoutInvalid'))
+    assert.ok(validateForm({ ...http, requestTimeoutMs: '0' }).includes('requestTimeoutInvalid'))
+    assert.deepEqual(validateForm({ ...stdio, requestTimeoutMs: '30000' }), [])
+})
+
+test('errorsForTransportKind: 切换传输类型清理新调优字段的错误键（通用键保留）', () => {
+    // → stdio：http 专属的 reconnectInvalid 清掉；通用 maxMessageBytesInvalid/requestTimeoutInvalid 保留
+    const toStdio = { ...emptyForm(), transportKind: 'stdio' as const }
+    assert.deepEqual(errorsForTransportKind(toStdio, ['urlInvalid', 'reconnectInvalid', 'maxMessageBytesInvalid', 'requestTimeoutInvalid']), [
+        'maxMessageBytesInvalid',
+        'requestTimeoutInvalid',
+    ])
+    // → http：stdio 专属的 maxStderrBytesInvalid/closeTimeoutInvalid 清掉
+    const toHttp = { ...emptyForm(), transportKind: 'http' as const }
+    assert.deepEqual(errorsForTransportKind(toHttp, ['commandRequired', 'maxStderrBytesInvalid', 'closeTimeoutInvalid', 'maxMessageBytesInvalid']), [
+        'maxMessageBytesInvalid',
+    ])
 })
 
 test('formToPayload: http + oauth 模式 → auth 字段且不写 headers', () => {
@@ -374,8 +599,10 @@ test('formFromItem: 回填编辑表单（stdio 含 env / http 含 oauth）', () 
     assert.equal(form2.command, 'npx')
     assert.equal(form2.argsText, '-y x')
     assert.equal(form2.agentsAll, true)
-    // UI 不认识的字段进 extraTransport（保存时合回，不丢配置）
-    assert.deepEqual(form2.extraTransport, { env: { A: '1' }, inheritEnv: false })
+    // env/inheritEnv 已是表单已知字段（不再进 extraTransport 透传）
+    assert.deepEqual(form2.envPairs, [{ key: 'A', value: '1' }])
+    assert.equal(form2.inheritEnv, false)
+    assert.deepEqual(form2.extraTransport, {})
 })
 
 test('createMcpToolName: 与服务端上游一致（mcp__ 前缀、清洗、64 截断 + sha256 后缀）', () => {
