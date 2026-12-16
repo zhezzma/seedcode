@@ -65,9 +65,12 @@ interface BuildArgs {
     onDeleted?: (deletedPath: string) => void | Promise<void>
 }
 
-/** 在不引入对 vue-i18n 的强耦合下取译文；i18n.global 由 main 初始化。 */
-function tr(key: string): string {
-    return (i18n.global as any).t(key)
+/** 在不引入对 vue-i18n 的强耦合下取译文；i18n.global 由 main 初始化。
+ *  params 是命名插值参数（译文里的 {count} 等由 vue-i18n 填充）。必须走这里传，
+ *  不能 t(key) 之后再对结果做字符串 replace 去补占位符：t 不传参时 {count} 已被吃成空串，补不到。 */
+function tr(key: string, params?: Record<string, unknown>): string {
+    const t = (i18n.global as any).t
+    return params ? t(key, params) : t(key)
 }
 
 /** 拼出 entry 的绝对路径：root + entry.path。OS-native 分隔符以便于粘贴给本地工具。
@@ -255,14 +258,12 @@ export async function runUploadFlow(args: RootMutationArgs): Promise<void> {
     if (ok > 0 && onMutated) await onMutated(parentPath)
     if (failed === 0) {
         toast.success(ok > 1
-            ? tr('workspace.menu.uploadedMany').replace('{count}', String(ok))
+            ? tr('workspace.menu.uploadedMany', { count: ok })
             : tr('workspace.menu.uploaded'))
     } else if (ok === 0) {
         toast.error(tr('workspace.menu.uploadFailed'))
     } else {
-        toast.warning(tr('workspace.menu.uploadPartial')
-            .replace('{ok}', String(ok))
-            .replace('{failed}', String(failed)))
+        toast.warning(tr('workspace.menu.uploadPartial', { ok, failed }))
     }
 }
 

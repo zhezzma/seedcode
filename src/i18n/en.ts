@@ -529,7 +529,7 @@ export default {
         carouselPrevious: 'Previous',
         carouselNext: 'Next',
         carouselSlide: 'Slide {n}',
-        zoomHint: 'Double tap to zoom | Pinch to zoom',
+        zoomHint: "Double tap to zoom {'|'} Pinch to zoom", // a bare | is vue-i18n's plural separator (only the first half renders); {'|'} is a literal
         shareImage: 'Share Image',
         shareImageFailed: 'Failed to share image: {detail}',
         videoAttachmentRejected: "Video files cannot be sent as attachments: put the video in the workspace and reference it with an {'@'}relative path or an absolute path",

@@ -67,7 +67,8 @@ onBeforeUnmount(() => {
         <dialog ref="dialogEl" class="modal" @close="onClose">
             <div class="modal-box">
                 <h3 class="font-bold text-lg">{{ confirmState.title }}</h3>
-                <p class="py-4 whitespace-pre-wrap">{{ confirmState.message }}</p>
+                <!-- wrap-anywhere：文件路径等无空格长串在行满处断行，不撑破 modal-box；普通句子仍按词换行 -->
+                <p class="py-4 whitespace-pre-wrap wrap-anywhere">{{ confirmState.message }}</p>
                 <div class="modal-action">
                     <button class="btn" @click="cancel">{{ confirmState.cancelText || $t('common.cancel') }}</button>
                     <button class="btn" :class="confirmState.danger ? 'btn-error' : 'btn-primary'" @click="ok">{{ confirmState.confirmText || $t('common.ok') }}</button>

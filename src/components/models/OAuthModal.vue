@@ -178,7 +178,8 @@ onUnmounted(() => {
                 </div>
 
                 <!-- Instructions -->
-                <p v-if="instructions" class="text-sm opacity-80 mb-2 border-l-2 border-primary pl-3 py-1 bg-base-200/50 rounded-r">
+                <!-- 服务端下发的说明 / 提示 / 报错常含 URL：wrap-anywhere 让其在行满处断行（.alert / .label 是 grid/flex，break-words 不改 min-content 无效） -->
+                <p v-if="instructions" class="text-sm opacity-80 mb-2 border-l-2 border-primary pl-3 py-1 bg-base-200/50 rounded-r wrap-anywhere">
                     {{ instructions }}
                 </p>
 
@@ -200,7 +201,7 @@ onUnmounted(() => {
                 <!-- Unified Input: code / redirect URL / etc. -->
                 <div v-if="status === 'waiting_for_input' && prompt" class="bg-primary/5 p-4 rounded-lg border border-primary/20">
                     <label class="label">
-                        <span class="label-text font-bold text-primary" style="white-space: pre-line">{{ prompt.message || $t('provider.manualCodeHint') }}</span>
+                        <span class="label-text font-bold text-primary wrap-anywhere" style="white-space: pre-line">{{ prompt.message || $t('provider.manualCodeHint') }}</span>
                     </label>
                     <div class="flex gap-2">
                         <input 
@@ -231,7 +232,7 @@ onUnmounted(() => {
                 <!-- Error State -->
                 <div v-if="error" class="alert alert-error text-sm">
                     <svg xmlns="http://www.w3.org/2000/svg" class="stroke-current shrink-0 h-6 w-6" fill="none" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2m7-2a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
-                    <span>{{ error }}</span>
+                    <span class="wrap-anywhere">{{ error }}</span>
                 </div>
             </div>
 

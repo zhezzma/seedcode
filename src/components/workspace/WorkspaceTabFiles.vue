@@ -185,7 +185,7 @@ function onBlankAreaClick(e: MouseEvent) {
             <div v-if="tree.isLoading('')" class="p-3 text-base-content/60">
                 <span class="loading loading-spinner loading-xs mr-2" />{{ $t('common.loading') }}
             </div>
-            <div v-else-if="tree.errorAt('')" class="p-3 text-error text-xs">
+            <div v-else-if="tree.errorAt('')" class="p-3 text-error text-xs wrap-anywhere">
                 {{ tree.errorAt('') }}
             </div>
             <div v-else-if="rootResult">

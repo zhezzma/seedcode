@@ -89,7 +89,7 @@ function relativeTime(iso: string): string {
             class="px-3 py-2 text-base-content/50">
             <span class="loading loading-spinner loading-xs" />
         </div>
-        <div v-else-if="git.commitsError.value" class="px-3 py-2 text-error">
+        <div v-else-if="git.commitsError.value" class="px-3 py-2 text-error wrap-anywhere">
             {{ git.commitsError.value }}
         </div>
         <template v-else>

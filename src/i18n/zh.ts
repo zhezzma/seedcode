@@ -529,7 +529,7 @@ export default {
         carouselPrevious: '上一页',
         carouselNext: '下一页',
         carouselSlide: '第 {n} 项',
-        zoomHint: '双击放大 | 双指缩放',
+        zoomHint: "双击放大 {'|'} 双指缩放", // 裸 | 会被 vue-i18n 当复数分隔符、只显示前半句；{'|'} 才是字面量
         shareImage: '分享图片',
         shareImageFailed: '分享图片失败: {detail}',
         videoAttachmentRejected: "视频文件不能作为附件发送：请把视频放进工作区，用 {'@'}相对路径 或绝对路径告诉 AI",

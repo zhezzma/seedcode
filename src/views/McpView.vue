@@ -1534,7 +1534,7 @@ onUnmounted(() => {
                 </div>
                 <ul v-else class="space-y-2 max-h-[60vh] overflow-y-auto">
                     <li v-for="tool in tools" :key="tool.name" class="border border-base-300 rounded-lg p-3">
-                        <div class="font-mono text-sm">{{ toolDisplayNames.get(tool.name) ?? tool.name }}</div>
+                        <div class="font-mono text-sm break-all">{{ toolDisplayNames.get(tool.name) ?? tool.name }}</div>
                         <div v-if="tool.description" class="text-xs opacity-60 mt-1">{{ tool.description }}</div>
                     </li>
                 </ul>

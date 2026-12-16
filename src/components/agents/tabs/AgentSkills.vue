@@ -399,7 +399,7 @@ const openSkillDoc = async (skill: any, type: 'agent' | 'global') => {
                     </div>
                     <div v-else class="prose prose-sm max-w-none">
                         <pre
-                            class="whitespace-pre-wrap font-mono text-sm bg-base-200/30 p-4 rounded-lg border border-base-300">{{ currentSkillDocContent }}</pre>
+                            class="whitespace-pre-wrap wrap-anywhere font-mono text-sm bg-base-200/30 p-4 rounded-lg border border-base-300">{{ currentSkillDocContent }}</pre>
                     </div>
                 </div>
             </div>

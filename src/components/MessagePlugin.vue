@@ -47,7 +47,8 @@ const handleToastClick = (toast: Toast) => {
                     :class="[getAlertClass(toast.type), { 'cursor-pointer hover:opacity-90': toast.onClick }]"
                     @click="handleToastClick(toast)">
                     <component :is="getIcon(toast.type)" class="w-6 h-6 stroke-current shrink-0" />
-                    <span class="flex-1 text-sm font-medium">{{ toast.message }}</span>
+                    <!-- 消息里常有路径 / URL / 报错等无空格长串：wrap-anywhere 让它在行满处断行（否则撑破限宽的 toast），min-w-0 允许 flex 子项收缩 -->
+                    <span class="flex-1 min-w-0 text-sm font-medium wrap-anywhere">{{ toast.message }}</span>
                     <button @click.stop="remove(toast.id)" class="btn btn-ghost btn-sm btn-circle text-current">
                         <XMarkIcon class="w-5 h-5" />
                     </button>

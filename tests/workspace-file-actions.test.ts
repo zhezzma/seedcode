@@ -370,6 +370,28 @@ test('useFileActions: upload 相关 i18n 双侧补齐', () => {
     assert.match(zh, /uploadPartial: '已上传 \{ok\} 个，\{failed\} 个失败'/, 'zh uploadPartial')
 })
 
+test('useFileActions: 上传计数必须经 vue-i18n 命名插值填充（.replace 补占位符是 no-op）', async () => {
+    // {count} 是 vue-i18n 命名插值：t(key) 不传参时已被吃成空串，事后 .replace('{count}') 找不到占位符 → 「已上传  个文件」丢数字
+    const { i18n } = await import('../src/i18n/index.ts')
+    const t = i18n.global.t as unknown as (k: string, p?: Record<string, unknown>) => string
+    // 文案断言针对 zh：固定 locale，不依赖 i18n 实例的默认语言
+    const locale = i18n.global.locale as unknown as { value: string }
+    const prevLocale = locale.value
+    locale.value = 'zh'
+    try {
+        assert.equal(t('workspace.menu.uploadedMany'), '已上传  个文件', 'root cause: t() without params swallows {count}')
+        assert.equal(t('workspace.menu.uploadedMany', { count: 3 }), '已上传 3 个文件')
+        assert.equal(t('workspace.menu.uploadPartial', { ok: 2, failed: 1 }), '已上传 2 个，1 个失败')
+    } finally {
+        locale.value = prevLocale
+    }
+    // tr 必须把命名参数转发给 t()；消费侧必须传参；不再用 .replace 补
+    assert.match(src, /function tr\(key: string, params\?: Record<string, unknown>\): string \{[\s\S]*?return params \? t\(key, params\) : t\(key\)/, 'tr must forward params to t()')
+    assert.match(src, /tr\('workspace\.menu\.uploadedMany',\s*\{[^}]*\bcount:/, 'must pass a count param to tr')
+    assert.match(src, /tr\('workspace\.menu\.uploadPartial',\s*\{[^}]*\bok\b[^}]*\bfailed/, 'must pass ok + failed params to tr')
+    assert.doesNotMatch(src, /\.replace\('\{/, 'must not patch placeholders with .replace')
+})
+
 test('useFileActions.parentDir: 分隔符无关（Windows 反斜杠绝对路径也能取父目录）', () => {
     // viewer 菜单「在终端中打开」直接传 buildAbsolutePath 的产物；Windows 上是
     // 反斜杠路径，只认 / 的 parentDir 会返回 '' → openInTerminalAt('') 静默 no-op。

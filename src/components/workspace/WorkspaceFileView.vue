@@ -558,7 +558,7 @@ defineExpose({
             </div>
 
             <div v-else-if="error" class="absolute inset-0 flex items-center justify-center p-4 bg-base-100">
-                <div class="text-error text-sm font-mono">{{ error }}</div>
+                <div class="text-error text-sm font-mono wrap-anywhere">{{ error }}</div>
             </div>
         </div>
     </div>
