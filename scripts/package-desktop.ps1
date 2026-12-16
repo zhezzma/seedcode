@@ -39,10 +39,11 @@ src-tauri\resources\seedagent\ 目录的过程。该目录会被 tauri 打进安
 
 【参数】
   -SeedagentDir  seedagent 仓库路径（默认 D:\Workspace\seedagent，或环境变量 SEEDAGENT_DIR）
-  -NodeVersion   Node 运行时版本（默认 23.11.0，须 23.x，原生模块 ABI 锁主版本）
-  -NodeExe       显式指定本机 node.exe 路径（校验主版本为 23.x 后直接使用，不走下载）；
-                 例如 nvm 用户：-NodeExe "$env:USERPROFILE\AppData\Roaming\nvm\v23.0.0\node.exe" 或者 -NodeExe "D:\Applications\Scoop\persist\nvm\nodejs\v23.0.0\node.exe"
-                 （或者直接 `nvm use 23.x` 后让脚本自动识别，无需此参数）
+  -NodeVersion   Node 运行时版本（默认 24.18.0，须 24.x）。选 24 是因为 node:sqlite 的 FTS5 从 24 起默认编入，
+                 23.x 的 node.exe 没有 FTS5 → 记忆引擎的关键词检索会降级成内存打分。
+  -NodeExe       显式指定本机 node.exe 路径（校验主版本为 24.x 后直接使用，不走下载）；
+                 例如 nvm 用户：-NodeExe "$env:USERPROFILE\AppData\Roaming\nvm\v24.18.0\node.exe" 或者 -NodeExe "D:\Applications\Scoop\persist\nvm\nodejs\v24.18.0\node.exe"
+                 （或者直接 `nvm use 24.x` 后让脚本自动识别，无需此参数）
   -DeployDir     部署目录（默认 D:\Applications\seedcode）
   -NoLaunch      部署后不自动启动新实例（默认部署成功即拉起，见 ⑦）
   -HostUpdateServer 热更新：跳过 ④⑤（tauri 编译/收集产物），只把装配好的 seedagent 镜像到
@@ -54,7 +55,7 @@ src-tauri\resources\seedagent\ 目录的过程。该目录会被 tauri 打进安
 #>
 param(
     [string]$SeedagentDir = $(if ($env:SEEDAGENT_DIR) { $env:SEEDAGENT_DIR } else { "D:\Workspace\seedagent" }),
-    [string]$NodeVersion = "23.11.0",
+    [string]$NodeVersion = "24.18.0",
     [string]$NodeExe = "",
     [string]$DeployDir = "D:\Applications\seedcode",
     [switch]$StageOnly,
@@ -198,9 +199,11 @@ else {
         if ($LASTEXITCODE -ne 0) { throw "seedagent build failed" }
     } finally { Pop-Location }
 
-    # ② 采集 node.exe。优先级：-NodeExe 显式指定 > 本机 node 主版本匹配(23.x) > 下载 pinned 版本。
+    # ② 采集 node.exe。优先级：-NodeExe 显式指定 > 本机 node 主版本匹配(NodeVersion 的主版本) > 下载 pinned 版本。
     #    下载只发生一次（缓存到 scripts\.cache\），之后复用缓存。
-    #    原生模块 ABI 只锁主版本：v23.0.0 与 v23.11.0 同为 ABI 131，可互换。
+    #    主版本校验只是防误传太老的 node（v18 等）。部署目录 node_modules 里没有任何 .node 原生模块；
+    #    vendor 侧唯一的 Node 原生模块 @node-rs/jieba 是 napi-rs（N-API，跨主版本 ABI 稳定），
+    #    sqlite-vec 是 SQLite 扩展（vec0.dll，与 Node ABI 无关）——所以 23→24 不存在 ABI 风险。
     function Get-LocalNodePath([string]$WantVersion) {
         $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
         if (-not $nodeCmd) { return $null }
