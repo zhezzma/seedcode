@@ -171,6 +171,28 @@ test('applyQueueSnapshot applies when either side has no rev yet (bootstrap)', (
     assert.deepEqual(sd2.pendingQueue, [])
 })
 
+test('applyQueueSnapshot: 驱逐重建/重启后新实例的时基 rev 恒高于旧实例末值，门禁放行（插入/排队不显示回归锁定）', () => {
+    // 旧实现：服务端 queueRev 从 0 重计数，新实例首个广播 rev（1..）≤ 本地已应用 rev → 快照被丢、
+    // 消息刷新前不可见。修复后服务端 rev 时基单调，任意大数值新 rev 必须放行。
+    const sd: any = { pendingQueue: [], queueRev: 6 }
+    applyQueueSnapshot(sd, 7, [{ id: 'old', mode: 'steer', text: 'x' }])
+    const revivedRev = Date.now() // 单次取样：断言与注入同源，避免跨毫秒 flaky
+    assert.ok(revivedRev > 7)
+    applyQueueSnapshot(sd, revivedRev, [{ id: 'new', mode: 'steer', text: 'y' }])
+    assert.equal(sd.queueRev, revivedRev)
+    assert.deepEqual(sd.pendingQueue.map(i => i.id), ['new'])
+})
+
+test('applyQueueSnapshot: 无 rev 的权威空快照（冷路径 attach / 404 删除对齐）跳过门禁清空条目，且不推进本地 rev', () => {
+    // 服务端无活跃实例时不下发 rev：快照权威但无版本号——本地陈旧排队气泡必须被清空，
+    // 同时不能把本地 rev 重置/污染（后续正常广播的门禁语义不受影响）。
+    const stale = item({ id: 'stale', text: 'ghost' })
+    const sd: any = { pendingQueue: [stale], queueRev: 9 }
+    applyQueueSnapshot(sd, undefined, [])
+    assert.deepEqual(sd.pendingQueue, [])
+    assert.equal(sd.queueRev, 9)
+})
+
 // ==================== 在途本地发送判别（防本机发送回显双气泡回归） ====================
 // 判别凭据：正常 sendMessage / retry / edit 启动时登记在途文本，回显命中在途登记即跳过
 // 队头转正与兜底补齐（乐观气泡/乐观分支已覆盖）；非本地发起的 drain 回显不命中在途登记。

@@ -77,41 +77,43 @@ const openPendingAttachment = (att: ParsedAttachmentMarker) => openSessionAttach
             </button>
             <div v-if="expanded" class="flex flex-col gap-1 pb-1.5 pt-1 max-h-64 overflow-y-auto">
                 <div v-for="item in chatState.pendingQueue" :key="item.id"
-                    class="flex items-start gap-2 rounded-lg border border-base-300 bg-base-200 px-2 py-1.5">
-                    <span v-if="isProtectedReceipt(item)" class="badge badge-ghost badge-xs shrink-0 mt-0.5 font-normal border-dashed border-base-content/20">
-                        {{ t('chat.pendingQueue.extensionBadge') }}
-                    </span>
-                    <span v-else class="badge badge-ghost badge-xs shrink-0 mt-0.5 font-normal">
-                        {{ item.mode === 'follow' ? t('chat.pendingQueue.followBadge') : t('chat.pendingQueue.steerBadge') }}
-                    </span>
-                    <div class="min-w-0 flex-1 flex flex-col gap-1">
-                        <span v-if="itemPreview(item)" class="truncate text-base-content/80" :title="itemPreview(item)">
+                    class="rounded-lg border border-base-300 bg-base-200 px-2 py-1.5">
+                    <!-- 首行垂直居中：徽标/正文/删除钮同轴（items-start + mt-0.5 会让徽标
+                         比正文低 2px，且正文贴顶不与 24px 高的删除钮居中） -->
+                    <div class="flex items-center gap-2">
+                        <span v-if="isProtectedReceipt(item)" class="badge badge-ghost badge-xs shrink-0 font-normal border-dashed border-base-content/20">
+                            {{ t('chat.pendingQueue.extensionBadge') }}
+                        </span>
+                        <span v-else class="badge badge-ghost badge-xs shrink-0 font-normal">
+                            {{ item.mode === 'follow' ? t('chat.pendingQueue.followBadge') : t('chat.pendingQueue.steerBadge') }}
+                        </span>
+                        <span v-if="itemPreview(item)" class="min-w-0 flex-1 truncate text-base-content/80" :title="itemPreview(item)">
                             {{ itemPreview(item) }}
                         </span>
-                        <!-- 排队图片缩略图 + 非图片附件 chips（可点击预览/下载） -->
-                        <div v-if="!isProtectedReceipt(item) && (resolvedItemImageUrls(item).length > 0 || parsedItem(item).attachments.length > 0)"
-                            class="flex flex-wrap items-center gap-1.5">
-                            <img v-for="(imgSrc, idx) in resolvedItemImageUrls(item)" :key="`pq-img-${idx}`"
-                                :src="imgSrc"
-                                class="h-8 w-8 rounded object-cover border border-base-300 cursor-pointer hover:opacity-80"
-                                @click.stop="openLightbox(imgSrc)" />
-                            <button v-for="(att, idx) in parsedItem(item).attachments" :key="`pq-att-${idx}`"
-                                type="button"
-                                class="inline-flex items-center gap-1 rounded border border-base-content/20 bg-base-100/70 px-1.5 py-0.5 text-[11px] text-base-content/80 hover:border-primary/50 hover:bg-base-100 cursor-pointer max-w-[200px]"
-                                :title="`${att.name} (${att.sizeText})`"
-                                @click.stop="openPendingAttachment(att)">
-                                <DocumentIcon class="h-3.5 w-3.5 shrink-0 opacity-60" />
-                                <span class="truncate">{{ att.name }}</span>
-                                <span class="shrink-0 opacity-50">{{ att.sizeText }}</span>
-                            </button>
-                        </div>
+                        <button v-if="!isProtectedReceipt(item)" type="button"
+                            class="btn btn-ghost btn-xs btn-circle shrink-0 text-base-content/50 hover:text-error"
+                            :title="t('chat.pendingQueue.removeHint')" :aria-label="t('chat.pendingQueue.removeHint')"
+                            @click="chatState.removePendingItem(item.id)">
+                            <XMarkIcon class="h-3.5 w-3.5" />
+                        </button>
                     </div>
-                    <button v-if="!isProtectedReceipt(item)" type="button"
-                        class="btn btn-ghost btn-xs btn-circle shrink-0 text-base-content/50 hover:text-error"
-                        :title="t('chat.pendingQueue.removeHint')" :aria-label="t('chat.pendingQueue.removeHint')"
-                        @click="chatState.removePendingItem(item.id)">
-                        <XMarkIcon class="h-3.5 w-3.5" />
-                    </button>
+                    <!-- 排队图片缩略图 + 非图片附件 chips（可点击预览/下载）：独立一行，不参与首行居中 -->
+                    <div v-if="!isProtectedReceipt(item) && (resolvedItemImageUrls(item).length > 0 || parsedItem(item).attachments.length > 0)"
+                        class="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        <img v-for="(imgSrc, idx) in resolvedItemImageUrls(item)" :key="`pq-img-${idx}`"
+                            :src="imgSrc"
+                            class="h-8 w-8 rounded object-cover border border-base-300 cursor-pointer hover:opacity-80"
+                            @click.stop="openLightbox(imgSrc)" />
+                        <button v-for="(att, idx) in parsedItem(item).attachments" :key="`pq-att-${idx}`"
+                            type="button"
+                            class="inline-flex items-center gap-1 rounded border border-base-content/20 bg-base-100/70 px-1.5 py-0.5 text-[11px] text-base-content/80 hover:border-primary/50 hover:bg-base-100 cursor-pointer max-w-[200px]"
+                            :title="`${att.name} (${att.sizeText})`"
+                            @click.stop="openPendingAttachment(att)">
+                            <DocumentIcon class="h-3.5 w-3.5 shrink-0 opacity-60" />
+                            <span class="truncate">{{ att.name }}</span>
+                            <span class="shrink-0 opacity-50">{{ att.sizeText }}</span>
+                        </button>
+                    </div>
                 </div>
             </div>
         </div>

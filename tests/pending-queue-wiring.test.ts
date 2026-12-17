@@ -245,3 +245,11 @@ test('PendingQueueBar / MessageBubble: 排队可视化元素存在', () => {
     assert.match(bubbleSource, /chat\.pendingQueue\.followBadge/)
     assert.match(bubbleSource, /chat\.pendingQueue\.steerBadge/)
 })
+
+test('MessageBubble: 排队徽标不得叠加垂直 padding（daisyUI 5 badge-xs 高度固定为 --size，py-* 会把内容区挤成 0：文字溢出边框、视觉不垂直居中）', () => {
+    const bubbleSource = read('src/components/chat/MessageBubble.vue')
+    const badgeMatch = bubbleSource.match(/<span v-if="message\.pending"[\s\S]*?>/) ?? []
+    assert.ok(badgeMatch[0], 'pending badge span not found')
+    // 任意纵向 padding（p/px/py/pt/pb/pl/pr/ps/pe）都会压破 badge 固定高度的内容盒
+    assert.doesNotMatch(badgeMatch[0], /\bp(?:x|y|t|b|l|r|s|e)?-\S/)
+})

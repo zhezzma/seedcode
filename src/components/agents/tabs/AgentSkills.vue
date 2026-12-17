@@ -315,8 +315,8 @@ const openSkillDoc = async (skill: any, type: 'agent' | 'global') => {
                         <div v-if="expandedExtensions[ext.extensionId]"
                             class="mt-1 pt-2 border-t border-base-300/60 space-y-1">
                             <div v-for="skill in ext.skills" :key="skill.name"
-                                class="flex items-start gap-2 px-2 py-1.5 rounded-lg hover:bg-base-300/30">
-                                <span v-if="skill.root" class="badge badge-xs badge-accent/80 shrink-0 mt-0.5">{{
+                                class="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-base-300/30">
+                                <span v-if="skill.root" class="badge badge-xs badge-accent/80 shrink-0">{{
                                     $t('skills.extensionRootSkill') }}</span>
                                 <span class="font-mono text-xs font-semibold shrink-0">{{ skill.name }}</span>
                                 <span class="text-xs text-base-content/60 truncate" :title="skill.description">{{

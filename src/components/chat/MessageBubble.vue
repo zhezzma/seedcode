@@ -328,7 +328,7 @@ const extBlockViewMap = computed(() => {
             {{ message.sender?.name ?? (message.role === 'user' ? $t('chat.you') : assistantName) }}
             <!-- steer / follow-up 排队中徽标：回显命中后随气泡转正一起消失 -->
             <span v-if="message.pending"
-                class="badge badge-ghost badge-xs ml-1 py-2 font-normal text-base-content/60 border-dashed border-base-content/20">
+                class="badge badge-ghost badge-xs ml-1 font-normal text-base-content/60 border-dashed border-base-content/20">
                 {{ message.pending === 'follow' ? $t('chat.pendingQueue.followBadge') : $t('chat.pendingQueue.steerBadge') }}
             </span>
             <time v-if="message.timestamp" class="ml-1">{{ formatTime(message.timestamp) }}</time>
