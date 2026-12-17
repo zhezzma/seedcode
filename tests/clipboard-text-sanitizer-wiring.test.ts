@@ -53,7 +53,8 @@ test('writeClipboard strips a leading BOM before writing text without exporting 
 
 test('text-copy entry points use the shared clipboard writer', () => {
   assert.match(homeViewSource, /from ['"]\.\.\/utils\/clipboard(?:\.ts)?['"]/)
-  assert.match(homeViewSource, /writeClipboard\(text\)/)
+  // copyMessage 入口保留；文本拼装抽成 extractMessagePlainText（用户消息同时剥离附件标记）
+  assert.match(homeViewSource, /writeClipboard\(extractMessagePlainText\(msg\)\)/)
 
   assert.match(markdownCodeTitleSource, /from ['"]\.\.\/clipboard(?:\.ts)?['"]/)
   assert.match(markdownCodeTitleSource, /writeClipboard\(code\)/)

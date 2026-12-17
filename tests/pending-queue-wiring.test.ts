@@ -7,7 +7,8 @@ const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 
 const repoRoot = path.resolve(__dirname, '..')
-const read = (rel: string) => readFileSync(path.join(repoRoot, rel), 'utf8')
+// 源码锚点按 LF 书写；Windows autocrlf 检出为 CRLF，读取时统一归一化
+const read = (rel: string) => readFileSync(path.join(repoRoot, rel), 'utf8').replace(/\r\n/g, '\n')
 
 const chatStateSource = read('src/composables/useChatState.ts')
 const chatMessagesSource = read('src/composables/useChatMessages.ts')

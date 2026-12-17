@@ -104,9 +104,9 @@ test('HomeView: handleSend 显式 mode 优先，无 mode 回落 busySendBehavior
     const fn = extractFn(homeViewSource, 'handleSend')
     assert.match(fn, /mode\?: BusySendBehavior/)
     assert.match(fn, /mode === 'steer' \|\| mode === 'follow' \? mode : settingsStore\.busySendBehavior/)
-    // 回落逻辑驱动 steerMessage/followMessage 分流（携带追加后的非图片附件内容与图片附件）
-    assert.match(fn, /sendMode === 'follow'\s*\n\s*\? await chatState\.followMessage\(busyPayloadText, undefined, busyImageAttachments\)/)
-    assert.match(fn, /: await chatState\.steerMessage\(busyPayloadText, undefined, busyImageAttachments\)/)
+    // 回落逻辑驱动 steerMessage/followMessage 分流（附件服务端收口后不再前端拆分：携带原文与原始附件）
+    assert.match(fn, /sendMode === 'follow'\s*\n\s*\? await chatState\.followMessage\(inputText, undefined, rawAttachments\)/)
+    assert.match(fn, /: await chatState\.steerMessage\(inputText, undefined, rawAttachments\)/)
 })
 
 test('设置项保留：busySendBehavior 仍在 store 中作为发送键默认通道（未被误删）', () => {

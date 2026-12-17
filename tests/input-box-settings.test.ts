@@ -13,7 +13,8 @@ import {
 } from '../src/utils/send-shortcut.ts'
 
 const root = path.resolve(import.meta.dirname, '..')
-const read = (rel: string) => readFileSync(path.join(root, rel), 'utf8')
+// 源码锚点按 LF 书写；Windows autocrlf 检出为 CRLF，读取时统一归一化
+const read = (rel: string) => readFileSync(path.join(root, rel), 'utf8').replace(/\r\n/g, '\n')
 
 // ---------- 发送键判定（纯函数） ----------
 

@@ -50,7 +50,7 @@ test('pending overrides are consumed once and submitted with the first message',
 
     assert.match(
         homeViewSource,
-        /chatState\.sendMessage\(inputText, \[\.\.\.imageAttachments\], targetSessionKey, chatOverrides\)/,
+        /chatState\.sendMessage\(inputText, attachmentsToSend, targetSessionKey, chatOverrides\)/,
         'HomeView should pass the pending overrides into chatState.sendMessage',
     )
 })

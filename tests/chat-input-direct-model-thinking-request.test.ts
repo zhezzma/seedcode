@@ -77,12 +77,9 @@ test('model/thinking selection stays available while the session is busy', () =>
     assert.match(select, /chatState\.setSessionThinkingLevel\(level\)/, 'busy selection should still reach the direct setter')
     assert.match(modelSelect, /chatState\.setSessionModel\(modelId\)/, 'busy selection should still reach the direct setter')
 
-    // 守卫删除后 ChatInput 内不应残留只为守卫服务的孤儿依赖
-    assert.doesNotMatch(
-        chatInputSource,
-        /useToast/,
-        'useToast import should be removed once its only call sites (the busy guards) are gone',
-    )
+    // 守卫删除后两个选择函数内不应残留 toast 守卫（ChatInput 的 useToast 另服务附件上传提示，不再是守卫孤儿依赖）
+    assert.doesNotMatch(select, /useToast/, 'selectThinkingLevel must not keep a toast-based busy guard')
+    assert.doesNotMatch(modelSelect, /useToast/, 'handleModelSelect must not keep a toast-based busy guard')
 })
 
 test('direct setters guard against stale-response races', () => {
