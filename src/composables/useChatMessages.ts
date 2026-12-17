@@ -6,6 +6,7 @@ import { getOrCreateSurface, updateSurfaceDataModel, deleteSurface } from './use
 import { ensureRenderableBlocks, markErroredToolBlocks, isAbortErrorMessage } from '../utils/chatMessageRender'
 import { isLiveStreamBlock, isActiveStreamBlock } from '../utils/chat-attach'
 import { resolveMediaUrl } from '../utils/media-url'
+import { extractAttachmentsFromText } from '../utils/attachment-markers'
 import type { PendingItem, PendingSendMode } from '../utils/pending-queue'
 import { i18n } from '../i18n'
 import { isSupportedA2uiMessage, isSurfaceCatalogAllowed, isComponentCatalogAllowed } from './a2uiClient'
@@ -34,19 +35,12 @@ export interface DisplayBlock {
     toolError?: string
     toolDetails?: any
     error?: string // For top-level message errors
-    source?:
-        | {
-            type: 'url'
-            media_type?: string
-            url?: string
-            name?: string
-        }
-        | {
-            type: 'base64'
-            media_type?: string
-            data?: string
-            name?: string
-        }
+    source?: {
+        type: 'url'
+        media_type?: string
+        url?: string
+        name?: string
+    }
     // A2UI 相关字段
     a2uiComponents?: A2UIComponent[]
     a2uiDataModel?: Record<string, any>
@@ -405,22 +399,18 @@ export function createContentConverter(
                     }
                     blocks.push(block)
                 } else if (item.type === 'image') {
-                    // 结构化图片与 Markdown 图片共用同一套媒体 URL 解析规则
+                    // 硬切仅渲染 URL 图片块（历史 base64-only 块无 url，跳过不渲染）
                     const resolvedUrl = resolveMediaUrl(item.url, settings.apiBaseUrl)
-                    blocks.push({
-                        type: 'image',
-                        source: resolvedUrl
-                            ? {
+                    if (resolvedUrl) {
+                        blocks.push({
+                            type: 'image',
+                            source: {
                                 type: 'url',
                                 media_type: item.mimeType,
                                 url: resolvedUrl,
-                            }
-                            : {
-                                type: 'base64',
-                                media_type: item.mimeType,
-                                data: item.data,
-                            }
-                    })
+                            },
+                        })
+                    }
                 } else if (item.type === 'thinking') {
                     // 过滤掉空的或仅包含空白的思考过程；
                     // streaming：该块是流内活跃增长块（delta 正落在它上）→ ThinkingBlock 用纯文本
@@ -845,29 +835,26 @@ export function useChatMessages(state: ChatStateShape) {
         // 4. 排队中的 steer / follow-up（busy 期间发送）：追加在列表末尾；
         //    回显命中（message_start 消费）或服务端 queue_state 快照修正后无缝转正为正式气泡
         for (const entry of pendingQueue) {
-            // 后台子代理报告回执（source:'extension'，服务端通用受保护标记）：busy 期不渲染为用户气泡——
-            // 排空回显走消息流时由 1.15 前缀识别转报告气泡；排队期间仅在
-            // PendingQueueBar 状态条可见（且不可删）
             if (entry.source === 'extension') continue
-            // 与历史同规则过 convertToBlocks：/a2ui-event 面板提交渲染为动作 chip
-            //（a2ui-action），不再裸显整段 JSON 文本——提交后在排队/运行中与消费后
-            //（历史回显）同一观感，不因排队态裸奔
+            // entry.text 已包含标准附件标记行（本地入队与服务端 queue_state 同口径），直接交给 MessageBubble 统一渲染卡片
             const pendingBlocks: DisplayBlock[] = entry.text && convertToBlocks
                 ? convertToBlocks(entry.text)
                 : []
             if (entry.images && entry.images.length > 0) {
                 for (const img of entry.images) {
-                    pendingBlocks.push({
-                        type: 'image',
-                        source: {
-                            type: 'base64',
-                            media_type: img.source.mediaType,
-                            data: img.source.data,
-                        },
-                    })
+                    const resolvedUrl = resolveMediaUrl(img.url, settings.apiBaseUrl)
+                    if (resolvedUrl) {
+                        pendingBlocks.push({
+                            type: 'image',
+                            source: {
+                                type: 'url',
+                                media_type: img.mimeType,
+                                url: resolvedUrl,
+                            },
+                        })
+                    }
                 }
             } else if ((entry.imageCount ?? 0) > 0) {
-                // 刷新/跨窗口由 WS 快照还原时不含多 MB base64，按图片数展示轻量占位标记
                 pendingBlocks.push({
                     type: 'text',
                     text: `[🖼 ×${entry.imageCount}]`,

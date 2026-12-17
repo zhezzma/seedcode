@@ -5,7 +5,11 @@ import { useUiSettingsStore } from '../stores/setting'
 import { isSendShortcut, isImeCommitEnter } from '../utils/send-shortcut.ts'
 import { useToast } from './useToast'
 import { i18n } from '../i18n'
-import { readFile } from '../utils/fileReader'
+import { uploadSessionAttachment } from './api-client'
+import {
+    MAX_ATTACHMENT_BYTES,
+    isSendableImageAttachment,
+} from '../utils/attachment-markers.ts'
 import { createRuntimeId } from '../utils/runtime-id.ts'
 import { useCommandState, type CommandInfo } from './useCommandState'
 import { getAllClientCommands, filterClientCommands } from './clientCommands'
@@ -44,8 +48,25 @@ export const COMMANDS: CommandItem[] = [
 
 // ==================== State（模块顶层，单例）====================
 
+export interface InputAttachment {
+    id: string
+    name: string
+    mimeType: string
+    size: number
+    /** 已上传至服务端的 /assets URL（/new 延迟上传态为空） */
+    url?: string
+    /** 已上传至服务端的绝对路径（供非媒体 open/download 使用） */
+    path?: string
+    /** 本地图片预览 objectURL */
+    previewUrl?: string
+    /** /new 未建会话态暂存的原始文件，commitNewSession 后上传 */
+    pendingFile?: File
+    /** 上传中标记 */
+    uploading?: boolean
+}
+
 const inputText = ref('')
-const attachments = ref<{ id: string; name: string; dataUrl: string; mimeType: string; content?: string }[]>([])
+const attachments = ref<InputAttachment[]>([])
 
 // ——— 命令补全 ———
 const commandSuggestionsVisible = ref(false)
@@ -373,10 +394,10 @@ watch(inputText, (val) => {
     }
 })
 
-// 附件草稿 watch（模块级，只注册一次）：与 inputText 同款按 session 持久化（图片 dataUrl / 文件内容）。
-// 所有增删/清空/恢复均替换数组引用且无原地修改条目属性，无需 deep 递归追踪大 base64 字段。
+// 附件草稿 watch（模块级，只注册一次）：与 inputText 同款按 session 持久化已上传附件元数据。
+// 所有增删/清空/恢复均替换数组引用且无原地修改条目属性，无需 deep 递归追踪。
 // 记录 restoreSessionDraft 刚写入的数组引用：Vue watch 默认 pre-flush（微任务异步触发），
-// 按引用跳过可避免切会话恢复附件时触发冗余回写与 MB 级 JSON.stringify。
+// 按引用跳过可避免切会话恢复附件时触发冗余回写。
 let lastRestoredAttachments: typeof attachments.value | null = null
 watch(attachments, (list) => {
     if (toRaw(list) === lastRestoredAttachments) {
@@ -530,8 +551,16 @@ const restoreSessionDraft = () => {
     const key = _sessionKeyResolver?.() || newSessionDraftKeyFor(useUiSettingsStore().activeGatewayId)
     const historyStore = useInputHistoryStore()
     inputText.value = historyStore.getDraft(key)
-    // 附件草稿恢复：id 是运行时标识，重新生成；记录 raw 数组引用以跳过 watch(attachments) 的冗余回写
-    const restoredAttachments = historyStore.getDraftAttachments(key).map(a => ({ ...a, id: createRuntimeId('attachment') }))
+    // 附件草稿恢复：id 是运行时标识，重新生成；释放旧本地 previewUrl 防内存泄漏
+    for (const old of attachments.value) {
+        if (old.previewUrl?.startsWith('blob:')) {
+            try { URL.revokeObjectURL(old.previewUrl) } catch { /* ignore */ }
+        }
+    }
+    const restoredAttachments: InputAttachment[] = historyStore.getDraftAttachments(key).map(a => ({
+        ...a,
+        id: createRuntimeId('attachment'),
+    }))
     lastRestoredAttachments = restoredAttachments
     attachments.value = restoredAttachments
     // 切换会话退出历史浏览态
@@ -717,45 +746,135 @@ const closeDropdowns = () => {
     modelDropdownOpen.value = false
 }
 
-/** 视频文件判定：MIME 优先；部分平台（.mkv/.avi 拖放、WebView）MIME 为空时按扩展名兜底，
- *  否则会走 readFileTextAsync 把多 GB 二进制整读成文本 */
-const VIDEO_EXT_RE = /\.(mp4|mov|m4v|mkv|avi|webm|wmv|flv|3gp)$/i
-const isVideoFile = (file: File): boolean =>
-    file.type.startsWith('video/') || (!file.type && VIDEO_EXT_RE.test(file.name))
+/**
+ * 选择/粘贴附件：
+ * - 解禁所有文件类型（视频/音频/PDF/Office/二进制，上限 256MB）；
+ * - 已有会话：立即 PUT 流式上传至服务端，拿到 url/path/size 元数据；
+ * - /new 新会话页（尚无 sessionId）：先在内存持有 File + objectURL，点击发送
+ *   commitNewSession 后由 uploadPendingAttachments 统一上传。
+ */
+const addAttachment = async (file: File, options?: { allowImages?: boolean; sessionId?: string }) => {
+    const toast = useToast()
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+        toast.error(i18n.global.t('chat.attachmentTooLarge'))
+        return
+    }
+    const mimeType = file.type || 'application/octet-stream'
+    const isImage = isSendableImageAttachment(file.name, mimeType, file.size)
+    if (isImage && options?.allowImages === false) {
+        toast.warning(i18n.global.t('chat.imageAttachmentRejected'))
+        return
+    }
 
-const addAttachment = async (file: File, options?: { allowImages?: boolean }) => {
-    try {
-        // 视频文件不再按文本读取（二进制当文本读只会污染上下文，模型也无法用）:
-        // 提示放进工作区用路径引用——generate_video 的素材地址（@相对路径/绝对
-        // 路径）语义，服务端会解析并上传
-        if (isVideoFile(file)) {
-            useToast().warning(i18n.global.t('chat.videoAttachmentRejected'))
-            return
-        }
-        const isImage = file.type.startsWith('image/')
-        if (isImage && options?.allowImages === false) {
-            useToast().warning(i18n.global.t('chat.imageAttachmentRejected'))
-            return
-        }
-        const result = await readFile(file)
+    const id = createRuntimeId('attachment')
+    const previewUrl = isImage && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+        ? URL.createObjectURL(file)
+        : undefined
+    const sessionId = (options?.sessionId ?? _sessionKeyResolver?.() ?? '').trim()
+
+    if (!sessionId) {
+        // /new 新会话态：延迟到 commitNewSession 拿到 sessionId 后上传
         attachments.value = [
             ...attachments.value,
             {
-                id: createRuntimeId('attachment'),
-                name: file.name,
-                mimeType: file.type || 'application/octet-stream',
-                dataUrl: isImage ? result : '',
-                content: isImage ? undefined : result
-            }
+                id,
+                name: file.name || 'attachment',
+                mimeType,
+                size: file.size,
+                previewUrl,
+                pendingFile: file,
+                uploading: false,
+            },
         ]
-    } catch (e) {
-        console.error('Failed to read file', e)
-        const toast = useToast()
-        toast.error(`读取文件失败: ${file.name}`)
+        return
+    }
+
+    // 已有会话：先占位显示上传态，再流式 PUT 上传
+    attachments.value = [
+        ...attachments.value,
+        {
+            id,
+            name: file.name || 'attachment',
+            mimeType,
+            size: file.size,
+            previewUrl,
+            uploading: true,
+        },
+    ]
+
+    try {
+        const saved = await uploadSessionAttachment(sessionId, file, true)
+        const current = attachments.value
+        const idx = current.findIndex(a => a.id === id)
+        if (idx === -1) {
+            // 用户在上传期间已删掉该附件
+            if (previewUrl?.startsWith('blob:')) {
+                try { URL.revokeObjectURL(previewUrl) } catch { /* ignore */ }
+            }
+            return
+        }
+        const next = [...current]
+        next[idx] = {
+            id,
+            name: saved.name,
+            mimeType: saved.mimeType || mimeType,
+            size: saved.size,
+            url: saved.url,
+            path: saved.path,
+            previewUrl,
+            uploading: false,
+        }
+        attachments.value = next
+    } catch (e: any) {
+        console.error('Failed to upload attachment', e)
+        if (previewUrl?.startsWith('blob:')) {
+            try { URL.revokeObjectURL(previewUrl) } catch { /* ignore */ }
+        }
+        attachments.value = attachments.value.filter(a => a.id !== id)
+        toast.error(e?.message || i18n.global.t('chat.attachmentUploadFailed', { name: file.name }))
+    }
+}
+
+/** /new 首条消息发送前：将内存暂存的 pendingFile 并发 PUT 上传到新建的 sessionId。 */
+export const uploadPendingAttachments = async (
+    sessionId: string,
+    list: InputAttachment[],
+): Promise<InputAttachment[]> => {
+    return Promise.all(
+        list.map(async (item): Promise<InputAttachment> => {
+            if (item.url && item.path) return item
+            if (!item.pendingFile) {
+                throw new Error(i18n.global.t('chat.attachmentUploadFailed', { name: item.name }))
+            }
+            const saved = await uploadSessionAttachment(sessionId, item.pendingFile, true)
+            return {
+                id: item.id,
+                name: saved.name,
+                mimeType: saved.mimeType || item.mimeType,
+                size: saved.size,
+                url: saved.url,
+                path: saved.path,
+                previewUrl: item.previewUrl,
+                uploading: false,
+            }
+        }),
+    )
+}
+
+/** 释放一组附件持有的本地 blob: previewUrl（发送成功确认不回滚后统一调用，防止内存泄漏） */
+export const revokeAttachmentPreviews = (list: ReadonlyArray<{ previewUrl?: string }>): void => {
+    for (const item of list) {
+        if (item.previewUrl?.startsWith('blob:')) {
+            try { URL.revokeObjectURL(item.previewUrl) } catch { /* ignore */ }
+        }
     }
 }
 
 const removeAttachment = (id: string) => {
+    const target = attachments.value.find(a => a.id === id)
+    if (target?.previewUrl?.startsWith('blob:')) {
+        try { URL.revokeObjectURL(target.previewUrl) } catch { /* ignore */ }
+    }
     attachments.value = attachments.value.filter(a => a.id !== id)
 }
 

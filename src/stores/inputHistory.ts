@@ -9,7 +9,7 @@ export const INPUT_DRAFT_ATTACHMENTS_ORDER_STORAGE_KEY = 'seedcode_input_draft_a
 export const INPUT_HISTORY_MAX = 100
 export const MAX_TOTAL_SESSIONS = 150
 export const INPUT_DRAFT_MAX_LENGTH = 20000
-/** 单会话附件草稿序列化长度上限：图片是 base64 dataUrl，超限跳过落盘（内存保留，切会话可恢复，仅刷新后丢） */
+/** 单会话附件草稿序列化长度上限：超限跳过落盘（内存保留，切会话可恢复，仅刷新后丢） */
 export const INPUT_DRAFT_ATTACHMENTS_MAX_LENGTH = 2 * 1024 * 1024
 /** 附件草稿落盘总预算：防止多会话累计撑爆 localStorage 配额（超预算从最早写入的会话开始整会话淘汰，仅影响落盘） */
 export const INPUT_DRAFT_ATTACHMENTS_TOTAL_MAX_LENGTH = 2.5 * 1024 * 1024
@@ -51,12 +51,13 @@ export interface InputHistoryState {
     attachmentOrder: string[]
 }
 
-/** 持久化的附件草稿条目：id 是运行时标识，恢复时重新生成，不落盘 */
+/** 持久化的附件草稿条目（仅存服务端已上传的元数据，无 base64/正文；id 为运行时标识不落盘） */
 export interface PersistedDraftAttachment {
     name: string
     mimeType: string
-    dataUrl: string
-    content?: string
+    url: string
+    path: string
+    size: number
 }
 
 const getStorage = (): Storage | null => {
@@ -205,11 +206,12 @@ const normalizeDraftAttachmentsRecord = (
                 !!entry && typeof entry === 'object'
                 && typeof (entry as Record<string, unknown>).name === 'string'
                 && typeof (entry as Record<string, unknown>).mimeType === 'string'
-                && typeof (entry as Record<string, unknown>).dataUrl === 'string'
-                && ((entry as Record<string, unknown>).content === undefined
-                    || typeof (entry as Record<string, unknown>).content === 'string'))
-            // 图片走 dataUrl，非图片文件走 content，两者必居其一
-            .filter(entry => entry.dataUrl || entry.content)
+                && typeof (entry as Record<string, unknown>).url === 'string'
+                && ((entry as Record<string, unknown>).url as string).length > 0
+                && typeof (entry as Record<string, unknown>).path === 'string'
+                && ((entry as Record<string, unknown>).path as string).length > 0
+                && typeof (entry as Record<string, unknown>).size === 'number'
+                && Number.isFinite((entry as Record<string, unknown>).size))
 
         if (cleaned.length > 0) {
             normalized[sessionKey] = cleaned
@@ -445,18 +447,19 @@ export const useInputHistoryStore = defineStore('input-history', {
             this.persistDrafts()
         },
 
-        /** 记录 session 当前输入框附件（草稿）；空列表表示清除。
-         *  id 是运行时标识不落盘；单会话序列化超限则跳过落盘，内存仍保留（切会话可恢复，仅刷新后丢）。 */
-        setDraftAttachments(sessionKey: string, list: (PersistedDraftAttachment & { id?: string })[]) {
+        /** 记录 session 当前输入框附件（草稿）：仅持久化已上传至服务端的元数据，/new 本地暂存文件不落盘。 */
+        setDraftAttachments(sessionKey: string, list: Array<Partial<PersistedDraftAttachment> & { id?: string }>) {
             const key = sessionKey.trim()
             if (!key) return
 
-            const value = list
-                .filter(a => !!a && typeof a.name === 'string' && typeof a.mimeType === 'string' && typeof a.dataUrl === 'string')
-                .map(({ id: _id, name, mimeType, dataUrl, content }) =>
-                    content === undefined ? { name, mimeType, dataUrl } : { name, mimeType, dataUrl, content })
-                // 与加载侧 normalize 对齐：图片走 dataUrl、文件走 content，两者必居其一
-                .filter(a => a.dataUrl || a.content)
+            const value: PersistedDraftAttachment[] = list
+                .filter((a): a is PersistedDraftAttachment =>
+                    !!a && typeof a.name === 'string'
+                    && typeof a.mimeType === 'string'
+                    && typeof a.url === 'string' && a.url.length > 0
+                    && typeof a.path === 'string' && a.path.length > 0
+                    && typeof a.size === 'number' && Number.isFinite(a.size))
+                .map(({ name, mimeType, url, path, size }) => ({ name, mimeType, url, path, size }))
 
             const unpersistableKeys = getUnpersistableKeys(this)
             const serializedCache = getSerializedAttachmentCache(this)

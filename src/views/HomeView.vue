@@ -28,7 +28,7 @@ import { collectExtensionPromptOptions, getExtensionViewsBySlot } from '../exten
 import ExtensionViewHost from '../components/extensions/ExtensionViewHost.vue'
 import { writeClipboard } from '../utils/clipboard.ts'
 import { useChatState, splitModelId, type ChatSendOverrides, type ChatAttachment } from '../composables/useChatState'
-import { useChatInput } from '../composables/useChatInput'
+import { useChatInput, uploadPendingAttachments, revokeAttachmentPreviews } from '../composables/useChatInput'
 import { useCommandState } from '../composables/useCommandState'
 import { SessionRow, useSessionsState, getSessionCapabilities } from '../composables/useSessionsState'
 import { useAgentsState } from '../composables/useAgentsState'
@@ -39,7 +39,7 @@ import { collectSessionImageSources } from '../utils/session-image-gallery'
 import { buildBranchIndexes, findLeafId as findBranchLeafId, getBranchInfo as resolveBranchInfo } from '../utils/chatBranchNavigation'
 import { buildSessionTreeItems } from '../utils/sessionTreeItems'
 import { isCommandInvocation, isResourceCommand, DELIVERY_COMMANDS } from '../utils/command-invocation'
-import { buildPromptImageBlocks } from '../utils/prompt-images'
+import { extractAttachmentsFromText, isSendableImageAttachment } from '../utils/attachment-markers'
 
 const route = useRoute()
 const router = useRouter()
@@ -205,6 +205,8 @@ const currentSessionName = computed(() => {
 })
 
 const isCreatingSession = ref(false)
+/** /new 创建会话成功但附件上传失败时暂存已建好的 sessionKey，重试发送时复用，避免反复生成孤儿空会话 */
+let reusableNewSession: { key: string; agentId: string } | null = null
 const showSessionTreeModal = ref(false)
 const sessionTreeBusy = ref(false)
 
@@ -295,29 +297,27 @@ const handleJumpToTreeEntry = async (entryId: string) => {
     }
 }
 
-/** 拆分附件为「拼入正文的文件内容 + 独立图片附件」，统一 idle / busy / 斜杠投递命令三处口径 */
-const splitAttachmentsPayload = (baseText: string, rawAttachments: ChatAttachment[]) => {
-    let appendedFiles = ''
-    const imageAttachments: ChatAttachment[] = []
-    for (const att of rawAttachments) {
-        if (att.mimeType.startsWith('image/')) {
-            imageAttachments.push(att)
-        } else if (att.content) {
-            appendedFiles += `\n=== File Content: ${att.name || 'attachment'} ===\n${att.content}\n==============================\n`
-        }
-    }
-    const text = appendedFiles
-        ? (baseText ? `${baseText}\n${appendedFiles}` : appendedFiles.trim())
-        : baseText
-    return { text, imageAttachments }
+/** 附件列表状态检查（是否有上传中项、是否含多模态图片、是否有有效项） */
+const inspectAttachments = (rawAttachments: ChatAttachment[]) => {
+    const hasUploading = rawAttachments.some((att) => att.uploading === true)
+    const hasImages = rawAttachments.some((att) =>
+        isSendableImageAttachment(att.name, att.mimeType, att.size),
+    )
+    const readyCount = rawAttachments.filter((att) => Boolean(att.url || att.pendingFile)).length
+    return { hasUploading, hasImages, readyCount }
 }
 
 /**
  * 解析并执行控制命令：/follow-up | /steer | /abort。
  * 一律走专用 API，不经 POST /chat。
+ * 调用前尚未清空输入框：先同步校验，通过后再清空并记录输入历史，避免与上传中回调竞态。
  * @returns true 表示已处理（含参数错误），调用方应直接 return
  */
-const trySendDeliveryCommand = async (inputText: string, rawAttachments: ChatAttachment[] = []): Promise<boolean> => {
+const trySendDeliveryCommand = async (
+    inputText: string,
+    rawAttachments: ChatAttachment[] = [],
+    pushHistory?: (text: string) => void,
+): Promise<boolean> => {
     const match = inputText.match(deliveryCommandPattern)
     if (!match) return false
 
@@ -325,50 +325,52 @@ const trySendDeliveryCommand = async (inputText: string, rawAttachments: ChatAtt
     const rawDeliveryText = (match[2] || '').trim()
 
     if (cmd === 'abort') {
-        // /abort 不接受正文与附件；有多余参数也直接中止，但保留尚未发送的待发附件
-        if (rawAttachments.length > 0 && chatInputRef.value) {
-            chatInputRef.value.attachments = rawAttachments
+        pushHistory?.(inputText)
+        if (chatInputRef.value) {
+            chatInputRef.value.inputText = ''
         }
         await chatState.abortChat()
         return true
     }
 
-    const { text: deliveryText, imageAttachments: deliveryImages } = splitAttachmentsPayload(rawDeliveryText, rawAttachments)
-    if (!deliveryText && deliveryImages.length === 0) {
-        useToast().warning(cmd === 'steer' ? '用法: /steer <text>' : '用法: /follow-up <text>')
-        if (chatInputRef.value) {
-            chatInputRef.value.inputText = inputText
-            chatInputRef.value.attachments = rawAttachments
-        }
+    const { hasUploading, hasImages, readyCount } = inspectAttachments(rawAttachments)
+    if (hasUploading) {
+        useToast().warning(t('chat.attachmentUploading'))
         return true
     }
-    if (deliveryImages.length > 0 && !currentSessionCaps.value.imageAttachments) {
+    if (!rawDeliveryText && readyCount === 0) {
+        useToast().warning(cmd === 'steer' ? '用法: /steer <text>' : '用法: /follow-up <text>')
+        return true
+    }
+    if (hasImages && !currentSessionCaps.value.imageAttachments) {
         useToast().warning(t('chat.imageAttachmentRejected'))
-        if (chatInputRef.value) {
-            chatInputRef.value.inputText = inputText
-            chatInputRef.value.attachments = rawAttachments
-        }
         return true
     }
 
+    pushHistory?.(inputText)
+    if (chatInputRef.value) {
+        chatInputRef.value.inputText = ''
+        chatInputRef.value.attachments = []
+    }
+
     const sent = cmd === 'steer'
-        ? await chatState.steerMessage(deliveryText, undefined, deliveryImages)
-        : await chatState.followMessage(deliveryText, undefined, deliveryImages)
+        ? await chatState.steerMessage(rawDeliveryText, undefined, rawAttachments)
+        : await chatState.followMessage(rawDeliveryText, undefined, rawAttachments)
     if (!sent) {
-        // API 失败（toast 已由错误处理弹出）：恢复输入框文本与附件，方便修改后重发
         if (chatInputRef.value) {
             chatInputRef.value.inputText = inputText
             chatInputRef.value.attachments = rawAttachments
         }
         return true
     }
+    revokeAttachmentPreviews(rawAttachments)
     scrollToBottom(true)
     return true
 }
 
 // Send message handler
-// Send message handler
 const handleSend = async (mode?: BusySendBehavior) => {
+    if (isCreatingSession.value) return
     let inputText = chatInputRef.value?.inputText?.trim() || ''
     // 用户原始输入快照（不含后续追加的附件文本），用于自动命名触发判断
     //（标题源固定为会话第一条消息，见下方 triggerSessionRename）
@@ -426,6 +428,44 @@ const handleSend = async (mode?: BusySendBehavior) => {
 
     const { pushInputHistory } = useChatInput()
 
+    // Case 1: Busy + no text & no attachments → abort
+    if (isBusy.value && !inputText && !hasAttachments) {
+        await chatState.abortChat()
+        return
+    }
+
+    // 控制命令（/follow-up /steer /abort）：先校验再清空，避免清空窗口与上传完成回调竞态
+    if (inputText && await trySendDeliveryCommand(inputText, rawAttachments, pushInputHistory)) return
+
+    // 先做全部同步前置校验（先于 pushInputHistory 与清空输入框）：
+    // 防止上传中按快捷键触发清空→微任务竞态导致附件永久转圈与预览失效
+    if (isBusy.value && inputText && inputText.startsWith('/') && isCommandInvocation(inputText, knownCommandNames) && !isBusyAllowedCommand(inputText)) {
+        useToast().warning(t('home.commandNotAvailableWhileBusy'))
+        return
+    }
+
+    const { hasUploading, hasImages, readyCount } = inspectAttachments(rawAttachments)
+    if (hasUploading) {
+        useToast().warning(t('chat.attachmentUploading'))
+        return
+    }
+    if (!inputText.trim() && readyCount === 0) {
+        if (hasAttachments) {
+            useToast().warning(t('chat.emptyAttachment'))
+        }
+        return
+    }
+    if (hasImages && !currentSessionCaps.value.imageAttachments) {
+        useToast().warning(t('chat.imageAttachmentRejected'))
+        return
+    }
+
+    const isNew = isNewSession(route)
+    if (!isBusy.value && isNew && !chatState.agentsSelectedId) {
+        useToast().warning('请先创建一个智能体')
+        return
+    }
+
     // 统一记录输入历史：凡从输入框发出（普通发送 / steer 插入 / follow-up 排队 / 命令）
     // 都进历史，可被上下键调出。走当前 sessionKey（与上下键翻阅同一来源）；
     // 新会话首条消息此刻 key 为空，由下方 Case 3 创建会话后补记。空文本由 pushHistory 跳过。
@@ -437,123 +477,44 @@ const handleSend = async (mode?: BusySendBehavior) => {
         chatInputRef.value.attachments = []
     }
 
-    // Case 1: Busy + no text → abort
-    if (isBusy.value && !inputText && !hasAttachments) {
-        await chatState.abortChat()
-        return
-    }
-
     // Case 2: Busy + has text or attachments
     if (isBusy.value && (inputText || hasAttachments)) {
-        // /follow-up /steer /abort：走控制 API，不经 /chat
-        if (inputText && await trySendDeliveryCommand(inputText, rawAttachments)) return
-
-        // 已知命令按命令表精确匹配首 token（未加载时保守回退为 startsWith）；未知的 /xxx
-        // （如路径开头的消息）作为普通文本、! 开头均走 steer/follow-up。
-        // busy 期仅资源命令（prompt 模板 / skill，如 /handoff）放行——落到下方 steer/follow-up
-        // 同路径（服务端 /follow-up、/steer 两端点 resolveResourceInvocation 展开后排队或注入；
-        // /chat busy 门禁对资源命令一律 409）；其余已知命令 busy 不可用。
-        if (inputText && inputText.startsWith('/') && isCommandInvocation(inputText, knownCommandNames) && !isBusyAllowedCommand(inputText)) {
-            useToast().warning(t('home.commandNotAvailableWhileBusy'))
-            // 恢复输入框内容与附件
-            if (chatInputRef.value) {
-                chatInputRef.value.inputText = inputText
-                chatInputRef.value.attachments = rawAttachments
-            }
-            return
-        }
-        // 非命令文本 / 资源命令 / 图片附件：显式 mode（busy 双通道按钮：插入/排队）优先；
-        // Enter 等无 mode 入口回落 busySendBehavior 设置默认；若会话禁用 steer 则一律收敛为 follow
-        const { text: busyPayloadText, imageAttachments: busyImageAttachments } = splitAttachmentsPayload(inputText, rawAttachments)
-        if (!busyPayloadText.trim() && busyImageAttachments.length === 0) {
-            if (chatInputRef.value) {
-                chatInputRef.value.inputText = inputText
-                chatInputRef.value.attachments = rawAttachments
-            }
-            useToast().warning(t('chat.emptyAttachment'))
-            return
-        }
-        if (busyImageAttachments.length > 0 && !currentSessionCaps.value.imageAttachments) {
-            if (chatInputRef.value) {
-                chatInputRef.value.inputText = inputText
-                chatInputRef.value.attachments = rawAttachments
-            }
-            useToast().warning(t('chat.imageAttachmentRejected'))
-            return
-        }
         const rawMode = mode === 'steer' || mode === 'follow' ? mode : settingsStore.busySendBehavior
         const sendMode = currentSessionCaps.value.steer ? rawMode : 'follow'
         const sent = sendMode === 'follow'
-            ? await chatState.followMessage(busyPayloadText, undefined, busyImageAttachments)
-            : await chatState.steerMessage(busyPayloadText, undefined, busyImageAttachments)
+            ? await chatState.followMessage(inputText, undefined, rawAttachments)
+            : await chatState.steerMessage(inputText, undefined, rawAttachments)
         if (!sent) {
-            // API 失败：恢复输入框文本与附件，方便修改后重发（消息未入队，不会静默丢失）
             if (chatInputRef.value) {
                 chatInputRef.value.inputText = inputText
                 chatInputRef.value.attachments = rawAttachments
             }
             return
         }
+        revokeAttachmentPreviews(rawAttachments)
         scrollToBottom(true)
         return
     }
 
     // Case 3: Not busy → normal send
-    // /follow-up /steer /abort 在 idle 也走控制 API，避免 POST /chat 返回 JSON 而非 SSE
-    if (await trySendDeliveryCommand(inputText, rawAttachments)) return
-
-    // 先校验有效载荷（先于 commitNewSession），防止空文件或损坏 0 字节纯图附件创建孤儿空会话后静默丢失
-    const { text: resolvedSendText, imageAttachments } = splitAttachmentsPayload(inputText, rawAttachments)
-    const validImageBlocks = buildPromptImageBlocks(imageAttachments)
-    if (!resolvedSendText.trim() && validImageBlocks.length === 0) {
-        if (chatInputRef.value) {
-            chatInputRef.value.inputText = inputText
-            chatInputRef.value.attachments = rawAttachments
-        }
-        if (imageAttachments.length > 0) {
-            useToast().error('Invalid image attachment format', 5000)
-        } else if (hasAttachments) {
-            useToast().warning(t('chat.emptyAttachment'))
-        }
-        return
-    }
-
-    if (imageAttachments.length > 0 && !currentSessionCaps.value.imageAttachments) {
-        if (chatInputRef.value) {
-            chatInputRef.value.inputText = inputText
-            chatInputRef.value.attachments = rawAttachments
-        }
-        useToast().warning(t('chat.imageAttachmentRejected'))
-        return
-    }
-
-    // Determine session key
     let targetSessionKey = chatState.sessionKey
-    const isNew = isNewSession(route)
-    // 欢迎页暂存的模型/思考选择（仅新会话首条消息携带）
     let chatOverrides: ChatSendOverrides | undefined
+    let attachmentsToSend: ChatAttachment[] = rawAttachments
 
     if (isNew) {
-        // 新会话：使用 chatState 中的 agentsSelectedId
-        const agentId = chatState.agentsSelectedId
-        if (!agentId) {
-            if (chatInputRef.value) {
-                chatInputRef.value.inputText = inputText
-                chatInputRef.value.attachments = rawAttachments
-            }
-            useToast().warning('请先创建一个智能体')
-            return
-        }
-
+        const agentId = chatState.agentsSelectedId!
         isCreatingSession.value = true
         try {
-            targetSessionKey = await sessionsState.commitNewSession(agentId, inputText)
+            if (reusableNewSession && reusableNewSession.agentId === agentId) {
+                targetSessionKey = reusableNewSession.key
+            } else {
+                targetSessionKey = await sessionsState.commitNewSession(agentId, inputText)
+                reusableNewSession = { key: targetSessionKey, agentId }
+            }
         } catch (e) {
             isCreatingSession.value = false
             console.error('Failed to create session', e)
-            // 恢复输入框文本与附件（乐观清空发生在 commitNewSession 之前），
-            // 并提示失败——否则网络错误会静默吞掉用户输入
-            if (chatInputRef.value) {
+            if (isNewSession(route) && chatInputRef.value) {
                 chatInputRef.value.inputText = inputText
                 chatInputRef.value.attachments = rawAttachments
             }
@@ -561,10 +522,26 @@ const handleSend = async (mode?: BusySendBehavior) => {
             return
         }
 
-        // 取走欢迎页暂存的模型/思考选择，随首条消息一并提交；
-        // 同时补到本地会话缓存，避免聊天页显示回退到 agent 默认值。
-        // updateSessionLocal 是 Object.assign 合并，patch 只放有值的键，
-        // 避免 undefined 覆盖服务端返回的默认值，也保证只选思考级别时同样回填
+        // /new 首轮附件延迟上传：拿到 sessionId 后并发 PUT 上传，失败则中止发送并保留附件与文本
+        if (rawAttachments.some((att) => !att.url && att.pendingFile)) {
+            try {
+                attachmentsToSend = await uploadPendingAttachments(targetSessionKey, rawAttachments)
+            } catch (e: any) {
+                isCreatingSession.value = false
+                console.error('Failed to upload pending attachments for new session', e)
+                if (isNewSession(route) && chatInputRef.value) {
+                    chatInputRef.value.inputText = inputText
+                    chatInputRef.value.attachments = rawAttachments
+                } else {
+                    revokeAttachmentPreviews(rawAttachments)
+                }
+                const failedName = rawAttachments.find((att) => !att.url)?.name || 'attachment'
+                useToast().error(e?.message || t('chat.attachmentUploadFailed', { name: failedName }))
+                return
+            }
+        }
+
+        reusableNewSession = null
         chatOverrides = chatInputRef.value?.consumePendingOverrides()
         const overridePatch: Partial<SessionRow> = {}
         const overrideSplit = chatOverrides?.model ? splitModelId(chatOverrides.model) : null
@@ -576,10 +553,6 @@ const handleSend = async (mode?: BusySendBehavior) => {
             overridePatch.thinkingLevel = chatOverrides.thinkingLevel
         }
         if (Object.keys(overridePatch).length > 0) {
-            // currentSession 是 findSessionLocal(sessionKey) 的派生 computed：
-            // 此刻 sessionKey 还是空（/new 页），但 patch 落在 commitNewSession upsert
-            // 进桶的行实例上；稍后路由 watcher 的 setSessionKey 让 computed 读到同一行，
-            // 首屏标签即为用户选择的模型/思考级别
             chatState.patchSessionRowEverywhere(targetSessionKey, overridePatch)
         }
     }
@@ -590,14 +563,13 @@ const handleSend = async (mode?: BusySendBehavior) => {
         chatOverrides = { ...(chatOverrides ?? {}), ...extPromptOpts }
     }
 
-    // 新会话首条消息：入口（上方统一记录）时 sessionKey 尚为空，此处创建会话后补记。
-    // 已有会话的普通发送已在入口记过，这里跳过，避免重复调用。
     if (isNew) pushInputHistory(inputText, targetSessionKey)
 
-    inputText = resolvedSendText
+    // 发送前/发送成功后释放本地 blob: ObjectURL 防止内存泄漏
+    revokeAttachmentPreviews(rawAttachments)
 
-    // Send message with explicit sessionKey (+ 新会话页暂存的模型/思考覆盖)
-    await chatState.sendMessage(inputText, [...imageAttachments], targetSessionKey, chatOverrides)
+    // Send message with explicit sessionKey (+ 已上传附件元数据 + 新会话页暂存的模型/思考覆盖)
+    await chatState.sendMessage(inputText, attachmentsToSend, targetSessionKey, chatOverrides)
 
     // 自动命名策略：仅当消息非空、不会被后端当作命令、且 session 还没有 name 时触发。
     // 后端只拦截已知命令，未知的 /xxx（如路径开头）会作为普通消息发给模型，
@@ -614,9 +586,11 @@ const handleSend = async (mode?: BusySendBehavior) => {
             })
     }
 
-    // Navigate to the chat session immediately
+    // Navigate to the chat session immediately（若异步上传期间用户已切到其他会话则不强拉）
     if (isNew) {
-        await router.push({ name: 'chat', params: { sessionkey: targetSessionKey } })
+        if (isNewSession(route)) {
+            await router.push({ name: 'chat', params: { sessionkey: targetSessionKey } })
+        }
         isCreatingSession.value = false
     }
 
@@ -624,21 +598,21 @@ const handleSend = async (mode?: BusySendBehavior) => {
 }
 
 
-// Message actions
-const copyMessage = (msg: DisplayMessage) => {
-    const text = msg.blocks
+// Message actions（用户消息剥离系统附件标记行，仅复制/朗读纯正文）
+const extractMessagePlainText = (msg: DisplayMessage) => {
+    const raw = msg.blocks
         .filter(b => b.type === 'text')
         .map(b => b.text || '')
         .join('\n')
-    writeClipboard(text)
+    return msg.role === 'user' ? extractAttachmentsFromText(raw).text : raw
+}
+
+const copyMessage = (msg: DisplayMessage) => {
+    writeClipboard(extractMessagePlainText(msg))
 }
 
 const readAloud = (msg: DisplayMessage) => {
-    const text = msg.blocks
-        .filter(b => b.type === 'text')
-        .map(b => b.text || '')
-        .join('\n')
-    ttsReadAloud(msg.id, text)
+    ttsReadAloud(msg.id, extractMessagePlainText(msg))
 }
 
 // ==================== Retry / Branch ====================
@@ -979,7 +953,7 @@ async function applyDefaultSessionBehavior() {
                         <div class="flex-1 min-h-4" aria-hidden="true"></div>
 
                         <ChatInput ref="chatInputRef" centered class="welcome-fade welcome-delay" :is-busy="isBusy"
-                            :disabled="false" @send="handleSend">
+                            :disabled="isCreatingSession" @send="handleSend">
                             <template #top>
                                 <details ref="welcomeAgentDropdownRef" class="dropdown px-2 pt-1.5">
                                     <summary class="btn btn-ghost btn-sm gap-1.5 list-none px-2 h-auto min-h-0 font-normal">

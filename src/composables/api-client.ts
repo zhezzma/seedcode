@@ -170,6 +170,50 @@ export async function apiDelete<T = any>(path: string, silent = false): Promise<
 }
 
 /**
+ * Upload raw bytes via PUT (used for streaming session attachment uploads)
+ */
+export async function apiPutRaw<T = any>(
+    path: string,
+    body: Blob | File | ArrayBuffer | Uint8Array,
+    contentType?: string,
+    silent = false,
+): Promise<T> {
+    const { url, sameOrigin } = resolveRequestUrl(path)
+    const response = await fetchWithToast(url, {
+        method: 'PUT',
+        headers: getHeaders(contentType || 'application/octet-stream', sameOrigin),
+        body,
+    }, silent)
+    return handleResponse<T>(response, silent)
+}
+
+export interface UploadedSessionAttachment {
+    id: string
+    name: string
+    url: string
+    path: string
+    mimeType: string
+    size: number
+}
+
+/**
+ * 上传会话级附件：PUT /api/sessions/:sessionId/attachments?name=<urlencoded>
+ */
+export async function uploadSessionAttachment(
+    sessionId: string,
+    file: File,
+    silent = false,
+): Promise<UploadedSessionAttachment> {
+    const query = `name=${encodeURIComponent(file.name || 'attachment')}`
+    return apiPutRaw<UploadedSessionAttachment>(
+        `/api/sessions/${encodeURIComponent(sessionId)}/attachments?${query}`,
+        file,
+        file.type || 'application/octet-stream',
+        silent,
+    )
+}
+
+/**
  * Upload a file via multipart/form-data
  */
 export async function apiUpload<T = any>(path: string, formData: FormData): Promise<T> {

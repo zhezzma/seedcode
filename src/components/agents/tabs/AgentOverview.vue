@@ -340,6 +340,78 @@ const saveProgress = async () => {
     }
 }
 
+const imageCompressionModal = ref<HTMLDialogElement | null>(null)
+const imageCompressionSettings = ref<{
+    enabled: boolean;
+    maxWidth: number | '';
+    maxHeight: number | '';
+    maxMb: number | '';
+}>({
+    enabled: true,
+    maxWidth: 2000,
+    maxHeight: 2000,
+    maxMb: 4.5
+})
+
+// MB ↔ bytes 换算（同旧 image-gen 设置表单语义：maxBytes 是 base64 字符数，
+// 表单按 MB 展示；展示侧取两位小数避免任意字节数出长尾小数）
+const MB = 1024 * 1024
+const bytesToMb = (bytes: number): number => Math.round((bytes / MB) * 100) / 100
+const mbToBytes = (mb: number): number => Math.round(mb * MB)
+
+const openImageCompressionModal = () => {
+    // 回退值对齐服务端 DEFAULT_AGENT_CONFIG.imageCompression（2000×2000 / 4.5MB，默认启用）
+    const c = props.agent?.imageCompression;
+    imageCompressionSettings.value = {
+        enabled: c?.enabled ?? true,
+        maxWidth: c?.maxWidth ?? 2000,
+        maxHeight: c?.maxHeight ?? 2000,
+        maxMb: c?.maxBytes != null ? bytesToMb(c.maxBytes) : 4.5
+    }
+    imageCompressionModal.value?.showModal()
+}
+
+/** 镜像服务端校验（agents.ts 路由）：宽/高为整数 [1, 32768]，单图上限换算后落在 [1, 100MB]；
+ *  null 表示删键回落默认；非法值就地 toast 提示并阻断提交 */
+const checkImageCompressionField = (v: number | null, label: string): boolean => {
+    if (v === null || (typeof v === 'number' && Number.isSafeInteger(v) && v >= 1 && v <= 32768)) return true
+    toast.error(`${label}: 必须为 1-32768 的整数`)
+    return false
+}
+
+const saveImageCompression = async () => {
+    try {
+        // 空输入框显式发送 null 给服务端删键回落默认（不再静默省略导致旧值复活）
+        const maxWidth = toNumOrNull(imageCompressionSettings.value.maxWidth)
+        const maxHeight = toNumOrNull(imageCompressionSettings.value.maxHeight)
+        const maxMb = toNumOrNull(imageCompressionSettings.value.maxMb)
+        if (!checkImageCompressionField(maxWidth, t('agent.imageCompressionMaxWidth'))) return
+        if (!checkImageCompressionField(maxHeight, t('agent.imageCompressionMaxHeight'))) return
+        if (maxMb !== null && !(typeof maxMb === 'number' && Number.isFinite(maxMb) && maxMb > 0 && maxMb <= 100)) {
+            toast.error(`${t('agent.imageCompressionMaxMb')}: 必须为 (0, 100] 的数值`)
+            return
+        }
+        const maxBytes = maxMb === null ? null : mbToBytes(maxMb)
+        if (maxBytes !== null && maxBytes < 1) {
+            toast.error(`${t('agent.imageCompressionMaxMb')}: 数值过小（换算后不足 1 字节）`)
+            return
+        }
+        await agentsState.updateAgent({
+            agentId: props.agent.id,
+            imageCompression: {
+                enabled: imageCompressionSettings.value.enabled,
+                maxWidth,
+                maxHeight,
+                maxBytes,
+            }
+        })
+        toast.success(t('common.savedSuccess'))
+        imageCompressionModal.value?.close()
+    } catch (err: any) {
+        toast.error(err.message || String(err))
+    }
+}
+
 // Delete Agent Logic
 import { useConfirm } from '../../../composables/useConfirm'
 import { useChatState } from '../../../composables/useChatState'
@@ -512,6 +584,10 @@ const handleDeleteAgent = async () => {
                             <span class="w-32 shrink-0 font-medium text-base-content/90">{{ $t('agent.progressSettings') }}</span>
                             <button class="btn btn-sm btn-outline font-sans" @click="openProgressModal">{{ $t('common.settings') }}</button>
                         </li>
+                        <li class="flex items-center justify-between p-4 bg-base-200">
+                            <span class="w-32 shrink-0 font-medium text-base-content/90">{{ $t('agent.imageCompressionSettings') }}</span>
+                            <button class="btn btn-sm btn-outline font-sans" @click="openImageCompressionModal">{{ $t('common.settings') }}</button>
+                        </li>
                     </ul>
                 </div>
             </div>
@@ -638,6 +714,54 @@ const handleDeleteAgent = async () => {
                             <button class="btn btn-ghost mr-2">{{ $t('common.cancel') }}</button>
                         </form>
                         <button class="btn btn-primary px-8" @click="saveProgress">{{ $t('common.save') }}</button>
+                    </div>
+                </div>
+                <form method="dialog" class="modal-backdrop">
+                    <button>close</button>
+                </form>
+            </dialog>
+
+            <dialog ref="imageCompressionModal" class="modal">
+                <div class="modal-box">
+                    <h3 class="font-bold text-lg mb-2">{{ $t('agent.imageCompressionSettings') }}</h3>
+                    <p class="text-sm text-base-content/70 mb-4">{{ $t('agent.imageCompressionSettingsDesc') }}</p>
+
+                    <div class="form-control w-full mb-4">
+                        <label class="label cursor-pointer justify-start gap-4">
+                            <input type="checkbox" v-model="imageCompressionSettings.enabled" class="toggle toggle-primary" />
+                            <span class="label-text">{{ $t('agent.imageCompressionEnabled') }}</span>
+                        </label>
+                    </div>
+
+                    <div class="form-control w-full mb-4">
+                        <label class="label">
+                            <span class="label-text">{{ $t('agent.imageCompressionMaxWidth') }}</span>
+                        </label>
+                        <input type="number" min="1" step="1" v-model.number="imageCompressionSettings.maxWidth"
+                            class="input input-bordered w-full" :disabled="!imageCompressionSettings.enabled" />
+                    </div>
+
+                    <div class="form-control w-full mb-4">
+                        <label class="label">
+                            <span class="label-text">{{ $t('agent.imageCompressionMaxHeight') }}</span>
+                        </label>
+                        <input type="number" min="1" step="1" v-model.number="imageCompressionSettings.maxHeight"
+                            class="input input-bordered w-full" :disabled="!imageCompressionSettings.enabled" />
+                    </div>
+
+                    <div class="form-control w-full mb-6">
+                        <label class="label">
+                            <span class="label-text">{{ $t('agent.imageCompressionMaxMb') }}</span>
+                        </label>
+                        <input type="number" min="0.1" step="0.1" max="100" v-model.number="imageCompressionSettings.maxMb"
+                            class="input input-bordered w-full" :disabled="!imageCompressionSettings.enabled" />
+                    </div>
+
+                    <div class="modal-action mt-0">
+                        <form method="dialog">
+                            <button class="btn btn-ghost mr-2">{{ $t('common.cancel') }}</button>
+                        </form>
+                        <button class="btn btn-primary px-8" @click="saveImageCompression">{{ $t('common.save') }}</button>
                     </div>
                 </div>
                 <form method="dialog" class="modal-backdrop">

@@ -43,6 +43,9 @@ import {
 import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
 import ModelSelectMenuContent from '../models/ModelSelectMenuContent.vue'
 import { isNewSession } from '../../utils/route-helpers'
+import { formatAttachmentSize, isSendableImageAttachment } from '../../utils/attachment-markers'
+import { resolveMediaUrl } from '../../utils/media-url'
+import { useToast } from '../../composables/useToast'
 
 const props = defineProps<{
     isBusy: boolean
@@ -343,10 +346,20 @@ const triggerFileInput = () => {
     fileInputRef.value?.click()
 }
 
+const hasUploadingAttachments = computed(() => attachments.value.some((att) => att.uploading === true))
+
+const attachmentPreviewSrc = (att: { previewUrl?: string; url?: string }) =>
+    att.previewUrl || (att.url ? resolveMediaUrl(att.url, settingsStore.apiBaseUrl) : '')
+
 const handleFileChange = (e: Event) => {
     const target = e.target as HTMLInputElement
     if (target.files && target.files.length > 0) {
-        addAttachment(target.files[0], { allowImages: sessionCapabilities.value.imageAttachments })
+        for (const file of Array.from(target.files)) {
+            void addAttachment(file, {
+                allowImages: sessionCapabilities.value.imageAttachments,
+                sessionId: isPendingMode.value ? '' : chatState.sessionKey,
+            })
+        }
         // Reset input so same file can be selected again if needed
         target.value = ''
     }
@@ -398,24 +411,19 @@ const handlePaste = (e: ClipboardEvent) => {
     if (!items) return
 
     for (const item of items) {
-        // 粘贴视频：与选择/拖入同口径交给 addAttachment（提示改用路径引用），不静默丢弃
-        if (item.type.startsWith('video/')) {
-            e.preventDefault()
-            const blob = item.getAsFile()
-            if (blob) addAttachment(new File([blob], 'clipboard-video', { type: item.type }))
-            continue
-        }
-        if (item.type.startsWith('image/')) {
-            e.preventDefault()
-            const blob = item.getAsFile()
-            if (blob) {
-                // Generate a friendly filename with timestamp
-                const ext = item.type.split('/')[1] || 'png'
-                const name = `clipboard-${Date.now()}.${ext}`
-                const file = new File([blob], name, { type: item.type })
-                addAttachment(file, { allowImages: sessionCapabilities.value.imageAttachments })
-            }
-        }
+        if (item.kind !== 'file') continue
+        const blob = item.getAsFile()
+        if (!blob) continue
+        e.preventDefault()
+        const rawSubtype = (item.type.split(';')[0]?.split('/')[1] || 'bin').trim().toLowerCase()
+        const normalizedExt = rawSubtype === 'x-icon' ? 'ico' : rawSubtype.replace(/[^a-z0-9]/gi, '')
+        const ext = normalizedExt || 'bin'
+        const name = blob.name || `clipboard-${Date.now()}.${ext}`
+        const file = blob.name ? blob : new File([blob], name, { type: item.type || 'application/octet-stream' })
+        void addAttachment(file, {
+            allowImages: sessionCapabilities.value.imageAttachments,
+            sessionId: isPendingMode.value ? '' : chatState.sessionKey,
+        })
     }
 }
 
@@ -425,6 +433,11 @@ const handleInputKeydown = (e: KeyboardEvent) => {
     if (e.key === 'Tab' && ghostText.value) {
         e.preventDefault()
         applySuggestion()
+        return
+    }
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && hasUploadingAttachments.value) {
+        e.preventDefault()
+        useToast().warning(t('chat.attachmentUploading'))
         return
     }
     handleKeydown(e, onSend)
@@ -485,27 +498,32 @@ defineExpose({
                 class="flex gap-2 px-3 pt-2 overflow-x-auto pb-2 scrollbar-thin scrollbar-thumb-base-300 scrollbar-track-transparent">
                 <div v-for="att in attachments" :key="att.id" class="relative group flex-shrink-0">
                     <!-- Image Preview -->
-                    <div v-if="att.mimeType.startsWith('image/')" class="relative cursor-pointer"
-                        @click="openLightbox(att.dataUrl)">
-                        <img :src="att.dataUrl" class="h-16 w-16 object-cover rounded-lg border border-base-300"
-                            :title="att.name" />
+                    <div v-if="isSendableImageAttachment(att.name, att.mimeType, att.size) && attachmentPreviewSrc(att)" class="relative cursor-pointer"
+                        @click="openLightbox(attachmentPreviewSrc(att))">
+                        <img :src="attachmentPreviewSrc(att)" class="h-16 w-16 object-cover rounded-lg border border-base-300"
+                            :class="{ 'opacity-60': att.uploading }" :title="att.name" />
+                        <div v-if="att.uploading"
+                            class="absolute inset-0 flex items-center justify-center rounded-lg bg-black/30">
+                            <span class="loading loading-spinner loading-xs text-white"></span>
+                        </div>
                     </div>
                     <!-- File Preview -->
                     <div v-else
-                        class="h-16 w-16 bg-base-300 rounded-lg flex flex-col items-center justify-center p-1 border border-base-content/10"
-                        :title="att.name">
-                        <!-- Simple Document Icon using Heroicons path (or generic placeholder) -->
+                        class="h-16 min-w-16 max-w-36 bg-base-300 rounded-lg flex flex-col items-center justify-center px-2 py-1 border border-base-content/10 relative"
+                        :class="{ 'opacity-60': att.uploading }" :title="`${att.name} (${formatAttachmentSize(att.size)})`">
                         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5"
-                            stroke="currentColor" class="w-8 h-8 opacity-50">
+                            stroke="currentColor" class="w-6 h-6 opacity-50 shrink-0">
                             <path stroke-linecap="round" stroke-linejoin="round"
                                 d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z" />
                         </svg>
-                        <span class="text-[9px] w-full truncate text-center opacity-70 leading-tight mt-0.5">{{ att.name
-                        }}</span>
+                        <span class="text-[10px] w-full truncate text-center opacity-80 leading-tight mt-0.5">{{ att.name }}</span>
+                        <span class="text-[9px] opacity-50 leading-tight">{{ formatAttachmentSize(att.size) }}</span>
+                        <div v-if="att.uploading"
+                            class="absolute inset-0 flex items-center justify-center rounded-lg bg-black/25">
+                            <span class="loading loading-spinner loading-xs text-primary"></span>
+                        </div>
                     </div>
 
-                    <!-- Delete Button: Always visible on mobile (using forced opacity or just remove opacity class). 
-                         Changed color to bg-base-100 (white/dark) with shadow and border for better visibility without being 'red'. -->
                     <button @click="removeAttachment(att.id)"
                         class="absolute -top-1.5 -right-1.5 btn btn-circle btn-xs bg-base-100 hover:bg-base-200 border-base-300 shadow-sm text-base-content/70 z-10 transition-transform hover:scale-110">
                         <XMarkIcon class="h-3 w-3" />
@@ -608,8 +626,8 @@ defineExpose({
             <div class="flex items-center justify-between pb-1">
                 <!-- Left Actions -->
                 <div class="flex items-center gap-1 text-base-content/70">
-                    <!-- Attach（图片能力由 capabilities.imageAttachments 门控，文本/代码附件通用保留） -->
-                    <input type="file" ref="fileInputRef" class="hidden" @change="handleFileChange" />
+                    <!-- Attach（支持多选，全类型文件，图片多模态通道由 capabilities.imageAttachments 门控） -->
+                    <input type="file" ref="fileInputRef" multiple class="hidden" @change="handleFileChange" />
                     <button @click="triggerFileInput"
                         class="btn btn-ghost btn-circle btn-sm hover:bg-base-300 hover:text-primary transition-colors"
                         :title="$t('chat.uploadAttachment')">
@@ -745,14 +763,14 @@ defineExpose({
                         <button v-if="sessionCapabilities.steer" @click="onSend('steer')"
                             class="btn btn-sm rounded-full gap-1 font-normal transition-all hover:scale-105 active:scale-95 w-8 p-0 sm:w-auto sm:px-3"
                             :class="busySteerEmphasized ? 'btn-warning shadow-md hover:shadow-lg' : 'btn-ghost border border-base-content/20 hover:border-base-content/40 hover:bg-base-300'"
-                            :disabled="disabled" :title="$t('chat.busySend.steerTitle')" :aria-label="$t('chat.busySend.steerTitle')">
+                            :disabled="disabled || hasUploadingAttachments" :title="$t('chat.busySend.steerTitle')" :aria-label="$t('chat.busySend.steerTitle')">
                             <BoltIcon class="h-4 w-4" />
                             <span class="hidden sm:inline">{{ $t('chat.busySend.steer') }}</span>
                         </button>
                         <button @click="onSend('follow')"
                             class="btn btn-sm rounded-full gap-1 font-normal transition-all hover:scale-105 active:scale-95 w-8 p-0 sm:w-auto sm:px-3"
                             :class="(!busySteerEmphasized || !sessionCapabilities.steer) ? 'btn-primary shadow-md hover:shadow-lg' : 'btn-ghost border border-base-content/20 hover:border-base-content/40 hover:bg-base-300'"
-                            :disabled="disabled" :title="$t('chat.busySend.followTitle')" :aria-label="$t('chat.busySend.followTitle')">
+                            :disabled="disabled || hasUploadingAttachments" :title="$t('chat.busySend.followTitle')" :aria-label="$t('chat.busySend.followTitle')">
                             <InboxArrowDownIcon class="h-4 w-4" />
                             <span class="hidden sm:inline">{{ $t('chat.busySend.follow') }}</span>
                         </button>
@@ -760,7 +778,7 @@ defineExpose({
                     <!-- idle 发送 / busy+空输入停止：保持原单按钮（v-else 分支） -->
                     <button v-else @click="onSend()"
                         class="btn btn-circle btn-sm btn-primary shadow-md hover:shadow-lg transition-all hover:scale-105 active:scale-95"
-                        :disabled="disabled || ((!inputText.trim() && attachments.length === 0) && !isBusy)">
+                        :disabled="disabled || hasUploadingAttachments || ((!inputText.trim() && attachments.length === 0) && !isBusy)">
                         <StopIcon v-if="isBusy && !inputText.trim() && attachments.length === 0" class="h-5 w-5" />
                         <PaperAirplaneIcon v-else class="h-5 w-5 -rotate-45 translate-x-0.5 translate-y-px" />
                     </button>

@@ -60,19 +60,10 @@ export const resolveDisplayImageSrc = (
     source: DisplayBlock['source'],
     apiBaseUrl?: string,
 ): string => {
-    if (!source) return ''
-
-    if (source.type === 'url') {
-        const url = source.url || ''
-        if (!url) return ''
-        return apiBaseUrl ? (resolveMediaUrl(url, apiBaseUrl) || '') : url
-    }
-
-    const data = source.data || ''
-    if (!data) return ''
-    if (data.startsWith('data:') || /^https?:\/\//i.test(data)) return data
-
-    return `data:${source.media_type || 'image/png'};base64,${data}`
+    if (!source || source.type !== 'url') return ''
+    const url = source.url || ''
+    if (!url) return ''
+    return apiBaseUrl ? (resolveMediaUrl(url, apiBaseUrl) || '') : url
 }
 
 export const collectSessionImageSources = (

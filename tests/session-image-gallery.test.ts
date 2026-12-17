@@ -15,9 +15,9 @@ const messages: DisplayMessage[] = [
             {
                 type: 'image',
                 source: {
-                    type: 'base64',
+                    type: 'url',
                     media_type: 'image/webp',
-                    data: 'AAAA',
+                    url: '/assets/agents/coder/sessions/coder-1/attachments/upload-aaa-pic.webp',
                 },
             },
         ],
@@ -51,7 +51,7 @@ test('collects structured, Markdown, and thinking images in display order', () =
         [
             'https://api.example.com/media/first.png',
             'https://cdn.example.com/second.jpg',
-            'data:image/webp;base64,AAAA',
+            'https://api.example.com/assets/agents/coder/sessions/coder-1/attachments/upload-aaa-pic.webp',
             'https://api.example.com/media/third.png',
         ],
     )

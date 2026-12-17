@@ -35,6 +35,8 @@ import type { DisplayMessage } from '../../composables/useChatMessages'
 import { findMessageBlockView } from '../../extensions/extension-runtime'
 import { resolveLocalizedLabel, type ExtensionUiManifestEntry } from '../../extensions/types'
 import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
+import { extractAttachmentsFromText } from '../../utils/attachment-markers'
+import { downloadSessionAttachment, openSessionAttachment } from '../../composables/open-session-attachment'
 
 export interface BranchInfo {
     siblings: string[]
@@ -130,12 +132,13 @@ const adjustEditTextareaHeight = () => {
 }
 
 const startEdit = async () => {
-    // Extract text from user message blocks
-    const text = (props.message.blocks || [])
+    // Extract plain text from user message blocks, stripping server-appended attachment markers
+    // (server /edit automatically preserves original attachment markers alongside userImages)
+    const rawText = (props.message.blocks || [])
         .filter(b => b.type === 'text')
         .map(b => b.text || '')
         .join('\n')
-    editText.value = text
+    editText.value = extractAttachmentsFromText(rawText).text
     isEditing.value = true
     // 编辑框可见性：长消息只露下半截时点行底的编辑按钮，塌缩后行顶（textarea
     // 所在处）可能已在视口上方之外——用户触发了编辑却看不到编辑框。撑高后把
@@ -192,7 +195,7 @@ const assistantAvatar = computed(() => {
     return isAvatarUrl(avatar) ? avatar : null
 })
 
-// Parse user message blocks to extract file content and fix image data paths
+// Parse user message blocks to extract attachment markers and image blocks
 const userParsedBlocks = computed(() => {
     if (props.message.role !== 'user') return props.message.blocks || []
     if (!props.message.blocks) return []
@@ -200,54 +203,30 @@ const userParsedBlocks = computed(() => {
     const result = [] as any[]
 
     for (const block of props.message.blocks) {
-        // Handle text blocks - extract file content markers
         if (block.type === 'text' && block.text) {
-
-            // Pattern: === File Content: filename === content ==============================
-            const fileRegex = /=== File Content: (.*?) ===([\s\S]*?)==============================/g
-            let lastIndex = 0
-            let match
-            let hasMatch = false
-
-            while ((match = fileRegex.exec(block.text)) !== null) {
-                hasMatch = true
-                // Add text before the match
-                if (match.index > lastIndex) {
-                    const text = block.text.slice(lastIndex, match.index).trim()
-                    if (text) {
-                        result.push({ type: 'text', text })
-                    }
-                }
-
-                // Add the file block
-                result.push({
-                    type: 'file',
-                    fileName: match[1].trim() || 'File',
-                    fileContent: match[2].trim()
-                })
-
-                lastIndex = match.index + match[0].length
+            const extracted = extractAttachmentsFromText(block.text)
+            if (extracted.text) {
+                result.push({ type: 'text', text: extracted.text })
             }
-
-            if (hasMatch) {
-                // Add remaining text after last match
-                if (lastIndex < block.text.length) {
-                    const text = block.text.slice(lastIndex).trim()
-                    if (text) {
-                        result.push({ type: 'text', text })
-                    }
-                }
-            } else {
-                // No file content found, keep original block
-                result.push(block)
+            for (const att of extracted.attachments) {
+                result.push({
+                    type: 'attachment',
+                    fileName: att.name,
+                    sizeText: att.sizeText,
+                    absPath: att.absPath,
+                    url: att.url,
+                })
             }
         }
-        // Handle image blocks - build full URL or data URI
+        // Handle URL image blocks
         else if (block.type === 'image') {
-            result.push({
-                type: 'image',
-                src: resolveDisplayImageSrc(block.source)
-            })
+            const src = resolveDisplayImageSrc(block.source)
+            if (src) {
+                result.push({
+                    type: 'image',
+                    src,
+                })
+            }
         }
         else {
             result.push(block)
@@ -261,9 +240,15 @@ const userImages = computed(() => {
     return userParsedBlocks.value.filter(b => b.type === 'image')
 })
 
-const userFiles = computed(() => {
-    return userParsedBlocks.value.filter(b => b.type === 'file')
+const userAttachments = computed(() => {
+    return userParsedBlocks.value.filter(b => b.type === 'attachment')
 })
+
+const downloadUploadedAttachment = (att: { fileName: string; absPath: string }) =>
+    downloadSessionAttachment({ name: att.fileName, absPath: att.absPath })
+
+const openUploadedAttachment = (att: { fileName: string; sizeText?: string; absPath: string; url: string }) =>
+    openSessionAttachment({ name: att.fileName, sizeText: att.sizeText, absPath: att.absPath, url: att.url })
 
 // 助手侧显示块：DisplayBlock + gallery 分组产物（连续 image 合并，不在 DisplayBlock 联合内）
 type AssistantDisplayBlock = DisplayMessage['blocks'][number] | { type: 'image_gallery', images: DisplayMessage['blocks'][number][] }
@@ -290,7 +275,7 @@ const assistantParsedBlocks = computed<AssistantDisplayBlock[]>(() => {
     return result
 })
 
-const { openLightbox, openFileViewer, downloadImage } = useMediaPreview()
+const { openLightbox, downloadImage } = useMediaPreview()
 
 // 助手侧块稳定键：流式期间 blocks 每帧重建（新对象引用），索引键在中段插入块时
 // 会平移导致状态子组件（ThinkingBlock 展开/ToolInvocation 开合）丢失状态，
@@ -394,10 +379,10 @@ const extBlockViewMap = computed(() => {
                         </div>
                     </template>
 
-                    <!-- File attachments section -->
-                    <div v-if="userFiles.length > 0" class="flex flex-wrap gap-2 mt-1">
-                        <template v-for="(block, bIndex) in userFiles" :key="'file-' + bIndex">
-                            <div @click="openFileViewer(block.fileName, block.fileContent)"
+                    <!-- Uploaded attachment cards (new session attachments contract) -->
+                    <div v-if="userAttachments.length > 0" class="flex flex-wrap gap-2 mt-1">
+                        <template v-for="(att, bIndex) in userAttachments" :key="'att-' + bIndex">
+                            <div @click="openUploadedAttachment(att)"
                                 class="attachment-card group/att flex items-center gap-2 px-3 py-2 rounded-lg border border-base-content/30 bg-white/10 cursor-pointer hover:border-base-content/50 hover:bg-white/20 transition-all duration-200">
                                 <div class="w-8 h-8 rounded bg-white/20 flex items-center justify-center flex-shrink-0">
                                     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"
@@ -406,12 +391,19 @@ const extBlockViewMap = computed(() => {
                                             d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z" />
                                     </svg>
                                 </div>
-                                <div class="flex-1 min-w-0 max-w-[120px]">
-                                    <div class="text-xs font-medium truncate" :title="block.fileName">{{ block.fileName
-                                        }}
-                                    </div>
-                                    <div class="text-xs opacity-60">{{ $t('common.clickToView') }}</div>
+                                <div class="flex-1 min-w-0 max-w-[160px]">
+                                    <div class="text-xs font-medium truncate" :title="att.fileName">{{ att.fileName }}</div>
+                                    <div class="text-xs opacity-60 truncate">{{ att.sizeText }} · {{ $t('chat.clickToOpenOrDownload') }}</div>
                                 </div>
+                                <button type="button" @click.stop="downloadUploadedAttachment(att)"
+                                    class="btn btn-ghost btn-xs btn-circle shrink-0 opacity-70 hover:opacity-100"
+                                    :title="$t('chat.downloadMedia')">
+                                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2"
+                                        stroke="currentColor" class="w-3.5 h-3.5">
+                                        <path stroke-linecap="round" stroke-linejoin="round"
+                                            d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3" />
+                                    </svg>
+                                </button>
                             </div>
                         </template>
                     </div>

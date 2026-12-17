@@ -28,6 +28,15 @@ export interface ProgressSettings {
     persistWithinMs?: number;
 }
 
+/** 上游图片压缩（per-agent AgentConfig.imageCompression，服务端默认 2000×2000 / 4.5MB） */
+export interface ImageCompressionSettings {
+    enabled?: boolean;
+    maxWidth?: number;
+    maxHeight?: number;
+    /** 单图 base64 字符数预算（服务端校验整数 [1, 100MB]；表单按 MB 展示换算） */
+    maxBytes?: number;
+}
+
 /** 启动策略（agent 句柄 open 时的崩溃恢复行为，缺省 resume） */
 export interface StartupSettings {
     interruptedForegroundTasks?: "settle" | "resume";
@@ -61,6 +70,7 @@ export interface AgentInfo {
     compaction?: CompactionSettings
     retry?: RetrySettings
     progress?: ProgressSettings
+    imageCompression?: ImageCompressionSettings
     startup?: StartupSettings
     sessionId?: string
     createdAt?: string
@@ -80,16 +90,20 @@ export type RetrySettingsPatch = NullablePatch<RetrySettings>
 
 export type ProgressSettingsPatch = NullablePatch<ProgressSettings>
 
+export type ImageCompressionSettingsPatch = NullablePatch<ImageCompressionSettings>
+
 /** PATCH /api/agents/:id 请求体（不含 agentId）：对齐服务端 UpdateAgentConfigRequest，
- *  允许 maxTurns / workspaceDir 及 compaction / retry / progress 顶层与子字段传 null 删键回落默认。 */
+ *  允许 maxTurns / workspaceDir 及 compaction / retry / progress / imageCompression
+ *  顶层与子字段传 null 删键回落默认。 */
 export type UpdateAgentPatch = Partial<
-    Omit<AgentInfo, 'id' | 'maxTurns' | 'workspaceDir' | 'compaction' | 'retry' | 'progress'>
+    Omit<AgentInfo, 'id' | 'maxTurns' | 'workspaceDir' | 'compaction' | 'retry' | 'progress' | 'imageCompression'>
 > & {
     maxTurns?: number | null
     workspaceDir?: string | null
     compaction?: CompactionSettingsPatch | null
     retry?: RetrySettingsPatch | null
     progress?: ProgressSettingsPatch | null
+    imageCompression?: ImageCompressionSettingsPatch | null
 }
 
 export type UpdateAgentInput = FormData | ({ agentId: string } & UpdateAgentPatch)

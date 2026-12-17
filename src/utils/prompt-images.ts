@@ -1,51 +1,65 @@
 /**
- * 图片附件序列化：将浏览器 FileReader 产出的 Data URL 转为服务端 POST /api/chat/:sessionId/chat
- * 要求的标准 base64 PromptImageBlock（对齐 seedagent/src/types.ts `PromptRequest['images']`）。
+ * 附件请求体序列化：将已上传的会话附件拆分为服务端 /chat /steer /follow-up 要求的
+ * URL 引用块 `PromptImageBlock[]`（多模态图片）与 `PromptAttachmentRef[]`（非图片/超限文件）。
+ *
+ * 硬切对齐 seedagent/src/types.ts `PromptRequest['images']` 与 `PromptRequest['attachments']`：
+ * 不再通过 base64 上行图片。
  */
+
+import { isSendableImageAttachment } from './attachment-markers.ts'
 
 export interface PromptImageBlock {
     type: 'image'
-    source: {
-        type: 'base64'
-        mediaType: string
-        data: string
-    }
+    url: string
+    mimeType: string
 }
 
-// 仅在逗号前的短头部运行线性正则（[^;,] 排除分号杜绝嵌套量词 ReDoS），
-// 不把几十 MB 的 base64 主体塞进正则捕获组。
-const DATA_URL_HEADER_RE = /^data:([^;,]+)(?:;[^;,]*)*;base64$/i
-const IMAGE_MEDIA_TYPE_RE = /^image\/[a-z0-9.+-]+$/
+export interface PromptAttachmentRef {
+    name: string
+    url: string
+    mimeType: string
+    size: number
+}
 
-export function parseDataUrlToPromptImageBlock(dataUrl: string): PromptImageBlock | null {
-    if (typeof dataUrl !== 'string') return null
-    const commaIdx = dataUrl.indexOf(',')
-    if (commaIdx <= 0) return null
-    const headerMatch = DATA_URL_HEADER_RE.exec(dataUrl.slice(0, commaIdx))
-    if (!headerMatch) return null
-    const mediaType = (headerMatch[1] ?? '').trim().toLowerCase()
-    if (!IMAGE_MEDIA_TYPE_RE.test(mediaType)) return null
-    const data = dataUrl.slice(commaIdx + 1).replace(/[\r\n]+/g, '').trim()
-    if (!data || /\s/.test(data)) return null
-    return {
-        type: 'image',
-        source: {
-            type: 'base64',
-            mediaType,
-            data,
-        },
-    }
+export interface UploadedAttachmentLike {
+    name: string
+    mimeType: string
+    size: number
+    url?: string
+    path?: string
 }
 
 export function buildPromptImageBlocks(
-    attachments?: ReadonlyArray<{ dataUrl?: string }>,
+    attachments?: ReadonlyArray<UploadedAttachmentLike>,
 ): PromptImageBlock[] {
     if (!attachments || attachments.length === 0) return []
     const blocks: PromptImageBlock[] = []
     for (const att of attachments) {
-        if (!att?.dataUrl) continue
-        const block = parseDataUrlToPromptImageBlock(att.dataUrl)
-        if (block) blocks.push(block)
+        if (!att?.url) continue
+        if (!isSendableImageAttachment(att.name, att.mimeType, att.size)) continue
+        blocks.push({
+            type: 'image',
+            url: att.url,
+            mimeType: att.mimeType || 'image/png',
+        })
     }
     return blocks
+}
+
+export function buildPromptAttachmentRefs(
+    attachments?: ReadonlyArray<UploadedAttachmentLike>,
+): PromptAttachmentRef[] {
+    if (!attachments || attachments.length === 0) return []
+    const refs: PromptAttachmentRef[] = []
+    for (const att of attachments) {
+        if (!att?.url) continue
+        if (isSendableImageAttachment(att.name, att.mimeType, att.size)) continue
+        refs.push({
+            name: att.name,
+            url: att.url,
+            mimeType: att.mimeType || 'application/octet-stream',
+            size: att.size,
+        })
+    }
+    return refs
 }

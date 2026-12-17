@@ -64,16 +64,16 @@ test('useChatState: retry/edit 经 beginBranchRewriteSSE 登记回显守卫文�
     // retry：守卫文本 = 目标 user 消息原文（assistant 条目上溯最近 user 消息）
     const retryFn = extractFn(chatStateSource, 'retryMessage')
     assert.match(retryFn, /inFlightEchoText/)
-    // edit：守卫文本 = 新文本（保留原图数量指纹）
+    // edit：守卫文本 = 新文本（保留原图与原非图片附件数量指纹）
     const editFn = extractFn(chatStateSource, 'editMessage')
-    assert.match(editFn, /inFlightEchoText: buildUserEchoKey\(newText, editImageCount\)/)
+    assert.match(editFn, /inFlightEchoText: buildUserEchoKey\(newText, editImageCount, origParsedAtts\.length\)/)
 })
 
 test('useChatState: sendMessage 登记在途发送文本，run 生命周期兑底清零', () => {
     // 正常 sendMessage 启动即登记：本 run 的 user 回显凭乐观气泡覆盖，
     // 不得在乐观气泡之外补双气泡
     const sendFn = extractFn(chatStateSource, 'sendMessage')
-    assert.match(sendFn, /sessionData\.inFlightSendTexts = \[buildUserEchoKey\(text, imageBlocks\.length\)\]/)
+    assert.match(sendFn, /sessionData\.inFlightSendTexts = \[buildUserEchoKey\(text, imageBlocks\.length, attachmentRefs\.length\)\]/)
     // run 生命周期兑底清零（done/error/abort 后残留会压制后续同文本 drain 的合法补齐）。
     // resetStreamState 是 function 声明，extractFn 只识别 const 声明，手动截取
     const resetStart = chatStateSource.indexOf('function resetStreamState')
@@ -91,7 +91,7 @@ test('useChatState: steerMessage/followMessage 捕获服务端 entryId + queueRe
         // id/queueRev 来自服务端响应（账本签发）；未入队（id 缺失或 managedExternally）不加排队气泡
         assert.match(fn, /apiPost<\{[\s\S]*?id\?: string \| null[\s\S]*?queueRev\?: number[\s\S]*?\}>/)
         assert.match(fn, /if \((?:result\?\.managedExternally \|\| )?!result\?\.id\) return true/)
-        assert.match(fn, new RegExp(`enqueuePendingItem\\(targetKey, result\\.id, message, '${mode}', result\\.queueRev, imageBlocks\\)`))
+        assert.match(fn, new RegExp(`enqueuePendingItem\\(targetKey, result\\.id, optimisticText, '${mode}', result\\.queueRev, imageBlocks\\)`))
         assert.match(fn, /return false/, `${name} must signal failure`)
     }
 })

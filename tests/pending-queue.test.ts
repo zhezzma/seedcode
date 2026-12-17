@@ -202,18 +202,23 @@ test('在途登记不影响非本地发起的 drain 回显', () => {
     assert.equal(consumeInFlightSend(target, 'X'), false)
 })
 
-test('多模态与纯图排队条目：imageCount 透传、WS 快照保留本地缩略图与精准回显对账', () => {
+test('多模态与纯图排队条目：imageUrls/imageCount 透传、非图片附件标记解析与防双气泡回显对账', () => {
     const sampleImg = {
         type: 'image' as const,
-        source: { type: 'base64' as const, mediaType: 'image/png', data: 'iVBORw0KGgo=' },
+        url: '/assets/agents/coder/sessions/coder-1/attachments/upload-aaa-pic.png',
+        mimeType: 'image/png',
     }
+    const markerLine = '[附件已上传：报告.xlsx（12.1 KB）｜本地路径：/data/agents/coder/sessions/coder-1/attachments/upload-bbb-report.xlsx｜地址：/assets/agents/coder/sessions/coder-1/attachments/upload-bbb-report.xlsx｜需要内容时用工具读取该路径。]'
+
     assert.equal(extractUserImageCount('plain'), 0)
-    assert.equal(extractUserImageCount([{ type: 'text', text: 'hi' }, { type: 'image', data: 'AAA' }]), 1)
+    assert.equal(extractUserImageCount([{ type: 'text', text: 'hi' }, { type: 'image', data: '', url: sampleImg.url }]), 1)
     assert.equal(buildUserEchoKey('hi', 0), 'hi')
     assert.notEqual(buildUserEchoKey('', 1), '')
     assert.notEqual(buildUserEchoKey('hi', 1), buildUserEchoKey('hi', 0))
+    // 关键回归：客户端登记 (plainText, 0, 1) 与服务端追加标记行后的回显精确相等
+    assert.equal(buildUserEchoKey('帮我看表', 0, 1), buildUserEchoKey(`帮我看表\n${markerLine}`, 0))
 
-    // WS 快照携带 imageCount，保留本机刚入队同 id 条目的 images 缩略图
+    // WS 快照携带 imageUrls 与含附件标记的 text：直接映射为缩略图 + attachments chips
     const target: QueueSnapshotTarget = {
         queueRev: 1,
         pendingQueue: [
@@ -221,23 +226,22 @@ test('多模态与纯图排队条目：imageCount 透传、WS 快照保留本地
         ],
     }
     applyQueueSnapshot(target, 2, [
-        { id: 'q-img', mode: 'steer', text: '', imageCount: 1 },
-        { id: 'q-mix', mode: 'followUp', text: '看图', imageCount: 2 },
+        { id: 'q-img', mode: 'steer', text: '', imageCount: 1, imageUrls: [sampleImg.url] },
+        { id: 'q-mix', mode: 'followUp', text: `看图\n${markerLine}`, imageCount: 1, imageUrls: [sampleImg.url] },
     ])
     assert.equal(target.pendingQueue.length, 2)
-    assert.deepEqual(target.pendingQueue[0].images, [sampleImg])
-    assert.equal(target.pendingQueue[0].imageCount, 1)
-    assert.equal(target.pendingQueue[1].imageCount, 2)
+    assert.equal(target.pendingQueue[0].images?.[0].url, sampleImg.url)
+    assert.ok(target.pendingQueue[1].text.includes(markerLine))
 
-    // 纯图回显命中 steer 队头（text === '' && imageCount === 1）
+    // 纯图回显命中 steer 队头
     const hitImgOnly = consumeQueueHead(target.pendingQueue, '', 1)
     assert.ok(hitImgOnly)
     assert.equal(hitImgOnly.item.id, 'q-img')
     assert.equal(hitImgOnly.rest.length, 1)
 
-    // 文本相同但图片数不同不误吃
+    // 文本相同但图片/附件数不同不误吃；服务端回显完整标记行精确命中 follow 队头
     assert.equal(consumeQueueHead(hitImgOnly.rest, '看图', 0), null)
-    const hitMix = consumeQueueHead(hitImgOnly.rest, '看图', 2)
+    const hitMix = consumeQueueHead(hitImgOnly.rest, `看图\n${markerLine}`, 1)
     assert.ok(hitMix)
     assert.equal(hitMix.item.id, 'q-mix')
     assert.equal(hitMix.rest.length, 0)

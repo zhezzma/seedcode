@@ -17,9 +17,9 @@
  */
 
 import { getApiUrl, getAuthToken } from './api-client'
-import type { PromptImageBlock } from '../utils/prompt-images'
+import type { PromptAttachmentRef, PromptImageBlock } from '../utils/prompt-images'
 
-export type { PromptImageBlock }
+export type { PromptAttachmentRef, PromptImageBlock }
 
 // ==================== Types ====================
 
@@ -43,6 +43,7 @@ export type SSEEventHandler = (event: SSEEvent) => void
 export interface ChatPromptBody {
     prompt: string
     images?: PromptImageBlock[]
+    attachments?: PromptAttachmentRef[]
     provider?: string
     model?: string
     thinkingLevel?: string

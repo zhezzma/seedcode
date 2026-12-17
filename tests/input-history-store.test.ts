@@ -182,32 +182,50 @@ test('clearAll clears drafts as well', async () => {
     assert.equal(storage.getItem('seedcode_input_drafts'), null)
 })
 
-// ==================== 附件草稿 ====================
+// ==================== 附件草稿（仅持久化已上传元数据） ====================
 
-const IMG = 'data:image/png;base64,iVBORw0KGgo='
+const ATT_URL = '/assets/agents/coder/sessions/coder-1/attachments/upload-a1b2c3d4e5f6-pic.png'
+const ATT_PATH = '/data/agents/coder/sessions/coder-1/attachments/upload-a1b2c3d4e5f6-pic.png'
 
 const att = (over: Partial<Record<string, unknown>> = {}) => ({
     id: 'attachment-runtime-id',
     name: 'pic.png',
     mimeType: 'image/png',
-    dataUrl: IMG,
+    url: ATT_URL,
+    path: ATT_PATH,
+    size: 1024,
     ...over,
 })
 
-test('persists per-session draft attachments into localStorage with runtime ids stripped', async () => {
+test('persists per-session draft attachments metadata into localStorage with runtime ids stripped', async () => {
     const store = await createStore()
 
     store.setDraftAttachments('session-a', [
         att(),
-        att({ id: 'attachment-2', name: 'notes.txt', mimeType: 'text/plain', dataUrl: '', content: 'hello' }),
+        att({
+            id: 'attachment-2',
+            name: 'notes.txt',
+            mimeType: 'text/plain',
+            url: '/assets/agents/coder/sessions/coder-1/attachments/upload-111111111111-notes.txt',
+            path: '/data/agents/coder/sessions/coder-1/attachments/upload-111111111111-notes.txt',
+            size: 512,
+        }),
+        // /new 未上传文件无 url，自动跳过落盘
+        { id: 'pending-new', name: 'local.mp4', mimeType: 'video/mp4', size: 999 } as any,
     ])
 
     assert.equal(
         storage.getItem('seedcode_input_draft_attachments'),
         JSON.stringify({
             'session-a': [
-                { name: 'pic.png', mimeType: 'image/png', dataUrl: IMG },
-                { name: 'notes.txt', mimeType: 'text/plain', dataUrl: '', content: 'hello' },
+                { name: 'pic.png', mimeType: 'image/png', url: ATT_URL, path: ATT_PATH, size: 1024 },
+                {
+                    name: 'notes.txt',
+                    mimeType: 'text/plain',
+                    url: '/assets/agents/coder/sessions/coder-1/attachments/upload-111111111111-notes.txt',
+                    path: '/data/agents/coder/sessions/coder-1/attachments/upload-111111111111-notes.txt',
+                    size: 512,
+                },
             ],
         }),
     )
@@ -215,13 +233,13 @@ test('persists per-session draft attachments into localStorage with runtime ids 
 
 test('draft attachments survive store reload from localStorage', async () => {
     storage.setItem('seedcode_input_draft_attachments', JSON.stringify({
-        'session-a': [{ name: 'pic.png', mimeType: 'image/png', dataUrl: IMG }],
+        'session-a': [{ name: 'pic.png', mimeType: 'image/png', url: ATT_URL, path: ATT_PATH, size: 1024 }],
     }))
 
     const store = await createStore()
 
     assert.deepEqual(store.getDraftAttachments('session-a'), [
-        { name: 'pic.png', mimeType: 'image/png', dataUrl: IMG },
+        { name: 'pic.png', mimeType: 'image/png', url: ATT_URL, path: ATT_PATH, size: 1024 },
     ])
     assert.deepEqual(store.getDraftAttachments('session-b'), [])
 })
@@ -229,16 +247,16 @@ test('draft attachments survive store reload from localStorage', async () => {
 test('invalid attachment entries are dropped on load', async () => {
     storage.setItem('seedcode_input_draft_attachments', JSON.stringify({
         'session-a': [
-            { name: 'pic.png', mimeType: 'image/png', dataUrl: IMG },
+            { name: 'pic.png', mimeType: 'image/png', url: ATT_URL, path: ATT_PATH, size: 1024 },
             { broken: true },
-            { name: 'empty.bin', mimeType: 'application/octet-stream', dataUrl: '' },
+            { name: 'empty.bin', mimeType: 'application/octet-stream', url: '', path: '/p', size: 0 },
         ],
     }))
 
     const store = await createStore()
 
     assert.deepEqual(store.getDraftAttachments('session-a'), [
-        { name: 'pic.png', mimeType: 'image/png', dataUrl: IMG },
+        { name: 'pic.png', mimeType: 'image/png', url: ATT_URL, path: ATT_PATH, size: 1024 },
     ])
 })
 
@@ -266,35 +284,30 @@ test('removes stored draft attachments when a session is deleted locally', async
 test('oversized attachment drafts skip disk but stay in memory', async () => {
     const store = await createStore()
     const { INPUT_DRAFT_ATTACHMENTS_MAX_LENGTH } = await import('../src/stores/inputHistory.ts')
-    const bigDataUrl = `data:image/png;base64,${'A'.repeat(INPUT_DRAFT_ATTACHMENTS_MAX_LENGTH)}`
+    const hugePath = `/data/agents/coder/sessions/coder-1/attachments/${'a'.repeat(INPUT_DRAFT_ATTACHMENTS_MAX_LENGTH)}`
 
     store.setDraftAttachments('session-a', [att()])
-    store.setDraftAttachments('session-a', [att({ name: 'big.png', dataUrl: bigDataUrl })])
+    store.setDraftAttachments('session-a', [att({ name: 'big.png', path: hugePath })])
 
-    // 内存保留：切会话可从 store 恢复（仅刷新后丢）
     assert.equal(store.getDraftAttachments('session-a').length, 1)
     assert.equal(store.getDraftAttachments('session-a')[0].name, 'big.png')
-    // 不落盘：残留的旧条目也从存储里排除
     assert.equal(storage.getItem('seedcode_input_draft_attachments'), null)
 
-    // 其他会话正常落盘，超限会话持续被排除
     store.setDraftAttachments('session-b', [att({ name: 'b.png' })])
     assert.deepEqual(Object.keys(JSON.parse(storage.getItem('seedcode_input_draft_attachments')!)), ['session-b'])
 
-    // 重复写入同一份超限草稿：去重早退，不得把超限条目写进存储
-    store.setDraftAttachments('session-a', [att({ name: 'big.png', dataUrl: bigDataUrl })])
+    store.setDraftAttachments('session-a', [att({ name: 'big.png', path: hugePath })])
     assert.deepEqual(Object.keys(JSON.parse(storage.getItem('seedcode_input_draft_attachments')!)), ['session-b'])
 })
 
 test('total budget eviction drops the oldest session from disk, memory retained', async () => {
     const store = await createStore()
 
-    const mid = (name: string) => [att({ name, dataUrl: `data:image/png;base64,${'A'.repeat(1_000_000)}` })]
+    const mid = (name: string) => [att({ name, path: `/data/agents/coder/sessions/coder-1/attachments/${'a'.repeat(1_000_000)}` })]
     store.setDraftAttachments('session-a', mid('a.png'))
     store.setDraftAttachments('session-b', mid('b.png'))
     store.setDraftAttachments('session-c', mid('c.png'))
 
-    // a+b+c ≈ 3MB > 2.5MB 总预算 → 最早写入的 session-a 从落盘淘汰，内存保留
     const stored = JSON.parse(storage.getItem('seedcode_input_draft_attachments')!)
     assert.deepEqual(Object.keys(stored).sort(), ['session-b', 'session-c'])
     assert.equal(store.getDraftAttachments('session-a').length, 1)
@@ -364,11 +377,11 @@ test('identical attachment writes are deduped and do not rewrite storage', async
     assert.equal(storage.getItem('seedcode_input_draft_attachments'), persisted)
 })
 
-test('entries without dataUrl or content are dropped at write time (aligned with load)', async () => {
+test('entries without url are dropped at write time (aligned with load)', async () => {
     const store = await createStore()
 
     store.setDraftAttachments('session-a', [
-        att({ name: 'empty.txt', mimeType: 'text/plain', dataUrl: '', content: '' }),
+        att({ name: 'empty.txt', mimeType: 'text/plain', url: '' }),
     ])
 
     assert.equal(storage.getItem('seedcode_input_draft_attachments'), null)
@@ -427,7 +440,7 @@ test('integer session keys ("1".."160") use explicit persisted LRU order and nev
 
 test('setDraftAttachments refreshes explicit LRU order for integer keys and never evicts currently written session', async () => {
     const store = await createStore()
-    const mid = (name: string) => [att({ name, dataUrl: `data:image/png;base64,${'A'.repeat(1_000_000)}` })]
+    const mid = (name: string) => [att({ name, path: `/data/agents/coder/sessions/coder-1/attachments/${'a'.repeat(1_000_000)}` })]
 
     store.setDraftAttachments('1', mid('1.png'))
     store.setDraftAttachments('2', mid('2.png'))

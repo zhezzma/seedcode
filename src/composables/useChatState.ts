@@ -5,7 +5,17 @@ import { apiGet, apiPost, apiDelete } from './api-client'
 import { startChatSSE, attachSessionSSE, startRetrySSE, startEditSSE, type ChatPromptBody, type SSEConnection, type SSEEventHandler } from './sse-client'
 import { AgentInfo, useAgentsState } from './useAgentsState'
 import { applyAttachMessageState, getLastMessageEntryId, markActiveStreamBlock, markContentIndex, markLiveStreamBlock, replayPartialBlocks, remountLocalReceipts, shouldAttachSession, type LocalReceipt } from '../utils/chat-attach'
-import { buildPromptImageBlocks, type PromptImageBlock } from '../utils/prompt-images'
+import {
+    buildPromptAttachmentRefs,
+    buildPromptImageBlocks,
+    type PromptImageBlock,
+} from '../utils/prompt-images'
+import {
+    buildAttachmentMarkerLine,
+    extractAttachmentsFromText,
+    formatParsedAttachmentMarker,
+    isSendableImageAttachment,
+} from '../utils/attachment-markers'
 import { blocksTextSignature, hasAssistantTextContent, hasAssistantToolCalls, solidifyAssistantContent } from '../utils/chat-solidify'
 import { findToolBlockInMessages } from '../utils/tool-event-target'
 import { isAbortErrorMessage } from '../utils/chatMessageRender'
@@ -58,9 +68,13 @@ export interface ChatMessage {
 export interface ChatAttachment {
     id: string
     name: string
-    dataUrl: string
     mimeType: string
-    content?: string
+    size: number
+    url?: string
+    path?: string
+    previewUrl?: string
+    pendingFile?: File
+    uploading?: boolean
 }
 
 export interface LiveToolPatch {
@@ -502,10 +516,16 @@ function enqueuePendingItem(
     const imageCount = images?.length ?? 0
     const existingIdx = sd.pendingQueue.findIndex(entry => entry.id === id)
     if (existingIdx >= 0) {
-        // WS 快照早于 HTTP 响应落地时补挂本机缩略图副本，不重复新增条目
-        if (imageCount > 0 && !sd.pendingQueue[existingIdx].images?.length) {
+        // WS 快照早于 HTTP 响应落地时补挂本机缩略图，不重复新增条目
+        const cur = sd.pendingQueue[existingIdx]
+        const needImages = imageCount > 0 && !cur.images?.length
+        if (needImages) {
             const next = [...sd.pendingQueue]
-            next[existingIdx] = { ...next[existingIdx], imageCount, images }
+            next[existingIdx] = {
+                ...cur,
+                imageCount,
+                images,
+            }
             sd.pendingQueue = next
         }
         return
@@ -521,6 +541,23 @@ function enqueuePendingItem(
             timestamp: Date.now(),
         },
     ]
+}
+
+/** 将已上传非图片附件的标准标记行追加到消息文本末尾（send/steer/follow 共用，避免本地附件侧表） */
+function appendAttachmentMarkersText(text: string, attachments?: ChatAttachment[]): string {
+    const uploadedNonImages = (attachments ?? []).filter(
+        (a) => Boolean(a?.url) && !isSendableImageAttachment(a.name, a.mimeType, a.size),
+    )
+    if (uploadedNonImages.length === 0) return text
+    const markerLines = uploadedNonImages.map((a) =>
+        buildAttachmentMarkerLine({
+            name: a.name,
+            size: a.size,
+            path: a.path || a.url!,
+            url: a.url!,
+        }),
+    )
+    return text ? `${text}\n${markerLines.join('\n')}` : markerLines.join('\n')
 }
 
 
@@ -554,10 +591,11 @@ const sendMessage = async (message?: string, attachments?: ChatAttachment[], ses
 
     const text = message || ''
     const imageBlocks = buildPromptImageBlocks(attachments)
+    const attachmentRefs = buildPromptAttachmentRefs(attachments)
 
-    if (!text.trim() && imageBlocks.length === 0) {
+    if (!text.trim() && imageBlocks.length === 0 && attachmentRefs.length === 0) {
         if (attachments && attachments.length > 0) {
-            useToast().error('Invalid image attachment format', 5000)
+            useToast().error('Invalid attachment format', 5000)
         }
         return
     }
@@ -565,27 +603,28 @@ const sendMessage = async (message?: string, attachments?: ChatAttachment[], ses
     const sessionData = getSessionData(targetKey)
     const sessionId = targetKey
 
-    // Prepare optimistic content (text + images)
-    let optimisticContent: any = text
+    // 乐观用户气泡文本：为非图片附件追加标准锚定标记行，使乐观气泡立即渲染附件卡片（与落盘回显一致）
+    const optimisticText = appendAttachmentMarkersText(text, attachments)
+
+    // Prepare optimistic content (text + URL images)
+    let optimisticContent: any = optimisticText
     if (imageBlocks.length > 0) {
         const blocks: any[] = []
-        if (text) {
-            blocks.push({ type: 'text', text })
+        if (optimisticText) {
+            blocks.push({ type: 'text', text: optimisticText })
         }
         for (const img of imageBlocks) {
             blocks.push({
                 type: 'image',
-                mimeType: img.source.mediaType,
-                data: img.source.data,
+                mimeType: img.mimeType,
+                url: img.url,
+                data: '',
             })
         }
         optimisticContent = blocks
     }
 
     // Add user message to per-session data
-    // `!!`（排除出上下文）跳过乐观 user 气泡：回执由 bash-receipt 独立气泡承载，
-    // 乐观气泡会在 done 重拉后被冲掉形成第二处闪现；`!` 保留（被重拉落位的
-    // durable "$ cmd\n输出" 消息无缝替换）
     if (!text.trim().startsWith('!!')) {
         sessionData.chatMessages = [...sessionData.chatMessages, {
             role: 'user',
@@ -595,9 +634,8 @@ const sendMessage = async (message?: string, attachments?: ChatAttachment[], ses
         }]
     }
 
-    // 在途本地发送登记：本 run 的 user 回显凭乐观气泡覆盖，避免在乐观气泡之外补双气泡。
-    // 整体替换：新 run 起旧 run 的在途文本已死（其回显要么已处理要么永不到来）
-    sessionData.inFlightSendTexts = [buildUserEchoKey(text, imageBlocks.length)]
+    // 在途本地发送登记：归一化 (plainText, imageCount, attachmentCount)，与服务端追加标记行后的回显精确匹配，杜绝双气泡
+    sessionData.inFlightSendTexts = [buildUserEchoKey(text, imageBlocks.length, attachmentRefs.length)]
 
     const runId = generateUUID()
     clearDeltaBuffer(targetKey)
@@ -611,6 +649,9 @@ const sendMessage = async (message?: string, attachments?: ChatAttachment[], ses
     if (imageBlocks.length > 0) {
         body.images = imageBlocks
     }
+    if (attachmentRefs.length > 0) {
+        body.attachments = attachmentRefs
+    }
     // 覆盖的模型格式见 splitModelId
     if (overrides?.model) {
         const split = splitModelId(overrides.model)
@@ -619,7 +660,7 @@ const sendMessage = async (message?: string, attachments?: ChatAttachment[], ses
             body.model = split.model
         }
     }
-    const RESERVED_PROMPT_KEYS = new Set(['prompt', 'images', 'provider', 'model', 'thinkingLevel'])
+    const RESERVED_PROMPT_KEYS = new Set(['prompt', 'images', 'attachments', 'provider', 'model', 'thinkingLevel'])
     if (overrides) {
         for (const [k, v] of Object.entries(overrides)) {
             if (RESERVED_PROMPT_KEYS.has(k) || v === undefined) continue
@@ -1359,16 +1400,15 @@ const steerMessage = async (
     }
 
     const imageBlocks = buildPromptImageBlocks(attachments)
-    if (!message.trim() && imageBlocks.length === 0) {
+    const attachmentRefs = buildPromptAttachmentRefs(attachments)
+    if (!message.trim() && imageBlocks.length === 0 && attachmentRefs.length === 0) {
         if (attachments && attachments.length > 0) {
-            useToast().error('Invalid image attachment format', 5000)
+            useToast().error('Invalid attachment format', 5000)
         }
         return false
     }
 
     try {
-        // 打断注入：服务端入 steering 队列，当前 run 内被消费；
-        // 入队成功返回服务端账本签发的 entryId（凭它做单条删除/对账）
         const payload: Record<string, unknown> = {
             text: message,
             requestId: createRuntimeId('req'),
@@ -1376,13 +1416,15 @@ const steerMessage = async (
         if (imageBlocks.length > 0) {
             payload.images = imageBlocks
         }
+        if (attachmentRefs.length > 0) {
+            payload.attachments = attachmentRefs
+        }
         const result = await apiPost<{ id?: string | null; queueRev?: number }>(`/api/chat/${targetKey}/steer`, payload)
         if (!result?.id) return true // 未入队（扩展命令被立即执行）：无排队气泡，消息已生效
-        enqueuePendingItem(targetKey, result.id, message, 'steer', result.queueRev, imageBlocks)
+        const optimisticText = appendAttachmentMarkersText(message, attachments)
+        enqueuePendingItem(targetKey, result.id, optimisticText, 'steer', result.queueRev, imageBlocks)
     } catch (err: any) {
         console.error('Failed to steer:', err)
-        // 404/409 是 api-client 的静默错误码（无全局 toast），此处显式提示；
-        // 其余失败 api-client 已 toast 过，不重复弹。调用方按 false 恢复输入框文本
         if ([404, 409].includes(err?.code)) {
             useToast().error(err?.message, 5000)
         }
@@ -1404,21 +1446,24 @@ const followMessage = async (
     }
 
     const imageBlocks = buildPromptImageBlocks(attachments)
-    if (!message.trim() && imageBlocks.length === 0) {
+    const attachmentRefs = buildPromptAttachmentRefs(attachments)
+    if (!message.trim() && imageBlocks.length === 0 && attachmentRefs.length === 0) {
         if (attachments && attachments.length > 0) {
-            useToast().error('Invalid image attachment format', 5000)
+            useToast().error('Invalid attachment format', 5000)
         }
         return false
     }
 
     try {
-        // 控制面：排队到当前 run 结束后再投递；转正信号同 steer（回显 + 服务端快照修正）
         const payload: Record<string, unknown> = {
             text: message,
             requestId: createRuntimeId('req'),
         }
         if (imageBlocks.length > 0) {
             payload.images = imageBlocks
+        }
+        if (attachmentRefs.length > 0) {
+            payload.attachments = attachmentRefs
         }
         const result = await apiPost<{
             id?: string | null
@@ -1429,14 +1474,13 @@ const followMessage = async (
         if (typeof result?.reason === 'string' && result.reason.trim()) {
             useToast().info(result.reason.trim(), 3000)
         }
-        // 未入队（扩展命令被立即执行）或由扩展自有 UI 管理排队（managedExternally）：不重复登记核心 PendingQueueBar
         if (result?.managedExternally) {
-            // 扩展接管排队时立即向后端同步一次消息流，确保刚提交的用户消息气泡即刻可见
             void refreshSettledMessages(targetKey)
             return true
         }
         if (!result?.id) return true
-        enqueuePendingItem(targetKey, result.id, message, 'follow', result.queueRev, imageBlocks)
+        const optimisticText = appendAttachmentMarkersText(message, attachments)
+        enqueuePendingItem(targetKey, result.id, optimisticText, 'follow', result.queueRev, imageBlocks)
     } catch (err: any) {
         console.error('Failed to follow-up:', err)
         if ([404, 409].includes(err?.code)) {
@@ -1612,24 +1656,26 @@ const editMessage = async (entryId: string, newText: string, sessionKey?: string
 
     const editTarget = sessionData.chatMessages.find(m => m.entryId === entryId)
     const editImageCount = extractUserImageCount(editTarget?.content)
+    const origParsedAtts = extractAttachmentsFromText(extractUserText(editTarget?.content)).attachments
+    const preservedMarkerLines = origParsedAtts.map((att) => formatParsedAttachmentMarker(att))
+    const optimisticEditedText = preservedMarkerLines.length > 0
+        ? (newText ? `${newText}\n${preservedMarkerLines.join('\n')}` : preservedMarkerLines.join('\n'))
+        : newText
 
     beginBranchRewriteSSE(targetKey, {
         snapshot,
-        // 回显守卫文本：/edit 以新文本（并保留原图）重发，同内容撞车时凭此跳过回显处理
-        inFlightEchoText: buildUserEchoKey(newText, editImageCount),
+        // 回显守卫文本：/edit 保留原图与原非图片附件标记，归一化指纹匹配避免双气泡
+        inFlightEchoText: buildUserEchoKey(newText, editImageCount, origParsedAtts.length),
         beginOptimistic: (sd) => {
-            // Keep the user message but update its text, remove everything after it
             const entryIndex = sd.chatMessages.findIndex(m => m.entryId === entryId)
             if (entryIndex >= 0) {
-                // 保留原多模态消息中的图片块（与服务端 /edit 保留原图语义一致），避免编辑后乐观气泡丢图
                 const prevContent = sd.chatMessages[entryIndex].content
                 const preservedImages = Array.isArray(prevContent)
                     ? prevContent.filter((b: any) => b && typeof b === 'object' && b.type === 'image')
                     : []
                 sd.chatMessages[entryIndex].content = preservedImages.length > 0
-                    ? [{ type: 'text', text: newText }, ...preservedImages]
-                    : newText
-                // Remove all messages after the user message (assistant responses on this branch)
+                    ? [{ type: 'text', text: optimisticEditedText }, ...preservedImages]
+                    : optimisticEditedText
                 sd.chatMessages = sd.chatMessages.slice(0, entryIndex + 1)
             }
         },
