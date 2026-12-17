@@ -348,8 +348,8 @@ const triggerFileInput = () => {
 
 const hasUploadingAttachments = computed(() => attachments.value.some((att) => att.uploading === true))
 
-const attachmentPreviewSrc = (att: { previewUrl?: string; url?: string }) =>
-    att.previewUrl || (att.url ? resolveMediaUrl(att.url, settingsStore.apiBaseUrl) : '')
+const attachmentPreviewSrc = (att: { previewUrl?: string; url?: string }): string =>
+    att.previewUrl || (att.url ? resolveMediaUrl(att.url, settingsStore.apiBaseUrl) : '') || ''
 
 const handleFileChange = (e: Event) => {
     const target = e.target as HTMLInputElement
