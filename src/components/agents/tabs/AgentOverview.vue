@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, onDeactivated, onBeforeUnmount } from 'vue'
+import { computed, ref } from 'vue'
 import { useToast } from '../../../composables/useToast'
 
 import { useModelsState } from '../../../composables/useModelsState'
@@ -8,10 +8,9 @@ import { useI18n } from 'vue-i18n'
 import {
     FingerPrintIcon,
     ExclamationTriangleIcon,
-    CpuChipIcon,
-    ChevronUpIcon,
 } from '@heroicons/vue/24/outline'
-import ModelSelectMenuContent from '../../models/ModelSelectMenuContent.vue'
+import ModelSelectDropdown from '../../models/ModelSelectDropdown.vue'
+import { isModelAvailable } from '../../models/model-label'
 import WorkspaceBindDialog from '../../workspace/WorkspaceBindDialog.vue'
 import { useWorkspaceTree } from '../../../composables/useWorkspaceTree'
 import { useWorkspaceGit } from '../../../composables/useWorkspaceGit'
@@ -74,6 +73,27 @@ const onWorkspaceUpdated = async () => {
 
 
 
+// 局部工厂：统一智能体单字段 PATCH + 错误 toast 样板
+async function patchAgent(patch: Partial<Omit<AgentInfo, 'id' | 'maxTurns'>> & { maxTurns?: number | null }) {
+    try {
+        await agentsState.updateAgent({ agentId: props.agent.id, ...patch })
+    } catch (err: any) {
+        toast.error(err.message || String(err))
+    }
+}
+
+function makeAgentSetting<
+    K extends 'defaultThinkingLevel' | 'steeringMode' | 'followUpMode' | 'afterFailedRun' | 'toolExecution' | 'modelScope',
+>(
+    key: K,
+    fallback: NonNullable<AgentInfo[K]>,
+) {
+    return computed<NonNullable<AgentInfo[K]>>({
+        get: () => props.agent?.[key] ?? fallback,
+        set: (val) => void patchAgent({ [key]: val } as Partial<Omit<AgentInfo, 'id' | 'maxTurns'>>),
+    })
+}
+
 // Current model binding — uses agent.defaultModel via updateAgent API
 const currentModel = computed({
     get: () => {
@@ -82,208 +102,40 @@ const currentModel = computed({
         }
         return ''
     },
-    set: async (val: string) => {
-        try {
-            const [provider, ...rest] = val.split('/')
-            const model = rest.join('/')
-            await agentsState.updateAgent({
-                agentId: props.agent.id,
-                defaultModel: model,
-                defaultProvider: provider
-            })
-        } catch (err: any) {
-            toast.error(err.message || String(err))
-        }
+    set: (val: string) => {
+        const [provider, ...rest] = val.split('/')
+        const model = rest.join('/')
+        void patchAgent({ defaultModel: model, defaultProvider: provider })
     }
 })
 
 // Top-level alias so Vue auto-unwraps in template
 const availableModels = modelsState.availableModels
 
-const isCurrentModelAvailable = computed(() => {
-    const val = currentModel.value
-    if (!val) return true
-    for (const group of availableModels.value) {
-        if (group.models.some((m: any) => `${group.provider}/${m.id}` === val)) return true
-    }
-    return false
-})
-
-const modelDropdownOpen = ref(false)
-const modelDropdownRef = ref<HTMLElement | null>(null)
-const modelTriggerRef = ref<HTMLElement | null>(null)
-const modelDropdownStyle = ref<Record<string, string>>({})
-
-const currentModelLabel = computed(() => {
-    const val = currentModel.value
-    if (!val) return t('agent.selectModel')
-
-    for (const group of availableModels.value) {
-        const matched = group.models.find((m: any) => `${group.provider}/${m.id}` === val)
-        if (matched) return matched.name
-    }
-
-    return `${val} (${t('agent.unknownModel')})`
-})
-
-const updateModelDropdownPosition = () => {
-    if (window.innerWidth >= 640) {
-        modelDropdownStyle.value = {}
-        return
-    }
-
-    const rect = modelTriggerRef.value?.getBoundingClientRect()
-    if (!rect) return
-
-    modelDropdownStyle.value = {
-        bottom: `${window.innerHeight - rect.top + 8}px`
-    }
-}
-
-let dropdownListenersBound = false
-
-const bindDropdownListeners = () => {
-    if (dropdownListenersBound) return
-    dropdownListenersBound = true
-    document.addEventListener('click', handleDocumentClick)
-    window.addEventListener('resize', handleViewportChange)
-    window.addEventListener('scroll', handleViewportChange, true)
-}
-
-const unbindDropdownListeners = () => {
-    if (!dropdownListenersBound) return
-    dropdownListenersBound = false
-    document.removeEventListener('click', handleDocumentClick)
-    window.removeEventListener('resize', handleViewportChange)
-    window.removeEventListener('scroll', handleViewportChange, true)
-}
-
-const closeModelDropdown = () => {
-    modelDropdownOpen.value = false
-    unbindDropdownListeners()
-}
-
-const toggleModelDropdown = () => {
-    if (modelDropdownOpen.value) {
-        closeModelDropdown()
-    } else {
-        modelDropdownOpen.value = true
-        updateModelDropdownPosition()
-        bindDropdownListeners()
-    }
-}
+const isCurrentModelAvailable = computed(() =>
+    isModelAvailable(availableModels.value, currentModel.value),
+)
 
 const handleAgentModelSelect = (modelId: string) => {
-    closeModelDropdown()
     currentModel.value = modelId
 }
 
-const handleDocumentClick = (event: MouseEvent) => {
-    const target = event.target as Node | null
-    if (!modelDropdownOpen.value || !target) return
-    if (!modelDropdownRef.value?.contains(target)) {
-        closeModelDropdown()
-    }
-}
+// 队列/执行/范围/思考等级回退值对齐服务端 DEFAULT_AGENT_CONFIG / 框架默认
+// （steering/followUp 缺省 one-at-a-time，afterFailedRun 缺省 keep，toolExecution 缺省 parallel，modelScope 缺省 session）
+const defaultThinkingLevel = makeAgentSetting('defaultThinkingLevel', 'high')
+const steeringMode = makeAgentSetting('steeringMode', 'one-at-a-time')
+const followUpMode = makeAgentSetting('followUpMode', 'one-at-a-time')
+const afterFailedRun = makeAgentSetting('afterFailedRun', 'keep')
+const toolExecution = makeAgentSetting('toolExecution', 'parallel')
+const modelScope = makeAgentSetting('modelScope', 'session')
 
-const handleViewportChange = () => {
-    if (modelDropdownOpen.value) {
-        updateModelDropdownPosition()
-    }
-}
-
-onDeactivated(closeModelDropdown)
-onBeforeUnmount(closeModelDropdown)
-
-
-const defaultThinkingLevel = computed({
-    get: () => props.agent?.defaultThinkingLevel || 'high',
-    set: async (val: string) => {
-        try {
-            await agentsState.updateAgent({
-                agentId: props.agent.id,
-                defaultThinkingLevel: val
-            })
-        } catch (err: any) {
-            toast.error(err.message || String(err))
-        }
-    }
-})
-
-// 队列/执行模式回退值对齐服务端 DEFAULT_AGENT_CONFIG / 框架默认
-// （steering/followUp 缺省 one-at-a-time，toolExecution 缺省 parallel）
-const steeringMode = computed({
-    get: () => props.agent?.steeringMode || 'one-at-a-time',
-    set: async (val: string) => {
-        try {
-            await agentsState.updateAgent({
-                agentId: props.agent.id,
-                steeringMode: val
-            })
-        } catch (err: any) {
-            toast.error(err.message || String(err))
-        }
-    }
-})
-
-const followUpMode = computed({
-    get: () => props.agent?.followUpMode || 'one-at-a-time',
-    set: async (val: string) => {
-        try {
-            await agentsState.updateAgent({
-                agentId: props.agent.id,
-                followUpMode: val
-            })
-        } catch (err: any) {
-            toast.error(err.message || String(err))
-        }
-    }
-})
-
-// 回退值对齐服务端 DEFAULT_AGENT_CONFIG（afterFailedRun 缺省 keep：对齐上游 pi 默认，
-// run 失败后排队消息留队等下一条输入到达；可在面板切 continue 自动续跑 / withdraw 撤回）
-const afterFailedRun = computed({
-    get: () => props.agent?.afterFailedRun || 'keep',
-    set: async (val: string) => {
-        try {
-            await agentsState.updateAgent({
-                agentId: props.agent.id,
-                afterFailedRun: val
-            })
-        } catch (err: any) {
-            toast.error(err.message || String(err))
-        }
-    }
-})
-
-const toolExecution = computed({
-    get: () => props.agent?.toolExecution || 'parallel',
-    set: async (val: string) => {
-        try {
-            await agentsState.updateAgent({
-                agentId: props.agent.id,
-                toolExecution: val
-            })
-        } catch (err: any) {
-            toast.error(err.message || String(err))
-        }
-    }
-})
-
-// 崩溃重启上限（服务端默认 5）。数字输入的清空/非整数值不落盘（v-model.number
-// 清空得 ''，非法输入不发请求，输入框随后由服务端回显值拉回真值）。
+// 崩溃重启上限（服务端默认 5）。数字输入的清空/非整数值不落盘（v-model.number.lazy
+// 仅在 change 时触达，清空得 ''，非法输入不发请求，输入框随后由服务端回显值拉回真值）。
 const restartLimit = computed({
     get: () => props.agent?.restartLimit ?? 5,
-    set: async (val: number | '') => {
+    set: (val: number | '') => {
         if (typeof val !== 'number' || !Number.isInteger(val) || val <= 0) return
-        try {
-            await agentsState.updateAgent({
-                agentId: props.agent.id,
-                restartLimit: val
-            })
-        } catch (err: any) {
-            toast.error(err.message || String(err))
-        }
+        void patchAgent({ restartLimit: val })
     }
 })
 
@@ -329,41 +181,28 @@ const maxTurns = computed({
     }
 })
 
-// 模型/思考档位生效范围：session = 切换后全部分支生效；branch = 各分支独立记忆
-const modelScope = computed({
-    get: () => props.agent?.modelScope || 'session',
-    set: async (val: string) => {
-        try {
-            await agentsState.updateAgent({
-                agentId: props.agent.id,
-                modelScope: val
-            })
-        } catch (err: any) {
-            toast.error(err.message || String(err))
-        }
-    }
+// 崩溃恢复策略（agent 重新打开时对崩溃遗留任务的处理；回退值对齐服务端/框架默认 resume）
+const startupInterruptedTasks = computed<'settle' | 'resume'>({
+    get: () => props.agent?.startup?.interruptedForegroundTasks || 'resume',
+    set: (val) => void patchAgent({ startup: { interruptedForegroundTasks: val } })
 })
 
-// 崩溃恢复策略（agent 重新打开时对崩溃遗留任务的处理；回退值对齐服务端/框架默认 resume）
-const startupInterruptedTasks = computed({
-    get: () => props.agent?.startup?.interruptedForegroundTasks || 'resume',
-    set: async (val: string) => {
-        try {
-            await agentsState.updateAgent({
-                agentId: props.agent.id,
-                startup: { interruptedForegroundTasks: val }
-            })
-        } catch (err: any) {
-            toast.error(err.message || String(err))
-        }
-    }
-})
+/** number input 清空时 v-model.number 会得到 ''，统一归一为 null（显式通知服务端删键回落默认） */
+const toNumOrNull = (v: number | '' | undefined): number | null =>
+    (v === undefined || v === '' || Number.isNaN(v)) ? null : v
+
+/** 非负安全整数校验（允许 null 表示删键回落默认）；非法值就地 toast 提示并阻断提交 */
+const checkNonNegativeIntOrNull = (v: number | null, label: string): boolean => {
+    if (v === null || (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0)) return true
+    toast.error(`${label}: 必须为 >= 0 的整数`)
+    return false
+}
 
 const compactionModal = ref<HTMLDialogElement | null>(null)
 const compactionSettings = ref<{
     enabled: boolean;
-    reserveTokens: number;
-    keepRecentTokens: number;
+    reserveTokens: number | '';
+    keepRecentTokens: number | '';
 }>({
     enabled: false,
     reserveTokens: 16384,
@@ -383,16 +222,17 @@ const openCompactionModal = () => {
 
 const saveCompaction = async () => {
     try {
-        // 主字段归一：清空 = 省略该字段（服务端 deepMerge 保持已存值；从未存过则框架
-        // 默认生效），避免 v-model.number 清空后拿到 '' 原样落盘（'' 在阈值算式里按 0 计）
-        const reserveTokens = toNumOrUndefined(compactionSettings.value.reserveTokens)
-        const keepRecentTokens = toNumOrUndefined(compactionSettings.value.keepRecentTokens)
+        // 空输入框显式发送 null 给服务端删键回落默认（不再静默省略导致旧值复活）
+        const reserveTokens = toNumOrNull(compactionSettings.value.reserveTokens)
+        const keepRecentTokens = toNumOrNull(compactionSettings.value.keepRecentTokens)
+        if (!checkNonNegativeIntOrNull(reserveTokens, t('agent.compactionReserveTokens'))) return
+        if (!checkNonNegativeIntOrNull(keepRecentTokens, t('agent.compactionKeepRecentTokens'))) return
         await agentsState.updateAgent({
             agentId: props.agent.id,
             compaction: {
                 enabled: compactionSettings.value.enabled,
-                ...(reserveTokens !== undefined ? { reserveTokens } : {}),
-                ...(keepRecentTokens !== undefined ? { keepRecentTokens } : {})
+                reserveTokens,
+                keepRecentTokens,
             }
         })
         toast.success(t('common.savedSuccess'))
@@ -405,19 +245,15 @@ const saveCompaction = async () => {
 const retryModal = ref<HTMLDialogElement | null>(null)
 const retrySettings = ref<{
     enabled: boolean;
-    maxRetries: number;
-    baseDelayMs: number;
-    maxAgentDelayMs: number;
+    maxRetries: number | '';
+    baseDelayMs: number | '';
+    maxAgentDelayMs: number | '';
 }>({
     enabled: true,
     maxRetries: 3,
     baseDelayMs: 2000,
     maxAgentDelayMs: 60000
 })
-
-/** number input 清空时 v-model.number 会得到 ''，统一归一为 undefined（不写该字段） */
-const toNumOrUndefined = (v: number | '' | undefined): number | undefined =>
-    (v === undefined || v === '' || Number.isNaN(v)) ? undefined : v
 
 const openRetryModal = () => {
     // 回退值对齐 pi DEFAULT_RETRY_POLICY（enabled/maxRetries/baseDelayMs 与
@@ -434,17 +270,20 @@ const openRetryModal = () => {
 
 const saveRetry = async () => {
     try {
-        // 主字段归一：清空 = 省略该字段（服务端 deepMerge 保持已存值；从未存过则 pi 默认生效）
-        const maxRetries = toNumOrUndefined(retrySettings.value.maxRetries)
-        const baseDelayMs = toNumOrUndefined(retrySettings.value.baseDelayMs)
-        const maxAgentDelayMs = toNumOrUndefined(retrySettings.value.maxAgentDelayMs)
+        // 空输入框显式发送 null 给服务端删键回落默认（不再静默省略导致旧值复活）
+        const maxRetries = toNumOrNull(retrySettings.value.maxRetries)
+        const baseDelayMs = toNumOrNull(retrySettings.value.baseDelayMs)
+        const maxAgentDelayMs = toNumOrNull(retrySettings.value.maxAgentDelayMs)
+        if (!checkNonNegativeIntOrNull(maxRetries, t('agent.retryMaxRetries'))) return
+        if (!checkNonNegativeIntOrNull(baseDelayMs, t('agent.retryBaseDelayMs'))) return
+        if (!checkNonNegativeIntOrNull(maxAgentDelayMs, t('agent.retryMaxAgentDelayMs'))) return
         await agentsState.updateAgent({
             agentId: props.agent.id,
             retry: {
                 enabled: retrySettings.value.enabled,
-                ...(maxRetries !== undefined ? { maxRetries } : {}),
-                ...(baseDelayMs !== undefined ? { baseDelayMs } : {}),
-                ...(maxAgentDelayMs !== undefined ? { maxAgentDelayMs } : {})
+                maxRetries,
+                baseDelayMs,
+                maxAgentDelayMs,
             }
         })
         toast.success(t('common.savedSuccess'))
@@ -456,9 +295,9 @@ const saveRetry = async () => {
 
 const progressModal = ref<HTMLDialogElement | null>(null)
 const progressSettings = ref<{
-    partialIntervalMs: number;
-    outputIntervalMs: number;
-    persistWithinMs: number;
+    partialIntervalMs: number | '';
+    outputIntervalMs: number | '';
+    persistWithinMs: number | '';
 }>({
     partialIntervalMs: 100,
     outputIntervalMs: 100,
@@ -479,16 +318,19 @@ const openProgressModal = () => {
 
 const saveProgress = async () => {
     try {
-        // 主字段归一：清空 = 省略该字段（服务端 deepMerge 保持已存值；从未存过则框架默认生效）
-        const partialIntervalMs = toNumOrUndefined(progressSettings.value.partialIntervalMs)
-        const outputIntervalMs = toNumOrUndefined(progressSettings.value.outputIntervalMs)
-        const persistWithinMs = toNumOrUndefined(progressSettings.value.persistWithinMs)
+        // 空输入框显式发送 null 给服务端删键回落默认（不再静默省略导致旧值复活）
+        const partialIntervalMs = toNumOrNull(progressSettings.value.partialIntervalMs)
+        const outputIntervalMs = toNumOrNull(progressSettings.value.outputIntervalMs)
+        const persistWithinMs = toNumOrNull(progressSettings.value.persistWithinMs)
+        if (!checkNonNegativeIntOrNull(partialIntervalMs, t('agent.progressPartialIntervalMs'))) return
+        if (!checkNonNegativeIntOrNull(outputIntervalMs, t('agent.progressOutputIntervalMs'))) return
+        if (!checkNonNegativeIntOrNull(persistWithinMs, t('agent.progressPersistWithinMs'))) return
         await agentsState.updateAgent({
             agentId: props.agent.id,
             progress: {
-                ...(partialIntervalMs !== undefined ? { partialIntervalMs } : {}),
-                ...(outputIntervalMs !== undefined ? { outputIntervalMs } : {}),
-                ...(persistWithinMs !== undefined ? { persistWithinMs } : {})
+                partialIntervalMs,
+                outputIntervalMs,
+                persistWithinMs,
             }
         })
         toast.success(t('common.savedSuccess'))
@@ -565,27 +407,14 @@ const handleDeleteAgent = async () => {
                         <li class="flex items-center justify-between p-4 bg-base-200">
                             <span class="w-32 shrink-0 font-medium text-base-content/90">{{ $t('agent.mainModel') }}</span>
 
-                            <div ref="modelDropdownRef" class="flex-1 min-w-0 max-w-[250px] flex flex-col items-end gap-1 relative">
-                                <button ref="modelTriggerRef" @click.stop="toggleModelDropdown"
-                                    class="btn btn-ghost btn-sm gap-2 font-normal rounded-full border border-base-content/20 hover:border-base-content/40 hover:bg-base-300 transition-all w-full justify-between"
-                                    :title="$t('agent.selectModel')">
-                                    <span class="flex items-center gap-2 min-w-0 flex-1">
-                                        <CpuChipIcon class="h-4 w-4 shrink-0" />
-                                        <span class="truncate">{{ currentModelLabel }}</span>
-                                    </span>
-                                    <ChevronUpIcon class="h-3 w-3 shrink-0 opacity-50 transition-transform"
-                                        :class="{ 'rotate-180': modelDropdownOpen }" />
-                                </button>
-
-                                <div v-if="modelDropdownOpen" :style="modelDropdownStyle"
-                                    class="fixed left-4 right-4 shadow-xl bg-base-100 rounded-box border border-base-300 z-[120] max-h-96 overflow-hidden flex flex-col sm:absolute sm:left-auto sm:right-0 sm:top-full sm:mt-2 sm:w-[22rem] sm:max-w-[calc(100vw-2rem)]">
-                                    <ModelSelectMenuContent
-                                        :available-models="availableModels"
-                                        :current-model="currentModel"
-                                        :show-unknown-current="!isCurrentModelAvailable && !!currentModel"
-                                        @select="handleAgentModelSelect" />
-                                </div>
-                            </div>
+                            <ModelSelectDropdown :available-models="availableModels"
+                                :model-value="currentModel"
+                                variant="pill"
+                                :placeholder="$t('agent.selectModel')"
+                                :title="$t('agent.selectModel')"
+                                :unknown-suffix="$t('agent.unknownModel')"
+                                :show-unknown-current="!isCurrentModelAvailable && !!currentModel"
+                                @select="handleAgentModelSelect" />
                         </li>
                         <li class="flex items-center justify-between p-4 bg-base-200">
                             <span class="w-32 shrink-0 font-medium text-base-content/90">{{ $t('chat.thinkingLevel') }}</span>
@@ -632,7 +461,7 @@ const handleDeleteAgent = async () => {
                         <li class="flex items-center justify-between p-4 bg-base-200">
                             <span class="w-32 shrink-0 font-medium text-base-content/90">{{ $t('agent.restartLimit') }}</span>
                             <div class="flex-1 max-w-[250px] flex flex-col items-end gap-1">
-                                <input v-model.number="restartLimit" type="number" min="1" step="1"
+                                <input v-model.number.lazy="restartLimit" type="number" min="1" step="1"
                                     class="input input-bordered input-sm w-24 text-right font-sans" />
                             </div>
                         </li>
@@ -703,7 +532,7 @@ const handleDeleteAgent = async () => {
                         <label class="label">
                             <span class="label-text">{{ $t('agent.compactionReserveTokens') }}</span>
                         </label>
-                        <input type="number" v-model.number="compactionSettings.reserveTokens"
+                        <input type="number" min="0" step="1" v-model.number="compactionSettings.reserveTokens"
                             class="input input-bordered w-full" :disabled="!compactionSettings.enabled" />
                     </div>
 
@@ -711,7 +540,7 @@ const handleDeleteAgent = async () => {
                         <label class="label">
                             <span class="label-text">{{ $t('agent.compactionKeepRecentTokens') }}</span>
                         </label>
-                        <input type="number" v-model.number="compactionSettings.keepRecentTokens"
+                        <input type="number" min="0" step="1" v-model.number="compactionSettings.keepRecentTokens"
                             class="input input-bordered w-full" :disabled="!compactionSettings.enabled" />
                     </div>
 
@@ -743,7 +572,7 @@ const handleDeleteAgent = async () => {
                         <label class="label">
                             <span class="label-text">{{ $t('agent.retryMaxRetries') }}</span>
                         </label>
-                        <input type="number" v-model.number="retrySettings.maxRetries"
+                        <input type="number" min="0" step="1" v-model.number="retrySettings.maxRetries"
                             class="input input-bordered w-full" :disabled="!retrySettings.enabled" />
                     </div>
 
@@ -751,7 +580,7 @@ const handleDeleteAgent = async () => {
                         <label class="label">
                             <span class="label-text">{{ $t('agent.retryBaseDelayMs') }}</span>
                         </label>
-                        <input type="number" v-model.number="retrySettings.baseDelayMs"
+                        <input type="number" min="0" step="1" v-model.number="retrySettings.baseDelayMs"
                             class="input input-bordered w-full" :disabled="!retrySettings.enabled" />
                     </div>
 
@@ -759,7 +588,7 @@ const handleDeleteAgent = async () => {
                         <label class="label">
                             <span class="label-text">{{ $t('agent.retryMaxAgentDelayMs') }}</span>
                         </label>
-                        <input type="number" v-model.number="retrySettings.maxAgentDelayMs"
+                        <input type="number" min="0" step="1" v-model.number="retrySettings.maxAgentDelayMs"
                             class="input input-bordered w-full" :disabled="!retrySettings.enabled" />
                     </div>
 
@@ -784,7 +613,7 @@ const handleDeleteAgent = async () => {
                         <label class="label">
                             <span class="label-text">{{ $t('agent.progressPartialIntervalMs') }}</span>
                         </label>
-                        <input type="number" v-model.number="progressSettings.partialIntervalMs"
+                        <input type="number" min="0" step="1" v-model.number="progressSettings.partialIntervalMs"
                             class="input input-bordered w-full" />
                     </div>
 
@@ -792,7 +621,7 @@ const handleDeleteAgent = async () => {
                         <label class="label">
                             <span class="label-text">{{ $t('agent.progressOutputIntervalMs') }}</span>
                         </label>
-                        <input type="number" v-model.number="progressSettings.outputIntervalMs"
+                        <input type="number" min="0" step="1" v-model.number="progressSettings.outputIntervalMs"
                             class="input input-bordered w-full" />
                     </div>
 
@@ -800,7 +629,7 @@ const handleDeleteAgent = async () => {
                         <label class="label">
                             <span class="label-text">{{ $t('agent.progressPersistWithinMs') }}</span>
                         </label>
-                        <input type="number" v-model.number="progressSettings.persistWithinMs"
+                        <input type="number" min="0" step="1" v-model.number="progressSettings.persistWithinMs"
                             class="input input-bordered w-full" />
                     </div>
 
@@ -816,7 +645,7 @@ const handleDeleteAgent = async () => {
                 </form>
             </dialog>
 
-            <WorkspaceBindDialog :show="showWorkspaceDialog" :agent-id="agent.id"
+            <WorkspaceBindDialog v-if="showWorkspaceDialog" :show="showWorkspaceDialog" :agent-id="agent.id"
                 @close="showWorkspaceDialog = false" @updated="onWorkspaceUpdated" />
 
             <!-- Danger Zone -->

@@ -1,6 +1,30 @@
-import { generateSecMsGecToken, TRUSTED_CLIENT_TOKEN, CHROMIUM_FULL_VERSION } from './drm.ts'
+import {
+  generateSecMsGecToken,
+  TRUSTED_CLIENT_TOKEN,
+  CHROMIUM_FULL_VERSION,
+  EDGE_TTS_ORIGIN,
+  EDGE_TTS_USER_AGENT
+} from './drm.ts'
 import { isTauri } from '../environment.ts'
 import type { CompressedTTSEngine } from './types'
+
+export const EDGE_TTS_TAURI_ONLY_CODE = 'EDGE_TTS_TAURI_ONLY' as const
+
+export class EdgeTtsTauriOnlyError extends Error {
+  readonly code = EDGE_TTS_TAURI_ONLY_CODE
+
+  constructor() {
+    super('Edge TTS is only supported in the Tauri desktop/mobile app because browsers block custom WebSocket headers. Please switch TTS engine to Voice Gateway in settings.')
+    this.name = 'EdgeTtsTauriOnlyError'
+  }
+}
+
+export function isEdgeTtsTauriOnlyError(err: unknown): err is EdgeTtsTauriOnlyError {
+  return (
+    err instanceof EdgeTtsTauriOnlyError ||
+    (typeof err === 'object' && err !== null && (err as { code?: unknown }).code === EDGE_TTS_TAURI_ONLY_CODE)
+  )
+}
 
 type configure = {
   voice?: string
@@ -45,6 +69,10 @@ class EdgeTTS implements CompressedTTSEngine {
       return null
     }
 
+    if (!isTauri()) {
+      throw new EdgeTtsTauriOnlyError()
+    }
+
     const secToken = await generateSecMsGecToken()
     if (signal?.aborted) {
       return null
@@ -68,180 +96,117 @@ class EdgeTTS implements CompressedTTSEngine {
             }
           `
 
-    if (isTauri()) {
-      // Tauri WebSocket Plugin - allows setting custom headers including User-Agent
-      const module = await import('@tauri-apps/plugin-websocket')
-      const TauriWebSocket = module.default
+    // Tauri WebSocket Plugin - allows setting custom headers including User-Agent & Origin
+    const module = await import('@tauri-apps/plugin-websocket')
+    const TauriWebSocket = module.default
 
-      const ws = await TauriWebSocket.connect(url, {
-        headers: {
-          "Pragma": "no-cache",
-          "Cache-Control": "no-cache",
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36 Edg/144.0.0.0",
-          "Origin": "http://localhost:18081",
-          "Accept-Encoding": "gzip, deflate, br, zstd",
-          "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"
+    const ws = await TauriWebSocket.connect(url, {
+      headers: {
+        "Pragma": "no-cache",
+        "Cache-Control": "no-cache",
+        "User-Agent": EDGE_TTS_USER_AGENT,
+        "Origin": EDGE_TTS_ORIGIN,
+        "Accept-Encoding": "gzip, deflate, br, zstd",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"
+      }
+    })
+
+    if (signal?.aborted) {
+      try {
+        await ws.disconnect()
+      } catch { }
+      return null
+    }
+
+    // Message queue for early messages before handler is set
+    let messageQueue: any[] = []
+    let messageHandler: ((ev: MessageEvent) => void) | null = null
+    let closeHandler: ((ev: CloseEvent) => void) | null = null
+    let pendingClose: CloseEvent | null = null
+    let listenerCleanup: (() => void) | null = null
+
+    const adapter: any = {
+      readyState: 1,
+      send: async (data: string | ArrayBuffer | Uint8Array) => {
+        if (typeof data === 'string') {
+          await ws.send(data)
+        } else if (data instanceof ArrayBuffer) {
+          await ws.send(Array.from(new Uint8Array(data)))
+        } else if ((data as any) instanceof Uint8Array) {
+          await ws.send(Array.from(data))
+        }
+      },
+      close: () => {
+        messageHandler = null
+        messageQueue = []
+        closeHandler = null
+        pendingClose = null
+        adapter.readyState = 3
+        adapter.onerror = null
+        adapter.onclose = null
+        if (listenerCleanup) {
+          try {
+            listenerCleanup()
+          } catch { }
+          listenerCleanup = null
+        }
+        try {
+          Promise.resolve(ws.disconnect()).catch(() => { })
+        } catch { }
+      },
+      set onmessage(handler: ((ev: MessageEvent) => void) | null) {
+        messageHandler = handler
+        if (handler) {
+          while (messageQueue.length > 0) {
+            handler(messageQueue.shift())
+          }
+        }
+      },
+      onerror: null as any,
+      get onclose() {
+        return closeHandler
+      },
+      set onclose(handler: ((ev: CloseEvent) => void) | null) {
+        closeHandler = handler
+        if (handler && pendingClose) {
+          const ev = pendingClose
+          pendingClose = null
+          handler(ev)
+        }
+      }
+    }
+
+    try {
+      listenerCleanup = ws.addListener((msg: any) => {
+        if (msg.type === 'Text') {
+          const event = { data: msg.data } as MessageEvent
+          if (messageHandler) messageHandler(event)
+          else messageQueue.push(event)
+        } else if (msg.type === 'Binary') {
+          const event = { data: new Uint8Array(msg.data).buffer } as MessageEvent
+          if (messageHandler) messageHandler(event)
+          else messageQueue.push(event)
+        } else if (msg.type === 'Close') {
+          adapter.readyState = 3
+          const event = { code: msg.data?.code, reason: msg.data?.reason, wasClean: true } as CloseEvent
+          if (closeHandler) {
+            closeHandler(event)
+          } else {
+            pendingClose = event
+          }
         }
       })
 
       if (signal?.aborted) {
-        try {
-          await ws.disconnect()
-        } catch { }
+        adapter.close()
         return null
       }
 
-      // Message queue for early messages before handler is set
-      let messageQueue: any[] = []
-      let messageHandler: ((ev: MessageEvent) => void) | null = null
-      let closeHandler: ((ev: CloseEvent) => void) | null = null
-      let pendingClose: CloseEvent | null = null
-      let listenerCleanup: (() => void) | null = null
-
-      const adapter: any = {
-        readyState: 1,
-        send: async (data: string | ArrayBuffer | Uint8Array) => {
-          if (typeof data === 'string') {
-            await ws.send(data)
-          } else if (data instanceof ArrayBuffer) {
-            await ws.send(Array.from(new Uint8Array(data)))
-          } else if ((data as any) instanceof Uint8Array) {
-            await ws.send(Array.from(data))
-          }
-        },
-        close: () => {
-          messageHandler = null
-          messageQueue = []
-          closeHandler = null
-          pendingClose = null
-          adapter.readyState = 3
-          adapter.onerror = null
-          adapter.onclose = null
-          if (listenerCleanup) {
-            try {
-              listenerCleanup()
-            } catch { }
-            listenerCleanup = null
-          }
-          try {
-            Promise.resolve(ws.disconnect()).catch(() => { })
-          } catch { }
-        },
-        set onmessage(handler: ((ev: MessageEvent) => void) | null) {
-          messageHandler = handler
-          if (handler) {
-            while (messageQueue.length > 0) {
-              handler(messageQueue.shift())
-            }
-          }
-        },
-        onerror: null as any,
-        get onclose() {
-          return closeHandler
-        },
-        set onclose(handler: ((ev: CloseEvent) => void) | null) {
-          closeHandler = handler
-          if (handler && pendingClose) {
-            const ev = pendingClose
-            pendingClose = null
-            handler(ev)
-          }
-        }
-      }
-
-      try {
-        listenerCleanup = ws.addListener((msg: any) => {
-          if (msg.type === 'Text') {
-            const event = { data: msg.data } as MessageEvent
-            if (messageHandler) messageHandler(event)
-            else messageQueue.push(event)
-          } else if (msg.type === 'Binary') {
-            const event = { data: new Uint8Array(msg.data).buffer } as MessageEvent
-            if (messageHandler) messageHandler(event)
-            else messageQueue.push(event)
-          } else if (msg.type === 'Close') {
-            adapter.readyState = 3
-            const event = { code: msg.data?.code, reason: msg.data?.reason, wasClean: true } as CloseEvent
-            if (closeHandler) {
-              closeHandler(event)
-            } else {
-              pendingClose = event
-            }
-          }
-        })
-
-        if (signal?.aborted) {
-          adapter.close()
-          return null
-        }
-
-        await ws.send(configMessage)
-        return adapter
-      } catch (err) {
-        adapter.close()
-        throw err
-      }
-
-    } else {
-      // Standard WebSocket for browsers
-      const ws = new WebSocket(url)
-      ws.binaryType = 'arraybuffer'
-
-      return new Promise((resolve, reject) => {
-        const cleanupHandshake = () => {
-          signal?.removeEventListener('abort', onAbort)
-        }
-
-        const onAbort = () => {
-          cleanupHandshake()
-          ws.onopen = null
-          ws.onerror = null
-          ws.onclose = null
-          try {
-            ws.close()
-          } catch { }
-          resolve(null)
-        }
-
-        signal?.addEventListener('abort', onAbort, { once: true })
-
-        ws.onopen = () => {
-          cleanupHandshake()
-          if (signal?.aborted) {
-            try {
-              ws.close()
-            } catch { }
-            resolve(null)
-            return
-          }
-          try {
-            ws.send(configMessage)
-          } catch (err) {
-            try {
-              ws.close()
-            } catch { }
-            reject(err)
-            return
-          }
-          resolve(ws)
-        }
-        ws.onerror = () => {
-          cleanupHandshake()
-          if (signal?.aborted) {
-            resolve(null)
-            return
-          }
-          reject(new Error(`WebSocket connection failed`))
-        }
-        ws.onclose = (e) => {
-          cleanupHandshake()
-          if (signal?.aborted) {
-            resolve(null)
-            return
-          }
-          reject(new Error(`WebSocket closed: code=${e.code}, reason=${e.reason || 'none'}`))
-        }
-      })
+      await ws.send(configMessage)
+      return adapter
+    } catch (err) {
+      adapter.close()
+      throw err
     }
   }
 

@@ -643,7 +643,7 @@ const logout = async () => {
             <div class="modal-action">
                 <form method="dialog">
                     <button class="btn btn-ghost mr-2">{{ $t('common.cancel') }}</button>
-                    <button v-if="!editingIsLocal" class="btn btn-primary" @click="saveGatewayForm">{{ $t('gateway.save') }}</button>
+                    <button v-if="!editingIsLocal" type="button" class="btn btn-primary" @click="saveGatewayForm">{{ $t('gateway.save') }}</button>
                 </form>
             </div>
         </div>

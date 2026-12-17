@@ -18,11 +18,15 @@ type StatusCallback = (connected: boolean) => void
 
 let ws: WebSocket | null = null
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+let reconnectAttempt = 0
 let isManualClose = false
 let onMessageFn: MessageCallback | null = null
 let onStatusFn: StatusCallback | null = null
+let lifecycleListenersBound = false
 
-const RECONNECT_DELAY = 5000 // 5 seconds
+const RECONNECT_BASE_DELAY_MS = 2_000
+const RECONNECT_MAX_DELAY_MS = 30_000
+const RECONNECT_JITTER_RATIO = 0.2
 
 // ==================== Helpers ====================
 
@@ -61,22 +65,81 @@ export function getWsUrl(): string {
 
 // ==================== Core ====================
 
-function scheduleReconnect() {
-    if (reconnectTimer) return
-    reconnectTimer = setTimeout(() => {
+function clearReconnectTimer() {
+    if (reconnectTimer) {
+        clearTimeout(reconnectTimer)
         reconnectTimer = null
-        if (onMessageFn && onStatusFn) {
-            connectBrowserWs(onMessageFn, onStatusFn)
-        }
-    }, RECONNECT_DELAY)
+    }
 }
 
-export function connectBrowserWs(onMessage: MessageCallback, onStatus?: StatusCallback) {
-    // Clean up previous connection
-    disconnectBrowserWs()
-    isManualClose = false
-    onMessageFn = onMessage
-    if (onStatus) onStatusFn = onStatus
+function nextReconnectDelay(): number {
+    const expDelay = Math.min(RECONNECT_BASE_DELAY_MS * (2 ** reconnectAttempt), RECONNECT_MAX_DELAY_MS)
+    reconnectAttempt++
+    const jitter = (Math.random() * 2 - 1) * RECONNECT_JITTER_RATIO * expDelay
+    return Math.max(500, Math.min(RECONNECT_MAX_DELAY_MS, Math.round(expDelay + jitter)))
+}
+
+function isDocumentHidden(): boolean {
+    return typeof document !== 'undefined' && document.hidden
+}
+
+function handleVisibilityChange() {
+    if (isDocumentHidden()) {
+        // 切入后台暂停盲重连，等切回前台再立刻恢复
+        clearReconnectTimer()
+        return
+    }
+    if (!isManualClose && onMessageFn && !ws) {
+        clearReconnectTimer()
+        reconnectAttempt = 0
+        openBrowserWs()
+    }
+}
+
+function handleOnline() {
+    if (!isManualClose && onMessageFn && !ws && !isDocumentHidden()) {
+        clearReconnectTimer()
+        reconnectAttempt = 0
+        openBrowserWs()
+    }
+}
+
+function bindLifecycleListeners() {
+    if (lifecycleListenersBound) return
+    lifecycleListenersBound = true
+    if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', handleVisibilityChange)
+    }
+    if (typeof window !== 'undefined') {
+        window.addEventListener('online', handleOnline)
+    }
+}
+
+function unbindLifecycleListeners() {
+    if (!lifecycleListenersBound) return
+    lifecycleListenersBound = false
+    if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
+    if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleOnline)
+    }
+}
+
+function scheduleReconnect() {
+    if (reconnectTimer || isManualClose || !onMessageFn) return
+    if (isDocumentHidden()) return
+    const delay = nextReconnectDelay()
+    reconnectTimer = setTimeout(() => {
+        reconnectTimer = null
+        if (!isManualClose && onMessageFn && !isDocumentHidden()) {
+            openBrowserWs()
+        }
+    }, delay)
+}
+
+function openBrowserWs() {
+    if (isManualClose || !onMessageFn) return
 
     const wsUrl = getWsUrl()
     if (!wsUrl) {
@@ -105,6 +168,7 @@ export function connectBrowserWs(onMessage: MessageCallback, onStatus?: StatusCa
 
     socket.onopen = () => {
         if (ws !== socket) return
+        reconnectAttempt = 0
         console.log('[notify-client] Connected! Listening for events...')
         if (onStatusFn) onStatusFn(true)
     }
@@ -128,6 +192,8 @@ export function connectBrowserWs(onMessage: MessageCallback, onStatus?: StatusCa
         // Auth failure — don't reconnect
         if (event.code === 4401 || event.reason?.includes('Unauthorized')) {
             console.error('[notify-client] Authentication failed. Stopping reconnect.')
+            isManualClose = true
+            unbindLifecycleListeners()
             return
         }
 
@@ -143,12 +209,30 @@ export function connectBrowserWs(onMessage: MessageCallback, onStatus?: StatusCa
     }
 }
 
+export function connectBrowserWs(onMessage: MessageCallback, onStatus?: StatusCallback) {
+    // Clean up previous connection
+    disconnectBrowserWs()
+    isManualClose = false
+    reconnectAttempt = 0
+    onMessageFn = onMessage
+    onStatusFn = onStatus ?? null
+
+    if (!getWsUrl()) {
+        console.warn('[notify-client] No API base URL configured, skipping WS connection.')
+        return
+    }
+
+    bindLifecycleListeners()
+    openBrowserWs()
+}
+
 export function disconnectBrowserWs() {
     isManualClose = true
-    if (reconnectTimer) {
-        clearTimeout(reconnectTimer)
-        reconnectTimer = null
-    }
+    reconnectAttempt = 0
+    onMessageFn = null
+    onStatusFn = null
+    clearReconnectTimer()
+    unbindLifecycleListeners()
     if (ws) {
         const oldWs = ws
         ws = null
@@ -157,23 +241,6 @@ export function disconnectBrowserWs() {
         oldWs.onclose = null
         oldWs.onerror = null
         oldWs.close()
-    }
-}
-
-/**
- * 浏览器模式的 WS 上行原语：把一段 JSON 写进 socket。
- *
- * 保留而非随 ui_request/ui_response 协议一并删除：它是**传输原语**（与具体协议无关），
- * 与 Tauri 模式的 `notify_send` 命令对称；要删的是协议的实现（旧 sendRequest 的
- * type:'req' + id 配对 + 超时 + 响应匹配分支），不是客户端发消息的能力本身。
- */
-export function sendBrowserWs(data: any) {
-    if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify(data))
-    } else {
-        console.warn('[notify-client] Cannot send message, WebSocket is not open.')
-        // Optional: queue message or throw error
-        throw new Error('WebSocket is not connected')
     }
 }
 

@@ -63,9 +63,18 @@ export interface ChatAttachment {
     content?: string
 }
 
+export interface LiveToolPatch {
+    arguments?: any
+    toolResult?: any
+    toolDetails?: any
+    toolState?: 'calling' | 'success' | 'error'
+    toolError?: string
+}
+
 export interface ChatSessionData {
     chatMessages: ChatMessage[]
-    chatToolMessages: ChatMessage[]
+    /** 仅在 SSE 活跃期存活的历史工具卡增量补丁（避免高频 tool_execution_update 原地改写 chatMessages 击穿 settledResult） */
+    liveToolPatches: Record<string, LiveToolPatch>
     /** busy 期间 steer/follow-up 的排队队列（服务端权威，快照整体替换） */
     pendingQueue: PendingItem[]
     /** 队列快照版本号：applyQueueSnapshot 乱序防护门禁 */
@@ -114,11 +123,105 @@ function generateUUID(): string {
     return createRuntimeId('chat')
 }
 
-/** 重置会话的流状态（chatSending / chatRunId / chatStream / compacting） */
+// ── 高频 text_delta / thinking_delta 单帧 rAF 合帧缓冲 ────────────────────────
+// 浏览器环境下把同一渲染帧内到达的多个 delta 合并后在 rAF 统一写入 chatStream，
+// 降低 processedMessages / MarkdownRenderer / 滚动对齐的重算频次；
+// 任何非 delta 事件到达前同步 flush，保证严格事件时序；无 rAF 环境（如 Node 单测）直接同步落盘。
+interface QueuedDelta {
+    type: 'text' | 'thinking'
+    delta: string
+    contentIndex?: number
+}
+
+interface SessionDeltaBuffer {
+    items: QueuedDelta[]
+    rafId: number | null
+}
+
+const deltaBuffers = new Map<string, SessionDeltaBuffer>()
+
+function applySingleDelta(stream: any[], item: QueuedDelta): void {
+    const contentKey = item.type
+    const hasCi = typeof item.contentIndex === 'number'
+    let targetBlock = hasCi
+        ? stream.find((b: any) => b._ci === item.contentIndex && b.type === item.type)
+        : (stream.length > 0 && stream[stream.length - 1]?.type === item.type
+            ? stream[stream.length - 1]
+            : undefined)
+    if (!targetBlock) {
+        targetBlock = { type: item.type, [contentKey]: item.delta }
+        if (hasCi) markContentIndex(targetBlock, item.contentIndex!)
+        stream.push(targetBlock)
+    } else {
+        targetBlock[contentKey] = (targetBlock[contentKey] || '') + item.delta
+    }
+    // 标记当前增长块（唯一）：展示层据此判定「该思考块仍在增长」,
+    // 走纯文本直播而非 markdown 全量重渲（见 chat-attach.markLiveStreamBlock）
+    markLiveStreamBlock(stream, targetBlock)
+    // 活跃块单标记（覆盖式转移）：三点动画的「正在思考/输出」判定信号，
+    // 见 chat-attach.markActiveStreamBlock——正文 delta 到达即把标记从
+    // 思考块移走，思考三点随思考结束消失，不等 message_end
+    markActiveStreamBlock(stream, targetBlock)
+}
+
+function flushDeltaBuffer(targetKey: string): void {
+    const buf = deltaBuffers.get(targetKey)
+    if (!buf) return
+    if (buf.rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(buf.rafId)
+    }
+    deltaBuffers.delete(targetKey)
+    if (buf.items.length === 0) return
+    const sd = state.sessionsMap.get(targetKey)
+    if (!sd) return
+    if (!sd.chatStream) sd.chatStream = []
+    const stream = sd.chatStream as any[]
+    for (const item of buf.items) {
+        applySingleDelta(stream, item)
+    }
+}
+
+function clearDeltaBuffer(targetKey?: string): void {
+    if (!targetKey) return
+    const buf = deltaBuffers.get(targetKey)
+    if (!buf) return
+    if (buf.rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(buf.rafId)
+    }
+    deltaBuffers.delete(targetKey)
+}
+
+function enqueueDelta(targetKey: string, item: QueuedDelta): void {
+    if (typeof requestAnimationFrame !== 'function') {
+        const sd = getSessionData(targetKey)
+        if (!sd.chatStream) sd.chatStream = []
+        applySingleDelta(sd.chatStream as any[], item)
+        return
+    }
+    let buf = deltaBuffers.get(targetKey)
+    if (!buf) {
+        buf = { items: [], rafId: null }
+        deltaBuffers.set(targetKey, buf)
+    }
+    const last = buf.items[buf.items.length - 1]
+    if (last && last.type === item.type && last.contentIndex === item.contentIndex) {
+        last.delta += item.delta
+    } else {
+        buf.items.push(item)
+    }
+    if (buf.rafId === null) {
+        buf.rafId = requestAnimationFrame(() => {
+            flushDeltaBuffer(targetKey)
+        })
+    }
+}
+
+/** 重置会话的流状态（chatSending / chatRunId / chatStream / compacting / liveToolPatches） */
 function resetStreamState(sd: ChatSessionData) {
     sd.chatSending = false
     sd.chatRunId = null
     sd.chatStream = null
+    sd.liveToolPatches = {}
     // 压缩状态跟随 SSE 生命周期兑底清理：正常由 compaction_end 驱动，
     // 连接收尾/中断时事件可能缺失，残留会让压缩指示器永久亮着
     sd.compacting = false
@@ -135,6 +238,7 @@ function bindSSELifecycle(sse: SSEConnection, targetKey: string) {
     sseConnections.set(targetKey, sse)
     const cleanup = () => {
         if (sseConnections.get(targetKey) !== sse) return
+        clearDeltaBuffer(targetKey)
         const sd = state.sessionsMap.get(targetKey)
         if (sd) resetStreamState(sd)
         sseConnections.delete(targetKey)
@@ -151,6 +255,7 @@ function bindSSELifecycle(sse: SSEConnection, targetKey: string) {
  *  语义：只断本地流，不请求服务端停止——服务端 run 继续跑完，切回时
  *  attachToSessionIfNeeded 以 afterEntryId 增量重放 + partialText 追平 UI。 */
 function abortSessionSSE(targetKey: string) {
+    clearDeltaBuffer(targetKey)
     const sse = sseConnections.get(targetKey)
     if (sse) {
         sse.abort()
@@ -200,6 +305,7 @@ export function attachToSessionIfNeeded(targetKey: string) {
         targetKey,
         (event) => {
             if (event.event === 'message_state') {
+                clearDeltaBuffer(targetKey)
                 const currentSessionData = getSessionData(targetKey)
                 applyAttachMessageState(currentSessionData, event.data || {})
                 // attach 快照携带服务端权威排队队列：刷新/切会话后与消息同帧恢复
@@ -233,7 +339,10 @@ export function attachToSessionIfNeeded(targetKey: string) {
                 && isHistoryLoadFresh(targetKey)
             handleSSEEvent(event.event, event.data, targetKey, { skipSettledRefresh })
         },
-        () => resetStreamState(sessionData),
+        () => {
+            clearDeltaBuffer(targetKey)
+            resetStreamState(sessionData)
+        },
         { afterEntryId }
     )
 
@@ -253,7 +362,7 @@ function lastDurableEntryId(messages: ChatMessage[]): string | null {
 function createEmptySessionData(): ChatSessionData {
     return {
         chatMessages: [],
-        chatToolMessages: [],
+        liveToolPatches: {},
         pendingQueue: [],
         localReceipts: [],
         sessionTree: null,
@@ -271,7 +380,7 @@ function createEmptySessionData(): ChatSessionData {
 const EMPTY_SESSION_DATA: Readonly<ChatSessionData> = Object.freeze({
     ...createEmptySessionData(),
     chatMessages: Object.freeze([]) as unknown as ChatMessage[],
-    chatToolMessages: Object.freeze([]) as unknown as ChatMessage[],
+    liveToolPatches: Object.freeze({}) as Record<string, LiveToolPatch>,
     pendingQueue: Object.freeze([]) as unknown as PendingItem[],
     localReceipts: Object.freeze([]) as unknown as LocalReceipt[],
 })
@@ -344,6 +453,7 @@ function evictInactiveSessionsIfNeeded(): void {
 export function evictSessionCache(key: string): void {
     if (!key) return
     bumpSessionCacheEpoch(key)
+    clearDeltaBuffer(key)
     abortSessionSSE(key)
     const sd = state.sessionsMap.get(key)
     if (sd) {
@@ -490,6 +600,8 @@ const sendMessage = async (message?: string, attachments?: ChatAttachment[], ses
     sessionData.inFlightSendTexts = [buildUserEchoKey(text, imageBlocks.length)]
 
     const runId = generateUUID()
+    clearDeltaBuffer(targetKey)
+    sessionData.liveToolPatches = {}
     sessionData.chatSending = true
     sessionData.chatRunId = runId
     sessionData.chatStream = [] // Initialize as array
@@ -534,6 +646,7 @@ const sendMessage = async (message?: string, attachments?: ChatAttachment[], ses
             // HTTP 级失败（网络断开/服务重启/双窗口并发首发 409）：流未建立，乐观 user
             // 消息从未被持久化——按 case 'error' 同规则回滚末条无 entryId 的 user 消息并
             // toast，否则幻影气泡残留至下次 done 全量刷新（与流内 error 路径口径一致）
+            clearDeltaBuffer(targetKey)
             resetStreamState(sessionData)
             const msgs = sessionData.chatMessages
             if (msgs.length > 0) {
@@ -581,8 +694,9 @@ const handleCommandDelta = (data: any, targetKey: string) => {
         case 'reset':
             // /reset 命令：清空当前会话的所有消息（本地回执账本一并清——重置前的
             // bash-receipt 属被抹去的时代，不得在后续整体替换后复活）
+            clearDeltaBuffer(targetKey)
             sessionData.chatMessages = []
-            sessionData.chatToolMessages = []
+            sessionData.liveToolPatches = {}
             sessionData.chatStream = null
             sessionData.localReceipts = []
             break
@@ -658,10 +772,6 @@ const refreshSettledMessages = (targetKey: string): void => {
             const fetchedIds = new Set(result.messages.map(m => m.entryId).filter(Boolean))
             const lateReceipts = sd.chatMessages.filter(m => m.type === 'custom_message' && m.entryId && !fetchedIds.has(m.entryId))
             sd.chatMessages = lateReceipts.length > 0 ? [...result.messages, ...lateReceipts] : result.messages
-            // 服务端已持久化全部 toolResult entry，本地临时条目同步清空
-            //（同 loadChatHistory 规则）：不清会与持久化消息双重参与 1.1 合并，
-            // 幂等但永久残留，且随 sessionsMap 永不驱逐
-            sd.chatToolMessages = []
             // 本地回执（!!）不在 durable 内，替换后重挂
             remountLocalReceipts(sd)
             // Messages reloaded -> Tree structure definitely valid now
@@ -698,6 +808,20 @@ const refreshSettledMessages = (targetKey: string): void => {
 // - 然后才开始推送 assistant 的响应（message_start + text_delta/thinking_delta + message_end）
 // - Gemini 等模型可能在一个 turn 内发生多次 message_start/message_end（分别对应 thinking、工具调用、回复等）
 const handleSSEEvent = (eventType: string, data: any, targetKey: string, options?: { skipSettledRefresh?: boolean }) => {
+    // 高频增量事件走单帧 rAF 合帧缓冲（无 rAF 环境直接同步落盘）；
+    // 任意非增量事件到达前同步 flush，严格保持事件间顺序（含 message_end 固化与 tool_execution_start 活跃权转移）
+    if (eventType === 'text_delta' || eventType === 'thinking_delta') {
+        if (data?.delta) {
+            enqueueDelta(targetKey, {
+                type: eventType === 'text_delta' ? 'text' : 'thinking',
+                delta: data.delta,
+                contentIndex: typeof data.contentIndex === 'number' ? data.contentIndex : undefined,
+            })
+        }
+        return
+    }
+    flushDeltaBuffer(targetKey)
+
     const sessionData = getSessionData(targetKey)
     // chatStream 为 null 时（如 message_end 后等待下一条消息），懒初始化为空数组
     // 这样后续的 delta 事件可以直接 push，无需额外判断
@@ -765,39 +889,6 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
             }
             break
         }
-        case 'text_delta':
-        case 'thinking_delta': {
-            // 合并文本增量（text_delta）或思考过程增量（thinking_delta）：
-            // 按服务端转发的 contentIndex（pi 消息 content 数组下标）定位目标块，
-            // 新下标首次出现则在末尾新建带 _ci 标记的块。_ci 是纯前端流内路由标记，
-            // 固化时随 JSON 深拷贝天然剥离，不进历史。
-            const type = eventType === 'text_delta' ? 'text' : 'thinking'
-            const contentKey = type // 'text' or 'thinking'
-
-            if (data?.delta) {
-                const hasCi = typeof data.contentIndex === 'number'
-                let targetBlock = hasCi
-                    ? stream.find((b: any) => b._ci === data.contentIndex && b.type === type)
-                    : (stream.length > 0 && stream[stream.length - 1]?.type === type
-                        ? stream[stream.length - 1]
-                        : undefined)
-                if (!targetBlock) {
-                    targetBlock = { type, [contentKey]: data.delta }
-                    if (hasCi) markContentIndex(targetBlock, data.contentIndex)
-                    stream.push(targetBlock)
-                } else {
-                    targetBlock[contentKey] = (targetBlock[contentKey] || '') + data.delta
-                }
-                // 标记当前增长块（唯一）：展示层据此判定「该思考块仍在增长」,
-                // 走纯文本直播而非 markdown 全量重渲（见 chat-attach.markLiveStreamBlock）
-                markLiveStreamBlock(stream, targetBlock)
-                // 活跃块单标记（覆盖式转移）：三点动画的「正在思考/输出」判定信号，
-                // 见 chat-attach.markActiveStreamBlock——正文 delta 到达即把标记从
-                // 思考块移走，思考三点随思考结束消失，不等 message_end
-                markActiveStreamBlock(stream, targetBlock)
-            }
-            break
-        }
         case 'tool_execution_start':
             // 查重（与 update/end 的查找同规则）：重连/attach 场景下 toolCall block
             // 可能已存在于本地——服务端在 assistant message_end（消息落盘，含
@@ -833,31 +924,44 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
                 let toolCallItem = data.toolCallId
                     ? stream.find(item => item.type === 'toolCall' && item.id === data.toolCallId)
                     : null
+                const inStream = Boolean(toolCallItem)
 
                 // 刷新重连场景：工具执行于 assistant message_end 之后（pi 落盘后清空
                 // streamingMessage），toolCall block 只在历史消息里，chatStream 恒为空。
-                // 服务端 attach 重放的快照与后续 live 事件都靠这里落到历史 block 上
+                // 服务端 attach 重放的快照与后续 live 事件经 liveToolPatches 叠加渲染，
+                // 避免高频 partialResult 原地改写 chatMessages 击穿 settledResult 缓存
                 if (!toolCallItem) {
                     toolCallItem = findToolBlockInMessages(sessionData.chatMessages, data.toolCallId)
                 }
 
                 if (toolCallItem) {
+                    const target = inStream
+                        ? toolCallItem
+                        : (() => {
+                            const patchId = toolCallItem.id || data.toolCallId
+                            const patches = sessionData.liveToolPatches || (sessionData.liveToolPatches = {})
+                            if (!patches[patchId]) {
+                                patches[patchId] = { arguments: toolCallItem.arguments }
+                            }
+                            return patches[patchId]
+                        })()
+
                     // Update arguments if present
                     if (data.args) {
                         // If args is string, append (for streaming args). If object, merge/replace.
                         if (typeof data.args === 'string') {
-                            toolCallItem.arguments = (toolCallItem.arguments || '') + data.args
+                            target.arguments = (target.arguments || '') + data.args
                         } else {
-                            toolCallItem.arguments = { ...toolCallItem.arguments, ...data.args }
+                            target.arguments = { ...target.arguments, ...data.args }
                         }
                     }
 
                     // Update partial result (e.g. streaming output)
                     if (data.partialResult) {
-                        toolCallItem.toolResult = data.partialResult.content
+                        target.toolResult = data.partialResult.content
                         // 存储 details（subagent 工具的进度数据）
                         if (data.partialResult.details) {
-                            toolCallItem.toolDetails = data.partialResult.details
+                            target.toolDetails = data.partialResult.details
                         }
                     }
                 }
@@ -875,26 +979,29 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
             }
 
             if (toolCallItem) {
-                // Update final result and status
+                const patchId = toolCallItem.id || data.toolCallId
+                if (patchId && sessionData.liveToolPatches && patchId in sessionData.liveToolPatches) {
+                    const prevPatch = sessionData.liveToolPatches[patchId]
+                    if (prevPatch?.arguments !== undefined) {
+                        toolCallItem.arguments = prevPatch.arguments
+                    }
+                    if (!data.result?.details && prevPatch?.toolDetails !== undefined) {
+                        toolCallItem.toolDetails = prevPatch.toolDetails
+                    }
+                    delete sessionData.liveToolPatches[patchId]
+                }
+                // Update final result and status（对齐 useChatMessages.ts toolResult 错误口径）
+                const isDetailError = !data.isError && data.result?.details?.status === 'error'
                 toolCallItem.toolResult = data.result?.content
-                toolCallItem.toolError = data.isError ? (typeof data.result === 'string' ? data.result : JSON.stringify(data.result)) : undefined
-                toolCallItem.toolState = data.isError ? 'error' : 'success'
+                toolCallItem.toolError = data.isError
+                    ? (typeof data.result?.content === 'string' ? data.result.content : JSON.stringify(data.result?.content))
+                    : (isDetailError ? (data.result?.details?.error || 'Unknown error') : undefined)
+                toolCallItem.toolState = (data.isError || isDetailError) ? 'error' : 'success'
                 // 保存 details（最终结果详情）
                 if (data.result?.details) {
                     toolCallItem.toolDetails = data.result.details
                 }
             }
-
-            // 2. Add independent ToolResult message for history integrity
-            sessionData.chatToolMessages = [...sessionData.chatToolMessages, {
-                role: 'toolResult',
-                content: data.result?.content,
-                toolName: data.toolName,
-                timestamp: Date.now(),
-                toolCallId: toolCallItem ? toolCallItem.id : data.toolCallId,
-                isError: data.isError,
-                details: data.result?.details
-            }]
 
             break
         case 'message_end': {
@@ -1026,8 +1133,6 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
         case 'error': {
             // 服务端错误：回滚乐观插入的用户消息并清理状态
             resetStreamState(sessionData)
-            // 注：此处刻意不清 chatToolMessages —— 工具结果可能在错误前已落盘，
-            // 临时条目恰是最新真相（与 abort catch 路径同理）；残留由下次 done/retry/load 清理
             // 移除最后一条未被服务端确认的 user 消息（没有 entryId 说明从未被持久化）
             const msgs = sessionData.chatMessages
             if (msgs.length > 0) {
@@ -1075,6 +1180,7 @@ const abortChat = async (sessionKey?: string) => {
     if (sse) {
         sse.abort()
         sseConnections.delete(targetKey)
+        clearDeltaBuffer(targetKey)
     }
     if (targetKey) {
         const sd = getSessionData(targetKey)
@@ -1100,13 +1206,6 @@ const abortChat = async (sessionKey?: string) => {
             if (result) {
                 if (result.messages) {
                     sd.chatMessages = result.messages
-                    // 与 done/loadChatHistory 同规则：持久化消息已落地，流式临时条目一并清空
-                    //（否则 abort 后同一 toolResult 双份残留，随 sessionsMap 永不驱逐）。
-                    // 已知空窗：并行批在 tool_execution_end 与批尾落盘之间被 abort 时，
-                    // /abort 快照不含该未落盘 toolResult，面板短暂回退到上一条持久化快照。
-                    // abort 后本轮不会再有 done 事件：收敛靠下一次 tasklist 调用（服务端重放对齐）、
-                    // 下一轮 run 的 done 全量刷新或 loadChatHistory（error 路径保留临时条目同理）
-                    sd.chatToolMessages = []
                     // 本地回执（!!）不在 durable 内，替换后重挂
                     remountLocalReceipts(sd)
                     // 会话已空闲且刚落地完整快照：标记历史新鲜，消除紧随其后的 attach 空闲 done 重复拉取 /messages + /entries
@@ -1129,6 +1228,7 @@ const abortChat = async (sessionKey?: string) => {
             if (abortSnapshotStale()) return
             sd.chatSending = false
         }
+        clearDeltaBuffer(targetKey)
         resetStreamState(sd)
 
         // goal 状态兑底：abort 会连带停 goal（扩展 abort 收线 finalizer，off 语义：
@@ -1154,13 +1254,12 @@ const loadChatHistory = async (sessionKey?: string) => {
         const result = await apiGet<{ messages: ChatMessage[], isStreaming?: boolean, partialText?: string }>(`/api/chat/${sessionId}/messages`)
         if (epoch !== (sessionCacheEpoch.get(targetKey) ?? 0)) return
         sd.chatMessages = result?.messages || []
+        sd.liveToolPatches = {}
         // 本地回执（!!）不在 durable 内，替换后重挂
         remountLocalReceipts(sd)
         // 记录全量加载时间：紧随其后的 attach 若收到空闲 done，据此跳过重复刷新
         historyLoadedAt.set(sessionId, performance.now())
         // 页面刷新/切会话恢复：排队队列由紧随其后的 attach 快照（message_state）权威下发
-        // 清空本地临时存储的 toolResult 消息，因为历史记录中应该已经包含（或者由 chatMessages 自行管理）
-        sd.chatToolMessages = []
 
         // 不再依赖 /messages.isStreaming 决定是否 attach。
         // 只要本地没有该 session 的活跃 SSE，就 attach 一次，让服务端决定
@@ -1381,8 +1480,8 @@ function beginBranchRewriteSSE(
     targetKey: string,
     opts: {
         /** 乐观改写前的消息快照（调用方按自身语义备好：引用 or 浅拷贝） */
-        snapshot: { messages: ChatMessage[]; toolMessages: ChatMessage[] }
-        /** 乐观更新（只动 chatMessages；流式临时条目由骨架统一作废） */
+        snapshot: { messages: ChatMessage[] }
+        /** 乐观更新（只动 chatMessages） */
         beginOptimistic: (sd: ChatSessionData) => void
         /** 在途回显守卫文本（retry = 目标 user 消息原文；edit = 新文本）：乐观分支已
          * 覆盖该 user 消息的回显，命中排队条目/removedEcho 残留同文本时整个跳过回显处理，
@@ -1397,10 +1496,8 @@ function beginBranchRewriteSSE(
     let sawStreamEvent = false
 
     opts.beginOptimistic(sessionData)
-    // 分支被改写：流式临时条目一并作废（同 abort 规则），
-    // 否则被放弃分支的 tasklist 快照会以“数组位置更靠后”赢得 last-write-wins。
-    // 刻意不放进 beginOptimistic：本地 chatMessages 陈旧（找不到目标条目）时分支在服务端照样被改写，清理不可跳过
-    sessionData.chatToolMessages = []
+    clearDeltaBuffer(targetKey)
+    sessionData.liveToolPatches = {}
     // 本地回执账本同步作废：截断会移除截断点之后的回执消息，残留账本会在 run
     // 成功后的 done 重拉中把被放弃分支的回执复活重挂；HTTP 级失败回滚后快照内
     // 的回执仍显示（账本已清，下次整体替换自然消失，与刷新语义一致）
@@ -1432,12 +1529,13 @@ function beginBranchRewriteSSE(
         (error) => {
             if (sawStreamEvent) {
                 // 流已建立：服务端已改写树，本地以 done 重拉/attach 收敛，不回滚
+                clearDeltaBuffer(targetKey)
                 resetStreamState(sessionData)
                 return
             }
             sessionData.chatMessages = opts.snapshot.messages
-            sessionData.chatToolMessages = opts.snapshot.toolMessages
             useToast().error(error.message, 5000)
+            clearDeltaBuffer(targetKey)
             resetStreamState(sessionData)
         },
         // response.ok 即置位门闩：/retry /edit 的 handler 先 await navigate 再 return
@@ -1460,7 +1558,7 @@ const retryMessage = async (entryId: string, sessionKey?: string) => {
     // 否则回复气泡被乐观删除后不回滚（root 重试 400 时代的可见症状）。
     // 引用即可：本函数无就地改写消息对象，仅整体重赋值数组
     const sessionData = getSessionData(targetKey)
-    const snapshot = { messages: sessionData.chatMessages, toolMessages: sessionData.chatToolMessages }
+    const snapshot = { messages: sessionData.chatMessages }
 
     // 回显守卫文本：/retry 重发目标 user 消息的原文（服务端 navigate 后重新 prompt，
     // 回显即该文本）。乐观分支已保留该 user 消息，其回显若与排队条目/残留缓存同文本，
@@ -1510,7 +1608,7 @@ const editMessage = async (entryId: string, newText: string, sessionKey?: string
     // 否则回复气泡被乐观删除后不回滚。必须浅拷贝：下方就地改写 content，
     // 引用快照会让回滚后的文本停留为新文本而服务端仍是旧文本
     const sessionData = getSessionData(targetKey)
-    const snapshot = { messages: sessionData.chatMessages.map(m => ({ ...m })), toolMessages: sessionData.chatToolMessages }
+    const snapshot = { messages: sessionData.chatMessages.map(m => ({ ...m })) }
 
     const editTarget = sessionData.chatMessages.find(m => m.entryId === entryId)
     const editImageCount = extractUserImageCount(editTarget?.content)
@@ -1859,9 +1957,7 @@ const navigateBranch = async (targetEntryId: string, sessionKey?: string): Promi
         // 直接用后端返回的消息列表更新 chatMessages；targetEntryId 是已解析出的分支 leaf。
         const sd = getSessionData(targetKey)
         sd.chatMessages = result.messages
-        // 分支已切换：流式临时条目属旧分支，一并作废（同 abort 规则），
-        // 否则旧分支 tasklist 快照在拼接序列尾部残留、误导 last-write-wins
-        sd.chatToolMessages = []
+        sd.liveToolPatches = {}
         // 本地回执重挂：锚点规则自动丢弃不在目标分支的回执（anchor 缺失即弃），
         // 不会把其它分支执行过的 !! 复活进本分支
         remountLocalReceipts(sd)
@@ -1889,7 +1985,7 @@ const getCurrentSessionDataReadonly = (): Readonly<ChatSessionData> => {
     return state.sessionsMap.get(state.sessionKey) ?? EMPTY_SESSION_DATA
 }
 const chatMessages = computed(() => getCurrentSessionDataReadonly().chatMessages)
-const chatToolMessages = computed(() => getCurrentSessionDataReadonly().chatToolMessages)
+const liveToolPatches = computed(() => getCurrentSessionDataReadonly().liveToolPatches)
 const sessionTree = computed(() => getCurrentSessionDataReadonly().sessionTree)
 const sessionLeafId = computed(() => getCurrentSessionDataReadonly().sessionLeafId)
 const chatStream = computed(() => getCurrentSessionDataReadonly().chatStream)
@@ -1921,7 +2017,7 @@ type UnwrapComputed<T extends object> = {
 
 // 预组装单例（模块加载时执行一次，避免每次调用 useChatState 重复创建 computed）
 const _methods = {
-    chatMessages, chatToolMessages, sessionTree, sessionLeafId, chatStream,
+    chatMessages, liveToolPatches, sessionTree, sessionLeafId, chatStream,
     currentSession,
     chatSending, chatRunId, chatLoading, currentAgent,
     compacting,

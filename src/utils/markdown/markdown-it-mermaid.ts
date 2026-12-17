@@ -73,7 +73,7 @@ export default function markdownItMermaid(md: MarkdownIt): void {
           </button>
         </div>
         <div class="mermaid-diagram-container" data-scale="1">
-          <div class="mermaid-diagram" id="${diagramId}" data-mermaid="${encodeURIComponent(code)}" data-original-code="${encodeURIComponent(code)}">
+          <div class="mermaid-diagram" id="${diagramId}" data-mermaid="${encodeURIComponent(code)}">
             ${cachedSvg}</div>
         </div>
         <div class="mermaid-code-container" style="display: none;">

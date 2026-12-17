@@ -12,7 +12,7 @@
  *
  * Toolbar 提供根目录下的「新建文件 / 新建目录」入口，与右键菜单走同一组 runNew* 流程。
  */
-import { onMounted, computed, watch } from 'vue'
+import { onMounted, computed, watch, provide } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { DocumentPlusIcon, FolderPlusIcon, ArrowUpOnSquareIcon } from '@heroicons/vue/24/outline'
 import { useWorkspaceTree } from '../../composables/useWorkspaceTree'
@@ -21,10 +21,12 @@ import { useWorkspaceViewer } from '../../composables/useWorkspaceViewer'
 import { useWorkspacePanel, AGENT_FILES_MIN_HEIGHT } from '../../composables/useWorkspacePanel'
 import { useWorkspaceRefresh } from '../../composables/useWorkspaceRefresh'
 import { useWorkspaceGit } from '../../composables/useWorkspaceGit'
+import { useContextMenu } from '../../composables/useContextMenu'
 import { useToast } from '../../composables/useToast'
 import { useConfirm } from '../../composables/useConfirm'
-import { runNewFileFlow, runNewDirFlow, runUploadFlow } from '../../composables/useFileActions'
+import { buildFileMenuItems, runNewFileFlow, runNewDirFlow, runUploadFlow } from '../../composables/useFileActions'
 import type { TreeEntry } from '../../composables/workspace-api'
+import { FILE_TREE_CONTEXT_KEY, type FileTreeScope, type FileTreeScopeContext } from './file-tree-context'
 import FileTreeNode from './FileTreeNode.vue'
 import CollapsibleSection from './CollapsibleSection.vue'
 
@@ -34,6 +36,7 @@ const agentFiles = useAgentFiles()
 const viewer = useWorkspaceViewer()
 const panel = useWorkspacePanel()
 const git = useWorkspaceGit()
+const ctxMenu = useContextMenu()
 const toast = useToast()
 const { confirm } = useConfirm()
 const { t } = useI18n()
@@ -102,6 +105,8 @@ async function onClickAgentEntry(entry: TreeEntry) {
 
 const rootResult = computed(() => tree.entriesAt(''))
 const agentRootResult = computed(() => agentFiles.entriesAt(''))
+const workspaceRootDir = computed(() => rootResult.value?.root ?? null)
+const agentRootDir = computed(() => agentRootResult.value?.root ?? null)
 const agentFilesCount = computed(() => agentRootResult.value?.entries.length ?? null)
 const workspaceFilesCount = computed(() => rootResult.value?.entries.length ?? null)
 
@@ -118,6 +123,54 @@ async function onMutatedAgent(parent: string) {
     agentFiles.invalidate(parent)
     await agentFiles.loadPath(props.agentId, parent)
 }
+
+/** 删除与改名共用的收尾（上提到每棵树 1 份，由 FileTreeNode 通过 inject 复用）：
+ *  1) 级联失效旧路径前缀下的树缓存与展开态 —— 否则同路径复用时缓存命中出现幽灵文件；
+ *  2) viewer 正看着该 scope 下匹配路径时关闭；有未保存改动先确认，避免 buffer 静默丢失。 */
+async function onDeletedFor(scope: FileTreeScope, deletedPath: string) {
+    const store = scope === 'agent' ? agentFiles : tree
+    store.invalidatePrefix(deletedPath)
+    const cur = viewer.current.value
+    const expectedType = scope === 'agent' ? 'agent-file' : 'file'
+    if (!cur || cur.type !== expectedType) return
+    if (cur.path !== deletedPath && !cur.path.startsWith(deletedPath + '/')) return
+    if (viewer.dirty.value?.path === cur.path) {
+        const ok = await confirm(t('workspace.unsavedChanges'), t('common.confirm'))
+        if (!ok) return
+    }
+    viewer.close()
+}
+
+function createScopeContext(scope: FileTreeScope): FileTreeScopeContext {
+    const store = scope === 'agent' ? agentFiles : tree
+    const rootRef = scope === 'agent' ? agentRootDir : workspaceRootDir
+    const onMutated = scope === 'agent' ? onMutatedAgent : onMutatedWorkspace
+    const onDeleted = (deletedPath: string) => onDeletedFor(scope, deletedPath)
+    const buildItems = (entry: TreeEntry) => buildFileMenuItems({
+        agentId: props.agentId,
+        entry,
+        scope,
+        root: rootRef.value,
+        onMutated,
+        onDeleted,
+    })
+    return {
+        isExpanded: (path) => store.isExpanded(path),
+        entriesAt: (path) => store.entriesAt(path),
+        isLoading: (path) => store.isLoading(path),
+        openRowContextMenu: (e, entry) => {
+            ctxMenu.openAt(buildItems(entry), { x: e.clientX, y: e.clientY })
+        },
+        openRowKebabMenu: (e, entry) => {
+            ctxMenu.openAtElement(buildItems(entry), e.currentTarget as HTMLElement)
+        },
+    }
+}
+
+provide(FILE_TREE_CONTEXT_KEY, {
+    workspace: createScopeContext('workspace'),
+    agent: createScopeContext('agent'),
+})
 function onNewWorkspaceFile() {
     runNewFileFlow({ agentId: props.agentId, scope: 'workspace', parentPath: '', onMutated: onMutatedWorkspace })
 }
@@ -189,7 +242,7 @@ function onBlankAreaClick(e: MouseEvent) {
                 {{ tree.errorAt('') }}
             </div>
             <div v-else-if="rootResult">
-                <FileTreeNode v-for="entry in rootResult.entries" :key="entry.path" :entry="entry" :agent-id="agentId"
+                <FileTreeNode v-for="entry in rootResult.entries" :key="entry.path" :entry="entry"
                     :on-click="onClickEntry" :on-click-repo-badge="onClickRepoBadge" :depth="0" />
                 <div v-if="rootResult.truncated" class="px-3 py-2 text-xs text-warning">
                     ⚠ {{ $t('workspace.truncated') }}
@@ -225,7 +278,7 @@ function onBlankAreaClick(e: MouseEvent) {
             </div>
             <div v-else-if="agentRootResult">
                 <FileTreeNode v-for="entry in agentRootResult.entries" :key="entry.path" :entry="entry"
-                    :agent-id="agentId" scope="agent" :on-click="onClickAgentEntry" :depth="0" />
+                    scope="agent" :on-click="onClickAgentEntry" :depth="0" />
                 <div v-if="agentRootResult.truncated" class="px-3 py-2 text-xs text-warning">
                     ⚠ {{ $t('workspace.truncated') }}
                 </div>

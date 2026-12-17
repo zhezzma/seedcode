@@ -3,10 +3,12 @@
  * A2UI Icon 组件
  * 支持 58 个命名图标（SVG 内联）和自定义 SVG path
  */
-import { computed } from 'vue'
-import type { A2UIComponent } from './types'
+import { computed, inject } from 'vue'
+import type { A2UIComponent, DynamicString } from './types'
 
 const props = defineProps<{ comp: A2UIComponent }>()
+
+const resolveString = inject<(v: DynamicString | undefined) => string>('a2ui-resolve-string')!
 
 /** 命名图标到 SVG path 的映射 */
 const ICON_PATHS: Record<string, string> = {
@@ -80,6 +82,15 @@ const svgPath = computed(() => {
   const name = props.comp.name as string
   return ICON_PATHS[name] || ICON_PATHS['help'] // fallback
 })
+
+const ariaLabel = computed(() => {
+  const label = props.comp.accessibility?.label
+  if (label !== undefined && label !== null) {
+    const resolved = resolveString(label)
+    if (resolved) return resolved
+  }
+  return typeof props.comp.name === 'string' ? props.comp.name : undefined
+})
 </script>
 
 <template>
@@ -89,7 +100,7 @@ const svgPath = computed(() => {
     fill="currentColor"
     class="a2ui-icon w-5 h-5 inline-block flex-shrink-0"
     :style="comp.weight != null ? { flex: comp.weight } : undefined"
-    :aria-label="comp.accessibility?.label || comp.name"
+    :aria-label="ariaLabel"
   >
     <path :d="svgPath" />
   </svg>

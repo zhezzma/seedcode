@@ -78,7 +78,7 @@ watch(() => [providerIds.value, route.query.providerId], ([providerList, current
             selectedProviderId ? 'w-full flex lg:flex-1' : 'hidden lg:flex lg:flex-1'
         ]">
 
-            <ModelDetail v-if="selectedProviderId" :provider-id="selectedProviderId" class="flex-1 overflow-hidden"
+            <ModelDetail v-if="selectedProviderId" :key="selectedProviderId" :provider-id="selectedProviderId" class="flex-1 overflow-hidden"
                 @deleted="handleProviderDeleted" @back="clearSelection" />
 
             <!-- Empty State for Desktop -->

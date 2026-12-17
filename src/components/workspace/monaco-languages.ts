@@ -73,14 +73,18 @@ export function languageFromPath(path: string): string {
 
 /** 无路径时（纯文本预览）按内容特征猜 monaco language id。
  *  仅做轻量启发式：JSON / HTML / XML，其余回退 plaintext（够用，避免引入完整语言探测）。 */
+const JSON_PROBE_MAX_LEN = 256 * 1024
+
 export function guessLanguageFromContent(text: string): string {
     if (!text) return 'plaintext'
-    const firstLine = text.trimStart().split('\n')[0]?.trim() ?? ''
+    const trimmed = text.trimStart()
+    const nl = trimmed.indexOf('\n')
+    const firstLine = (nl === -1 ? trimmed : trimmed.slice(0, nl)).trim()
     if (/^<!doctype\s+html/i.test(firstLine) || /^<html[\s>]/i.test(firstLine)) return 'html'
     if (/^<\?xml\s/i.test(firstLine)) return 'xml'
     if (/^<(template|script|style)[\s>]/i.test(firstLine)) return 'html'
-    if (/^\s*[{\[]/.test(firstLine)) {
-        try { JSON.parse(text.trimStart()); return 'json' } catch { /* not json */ }
+    if (trimmed.length <= JSON_PROBE_MAX_LEN && (firstLine[0] === '{' || firstLine[0] === '[')) {
+        try { JSON.parse(trimmed); return 'json' } catch { /* not json */ }
     }
     return 'plaintext'
 }

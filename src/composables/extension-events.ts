@@ -21,22 +21,31 @@ export function isExtensionEvent(name: string): boolean {
  *  （attach/run 流都按会话绑定，监听器据此归属到对应会话）。 */
 export type ExtensionEventListener = (data: unknown, sessionKey?: string) => void
 
+export interface ExtensionEventSubscribeOptions {
+    /** 是否在订阅瞬间回放已缓存的历史快照（默认 `true`）。 */
+    replay?: boolean
+    /** 仅作用于历史快照回放过滤：只回放匹配该 sessionKey 的缓存快照，不过滤后续实时事件推送。 */
+    sessionKey?: string
+}
+
 interface CachedExtensionEvent {
     data: unknown
     sessionKey?: string
 }
 
+const MAX_CACHED_EVENTS = 64
 const MAX_CACHED_SESSIONS_PER_EVENT = 64
-const GLOBAL_CACHE_KEY = '__global__'
+const GLOBAL_CACHE_KEY = Symbol('global')
+type ExtensionEventCacheKey = string | typeof GLOBAL_CACHE_KEY
 
 const listeners = new Map<string, Set<ExtensionEventListener>>()
-const latestEvents = new Map<string, Map<string, CachedExtensionEvent>>()
+const latestEvents = new Map<string, Map<ExtensionEventCacheKey, CachedExtensionEvent>>()
 
-/** 订阅扩展事件；返回注销函数。同名多监听器并存（都收到）；若已有缓存快照则立即回放最新态。 */
+/** 订阅扩展事件；返回注销函数。同名多监听器并存（都收到）；若已有缓存快照则立即回放最新态（可按 sessionKey 过滤回放）。 */
 export function onExtensionEvent(
     name: string,
     fn: ExtensionEventListener,
-    options?: { replay?: boolean },
+    options?: ExtensionEventSubscribeOptions,
 ): () => void {
     let set = listeners.get(name)
     if (!set) {
@@ -48,12 +57,23 @@ export function onExtensionEvent(
     if (options?.replay !== false) {
         const cached = latestEvents.get(name)
         if (cached && cached.size > 0) {
-            // Map 插入序即为最近写入序；浅拷贝防止回调重入修改 Map
-            for (const entry of [...cached.values()]) {
-                try {
-                    fn(entry.data, entry.sessionKey)
-                } catch (e) {
-                    console.error('[extension-events] replay listener failed:', name, e)
+            if (options?.sessionKey !== undefined) {
+                const target = cached.get(options.sessionKey)
+                if (target) {
+                    try {
+                        fn(target.data, target.sessionKey)
+                    } catch (e) {
+                        console.error('[extension-events] replay listener failed:', name, e)
+                    }
+                }
+            } else {
+                // Map 插入序即为最近写入序；浅拷贝防止回调重入修改 Map
+                for (const entry of [...cached.values()]) {
+                    try {
+                        fn(entry.data, entry.sessionKey)
+                    } catch (e) {
+                        console.error('[extension-events] replay listener failed:', name, e)
+                    }
                 }
             }
         }
@@ -70,11 +90,18 @@ export function onExtensionEvent(
 /** 转发事件（useChatState 调用）：更新最新态缓存并扇出，单个监听器 throw 不饿死其余。 */
 export function emitExtensionEvent(name: string, data: unknown, sessionKey?: string): void {
     let bySession = latestEvents.get(name)
-    if (!bySession) {
+    if (bySession) {
+        latestEvents.delete(name)
+    } else {
         bySession = new Map()
-        latestEvents.set(name, bySession)
     }
-    const cacheKey = sessionKey ?? GLOBAL_CACHE_KEY
+    latestEvents.set(name, bySession)
+    if (latestEvents.size > MAX_CACHED_EVENTS) {
+        const oldestEvent = latestEvents.keys().next().value
+        if (oldestEvent !== undefined) latestEvents.delete(oldestEvent)
+    }
+
+    const cacheKey: ExtensionEventCacheKey = sessionKey ?? GLOBAL_CACHE_KEY
     bySession.delete(cacheKey)
     bySession.set(cacheKey, { data, sessionKey })
     if (bySession.size > MAX_CACHED_SESSIONS_PER_EVENT) {

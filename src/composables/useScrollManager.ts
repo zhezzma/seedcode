@@ -162,6 +162,55 @@ const selectRowAnchorCandidate = (candidates: ScrollAnchorCandidate[], viewportH
 }
 
 /**
+ * 判断已测量的行候选是否已完整覆盖当前视口（如超长消息占据整个视口）。
+ * 虚拟列表是单列垂直流：若某行已满足 top <= 0 && bottom >= viewportHeight，
+ * 视口内不可能出现其他兄弟节点，无需再扫描全量 [data-key]。
+ */
+export const hasViewportCoveringCandidate = (
+    candidates: readonly ScrollAnchorCandidate[],
+    viewportHeight: number,
+): boolean => {
+    if (viewportHeight <= 0) return false
+    return candidates.some(c => c.top <= 0 && c.bottom >= viewportHeight)
+}
+
+/**
+ * 在按垂直顺序排列的节点列表中，用二分查找定位首个 bottom > 0 的可见节点，
+ * 仅测量与视口相交的极少数节点（O(log N + K)），消除快滑空档时的 O(N) 全量测量。
+ */
+export const collectIntersectingCandidatesByBinarySearch = <T>(
+    nodes: ArrayLike<T>,
+    viewportHeight: number,
+    measure: (node: T) => ScrollAnchorCandidate | null,
+): ScrollAnchorCandidate[] => {
+    const len = nodes.length
+    if (len === 0 || viewportHeight <= 0) return []
+
+    let lo = 0
+    let hi = len
+    while (lo < hi) {
+        const mid = (lo + hi) >>> 1
+        const candidate = measure(nodes[mid])
+        if (!candidate || candidate.bottom <= 0) {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+
+    const visible: ScrollAnchorCandidate[] = []
+    for (let i = lo; i < len; i++) {
+        const candidate = measure(nodes[i])
+        if (!candidate) continue
+        if (candidate.top >= viewportHeight) break
+        if (candidate.bottom > 0) {
+            visible.push(candidate)
+        }
+    }
+    return visible
+}
+
+/**
  * 选择本次保存使用的目标。
  *
  * 优先级：
@@ -449,28 +498,58 @@ export function useScrollManager(options: ScrollManagerOptions) {
         if (!el || !sessionKey) return
 
         const containerRect = el.getBoundingClientRect()
-        const measureCandidates = (selector: string): ScrollAnchorCandidate[] =>
-            Array.from(el.querySelectorAll<HTMLElement>(selector)).map(node => {
-                const rect = node.getBoundingClientRect()
-                return {
-                    key: node.dataset.key!,
-                    top: rect.top - containerRect.top,
-                    bottom: rect.bottom - containerRect.top,
-                    height: rect.height,
-                }
-            })
+        const viewportHeight = el.clientHeight
+        const measureNode = (node: HTMLElement): ScrollAnchorCandidate | null => {
+            const key = node.dataset.key
+            if (!key) return null
+            const rect = node.getBoundingClientRect()
+            return {
+                key,
+                top: rect.top - containerRect.top,
+                bottom: rect.bottom - containerRect.top,
+                height: rect.height,
+            }
+        }
 
-        // 优先仅测已挂载的 .virtual-row（约 10-20 行）；仅当未命中有效锚点时再惰性扫 [data-key]
-        const rowCandidates = measureCandidates('.virtual-row[data-key]')
-        const rowAnchor = selectRowAnchorCandidate(rowCandidates, el.clientHeight)
-        const target: ScrollSaveTarget = rowAnchor
-            ? { type: 'anchor', entryId: rowAnchor.key, offset: rowAnchor.top }
-            : selectScrollSaveTarget({
-                scrollTop: el.scrollTop,
-                viewportHeight: el.clientHeight,
-                rowCandidates: [],
-                fallbackCandidates: measureCandidates('[data-key]'),
+        // 1. 优先仅测已挂载的 .virtual-row（约 10-20 行）
+        const rowCandidates: ScrollAnchorCandidate[] = []
+        for (const node of el.querySelectorAll<HTMLElement>('.virtual-row[data-key]')) {
+            const measured = measureNode(node)
+            if (measured) rowCandidates.push(measured)
+        }
+
+        let target: ScrollSaveTarget = null
+        const rowAnchor = selectRowAnchorCandidate(rowCandidates, viewportHeight)
+        if (rowAnchor) {
+            target = { type: 'anchor', entryId: rowAnchor.key, offset: rowAnchor.top }
+        } else {
+            // 2. 复用已测 rowCandidates 做 fallback 筛选（避免对同一批 .virtual-row 二次测量）
+            const rowFallback = rowCandidates.find(candidate => {
+                if (candidate.bottom <= 0) return false
+                if (candidate.top >= viewportHeight) return false
+                return isReasonableAnchorCandidate(candidate, viewportHeight)
             })
+            if (rowFallback) {
+                target = { type: 'anchor', entryId: rowFallback.key, offset: rowFallback.top }
+            } else if (hasViewportCoveringCandidate(rowCandidates, viewportHeight)) {
+                // 3. 已有 .virtual-row 覆盖整个视口（如超长消息）：O(1) 落 scrollTop，零 [data-key] 扫描
+                target = { type: 'scrollTop', scrollTop: el.scrollTop }
+            } else {
+                // 4. 仅快滑空档（视口落入未挂载 spacer 区）：用二分 O(log N) 定位首可见节点
+                const allNodes = el.querySelectorAll<HTMLElement>('[data-key]')
+                const fallbackCandidates = collectIntersectingCandidatesByBinarySearch(
+                    allNodes,
+                    viewportHeight,
+                    measureNode,
+                )
+                target = selectScrollSaveTarget({
+                    scrollTop: el.scrollTop,
+                    viewportHeight,
+                    rowCandidates: [],
+                    fallbackCandidates,
+                })
+            }
+        }
 
         if (!target) return
 
@@ -905,6 +984,8 @@ export function useScrollManager(options: ScrollManagerOptions) {
         userScrolledUp,
         /** 滚动到底部（force=true 强制，false 仅在底部时跟随） */
         scrollToBottom,
+        /** 托管延迟滚动到底部（切会话 / 卸载时统一回收，防止跨会话误滚） */
+        scheduleDelayedScrollToBottom,
         /** 注册所有 watcher（在 onMounted 中调用） */
         setupScrollWatchers,
         /** 恢复保存的滚动位置或滚动到底部（在 onMounted / 路由切换时调用） */

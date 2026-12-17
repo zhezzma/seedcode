@@ -28,3 +28,27 @@ test('app init honors ?agent=<id> on cold load of the new-session route', () => 
         'agent fallback in init() must consult ?agent=<id> on the new-session route before falling back to the first agent',
     )
 })
+
+test('app init aligns early-return guard with router for bundled local setup and supports forced reinit from SetupView', () => {
+    const setupViewSource = readFileSync(path.join(root, 'src/views/SetupView.vue'), 'utf8')
+    assert.match(
+        appInitSource,
+        /if \(!configStore\.isConfigured \|\| \(effectiveGatewayMode\(\) === 'local' && !configStore\.setupDone\)\)/,
+        'useAppInit early-return must guard bundled local mode before setupDone',
+    )
+    assert.match(
+        appInitSource,
+        /const init = \(options\?: \{ force\?: boolean \}\)/,
+        'useAppInit.init must accept { force?: boolean } option',
+    )
+    assert.match(
+        appInitSource,
+        /pendingReinit = true/,
+        'useAppInit.init({ force: true }) must queue a pending reinit when an init is already in flight',
+    )
+    assert.equal(
+        setupViewSource.split('appInit.init({ force: true })').length - 1,
+        2,
+        'both SetupView wizard completion exits must invoke appInit.init({ force: true })',
+    )
+})

@@ -1,3 +1,5 @@
+import { sha256BytesHex } from '../utils/sha256.ts'
+
 export const FORBIDDEN_HOST_LAYER_RE =
     /@layer\b[^{;]*?(?:[\s,])(?:theme|base|components|utilities)(?=$|[\s,;{])/i
 
@@ -399,4 +401,69 @@ export function sanitizeExtensionSvg(raw: unknown): string | undefined {
     }
     svgSanitizeCache.set(trimmed, clean)
     return clean
+}
+
+/**
+ * 校验扩展 bundle 响应的 ETag 与 manifest 声明的 wantHash：
+ * - 无 ETag 响应头（null/undefined/纯空白）：返回 false，禁止写入 IndexedDB 持久化缓存；
+ * - 已返回但畸形/空引号 ETag（如 `""`、`W/""`、`W/`、单边引号等）或与 wantHash 不一致：
+ *   立即抛错阻断 importCodeAsEsm（绝不执行未通过校验的畸形或篡改响应）；
+ * - 合法 ETag（`^(?:W\/)?"([^"]+)"$` 或不含引号且非 `W/` 前缀的裸 token）且与 wantHash 严格一致：
+ *   返回 true，允许持久化写入 IndexedDB。
+ */
+export function verifyBundleEtag(
+    etag: string | null | undefined,
+    wantHash: string,
+    bundleLabel = 'bundle',
+): boolean {
+    const raw = etag?.trim() ?? ''
+    if (!raw) return false
+
+    let cleanEtag: string
+    const quotedMatch = /^(?:W\/)?"([^"]+)"$/.exec(raw)
+    if (quotedMatch) {
+        cleanEtag = quotedMatch[1]
+    } else if (!raw.includes('"') && !/^W\//i.test(raw) && !/\s/.test(raw)) {
+        cleanEtag = raw
+    } else {
+        throw new Error(
+            `Extension bundle "${bundleLabel}" has malformed ETag: "${raw}"`,
+        )
+    }
+
+    if (cleanEtag !== wantHash) {
+        throw new Error(
+            `Extension bundle "${bundleLabel}" ETag mismatch: expected "${wantHash}", got "${cleanEtag}"`,
+        )
+    }
+    return true
+}
+
+const VALID_BUNDLE_CONTENT_HASH_RE = /^[0-9a-f]{12,64}$/
+
+/**
+ * 对扩展 bundle 原始字节流执行标准 FIPS 180-4 SHA-256 逐字节内容校验（fail-closed）：
+ * - 服务端 `entry.hash` 为最终 `.mjs` 原始字节流 SHA-256 小写 hex 前 12 位，同时支持 12..64 位 hex；
+ * - 若 `wantHash` 非法（非 12..64 位 hex）或实际字节流 SHA-256 前缀与 `wantHash` 不一致，立即抛错阻断执行与缓存写入。
+ */
+export function verifyBundleContentHash(
+    bytes: Uint8Array,
+    wantHash: string,
+    bundleLabel = 'bundle',
+): void {
+    if (!(bytes instanceof Uint8Array)) {
+        throw new Error(`Extension bundle "${bundleLabel}" content payload must be a Uint8Array`)
+    }
+    const normalizedWant = typeof wantHash === 'string' ? wantHash.trim().toLowerCase() : ''
+    if (!VALID_BUNDLE_CONTENT_HASH_RE.test(normalizedWant)) {
+        throw new Error(
+            `Extension bundle "${bundleLabel}" has invalid expected content hash: "${String(wantHash)}"`,
+        )
+    }
+    const actual = sha256BytesHex(bytes).slice(0, normalizedWant.length)
+    if (actual !== normalizedWant) {
+        throw new Error(
+            `Extension bundle "${bundleLabel}" content hash mismatch: expected "${normalizedWant}", got "${actual}"`,
+        )
+    }
 }

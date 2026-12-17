@@ -50,8 +50,8 @@ import {
     readCachedManifest,
     readCachedManifestPair,
     resolveManifestErrorAction,
-    sanitizeManifestViews,
     shouldHydrateAgentOnSwitch,
+    validateManifestSdkVersion,
     writeCachedManifest,
 } from './manifest-cache'
 import { mountVueWithHostContext } from './shared-runtime'
@@ -541,9 +541,8 @@ export function createHostContext(
         existingScopeRef?: object
         /** 是否源自全局插槽（用于切 Agent 清理时保留全局弹层不被误杀）。 */
         fromGlobalView?: boolean
-        /** 内部使用：activate 期间追踪新增 disposers，成功激活后关闭录制并清空，失败时整体回滚。 */
+        /** 内部使用：activate 期间追踪新增副作用键，成功激活后关闭录制并清空，失败时整体回滚。 */
         rollbackActive?: { value: boolean }
-        rollbackRecorder?: Set<() => void>
         rollbackGhostKeys?: Set<string>
         rollbackTooltipKeys?: Set<string>
     },
@@ -569,13 +568,9 @@ export function createHostContext(
             if (done) return
             done = true
             target.delete(wrapped)
-            opts?.rollbackRecorder?.delete(wrapped)
             fn()
         }
         target.add(wrapped)
-        if ((target === scope.disposers || target === opts?.activationDisposers) && isRecordingRollback()) {
-            opts?.rollbackRecorder?.add(wrapped)
-        }
         return wrapped
     }
 
@@ -658,14 +653,18 @@ export function createHostContext(
             getBaseUrl: () => (useUiSettingsStore().apiBaseUrl?.trim() ?? '').replace(/\/+$/, ''),
         },
         events: {
-            on: (eventName, fn) => {
+            on: (eventName, fn, options) => {
                 if (scope.disposed) return () => {}
                 if (!isExtensionEvent(eventName)) {
                     throw new Error(`Extension "${extensionId}" cannot subscribe to non-extension event "${eventName}"`)
                 }
-                const unsub = onExtensionEvent(eventName, (data, key) => {
-                    if (!scope.disposed) fn(data as any, key)
-                })
+                const unsub = onExtensionEvent(
+                    eventName,
+                    (data, key) => {
+                        if (!scope.disposed) fn(data as any, key)
+                    },
+                    options,
+                )
                 return trackDisposer(unsub, true)
             },
             onSessionChange: (fn) => {
@@ -966,7 +965,6 @@ export function ensureViewActivated(entry: ExtensionUiManifestEntry, mod: Extens
     if (scope.activatedKeys.has(key)) return
     const viewDisposers = new Set<() => void>()
     const rollbackActive = { value: true }
-    const rollbackDisposers = new Set<() => void>()
     const rollbackGhostKeys = new Set<string>()
     const rollbackTooltipKeys = new Set<string>()
     const detachedEffectScope = effectScope(true)
@@ -976,7 +974,6 @@ export function ensureViewActivated(entry: ExtensionUiManifestEntry, mod: Extens
             activationDisposers: viewDisposers,
             fromGlobalView: isGlobal,
             rollbackActive,
-            rollbackRecorder: rollbackDisposers,
             rollbackGhostKeys,
             rollbackTooltipKeys,
         })
@@ -985,7 +982,6 @@ export function ensureViewActivated(entry: ExtensionUiManifestEntry, mod: Extens
             viewDisposers.add(cleanup)
         }
         rollbackActive.value = false
-        rollbackDisposers.clear()
         rollbackGhostKeys.clear()
         rollbackTooltipKeys.clear()
         scope.viewActivations.set(key, {
@@ -999,16 +995,16 @@ export function ensureViewActivated(entry: ExtensionUiManifestEntry, mod: Extens
     } catch (e) {
         rollbackActive.value = false
         detachedEffectScope.stop()
-        for (const fn of [...rollbackDisposers].reverse()) {
+        for (const fn of [...viewDisposers].reverse()) {
             try {
                 fn()
             } catch {
                 // ignore rollback error
             }
         }
+        viewDisposers.clear()
         for (const k of rollbackGhostKeys) delete ghostSuggestions[k]
         for (const k of rollbackTooltipKeys) delete connectionTooltipLines[k]
-        rollbackDisposers.clear()
         rollbackGhostKeys.clear()
         rollbackTooltipKeys.clear()
         console.error(`[extension-runtime] activate failed (${entry.extensionId}/${entry.id}):`, e)
@@ -1356,22 +1352,73 @@ export async function refreshExtensionUiManifest(
             }
         }
 
-        if (typeof res?.sdkVersion === 'number' && res.sdkVersion !== HOST_EXTENSION_UI_SDK_VERSION) {
-            console.warn(
-                `[extension-runtime] SDK version mismatch: server=${res.sdkVersion}, host=${HOST_EXTENSION_UI_SDK_VERSION}`,
-            )
+        const agentCheck = validateManifestSdkVersion(
+            res,
+            HOST_EXTENSION_UI_SDK_VERSION,
+            agentId ? `agent:${agentId}` : 'global',
+        )
+        const globalCheck = shouldFetchGlobal && agentId && !globalFetchError
+            ? validateManifestSdkVersion(globalRes, HOST_EXTENSION_UI_SDK_VERSION, 'global')
+            : null
+
+        if (!agentCheck.ok || (globalCheck && !globalCheck.ok)) {
+            const mismatchErrors: string[] = []
+            let nextErrViews = manifestViews.value
+            let nextErrGlobalViews = globalManifestViews.value
+
+            if (!agentCheck.ok) {
+                console.warn(`[extension-runtime] ${agentCheck.errorMessage}`)
+                mismatchErrors.push(agentCheck.errorMessage)
+                deleteGatewayManifests(currentGatewayKey)
+                nextErrViews = []
+                nextErrGlobalViews = []
+                globalManifestLoaded.value = false
+                globalManifestHydrated.value = false
+                pendingForceGlobal = true
+                lastHydratedAgentId = undefined
+                lastNetworkVerifiedAgentId = undefined
+            } else if (agentId) {
+                nextErrViews = agentCheck.views
+                writeCachedManifest(currentGatewayKey, agentId, agentCheck.sdkVersion, agentCheck.views)
+                lastGatewayKey = currentGatewayKey
+                lastNetworkVerifiedAgentId = agentId
+                lastHydratedAgentId = agentId
+            }
+
+            if (globalCheck && !globalCheck.ok) {
+                console.warn(`[extension-runtime] ${globalCheck.errorMessage}`)
+                mismatchErrors.push(globalCheck.errorMessage)
+                deleteCachedManifest(currentGatewayKey, undefined)
+                nextErrGlobalViews = []
+                globalManifestLoaded.value = false
+                globalManifestHydrated.value = false
+                pendingForceGlobal = true
+            }
+
+            manifestError.value = mismatchErrors.join('; ')
+            const { detachedScopes } = commitManifestDiff(nextErrViews, nextErrGlobalViews, {
+                bumpVersionEvenIfUnchanged: shouldNotifyOtherAgents,
+            })
+            if (shouldNotifyOtherAgents) {
+                pendingNotifyOtherAgents = false
+            }
+            if (detachedScopes.length > 0) {
+                await teardownDetachedScopes(detachedScopes)
+                if (seq !== manifestRequestSeq) return
+            }
+            return
         }
 
-        const nextViews = Array.isArray(res?.views) ? sanitizeManifestViews(res.views) : []
+        const nextViews = agentCheck.views
         const nextGlobalViews = !agentId
             ? nextViews
-            : globalRes && Array.isArray(globalRes.views)
-                ? sanitizeManifestViews(globalRes.views)
+            : globalCheck
+                ? globalCheck.views
                 : globalManifestViews.value
 
-        writeCachedManifest(currentGatewayKey, agentId, HOST_EXTENSION_UI_SDK_VERSION, nextViews)
-        if (agentId && globalRes && Array.isArray(globalRes.views)) {
-            writeCachedManifest(currentGatewayKey, undefined, HOST_EXTENSION_UI_SDK_VERSION, nextGlobalViews)
+        writeCachedManifest(currentGatewayKey, agentId, agentCheck.sdkVersion, nextViews)
+        if (agentId && globalCheck) {
+            writeCachedManifest(currentGatewayKey, undefined, globalCheck.sdkVersion, nextGlobalViews)
         }
 
         if (shouldFetchGlobal && agentId && globalFetchError && !globalManifestLoaded.value) {
@@ -1388,7 +1435,7 @@ export async function refreshExtensionUiManifest(
         lastGatewayKey = currentGatewayKey
         lastNetworkVerifiedAgentId = agentId
         lastHydratedAgentId = agentId
-        if (!agentId || (globalRes && Array.isArray(globalRes.views))) {
+        if (!agentId || globalCheck) {
             globalManifestLoaded.value = true
             globalManifestHydrated.value = false
         }
@@ -1475,10 +1522,21 @@ export async function fetchExtensionViewsForAgent(
     agentId: string,
     slot?: ExtensionViewSlot,
 ): Promise<ExtensionUiManifestEntry[]> {
+    const gatewayKey = resolveGatewayCacheKey()
     const query = agentId ? `?agentId=${encodeURIComponent(agentId)}` : ''
     const res = await apiGet<ExtensionUiManifestResponse>(`/api/extensions/ui-manifest${query}`, true)
-    const views = Array.isArray(res?.views) ? sanitizeManifestViews(res.views) : []
-    writeCachedManifest(resolveGatewayCacheKey(), agentId || undefined, HOST_EXTENSION_UI_SDK_VERSION, views)
+    const check = validateManifestSdkVersion(
+        res,
+        HOST_EXTENSION_UI_SDK_VERSION,
+        agentId ? `agent:${agentId}` : 'global',
+    )
+    if (!check.ok) {
+        console.warn(`[extension-runtime] ${check.errorMessage}`)
+        deleteCachedManifest(gatewayKey, agentId || undefined)
+        throw new Error(check.errorMessage)
+    }
+    const views = check.views
+    writeCachedManifest(gatewayKey, agentId || undefined, check.sdkVersion, views)
     return slot ? views.filter((v) => v.slot === slot) : views
 }
 

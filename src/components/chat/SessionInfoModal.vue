@@ -43,7 +43,7 @@ const rows = computed<InfoRow[]>(() => {
 <template>
     <Teleport to="body">
         <Transition name="session-info-fade">
-            <dialog v-if="open" class="modal modal-open z-[210]">
+            <dialog v-if="open" open class="modal modal-open z-[210]">
                 <button class="modal-backdrop" type="button"
                     :aria-label="$t('common.close')" @click="emit('close')"></button>
 

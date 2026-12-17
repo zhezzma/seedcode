@@ -171,9 +171,7 @@ export function applyAttachMessageState(sessionData: ChatSessionData, state: Att
     // 1. 对齐当前分支的持久化消息历史。
     if (Array.isArray(state.messages)) {
         sessionData.chatMessages = state.messages
-        // 全量快照 = 服务端给出的当前分支权威历史：流式临时条目一并作废
-        //（若服务端分支已被另一窗口改写，残留条目会以数组尾部位置赢得 last-write-wins）；delta 增量路径不动
-        sessionData.chatToolMessages = []
+        sessionData.liveToolPatches = {}
         // 本地回执（!! bash-receipt）不在权威快照内，替换后重挂（锚点定位，
         // 跨窗口 reset / 跨分支自动丢弃，见 remountLocalReceipts）
         remountLocalReceipts(sessionData)
@@ -182,11 +180,7 @@ export function applyAttachMessageState(sessionData: ChatSessionData, state: Att
         const deduped = state.deltaMessages.filter(message => !message.entryId || !existingEntryIds.has(message.entryId))
         if (deduped.length > 0) {
             sessionData.chatMessages = [...sessionData.chatMessages, ...deduped]
-            // delta 已带来服务端当前分支的持久化权威：流式临时条目一并作废（同全量路径规则），
-            // 防他窗改写分支后旧快照以数组尾部位置赢得 LWW。
-            // 注：流式态下在途条目由 attach 的 inflight 重放补齐（message_state → buffer → inflight 顺序保证
-            // 清空发生在重放之前）；非流式态（run 已结束）无补发，残留本就该作废，随下次 done/load 收敛
-            sessionData.chatToolMessages = []
+            sessionData.liveToolPatches = {}
         }
     }
 
@@ -202,6 +196,7 @@ export function applyAttachMessageState(sessionData: ChatSessionData, state: Att
         sessionData.chatSending = isBusy
         if (!isBusy) {
             sessionData.chatRunId = null
+            sessionData.liveToolPatches = {}
         }
     }
 

@@ -498,3 +498,32 @@ test('i18n and MarkdownRenderer wiring are complete for carousel controls', () =
   assert.match(rendererSource, /\.md-carousel-dot\.is-active/)
   assert.match(rendererSource, /\.md-carousel-slide\.is-active\.is-entering/)
 })
+
+test('hljs uses highlight.js/lib/common without dead codebase-retrieval/stylus and disables auto-detection', async () => {
+  const { default: hljs } = await import('../src/utils/markdown/hljs.ts')
+  const hljsSource = readFileSync(path.join(repoRoot, 'src/utils/markdown/hljs.ts'), 'utf8')
+  assert.ok(hljs.getLanguage('typescript'))
+  assert.ok(hljs.getLanguage('python'))
+  assert.ok(hljs.getLanguage('vue'))
+  assert.equal(hljs.getLanguage('codebase-retrieval'), undefined)
+  assert.equal(hljs.getLanguage('stylus'), undefined)
+  assert.equal(hljs.getLanguage('1c'), undefined)
+  assert.doesNotMatch(hljsSource, /stylus/)
+
+  // Vue SFC highlighting works without throwing on unregistered subLanguage
+  const vueHtml = hljs.highlight(
+    '<template><div class="a">hi</div></template>\n<script lang="ts">const n: number = 1</script>\n<style lang="scss">.a { color: red; }</style>',
+    { language: 'vue' },
+  ).value
+  assert.match(vueHtml, /hljs-keyword/)
+
+  const md = createMarkdownItInstance()
+  // Unlabelled fenced block must not run highlightAuto across all languages
+  const plainHtml = md.render('```\nconst answer = 42\n```')
+  assert.doesNotMatch(plainHtml, /hljs-keyword/)
+  assert.match(plainHtml, /const answer = 42/)
+
+  // Explicitly labelled fenced block still highlights normally
+  const tsHtml = md.render('```ts\nconst answer: number = 42\n```')
+  assert.match(tsHtml, /hljs-keyword/)
+})

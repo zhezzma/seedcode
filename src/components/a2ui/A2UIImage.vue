@@ -8,9 +8,10 @@ import type { A2UIComponent, DynamicString } from './types'
 
 const props = defineProps<{ comp: A2UIComponent }>()
 
-const resolveString = inject<(v: DynamicString) => string>('a2ui-resolve-string')!
+const resolveString = inject<(v: DynamicString | undefined) => string>('a2ui-resolve-string')!
 
 const url = computed(() => resolveString(props.comp.url))
+const altText = computed(() => resolveString(props.comp.accessibility?.label))
 const fit = computed(() => props.comp.fit || 'fill')
 const variant = computed(() => props.comp.variant || 'mediumFeature')
 
@@ -43,6 +44,6 @@ const variantClass = computed(() => {
     :style="comp.weight != null ? { flex: comp.weight } : undefined"
     class="a2ui-image"
     loading="lazy"
-    :alt="comp.accessibility?.label || ''"
+    :alt="altText"
   />
 </template>

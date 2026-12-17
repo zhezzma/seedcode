@@ -43,6 +43,11 @@ if (typeof self !== 'undefined' && !self.MonacoEnvironment) {
     }
 }
 
+// 单文件编辑场景缺少完整 tsconfig / node_modules 上下文，语义校验会产生大量跨文件误报红线
+// 且消耗 TS worker CPU；保留语法校验，关闭语义校验。
+monaco.typescript.typescriptDefaults.setDiagnosticsOptions({ noSemanticValidation: true })
+monaco.typescript.javascriptDefaults.setDiagnosticsOptions({ noSemanticValidation: true })
+
 /** 根据 daisyUI 当前主题决定 Monaco 主题 */
 export function monacoThemeFromDaisy(): 'vs' | 'vs-dark' {
     const theme = document.documentElement.getAttribute('data-theme')
@@ -66,9 +71,9 @@ export function ensureMonacoThemeSync(): void {
 }
 
 /** 文件查看器共享的编辑器排版/显示配置。
- *  WorkspaceFileView 在所有模式（file/agent/absolute 可编辑 + text 只读预览）下共用，
- *  保证视觉与交互一致。readOnly / value / language / theme 由调用方各自传入或后续 updateOptions。 */
-export const MONACO_FILE_EDITOR_OPTIONS: monaco.editor.IStandaloneEditorConstructionOptions = {
+ *  WorkspaceFileView 与 WorkspaceDiffEditor 共用，保证视觉与交互一致。
+ *  readOnly / value / language / theme 由调用方各自传入或后续 updateOptions。 */
+export const MONACO_FILE_EDITOR_OPTIONS: monaco.editor.IEditorConstructionOptions = {
     automaticLayout: false, // 自己用 ResizeObserver 控制（automaticLayout 在隐藏容器中会跳）
     minimap: { enabled: false },
     scrollBeyondLastLine: false,

@@ -45,18 +45,38 @@ export function getOrCreateSurface(surfaceId: string): SurfaceEntry {
   return entry
 }
 
+const MAX_PROCESSED_HASHES = 256
+
+/** 双 32-bit FNV-1a + 长度定长指纹：避免 processedHashes 存储整段大 JSON 原文 */
+function hashString64(input: string): string {
+  let h1 = 0x811c9dc5
+  let h2 = 0x811c9dc5 ^ 0x9e3779b9
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i)
+    h1 ^= code
+    h1 = Math.imul(h1, 0x01000193)
+    h2 ^= code ^ ((i & 0xff) + 1)
+    h2 = Math.imul(h2, 0x01000193)
+  }
+  return `${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}:${input.length}`
+}
+
 /**
- * 生成内容哈希（用于去重）
- * 简单拼接 surfaceId + path + value 的 JSON 作为唯一标识
+ * 生成定长内容哈希（用于非 force 路径去重）；JSON.stringify 异常（如循环引用/BigInt）时返回 null
  */
-function makeHash(surfaceId: string, path: string | undefined, value: any): string {
-  return `${surfaceId}:${path || '/'}:${JSON.stringify(value)}`
+function makeHash(surfaceId: string, path: string | undefined, value: any): string | null {
+  try {
+    const serialized = JSON.stringify(value)
+    return hashString64(`${surfaceId}\0${path || '/'}\0${serialized ?? 'undefined'}`)
+  } catch {
+    return null
+  }
 }
 
 /**
  * 更新 Surface 的数据模型（幂等）
  * 相同内容不会重复应用，防止 computed 重算时覆盖用户输入
- * @param opts.force 跳过去重（HTTP 响应的服务端权威重写，需压过本地输入与重放去重）
+ * @param opts.force 跳过去重与哈希计算（HTTP 响应的服务端权威重写，需压过本地输入与重放去重）
  * @param opts.createIfMissing false 时不自动建面（会话切换后晚到的响应不产生幽灵 surface）
  * @returns 是否实际执行了更新
  */
@@ -72,10 +92,18 @@ export function updateSurfaceDataModel(
   }
   const entry = getOrCreateSurface(surfaceId)
 
-  // 去重：相同内容只处理一次（可被 force 跳过：服务端重写优先于本地编辑状态）
-  const hash = makeHash(surfaceId, path, value)
-  if (!opts?.force && entry.processedHashes.has(hash)) return false
-  entry.processedHashes.add(hash)
+  // 去重：force 路径直接跳过 makeHash 与 processedHashes 读写；非 force 路径使用定长指纹 + 有界上限
+  if (!opts?.force) {
+    const hash = makeHash(surfaceId, path, value)
+    if (hash !== null) {
+      if (entry.processedHashes.has(hash)) return false
+      entry.processedHashes.add(hash)
+      if (entry.processedHashes.size > MAX_PROCESSED_HASHES) {
+        const oldest = entry.processedHashes.values().next().value
+        if (oldest !== undefined) entry.processedHashes.delete(oldest)
+      }
+    }
+  }
 
   // 写入必须走防护版 setByPath：这里的 path/value 都是 AI 输出，
   // 裸遍历（in 检查沿原型链）与 Object.assign 都可被 /__proto__、/constructor/prototype 污染

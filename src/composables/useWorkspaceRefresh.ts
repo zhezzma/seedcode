@@ -12,6 +12,27 @@ import { useWorkspaceTree } from './useWorkspaceTree'
 import { useWorkspaceGit } from './useWorkspaceGit'
 import { useAgentFiles } from './useAgentFiles'
 
+const REFRESH_CONCURRENCY = 6
+
+/** 固定并发池：避免深层展开目录在 refreshAll 时一次性发出大量并发请求。 */
+async function runWithConcurrency<T>(
+    items: readonly T[],
+    limit: number,
+    worker: (item: T) => Promise<void>,
+    shouldStop?: () => boolean,
+): Promise<void> {
+    if (items.length === 0) return
+    let cursor = 0
+    const runners = Math.min(limit, items.length)
+    await Promise.all(Array.from({ length: runners }, async () => {
+        while (cursor < items.length) {
+            if (shouldStop?.()) return
+            const item = items[cursor++]!
+            await worker(item)
+        }
+    }))
+}
+
 export function useWorkspaceRefresh() {
     const panel = useWorkspacePanel()
     const tree = useWorkspaceTree()
@@ -40,14 +61,15 @@ export function useWorkspaceRefresh() {
                 tree.refresh()
                 await tree.loadPath(agentId, '')
                 if (stale()) return
-                await Promise.all(expandedPaths.map(p => tree.loadPath(agentId, p)))
+                await runWithConcurrency(expandedPaths, REFRESH_CONCURRENCY, p => tree.loadPath(agentId, p), stale)
                 if (stale()) return
                 // 底部 agent 文件区只在展开时才重拉，避免隐式快照过鲜
                 if (panel.bottomSections.value.agentFiles) {
                     const agentExpanded = agentFiles.expandedPaths()
                     agentFiles.refresh()
                     await agentFiles.loadPath(agentId, '')
-                    await Promise.all(agentExpanded.map(p => agentFiles.loadPath(agentId, p)))
+                    if (stale()) return
+                    await runWithConcurrency(agentExpanded, REFRESH_CONCURRENCY, p => agentFiles.loadPath(agentId, p), stale)
                 }
             } else {
                 // 手动刷新是用户显式要最新状态：repos 带 refresh=1 让服务端刷各仓 upstream

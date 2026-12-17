@@ -38,7 +38,7 @@ import { useWorkspaceViewer } from '../composables/useWorkspaceViewer'
 import { collectSessionImageSources } from '../utils/session-image-gallery'
 import { buildBranchIndexes, findLeafId as findBranchLeafId, getBranchInfo as resolveBranchInfo } from '../utils/chatBranchNavigation'
 import { buildSessionTreeItems } from '../utils/sessionTreeItems'
-import { isCommandInvocation, DELIVERY_COMMANDS, BUSY_ALLOWED_COMMANDS } from '../utils/command-invocation'
+import { isCommandInvocation, isResourceCommand, DELIVERY_COMMANDS } from '../utils/command-invocation'
 import { buildPromptImageBlocks } from '../utils/prompt-images'
 
 const route = useRoute()
@@ -57,26 +57,15 @@ const { loadCommands, setCurrentAgent, allCommands, isLoaded } = useCommandState
 const wsPanel = useWorkspacePanel()
 const wsViewer = useWorkspaceViewer()
 
-// busy 时仍允许走 /chat 的命令（BUSY_ALLOWED_COMMANDS）。投递类命令（DELIVERY_COMMANDS：
-// /steer /follow-up /abort）走控制 API，不在此列——两份清单均收口在 utils/command-invocation.ts，
+// 投递类命令（DELIVERY_COMMANDS：/steer /follow-up /abort）走控制 API，收口在 utils/command-invocation.ts，
 // 服务端命令表为权威，新增/改名只改常量（tests/busy-send-pills.test.ts 锚定）。
-// goal 全系 busy 时不经 /chat（含 off）——停止/恢复走扩展路由按钮，故白名单为空。
-const busyAllowedCommandPattern = BUSY_ALLOWED_COMMANDS.length > 0
-    ? new RegExp(`^\\/(${BUSY_ALLOWED_COMMANDS.join('|')})(?=\\s|$)`, 'i')
-    : null
 const deliveryCommandPattern = new RegExp(`^\\/(${DELIVERY_COMMANDS.join('|')})(?:\\s+([\\s\\S]*))?$`, 'i')
 
-// busy 时仍放行走 /chat 的命令谓词（两源合并，调用方不拼 ||）：
-// - BUSY_ALLOWED_COMMANDS（如 /goal）——静态名单（busyAllowedCommandPattern）；
-// - resource 命令（prompt 模板 / skill）——服务端 followUp 入队 + 短回执，按命令表
-//   source 判定。表未加载时保守不放行（回落到原 busy 拦截）。
+// busy 时仍放行的命令谓词：resource 命令（prompt 模板 / skill）——服务端 followUp 入队 + 短回执，
+// 按命令表 source 判定。表未加载时保守不放行（回落到原 busy 拦截）。
 const isBusyAllowedCommand = (text: string): boolean => {
-    if (busyAllowedCommandPattern?.test(text)) return true
     if (!isLoaded.value) return false
-    const trimmed = text.trimStart()
-    if (!trimmed.startsWith('/')) return false
-    const name = (trimmed.slice(1).split(/\s+/)[0] || '').toLowerCase()
-    return allCommands.value.some(cmd => cmd.name.toLowerCase() === name && (cmd.source === 'prompt' || cmd.source === 'skill'))
+    return isResourceCommand(text, allCommands.value)
 }
 
 const currentSessionOwner = computed(() => chatState.currentSession?.ownerExtensionId)
@@ -138,14 +127,38 @@ const gallerySignature = computed(() => {
     return `${settingsStore.apiBaseUrl}|${messages.length}|${last?.id ?? ''}|${last?.blocks?.length ?? 0}|${lastTextLen}`
 })
 
+const LIGHTBOX_STREAM_SYNC_THROTTLE_MS = 350
+let lightboxSyncTimer: ReturnType<typeof setTimeout> | null = null
+
+const clearLightboxSyncTimer = () => {
+    if (lightboxSyncTimer !== null) {
+        clearTimeout(lightboxSyncTimer)
+        lightboxSyncTimer = null
+    }
+}
+
 const syncLightboxGallery = () => setLightboxSources(
     collectSessionImageSources(processedMessages.value, settingsStore.apiBaseUrl),
 )
 
 watch(
     gallerySignature,
-    (sig) => {
-        if (!sig) return
+    (sig, oldSig) => {
+        if (!sig) {
+            clearLightboxSyncTimer()
+            return
+        }
+        // 流式活跃且灯箱已持续打开时节流同步，防止逐 chunk 反复扫描消息树
+        if (isBusy.value && lightboxOpen.value && oldSig) {
+            if (lightboxSyncTimer === null) {
+                lightboxSyncTimer = setTimeout(() => {
+                    lightboxSyncTimer = null
+                    if (gallerySignature.value) syncLightboxGallery()
+                }, LIGHTBOX_STREAM_SYNC_THROTTLE_MS)
+            }
+            return
+        }
+        clearLightboxSyncTimer()
         syncLightboxGallery()
     },
     { immediate: true },
@@ -155,6 +168,7 @@ watch(
 const {
     userScrolledUp,
     scrollToBottom,
+    scheduleDelayedScrollToBottom,
     setupScrollWatchers,
     restoreIfSaved,
 } = useScrollManager({
@@ -685,8 +699,6 @@ const editMessage = async (msg: DisplayMessage, newText: string) => {
     }
 }
 
-let navigateScrollTimer: ReturnType<typeof setTimeout> | null = null
-
 const navigateBranch = async (msg: DisplayMessage, direction: 'prev' | 'next') => {
     const info = getBranchInfo(msg)
     if (!info) return
@@ -722,15 +734,9 @@ const navigateBranch = async (msg: DisplayMessage, direction: 'prev' | 'next') =
         useToast().error(t('chat.treeJumpFailed'))
         return
     }
-    // 切换后强制滚动到底部（延迟确保 DOM 渲染完成）
+    // 切换后强制滚动到底部（延迟对齐收口至 useScrollManager，切会话时自动回收防跨会话误滚）
     scrollToBottom(true)
-    if (navigateScrollTimer !== null) {
-        clearTimeout(navigateScrollTimer)
-    }
-    navigateScrollTimer = setTimeout(() => {
-        navigateScrollTimer = null
-        scrollToBottom(true)
-    }, 200)
+    scheduleDelayedScrollToBottom(200, true)
 }
 
 // 原有的复杂 Session Tree 监听逻辑全部移除
@@ -778,11 +784,7 @@ function handleWorkspaceShortcut(e: KeyboardEvent) {
 // - 需要已选中 agent（面板内容依赖 agent workspace）
 // - canShow 不含 isOpen：供移动端 drawer DOM 始终挂载，让 daisyUI drawer-toggle
 //   动画能走；isOpen 仅影响 PC 内联 panel 是否 mount。
-const currentSessionCaps = computed(() => {
-    const key = chatState.sessionKey
-    const row = key ? sessionsState.findSessionLocal(key) : undefined
-    return getSessionCapabilities(row)
-})
+const currentSessionCaps = computed(() => getSessionCapabilities(chatState.currentSession))
 
 const canShowWorkspacePanel = computed(() =>
     Boolean(chatState.agentsSelectedId) && currentSessionCaps.value.workspace,
@@ -864,13 +866,10 @@ onMounted(async () => {
 onUnmounted(() => {
     document.removeEventListener('click', handleClickOutside)
     window.removeEventListener('keydown', handleWorkspaceShortcut)
+    clearLightboxSyncTimer()
     if (flashTimer !== null) {
         clearTimeout(flashTimer)
         flashTimer = null
-    }
-    if (navigateScrollTimer !== null) {
-        clearTimeout(navigateScrollTimer)
-        navigateScrollTimer = null
     }
     setLightboxSources([])
 })
@@ -1022,7 +1021,7 @@ async function applyDefaultSessionBehavior() {
                 <div v-else ref="messagesContainerRef" class="flex-1 overflow-y-auto p-2 md:p-4 relative">
                     <!-- lg:pl-4：给左侧 SessionTreeRail 预留列空间，避免与消息内容重叠；rail 关闭时同步取消 -->
                     <div class="mx-auto w-full" :class="{ 'lg:pl-4': settingsStore.isSessionTreeRailVisible }">
-                        <VirtualMessageList ref="virtualMessageListRef" :messages="processedMessages" :is-busy="isBusy"
+                        <VirtualMessageList ref="virtualMessageListRef" :messages="processedMessages" :settled-messages="settledMessages" :is-busy="isBusy"
                             :scroll-container="messagesContainerRef" :flash-entry-id="flashEntryId"
                             :get-branch-info="getBranchInfo" @copy="copyMessage" @read-aloud="readAloud"
                             @retry="retryMessage" @edit="editMessage"
@@ -1100,7 +1099,7 @@ async function applyDefaultSessionBehavior() {
         <WorkspaceContextMenu />
 
         <!-- 「选择文件夹」入口直接打开智能体创建弹窗（创建弹窗内嵌路径校验与预填） -->
-        <AgentFormModal :show="showAgentFormModal" mode="add" @close="showAgentFormModal = false"
+        <AgentFormModal v-if="showAgentFormModal" :show="showAgentFormModal" mode="add" @close="showAgentFormModal = false"
             @saved="onWorkspaceCreated" />
     </div>
 </template>

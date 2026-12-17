@@ -40,15 +40,21 @@ test('hasHostRouteActionsSlot: 目标插槽存在为 true，缺失/无 DOM 为 f
     }
 })
 
-test('hasOpenNativeDialog: 顶层 dialog[open] 命中', () => {
+const OPEN_DIALOG_SEL = 'dialog[open], dialog.modal-open'
+
+test('hasOpenNativeDialog: 顶层 dialog[open] 与 dialog.modal-open 均命中', () => {
     const doc = {
-        querySelector: (sel: string) => (sel === 'dialog[open]' ? { tag: 'dialog' } : null),
+        querySelector: (sel: string) => (sel === OPEN_DIALOG_SEL ? { tag: 'dialog' } : null),
         querySelectorAll: () => [],
     }
     assert.equal(hasOpenNativeDialog(doc as unknown as Document), true)
 
     const closed = { querySelector: () => null, querySelectorAll: () => [] }
     assert.equal(hasOpenNativeDialog(closed as unknown as Document), false)
+
+    // E-10a: A2UIModal 原生 <dialog> 带 open 属性
+    const a2uiModalSource = readFileSync(path.join(root, 'src/components/a2ui/A2UIModal.vue'), 'utf8')
+    assert.match(a2uiModalSource, /<dialog\s+v-if="isOpen"\s+open\s+class="modal modal-open/)
 })
 
 test('hasOpenNativeDialog: 忽略 isConnected === false 的断连宿主且不再调用 doc.querySelectorAll', () => {
@@ -62,11 +68,11 @@ test('hasOpenNativeDialog: 忽略 isConnected === false 的断连宿主且不再
     }
     const disconnectedSr = {
         host: { isConnected: false },
-        querySelector: (s: string) => (s === 'dialog[open]' ? { tag: 'dialog' } : null),
+        querySelector: (s: string) => (s === OPEN_DIALOG_SEL ? { tag: 'dialog' } : null),
     } as unknown as ShadowRoot
     const connectedSr = {
         host: { isConnected: true },
-        querySelector: (s: string) => (s === 'dialog[open]' ? { tag: 'dialog' } : null),
+        querySelector: (s: string) => (s === OPEN_DIALOG_SEL ? { tag: 'dialog' } : null),
     } as unknown as ShadowRoot
 
     const offDisconnected = registerExtensionShadowRoot(disconnectedSr)
@@ -86,7 +92,7 @@ test('hasOpenNativeDialog: 忽略 isConnected === false 的断连宿主且不再
 })
 
 test('hasOpenNativeDialog: 注册表路径（doMount 注册 / 卸载注销，O(活跃数) 查询）', () => {
-    const fakeSr = { querySelector: (s: string) => (s === 'dialog[open]' ? { tag: 'dialog' } : null) } as unknown as ShadowRoot
+    const fakeSr = { querySelector: (s: string) => (s === OPEN_DIALOG_SEL ? { tag: 'dialog' } : null) } as unknown as ShadowRoot
     const emptySr = { querySelector: () => null } as unknown as ShadowRoot
 
     const doc = { querySelector: () => null, querySelectorAll: () => [] }

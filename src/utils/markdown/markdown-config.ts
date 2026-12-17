@@ -1,7 +1,7 @@
 import MarkdownIt from 'markdown-it'
 import mila from 'markdown-it-link-attributes'
 import mk from "@vscode/markdown-it-katex";
-import mdhljs from 'markdown-it-highlightjs'
+import mdhljs from 'markdown-it-highlightjs/core.js'
 import mdct from './markdown-it-code-title.ts'
 import hljs from './hljs.ts'
 import markdownItMermaid from "./markdown-it-mermaid.ts"
@@ -29,7 +29,7 @@ export function createMarkdownItInstance(options: MarkdownConfigOptions = {}): M
         onCopySuccess: options.onCopySuccess,
         onFullscreen: options.onFullscreen,
     })
-    md.use(mdhljs, { hljs })
+    md.use(mdhljs, { hljs, auto: false, ignoreIllegals: true })
     md.use(mila, { attrs: { target: '_blank', rel: 'noopener' } })
     md.use(katexPlugin, { throwOnError: false, errorColor: " #cc0000", enableBareBlocks: true, enableMathBlockInHtml: false, enableMathInlineInHtml: false, enableFencedBlocks: true });
     md.use(markdownItMermaid)

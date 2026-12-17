@@ -226,6 +226,30 @@ test('invalidatePrefix: 级联清前缀子树的缓存与展开态，不碰其�
     assert.equal(tree.isExpanded('b'), true)
 })
 
+test('loadPath: 遇 404 自动清理该 path 及其子前缀的 expanded 状态', async () => {
+    const { useUiSettingsStore } = await import('../src/stores/setting.ts')
+    const settings = useUiSettingsStore()
+    settings.apiBaseUrl = 'http://localhost'
+    settings.token = 't'
+    globalThis.fetch = (async () => {
+        return new Response(JSON.stringify({ ok: false, error: 'Not found' }), {
+            status: 404,
+            headers: { 'content-type': 'application/json' },
+        })
+    }) as any
+    const { useWorkspaceTree } = await import('../src/composables/useWorkspaceTree.ts')
+    const tree = useWorkspaceTree()
+    tree.reset()
+    tree.ensureAgent('coder')
+    tree.toggleExpand('gone')
+    tree.toggleExpand('gone/sub')
+    tree.toggleExpand('gone-sibling')
+    await tree.loadPath('coder', 'gone')
+    assert.equal(tree.isExpanded('gone'), false, '404 路径应从 expanded 中移除')
+    assert.equal(tree.isExpanded('gone/sub'), false, '404 路径的子前缀应一并移除')
+    assert.equal(tree.isExpanded('gone-sibling'), true, '非子前缀的同名开头兄弟路径不受影响')
+})
+
 test('useAgentFiles: agent 切换后旧响应同样被 epoch 防护丢弃', async () => {
     const { useUiSettingsStore } = await import('../src/stores/setting.ts')
     const settings = useUiSettingsStore()

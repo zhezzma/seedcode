@@ -144,7 +144,8 @@ async function initTauriConnection() {
         }
 
         const token = settings.token?.trim() || undefined
-        const origin = settings.apiBaseUrl?.trim().replace(/\/+$/, '') || 'http://localhost'
+        const parsedWsUrl = new URL(wsUrl)
+        const origin = `${parsedWsUrl.protocol === 'wss:' ? 'https:' : 'http:'}//${parsedWsUrl.host}`
 
         // Listen for messages from Rust
         const unlistenMessage = await listen<string>('notify://message', (event) => {

@@ -1,7 +1,7 @@
 import { computed, ref } from 'vue'
 import { ensureFileExtension, getImageExtension, getMediaExtension, saveBlob } from '../utils/fileDownload.ts'
 import { useToast } from './useToast.ts'
-import { isTauri } from '../utils/clipboard.ts'
+import { isTauri } from '../utils/environment.ts'
 
 // ==================== Image Lightbox State ====================
 

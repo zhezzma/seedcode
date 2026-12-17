@@ -22,12 +22,6 @@ const renderMermaidHtml = async (renderedHtml: string): Promise<string> => {
 }
 
 const md = {
-    // 异步渲染：先同步渲染，仅含待渲染 mermaid 图表时按需懒加载 mermaid 渲染模块
-    render: async (text: string): Promise<string> => {
-        const renderedHtml = syncRenderer.render(text || "", { source: text })
-        return renderMermaidHtml(renderedHtml)
-    },
-
     // 直接消费已有 syncHtml 做 mermaid 异步渲染，避免二次 markdown-it parse/highlight
     renderMermaidHtml,
 

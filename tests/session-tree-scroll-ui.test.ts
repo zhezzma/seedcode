@@ -86,3 +86,16 @@ test('home view opens tree from button or /tree and scrolls selected nodes', () 
     assert.doesNotMatch(source, /rewriteFromHere/)
     assert.doesNotMatch(source, /rewrite-from-here/)
 })
+
+test('session tree modal uses iterative stack DFS without recursion and native dialog open attribute', () => {
+    const treeSrc = src('components/chat/SessionTreeModal.vue')
+    const infoSrc = src('components/chat/SessionInfoModal.vue')
+
+    assert.match(treeSrc, /const stack: StackFrame\[\] = \[\]/)
+    assert.match(treeSrc, /const visited = new Set<string>\(\)/)
+    assert.match(treeSrc, /if \(visited\.has\(node\.id\)\) continue/)
+    assert.match(treeSrc, /while \(stack\.length > 0\)/)
+    assert.doesNotMatch(treeSrc, /const visit = \(/)
+    assert.match(treeSrc, /<dialog v-if="open" open class="modal modal-open/)
+    assert.match(infoSrc, /<dialog v-if="open" open class="modal modal-open/)
+})

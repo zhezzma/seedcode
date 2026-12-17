@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, watch, computed } from 'vue'
 import { useAgentsState } from '../../composables/useAgentsState'
 import { useModelsState } from '../../composables/useModelsState'
 import { useToast } from '../../composables/useToast'
@@ -12,11 +12,10 @@ import {
     CpuChipIcon,
     FaceSmileIcon,
     TagIcon,
-    ChevronUpIcon,
     LightBulbIcon
 } from '@heroicons/vue/24/outline'
 import WorkspacePathField from '../workspace/WorkspacePathField.vue'
-import ModelSelectMenuContent from '../models/ModelSelectMenuContent.vue'
+import ModelSelectDropdown from '../models/ModelSelectDropdown.vue'
 
 
 const props = defineProps<{
@@ -120,7 +119,7 @@ watch(() => props.show, (newVal) => {
             nameTouched.value = false
         }
     }
-})
+}, { immediate: true })
 
 // 智能体 ID 规则已上移至 slugOf 附近（预填联动同源使用）
 
@@ -163,43 +162,6 @@ const selectedModelValue = computed({
             formData.value.defaultModel = val
         }
     }
-})
-
-// 模型下拉（复用底部输入框共用的 ModelSelectMenuContent）：手动 ref 开合，
-// 触发按钮 @click.stop + document 点击按包含关系关外，菜单内点击（搜索/选项）不关
-const modelMenuOpen = ref(false)
-const modelMenuRef = ref<HTMLElement | null>(null)
-
-// 触发按钮展示标签：与 ModelSelectMenuContent.currentModelLabel 同规则解析 composite（未知模型回退原值）
-const selectedModelLabel = computed(() => {
-    const val = selectedModelValue.value
-    if (!val) return ''
-    for (const group of availableModels.value) {
-        const matched = group.models.find((m) => `${group.provider}/${m.id}` === val)
-        if (matched) return `${group.provider} / ${matched.name}`
-    }
-    return val
-})
-
-const onModelSelect = (modelId: string) => {
-    modelMenuOpen.value = false
-    // 经 selectedModelValue 桥接写回：composite 自动拆 provider/model，'' 清空两者
-    selectedModelValue.value = modelId
-}
-
-const handleModelMenuDocClick = (event: MouseEvent) => {
-    if (!modelMenuOpen.value) return
-    if (!modelMenuRef.value?.contains(event.target as Node)) {
-        modelMenuOpen.value = false
-    }
-}
-
-onMounted(() => {
-    document.addEventListener('click', handleModelMenuDocClick)
-})
-
-onBeforeUnmount(() => {
-    document.removeEventListener('click', handleModelMenuDocClick)
 })
 
 const triggerFileInput = () => {
@@ -266,7 +228,7 @@ const submitForm = async () => {
 </script>
 
 <template>
-    <div :class="{ 'modal': true, 'modal-open': show }">
+    <dialog v-if="show" class="modal modal-open" open>
         <div
             class="modal-box w-full md:w-11/12 max-w-3xl p-0 bg-base-100 overflow-hidden shadow-2xl rounded-2xl md:h-auto h-full max-h-full md:max-h-[90vh] flex flex-col">
             <!-- Header -->
@@ -373,7 +335,7 @@ const submitForm = async () => {
                             :placeholder="t('agent.noDescriptionFallback')"></textarea>
                     </div>
 
-                    <!-- 默认模型（复用底部输入框共用的 ModelSelectMenuContent；点 X 清空经桥接置空 provider/model） -->
+                    <!-- 默认模型（复用共享 ModelSelectDropdown -> ModelSelectMenuContent；点 X 清空经桥接置空 provider/model） -->
                     <div class="form-control w-full">
                         <label class="label pt-0 pb-1.5">
                             <span class="label-text font-bold text-sm flex items-center gap-1.5 opacity-80">
@@ -381,28 +343,8 @@ const submitForm = async () => {
                                 {{ t('agent.form.defaultModel') }}
                             </span>
                         </label>
-                        <div ref="modelMenuRef" class="dropdown dropdown-top w-full"
-                            :class="{ 'dropdown-open': modelMenuOpen }">
-                            <button type="button" @click.stop="modelMenuOpen = !modelMenuOpen"
-                                class="input input-bordered w-full flex items-center justify-between gap-2 text-left font-normal cursor-pointer">
-                                <span class="truncate min-w-0"
-                                    :class="{ 'opacity-40': !selectedModelValue }">{{
-                                        selectedModelValue ? selectedModelLabel :
-                                        t('agent.form.modelPlaceholder') }}</span>
-                                <span v-if="selectedModelValue" role="button" :title="t('common.clear')"
-                                    class="btn btn-ghost btn-xs btn-circle shrink-0"
-                                    @click.stop="selectedModelValue = ''">
-                                    <XMarkIcon class="w-3.5 h-3.5" />
-                                </span>
-                                <ChevronUpIcon class="w-4 h-4 shrink-0 opacity-50 transition-transform"
-                                    :class="{ 'rotate-180': modelMenuOpen }" />
-                            </button>
-                            <div v-if="modelMenuOpen"
-                                class="dropdown-content shadow-xl bg-base-100 rounded-box border border-base-300 z-[100] w-full max-h-96 overflow-hidden flex flex-col mb-2">
-                                <ModelSelectMenuContent :available-models="availableModels"
-                                    :current-model="selectedModelValue" @select="onModelSelect" />
-                            </div>
-                        </div>
+                        <ModelSelectDropdown v-model="selectedModelValue" :available-models="availableModels"
+                            variant="input" :placeholder="t('agent.form.modelPlaceholder')" clearable include-provider />
                     </div>
 
                     <!-- 思考等级：与 AgentOverview 设置页同款枚举（off..max） -->
@@ -440,10 +382,10 @@ const submitForm = async () => {
             </div>
         </div>
 
-        <div class="modal-backdrop" @click="handleClose">
-            <button class="cursor-default">close</button>
-        </div>
-    </div>
+        <form method="dialog" class="modal-backdrop">
+            <button class="cursor-default" @click="handleClose">close</button>
+        </form>
+    </dialog>
 </template>
 
 <style scoped>

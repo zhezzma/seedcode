@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useModelsState, AvailableModel, OAuthProviders } from '../../composables/useModelsState'
+import { useToast } from '../../composables/useToast'
+import { useConfirm } from '../../composables/useConfirm'
 import { useI18n } from 'vue-i18n'
 import { ArrowLeftIcon, ArrowPathIcon, PencilIcon, TrashIcon, PlusIcon, ArrowTopRightOnSquareIcon } from '@heroicons/vue/24/outline' // Explicit import just in case
 import ViewHeader from '../ViewHeader.vue'
@@ -19,6 +21,8 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const toast = useToast()
+const { confirm } = useConfirm()
 const {
     providers,
     loadModels,
@@ -89,13 +93,13 @@ const handleOAuthCompleted = () => {
 
 // Delete Provider
 const deleteProvider = async () => {
-    if (!confirm(t('provider.confirmDelete', { id: props.providerId }))) return
+    if (!await confirm(t('provider.confirmDelete', { id: props.providerId }), t('common.confirm'), { danger: true })) return
 
     try {
         await deleteProviderAction(props.providerId)
         emit('deleted')
     } catch (e: any) {
-        alert(e.message || t('provider.deleteFailed'))
+        toast.error(e.message || t('provider.deleteFailed'))
     }
 }
 
@@ -121,22 +125,22 @@ const handleModelSaved = async (model: AvailableModel) => {
         await saveModel(props.providerId, model)
         showModelModal.value = false
     } catch (e: any) {
-        alert(e.message)
+        toast.error(e.message || String(e))
     }
 }
 
 const handleDeleteModel = async (modelId: string) => {
-    if (!confirm(t('model.deleteConfirm', { id: modelId }))) return
+    if (!await confirm(t('model.deleteConfirm', { id: modelId }), t('common.confirm'), { danger: true })) return
     try {
         await deleteModelAction(props.providerId, modelId)
     } catch (e: any) {
-        alert(e.message)
+        toast.error(e.message || String(e))
     }
 }
 
 const handleClearModels = async () => {
     if (!provider.value?.custom) return
-    if (!confirm(t('model.clearConfirm', { id: props.providerId }))) return
+    if (!await confirm(t('model.clearConfirm', { id: props.providerId }), t('common.confirm'), { danger: true })) return
 
     clearingModels.value = true
     syncError.value = ''
@@ -145,7 +149,7 @@ const handleClearModels = async () => {
         const res = await clearProviderModelsAction(props.providerId)
         syncResult.value = t('model.clearSuccess', { n: res.deleted })
     } catch (e: any) {
-        alert(e.message)
+        toast.error(e.message || String(e))
     } finally {
         clearingModels.value = false
     }
@@ -282,7 +286,7 @@ const handleClearModels = async () => {
         </div>
 
         <!-- Provider Edit Modal -->
-        <ProviderFormModal :show="showEditProviderModal" mode="edit" :custom="provider?.custom" :initial-data="provider ? {
+        <ProviderFormModal v-if="showEditProviderModal" :show="showEditProviderModal" mode="edit" :custom="provider?.custom" :initial-data="provider ? {
             id: provider.id,
             baseUrl: provider.baseUrl,
             api: provider.api,
@@ -292,11 +296,11 @@ const handleClearModels = async () => {
             compat: provider.compat
         } : undefined" @close="showEditProviderModal = false" @saved="handleProviderSaved" />
 
-        <ModelFormModal :show="showModelModal" :mode="modelModalMode" :provider-id="providerId"
+        <ModelFormModal v-if="showModelModal" :show="showModelModal" :mode="modelModalMode" :provider-id="providerId"
             :initial-data="selectedModel" :custom="provider?.custom" @close="showModelModal = false"
             @save="handleModelSaved" />
 
-        <OAuthModal :show="showOAuthModal" :provider-id="providerId" @close="showOAuthModal = false"
+        <OAuthModal v-if="showOAuthModal" :show="showOAuthModal" :provider-id="providerId" @close="showOAuthModal = false"
             @completed="handleOAuthCompleted" />
     </div>
 </template>

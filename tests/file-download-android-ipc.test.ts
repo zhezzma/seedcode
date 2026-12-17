@@ -20,8 +20,9 @@ const zhSource = readFileSync(path.join(repoRoot, 'src/i18n/zh.ts'), 'utf8')
 // window.__TAURI_INTERNALS__.invoke(cmd, args, options)。在这里拦截即可断言
 // 安卓 / 桌面各自发出什么命令、不发什么命令，无需 mock 任何模块。
 
-interface InvokeCall { cmd: string; args: unknown; options: unknown }
+interface InvokeCall { cmd: string; args: any; options: unknown }
 const invokeCalls: InvokeCall[] = []
+let customInvokeHandler: ((cmd: string, args: any, options: unknown) => Promise<unknown>) | null = null
 
 // 最小 FileReader 替身：readAsDataURL 用 blob.arrayBuffer() + btoa 产出 data URL。
 // 真机上由 WebView 原生实现，转码不占 JS 主线程。
@@ -41,6 +42,7 @@ class FakeFileReader {
 
 const ANDROID_WV_UA = 'Mozilla/5.0 (Linux; Android 14; wv) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Mobile Safari/537.36'
 const DESKTOP_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36'
+const TRANSFER_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
 
 function setNavigator(userAgent: string): void {
     Object.defineProperty(globalThis, 'navigator', {
@@ -52,9 +54,21 @@ function setNavigator(userAgent: string): void {
 // 导入一次、按用例切换 UA 即可覆盖两条分支。
 ;(globalThis as any).window = {
     __TAURI_INTERNALS__: {
-        invoke: (cmd: string, args: unknown, options: unknown) => {
+        invoke: (cmd: string, args: any, options: unknown) => {
             invokeCalls.push({ cmd, args, options })
-            return Promise.resolve('/storage/emulated/0/Download/mock.apk')
+            if (customInvokeHandler) {
+                return customInvokeHandler(cmd, args, options)
+            }
+            if (cmd === 'write_download_chunk') {
+                return Promise.resolve(`/storage/emulated/0/Download/${args.fileName}.${args.transferId}.part`)
+            }
+            if (cmd === 'finalize_download') {
+                return Promise.resolve('/storage/emulated/0/Download/mock.apk')
+            }
+            if (cmd === 'abort_download') {
+                return Promise.resolve(undefined)
+            }
+            return Promise.resolve(undefined)
         },
     },
 }
@@ -65,73 +79,129 @@ const { saveBlob, saveUrlToSystemFile } = await import(
     pathToFileURL(path.join(repoRoot, 'src/utils/fileDownload.ts')).href
 )
 
-test('saveBlob（Android Tauri）：绕开 fs 插件 writeFile，按 4MB 分块走 write_download_chunk 传 base64（含空 Blob 与跨块边界）', async () => {
+test('saveBlob（Android Tauri）：按 4MB 分块写 .part + finalize_download 返回最终路径（含空 Blob 与跨块边界）', async () => {
     // 根因回归：Android 上 wry 读不了自定义协议请求体，fs 插件 writeFile 的
     // Uint8Array 被 IPC 序列化成 JSON 数字数组——32MB 文件膨胀成 100MB+ 字符串，
     // Array.from + JSON.stringify 全程同步冻结 WebView 主线程数十秒；
-    // 整块 write_download_file 已收口移除，统一按 4MB 分块走 write_download_chunk。
+    // 整块 write_download_file 已收口移除，统一按 4MB 分块走 write_download_chunk + finalize_download。
     invokeCalls.length = 0
     setNavigator(ANDROID_WV_UA)
 
     const blob = new Blob([new Uint8Array([0x00, 0x01, 0x02, 0xff])])
     const savedPath = await saveBlob(blob, 'app-release-signed.apk')
 
-    assert.equal(invokeCalls.length, 1, `expected exactly 1 invoke, got ${JSON.stringify(invokeCalls.map(c => c.cmd))}`)
+    assert.equal(invokeCalls.length, 2, `expected chunk + finalize, got ${JSON.stringify(invokeCalls.map(c => c.cmd))}`)
     assert.equal(invokeCalls[0].cmd, 'write_download_chunk')
-    // 载荷：文件名 + 剥掉 data URL 前缀的纯 base64 + 首块 append=false
+    const tid1 = invokeCalls[0].args.transferId
+    assert.match(tid1, TRANSFER_ID_RE)
     assert.deepEqual(invokeCalls[0].args, {
         fileName: 'app-release-signed.apk',
+        transferId: tid1,
         base64Data: 'AAEC/w==',
         append: false,
+    })
+    assert.equal(invokeCalls[1].cmd, 'finalize_download')
+    assert.deepEqual(invokeCalls[1].args, {
+        fileName: 'app-release-signed.apk',
+        transferId: tid1,
     })
     // 绝不能再走 fs 插件 writeFile 或已移除的 write_download_file
     assert.ok(!invokeCalls.some(c => c.cmd === 'plugin:fs|write_file'))
     assert.ok(!invokeCalls.some(c => c.cmd === 'write_download_file'))
     assert.equal(savedPath, '/storage/emulated/0/Download/mock.apk')
 
-    // 空 Blob 边界：单次 append=false 空块调用建出空文件
+    // 空 Blob 边界：单次 append=false 空块 + finalize_download
     invokeCalls.length = 0
     const emptySaved = await saveBlob(new Blob([]), 'empty.bin')
-    assert.equal(invokeCalls.length, 1)
+    assert.equal(invokeCalls.length, 2)
     assert.equal(invokeCalls[0].cmd, 'write_download_chunk')
+    const tidEmpty = invokeCalls[0].args.transferId
+    assert.match(tidEmpty, TRANSFER_ID_RE)
+    assert.notEqual(tidEmpty, tid1)
     assert.deepEqual(invokeCalls[0].args, {
         fileName: 'empty.bin',
+        transferId: tidEmpty,
         base64Data: '',
         append: false,
     })
+    assert.equal(invokeCalls[1].cmd, 'finalize_download')
+    assert.deepEqual(invokeCalls[1].args, {
+        fileName: 'empty.bin',
+        transferId: tidEmpty,
+    })
     assert.equal(emptySaved, '/storage/emulated/0/Download/mock.apk')
 
-    // 超过 4MB 的大 Blob：切为首块 append=false + 后续 append=true
+    // 超过 4MB 的大 Blob：切为首块 append=false + 后续 append=true + finalize_download，共享同一 transferId
     invokeCalls.length = 0
     const largeBlob = new Blob([new Uint8Array(4 * 1024 * 1024 + 3)])
     await saveBlob(largeBlob, 'large.bin')
-    assert.equal(invokeCalls.length, 2)
+    assert.equal(invokeCalls.length, 3)
+    const tidLarge = invokeCalls[0].args.transferId
+    assert.match(tidLarge, TRANSFER_ID_RE)
     assert.equal(invokeCalls[0].cmd, 'write_download_chunk')
-    assert.equal((invokeCalls[0].args as any).append, false)
-    assert.equal((invokeCalls[0].args as any).base64Data.length, Math.ceil((4 * 1024 * 1024) / 3) * 4)
+    assert.equal(invokeCalls[0].args.append, false)
+    assert.equal(invokeCalls[0].args.base64Data.length, Math.ceil((4 * 1024 * 1024) / 3) * 4)
     assert.equal(invokeCalls[1].cmd, 'write_download_chunk')
-    assert.equal((invokeCalls[1].args as any).append, true)
-    assert.equal((invokeCalls[1].args as any).base64Data.length, 4)
+    assert.equal(invokeCalls[1].args.transferId, tidLarge)
+    assert.equal(invokeCalls[1].args.append, true)
+    assert.equal(invokeCalls[1].args.base64Data.length, 4)
+    assert.equal(invokeCalls[2].cmd, 'finalize_download')
+    assert.deepEqual(invokeCalls[2].args, {
+        fileName: 'large.bin',
+        transferId: tidLarge,
+    })
 })
 
-test('saveBlob（桌面 Tauri）：仍走 fs 插件 writeFile 原始字节通道，零回归', async () => {
+test('saveBlob（桌面 Tauri）：与 Android 统一走 write_download_chunk + finalize_download，不再依赖 fs 插件', async () => {
     invokeCalls.length = 0
     setNavigator(DESKTOP_UA)
 
     const blob = new Blob([new Uint8Array([0x00, 0x01, 0x02, 0xff])])
     const savedPath = await saveBlob(blob, 'notes.txt')
 
-    assert.equal(invokeCalls.length, 1, `expected exactly 1 invoke, got ${JSON.stringify(invokeCalls.map(c => c.cmd))}`)
-    assert.equal(invokeCalls[0].cmd, 'plugin:fs|write_file')
-    // 载荷仍是 Uint8Array 原始字节（桌面自定义协议支持 octet-stream，无膨胀）
-    assert.ok(invokeCalls[0].args instanceof Uint8Array)
-    assert.deepEqual(Array.from(invokeCalls[0].args as Uint8Array), [0, 1, 2, 255])
-    // path 放在 headers（fs 插件 writeFile 的既有契约），目标为 Download 直写
-    const headers = (invokeCalls[0].options as { headers?: Record<string, string> })?.headers ?? {}
-    assert.equal(headers.path, 'notes.txt')
-    assert.ok(!invokeCalls.some(c => c.cmd === 'write_download_chunk'))
+    assert.equal(invokeCalls.length, 2, `expected chunk + finalize, got ${JSON.stringify(invokeCalls.map(c => c.cmd))}`)
+    assert.equal(invokeCalls[0].cmd, 'write_download_chunk')
+    const tid = invokeCalls[0].args.transferId
+    assert.match(tid, TRANSFER_ID_RE)
+    assert.deepEqual(invokeCalls[0].args, {
+        fileName: 'notes.txt',
+        transferId: tid,
+        base64Data: 'AAEC/w==',
+        append: false,
+    })
+    assert.equal(invokeCalls[1].cmd, 'finalize_download')
+    assert.deepEqual(invokeCalls[1].args, {
+        fileName: 'notes.txt',
+        transferId: tid,
+    })
+    assert.ok(!invokeCalls.some(c => c.cmd === 'plugin:fs|write_file'))
     assert.ok(!invokeCalls.some(c => c.cmd === 'write_download_file'))
-    assert.equal(savedPath, 'notes.txt')
+    assert.equal(savedPath, '/storage/emulated/0/Download/mock.apk')
+})
+
+test('saveBlob（Tauri）：写块或 finalize 失败时静默调 abort_download 清理 .part 且不掩盖原始错误', async () => {
+    invokeCalls.length = 0
+    setNavigator(DESKTOP_UA)
+    customInvokeHandler = async (cmd) => {
+        if (cmd === 'write_download_chunk') throw new Error('disk full')
+        if (cmd === 'abort_download') throw new Error('cleanup failed')
+        return undefined
+    }
+    try {
+        await assert.rejects(
+            saveBlob(new Blob([new Uint8Array([1, 2, 3])]), 'broken.bin'),
+            /disk full/,
+        )
+        assert.equal(invokeCalls.length, 2)
+        assert.equal(invokeCalls[0].cmd, 'write_download_chunk')
+        assert.equal(invokeCalls[1].cmd, 'abort_download')
+        assert.deepEqual(invokeCalls[1].args, {
+            fileName: 'broken.bin',
+            transferId: invokeCalls[0].args.transferId,
+        })
+    } finally {
+        customInvokeHandler = null
+    }
 })
 
 // ─── 行为测试：saveUrlToSystemFile 的流式分块中转（大文件 OOM 修复） ───
@@ -147,7 +217,7 @@ function streamingResponse(slices: Uint8Array[], status = 200): Response {
     return new Response(stream, { status })
 }
 
-test('saveUrlToSystemFile（Android Tauri）：按 4MB 分块中转，首块 append=false 后续 true', async () => {
+test('saveUrlToSystemFile（Android Tauri）：按 4MB 分块中转（首块 append=false 后续 true）+ finalize_download', async () => {
     // 根因回归：237MB debug APK 走「整块 blob → base64 → 一次 invoke」时 WebView
     // 渲染进程堆峰值 ~3.7×文件大小，Android 直接 OOM 崩溃。修复后必须分块流式中转，
     // 单块 IPC 载荷有上界（4MB 原始 → ~5.3MB base64），与文件总大小无关。
@@ -171,33 +241,84 @@ test('saveUrlToSystemFile（Android Tauri）：按 4MB 分块中转，首块 app
         // URL 与鉴权头原样透传给 fetch
         assert.equal(fetchCalls[0].url, 'http://gw:8080/api/agents/coder/download?path=dist-android%2Fapp-debug.apk')
         assert.deepEqual(fetchCalls[0].headers, { Authorization: 'Bearer t' })
-        // 两块：4MB 整块 + 64KB+1 尾块；append 语义首块 false、后续 true
-        assert.equal(invokeCalls.length, 2, `expected 2 chunk invokes, got ${invokeCalls.length}`)
-        assert.ok(invokeCalls.every(c => c.cmd === 'write_download_chunk'))
+        // 两块 + finalize_download；append 语义首块 false、后续 true，共享同一 transferId
+        assert.equal(invokeCalls.length, 3, `expected 2 chunk invokes + finalize, got ${invokeCalls.length}`)
+        assert.equal(invokeCalls[0].cmd, 'write_download_chunk')
+        assert.equal(invokeCalls[1].cmd, 'write_download_chunk')
+        assert.equal(invokeCalls[2].cmd, 'finalize_download')
+        const tid = invokeCalls[0].args.transferId
+        assert.match(tid, TRANSFER_ID_RE)
         assert.equal(invokeCalls[0].args.append, false)
         assert.equal(invokeCalls[0].args.fileName, 'app-debug.apk')
         // 首块 base64 长度 = ceil(4MiB/3)*4（载荷有上界的直接证据）
         assert.equal(invokeCalls[0].args.base64Data.length, Math.ceil((4 * 1024 * 1024) / 3) * 4)
+        assert.equal(invokeCalls[1].args.transferId, tid)
         assert.equal(invokeCalls[1].args.append, true)
         assert.equal(invokeCalls[1].args.base64Data.length, Math.ceil((64 * 1024 + 1) / 3) * 4)
+        assert.deepEqual(invokeCalls[2].args, {
+            fileName: 'app-debug.apk',
+            transferId: tid,
+        })
         assert.equal(savedPath, '/storage/emulated/0/Download/mock.apk')
     } finally {
         ;(globalThis as any).fetch = originalFetch
     }
 })
 
-test('saveUrlToSystemFile（Android Tauri）：空文件也建出空文件（单次 append=false 空块）', async () => {
+test('saveUrlToSystemFile（Android Tauri）：空文件也建出空文件（单次 append=false 空块 + finalize_download）', async () => {
     invokeCalls.length = 0
     setNavigator(ANDROID_WV_UA)
     const originalFetch = (globalThis as any).fetch
     ;(globalThis as any).fetch = async () => streamingResponse([])
     try {
         const savedPath = await saveUrlToSystemFile('http://gw/x', undefined, 'empty.bin')
-        assert.equal(invokeCalls.length, 1)
+        assert.equal(invokeCalls.length, 2)
         assert.equal(invokeCalls[0].cmd, 'write_download_chunk')
+        const tid = invokeCalls[0].args.transferId
+        assert.match(tid, TRANSFER_ID_RE)
         assert.equal(invokeCalls[0].args.append, false)
         assert.equal(invokeCalls[0].args.base64Data, '')
+        assert.equal(invokeCalls[1].cmd, 'finalize_download')
+        assert.deepEqual(invokeCalls[1].args, {
+            fileName: 'empty.bin',
+            transferId: tid,
+        })
         assert.equal(savedPath, '/storage/emulated/0/Download/mock.apk')
+    } finally {
+        ;(globalThis as any).fetch = originalFetch
+    }
+})
+
+test('saveUrlToSystemFile（Tauri）：流式读取中途断网触发 abort_download 清理 .part 残片', async () => {
+    invokeCalls.length = 0
+    setNavigator(ANDROID_WV_UA)
+    const originalFetch = (globalThis as any).fetch
+    let pulls = 0
+    ;(globalThis as any).fetch = async () => ({
+        ok: true,
+        status: 200,
+        body: {
+            getReader: () => ({
+                read: async () => {
+                    pulls += 1
+                    if (pulls === 1) return { done: false, value: new Uint8Array(4 * 1024 * 1024) }
+                    throw new Error('network reset mid-stream')
+                },
+            }),
+        },
+    })
+    try {
+        await assert.rejects(
+            saveUrlToSystemFile('http://gw/x', undefined, 'interrupted.apk'),
+            /network reset mid-stream/,
+        )
+        assert.equal(invokeCalls.length, 2)
+        assert.equal(invokeCalls[0].cmd, 'write_download_chunk')
+        assert.equal(invokeCalls[1].cmd, 'abort_download')
+        assert.deepEqual(invokeCalls[1].args, {
+            fileName: 'interrupted.apk',
+            transferId: invokeCalls[0].args.transferId,
+        })
     } finally {
         ;(globalThis as any).fetch = originalFetch
     }
@@ -243,11 +364,16 @@ test('saveUrlToSystemFile（Android Tauri）：响应体无流（!reader）直�
 
 // ─── 结构 / 配置一致性 ───
 
-test('lib.rs：冗余的整块 write_download_file 已收口删除，由 write_download_chunk 统一承载', () => {
+test('lib.rs：冗余的整块 write_download_file 已收口删除，由 write_download_chunk / finalize_download / abort_download 全平台承载', () => {
     assert.doesNotMatch(libRs, /fn write_download_file/)
     assert.doesNotMatch(libRs, /^\s*write_download_file,\s*$/m)
     assert.match(libRs, /fn write_download_chunk/)
+    assert.match(libRs, /fn finalize_download\(/)
+    assert.match(libRs, /fn abort_download\(/)
     assert.match(libRs, /write_download_chunk,/, 'must be registered in generate_handler')
+    assert.match(libRs, /finalize_download,/, 'must be registered in generate_handler')
+    assert.match(libRs, /abort_download,/, 'must be registered in generate_handler')
+    assert.match(libRs, /fn validate_transfer_id/)
     assert.match(libRs, /decode\(&base64_data\)/)
     assert.match(libRs, /drop\(base64_data\);/)
     // 安卓 home_dir 在 tauri 解析为外置存储根 /storage/emulated/0，join("Download")
@@ -256,18 +382,18 @@ test('lib.rs：冗余的整块 write_download_file 已收口删除，由 write_d
     // 桌面分支解析 download_dir（双分支都要在对应平台编译）
     assert.match(libRs, /download_dir\(\)/)
     // append 与 truncate 互斥，不能同时置位（std 在部分平台报错）；仅首块 !append 建目录
-    assert.match(libRs, /if !append \{\s*if let Some\(dir\) = path\.parent\(\) \{\s*std::fs::create_dir_all\(dir\)/)
+    assert.match(libRs, /if !append \{\s*std::fs::create_dir_all\(&dir\)/)
     assert.match(libRs, /if append \{\s*options\.append\(true\);\s*\} else \{\s*options\.truncate\(true\);/)
-    assert.match(libRs, /fn download_target_path/)
-    assert.match(libRs, /download_target_path\(&app, &file_name\)/)
+    assert.match(libRs, /fn download_part_path/)
+    assert.match(libRs, /download_part_path\(&app, &file_name, &transfer_id\)/)
+    assert.match(libRs, /format!\("\{safe_name\}\.\{tid\}\.part"\)/)
 })
 
-test('capabilities：安卓下载改道自家命令后，fs 插件不再需要 Home scope', () => {
-    // fs:allow-write-file + $DOWNLOAD/* 仍保留给桌面原始字节通道；
-    // $HOME/Download/* 只服务安卓 fs 写路径，安卓已改道即成死 scope——移除。
-    assert.match(capability, /"fs:allow-write-file"/)
-    assert.match(capability, /\$DOWNLOAD\/\*/)
+test('capabilities：彻底移除 tauri-plugin-fs 后不再持有任何 fs 写权限', () => {
+    assert.doesNotMatch(capability, /"fs:allow-write-file"/)
+    assert.doesNotMatch(capability, /\$DOWNLOAD\/\*/)
     assert.doesNotMatch(capability, /\$HOME\//)
+    assert.doesNotMatch(fileDownloadSource, /@tauri-apps\/plugin-fs/)
 })
 
 test('useFileActions：下载期间常驻「正在下载」toast，完成/失败时移除', () => {

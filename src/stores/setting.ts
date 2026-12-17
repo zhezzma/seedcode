@@ -121,16 +121,12 @@ const defaultTtsConfigs = (): EngineConfig<TTSEngineType>[] => ([
     { engine: 'voice-gateway', baseUrl: DEFAULT_VOICE_GATEWAY_URL, token: '', model: 'gemini-3.1-flash-tts-preview' },
 ])
 
-const cloneEngineConfig = <T extends string>(config: EngineConfig<T>): EngineConfig<T> => ({ ...config })
-
-const getDefaultAsrConfig = (engine: ASREngineType): EngineConfig<ASREngineType> => {
-    const config = defaultAsrConfigs().find((item) => item.engine === engine)
-    return config ? cloneEngineConfig(config) : { engine, baseUrl: '', token: '', model: '' }
-}
-
-const getDefaultTtsConfig = (engine: TTSEngineType): EngineConfig<TTSEngineType> => {
-    const config = defaultTtsConfigs().find((item) => item.engine === engine)
-    return config ? cloneEngineConfig(config) : { engine, baseUrl: '', token: '', model: '' }
+const getDefaultEngineConfig = <T extends string>(
+    defaults: EngineConfig<T>[],
+    engine: T,
+): EngineConfig<T> => {
+    const config = defaults.find((item) => item.engine === engine)
+    return config ? { ...config } : { engine, baseUrl: '', token: '', model: '' }
 }
 
 const normalizeEngineConfig = <T extends string>(
@@ -147,7 +143,7 @@ const mergeEngineConfigs = <T extends string>(
     defaults: EngineConfig<T>[],
     saved: unknown,
 ): EngineConfig<T>[] => {
-    const merged = defaults.map((config) => cloneEngineConfig(config))
+    const merged = defaults.map((config) => ({ ...config }))
 
     if (!Array.isArray(saved)) {
         return merged
@@ -184,13 +180,13 @@ const upsertConfigInList = <T extends string>(
     list: EngineConfig<T>[],
     config: EngineConfig<T>,
 ): EngineConfig<T>[] => {
-    const next = list.map((item) => cloneEngineConfig(item))
+    const next = list.map((item) => ({ ...item }))
     const index = next.findIndex((item) => item.engine === config.engine)
 
     if (index >= 0) {
-        next[index] = cloneEngineConfig(config)
+        next[index] = { ...config }
     } else {
-        next.push(cloneEngineConfig(config))
+        next.push({ ...config })
     }
 
     return next
@@ -369,29 +365,22 @@ export const useUiSettingsStore = defineStore('ui-settings', {
 
     getters: {
         isConfigured: (state) => state.apiBaseUrl.trim() !== '' && state.token.trim() !== '',
-        authToken: (state) => state.token,
         activeGateway: (state): GatewayProfile | null =>
             state.gateways.find((g) => g.id === state.activeGatewayId) ?? null,
         isDark: (state) => state.theme === 'dark',
         getAsrConfig: (state) => (engine?: ASREngineType) => {
             const targetEngine = engine ?? state.asrEngine
-            return state.asrConfigs.find((item) => item.engine === targetEngine) ?? getDefaultAsrConfig(targetEngine)
+            return state.asrConfigs.find((item) => item.engine === targetEngine) ?? getDefaultEngineConfig(defaultAsrConfigs(), targetEngine)
         },
         getTtsConfig: (state) => (engine?: TTSEngineType) => {
             const targetEngine = engine ?? state.ttsEngine
-            return state.ttsConfigs.find((item) => item.engine === targetEngine) ?? getDefaultTtsConfig(targetEngine)
+            return state.ttsConfigs.find((item) => item.engine === targetEngine) ?? getDefaultEngineConfig(defaultTtsConfigs(), targetEngine)
         },
         currentAsrConfig(): EngineConfig<ASREngineType> {
             return this.getAsrConfig(this.asrEngine)
         },
         currentTtsConfig(): EngineConfig<TTSEngineType> {
             return this.getTtsConfig(this.ttsEngine)
-        },
-        hasAsrToken(): boolean {
-            return this.currentAsrConfig.token.trim() !== ''
-        },
-        hasTtsToken(): boolean {
-            return this.ttsEngine === 'edge' || this.currentTtsConfig.token.trim() !== ''
         },
         isCurrentAsrConfigured(): boolean {
             if (!this.currentAsrConfig.token.trim()) {

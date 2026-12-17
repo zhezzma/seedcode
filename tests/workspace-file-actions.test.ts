@@ -276,10 +276,10 @@ test('useFileActions: BuildArgs 暴露 onDeleted 回调供关闭 viewer 用', ()
     )
 })
 
-test('FileTreeNode: 删除后用 viewer.current 检查，路径匹配则关闭 viewer', () => {
-    const src = read('src/components/workspace/FileTreeNode.vue')
+test('WorkspaceTabFiles: 删除后用 viewer.current 检查，路径匹配则关闭 viewer', () => {
+    const src = read('src/components/workspace/WorkspaceTabFiles.vue')
     assert.match(src, /useWorkspaceViewer/, 'must read viewer composable')
-    assert.match(src, /function onDeleted\(deletedPath: string\)/, 'must implement onDeleted')
+    assert.match(src, /function onDeletedFor\(scope: FileTreeScope, deletedPath: string\)/, 'must implement onDeletedFor')
     // 必须比较 viewer.current.path 与 deletedPath（或被删的目录是当前文件的祖先）。
     // 形式：不匹配则早退；命中且无未保存改动 → close，有未保存改动先 confirm（audit #11）。
     assert.match(
@@ -290,10 +290,10 @@ test('FileTreeNode: 删除后用 viewer.current 检查，路径匹配则关闭 v
     assert.match(src, /viewer\.close\(\)/, 'must close viewer on match')
 })
 
-test('FileTreeNode (scope=agent): 删除后用 viewer.current 检查，类型为 agent-file 才处理', () => {
-    const src = read('src/components/workspace/FileTreeNode.vue')
+test('WorkspaceTabFiles (scope=agent): 删除后用 viewer.current 检查，类型为 agent-file 才处理', () => {
+    const src = read('src/components/workspace/WorkspaceTabFiles.vue')
     assert.match(src, /useWorkspaceViewer/, 'must read viewer composable')
-    assert.match(src, /isAgent\.value \? 'agent-file' : 'file'/, 'agent-file scope must check type=agent-file')
+    assert.match(src, /scope === 'agent' \? 'agent-file' : 'file'/, 'agent-file scope must check type=agent-file')
     assert.match(src, /cur\.type !== expectedType/, 'must guard viewer current type against scope')
 })
 

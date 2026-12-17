@@ -1,12 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 
 const root = path.resolve(import.meta.dirname, '..')
 const navigationSource = readFileSync(path.join(root, 'src/config/navigation.ts'), 'utf8')
 const sidebarSource = readFileSync(path.join(root, 'src/components/AppSidebar.vue'), 'utf8')
-const sessionActionMenuSource = readFileSync(path.join(root, 'src/components/chat/SessionActionMenu.vue'), 'utf8')
 const zhSource = readFileSync(path.join(root, 'src/i18n/zh.ts'), 'utf8')
 const enSource = readFileSync(path.join(root, 'src/i18n/en.ts'), 'utf8')
 
@@ -44,27 +43,39 @@ test('row menu items are capability-aware', () => {
     assert.match(sidebarSource, /if \(action === 'unarchive'\) \{\s*await handleUnarchiveSession\(session\)/)
 })
 
-test('AppSidebar uses SessionActionMenu for session row actions', () => {
-    assert.match(sidebarSource, /import SessionActionMenu from '\.\/chat\/SessionActionMenu\.vue'/)
+test('AppSidebar uses singleton Teleport menu and caches sessionItemsByKey for session row actions', () => {
+    assert.match(sidebarSource, /const sessionItemsByKey = computed\(/)
     assert.match(sidebarSource, /menuItems: getSessionMenuItems\(session\)/)
-    assert.match(sidebarSource, /<SessionActionMenu[\s\S]*?@select="handleSessionMenuSelect\(session, \$event\)"/)
-    assert.match(sidebarSource, /:actions="session\.menuItems"/)
+    assert.match(sidebarSource, /activeSessionMenu/)
+    assert.match(sidebarSource, /onSessionMenuSelect\(action\.key, \$event\)/)
+    assert.doesNotMatch(sidebarSource, /sessionMenuRefs/)
+    assert.doesNotMatch(sidebarSource, /sessionMenuRefSetters/)
 })
 
 test('session rows open context menu on right-click and keep rename input behavior', () => {
-    assert.match(sidebarSource, /@contextmenu\.prevent="openSessionContextMenu\(session\.key\)"/)
+    assert.match(sidebarSource, /@contextmenu\.prevent="openSessionContextMenu\(session\.key, \$event\)"/)
     assert.match(sidebarSource, /<input[\s\S]*?@contextmenu\.stop/)
-    assert.match(sessionActionMenuSource, /return \{[\s\S]*?\bopenMenu,/)
+    assert.equal(
+        existsSync(path.join(root, 'src/components/chat/SessionActionMenu.vue')),
+        false,
+        'deprecated SessionActionMenu.vue must be deleted',
+    )
 })
 
-test('session action menu uses icon-only vertical trigger with accessible title and required menu id', () => {
-    assert.match(sessionActionMenuSource, /import \{ EllipsisVerticalIcon \} from '@heroicons\/vue\/24\/outline'/)
-    assert.match(sessionActionMenuSource, /menuId:[\s\S]*?type: String,[\s\S]*?required: true/)
-    assert.match(sessionActionMenuSource, /<EllipsisVerticalIcon class="h-4 w-4" \/>/)
+test('session action menu uses icon-only vertical trigger and guarded singleton Teleport menu', () => {
+    assert.match(sidebarSource, /import \{[\s\S]*?EllipsisVerticalIcon[\s\S]*?\} from '@heroicons\/vue\/24\/outline'/)
+    assert.match(sidebarSource, /<EllipsisVerticalIcon class="h-4 w-4" \/>/)
+    assert.match(sidebarSource, /class="menu fixed p-2 shadow-xl/)
+    assert.match(sidebarSource, /sessionMenuStyle\.value = \{ position: 'fixed', visibility: 'hidden' \}/)
+    assert.match(sidebarSource, /event\.type === 'resize'/)
+    assert.match(sidebarSource, /target\.contains\(sessionMenuAnchorEl\.value\)/)
+    assert.match(sidebarSource, /const closeSidebarDrawer = \(\) => \{\s*closeSessionMenu\(\)/)
+    assert.match(sidebarSource, /if \(activeSessionMenuKey\.value !== null\) \{\s*closeSessionMenu\(\)/)
 })
 
-test('sidebars pass stable prefixed menu ids to session action menus', () => {
-    assert.match(sidebarSource, /:menu-id="`recent:\$\{session\.key\}`"/)
+test('sidebar singleton menu tracks active session key cleanly', () => {
+    assert.match(sidebarSource, /const activeSessionMenuKey = ref<string \| null>\(null\)/)
+    assert.match(sidebarSource, /:aria-expanded="activeSessionMenuKey === session\.key"/)
 })
 
 test('sidebar i18n includes tab labels and archive actions in Chinese and English', () => {

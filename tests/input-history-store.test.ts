@@ -289,12 +289,12 @@ test('oversized attachment drafts skip disk but stay in memory', async () => {
 test('total budget eviction drops the oldest session from disk, memory retained', async () => {
     const store = await createStore()
 
-    const mid = (name: string) => [att({ name, dataUrl: `data:image/png;base64,${'A'.repeat(1_500_000)}` })]
+    const mid = (name: string) => [att({ name, dataUrl: `data:image/png;base64,${'A'.repeat(1_000_000)}` })]
     store.setDraftAttachments('session-a', mid('a.png'))
     store.setDraftAttachments('session-b', mid('b.png'))
     store.setDraftAttachments('session-c', mid('c.png'))
 
-    // a+b+c ≈ 4.5MB > 4MB 总预算 → 最早写入的 session-a 从落盘淘汰，内存保留
+    // a+b+c ≈ 3MB > 2.5MB 总预算 → 最早写入的 session-a 从落盘淘汰，内存保留
     const stored = JSON.parse(storage.getItem('seedcode_input_draft_attachments')!)
     assert.deepEqual(Object.keys(stored).sort(), ['session-b', 'session-c'])
     assert.equal(store.getDraftAttachments('session-a').length, 1)
@@ -305,6 +305,40 @@ test('total budget eviction drops the oldest session from disk, memory retained'
         Object.keys(JSON.parse(storage.getItem('seedcode_input_draft_attachments')!)).sort(),
         ['session-b', 'session-c'],
     )
+})
+
+test('histories and drafts cap total sessions at MAX_TOTAL_SESSIONS and evict oldest entries', async () => {
+    const store = await createStore()
+    const { MAX_TOTAL_SESSIONS } = await import('../src/stores/inputHistory.ts')
+
+    for (let i = 0; i < MAX_TOTAL_SESSIONS + 5; i++) {
+        store.pushHistory(`session-${i}`, `cmd-${i}`)
+        store.setDraft(`session-${i}`, `draft-${i}`)
+    }
+
+    assert.equal(Object.keys(store.histories).length, MAX_TOTAL_SESSIONS)
+    assert.equal(Object.keys(store.drafts).length, MAX_TOTAL_SESSIONS)
+    // 最旧的 0..4 被淘汰，最新的 5..MAX_TOTAL_SESSIONS+4 保留
+    assert.deepEqual(store.getHistory('session-0'), [])
+    assert.deepEqual(store.getHistory('session-4'), [])
+    assert.deepEqual(store.getHistory('session-5'), ['cmd-5'])
+    assert.deepEqual(store.getHistory(`session-${MAX_TOTAL_SESSIONS + 4}`), [`cmd-${MAX_TOTAL_SESSIONS + 4}`])
+
+    assert.equal(store.getDraft('session-0'), '')
+    assert.equal(store.getDraft('session-4'), '')
+    assert.equal(store.getDraft('session-5'), 'draft-5')
+    assert.equal(store.getDraft(`session-${MAX_TOTAL_SESSIONS + 4}`), `draft-${MAX_TOTAL_SESSIONS + 4}`)
+
+    // LRU 刷新：重写 session-5 后再新增一个会话，应淘汰 session-6 而保留 session-5
+    store.pushHistory('session-5', 'cmd-5-refresh')
+    store.setDraft('session-5', 'draft-5-refresh')
+    store.pushHistory('session-extra', 'cmd-extra')
+    store.setDraft('session-extra', 'draft-extra')
+
+    assert.deepEqual(store.getHistory('session-6'), [])
+    assert.deepEqual(store.getHistory('session-5'), ['cmd-5', 'cmd-5-refresh'])
+    assert.equal(store.getDraft('session-6'), '')
+    assert.equal(store.getDraft('session-5'), 'draft-5-refresh')
 })
 
 test('identical attachment writes are deduped and do not rewrite storage', async () => {
@@ -348,4 +382,80 @@ test('clearAll clears draft attachments as well', async () => {
 
     assert.deepEqual(store.getDraftAttachments('session-a'), [])
     assert.equal(storage.getItem('seedcode_input_draft_attachments'), null)
+    assert.equal(storage.getItem('seedcode_input_draft_attachments_order'), null)
+})
+
+test('integer session keys ("1".."160") use explicit persisted LRU order and never evict current session on write', async () => {
+    const store = await createStore()
+
+    for (let i = 1; i <= 160; i++) {
+        const key = String(i)
+        store.pushHistory(key, `cmd-${i}`)
+        store.setDraft(key, `draft-${i}`)
+    }
+
+    // 1..10 已被淘汰，11..160 保留
+    assert.deepEqual(store.getHistory('1'), [])
+    assert.deepEqual(store.getHistory('10'), [])
+    assert.deepEqual(store.getHistory('11'), ['cmd-11'])
+    assert.equal(store.getDraft('1'), '')
+    assert.equal(store.getDraft('11'), 'draft-11')
+
+    // 切回更小数值键 "2" 写入草稿与历史：ECMA-262 Object.keys() 会把 "2" 排最前，
+    // 显式 LRU + protectedKey 必须保留 "2" 并淘汰真正最旧的 "11"
+    store.pushHistory('2', 'cmd-2-new')
+    store.setDraft('2', 'draft-2-new')
+
+    assert.deepEqual(store.getHistory('2'), ['cmd-2-new'])
+    assert.equal(store.getDraft('2'), 'draft-2-new')
+    assert.deepEqual(store.getHistory('11'), [])
+    assert.equal(store.getDraft('11'), '')
+
+    // 重载新 store 实例后显式顺序仍生效：再写入 "161" 应淘汰 "12" 而非 "2"
+    const reloaded = await createStore()
+    assert.deepEqual(reloaded.getHistory('2'), ['cmd-2-new'])
+    assert.equal(reloaded.getDraft('2'), 'draft-2-new')
+
+    reloaded.pushHistory('161', 'cmd-161')
+    reloaded.setDraft('161', 'draft-161')
+
+    assert.deepEqual(reloaded.getHistory('2'), ['cmd-2-new'])
+    assert.equal(reloaded.getDraft('2'), 'draft-2-new')
+    assert.deepEqual(reloaded.getHistory('12'), [])
+    assert.equal(reloaded.getDraft('12'), '')
+})
+
+test('setDraftAttachments refreshes explicit LRU order for integer keys and never evicts currently written session', async () => {
+    const store = await createStore()
+    const mid = (name: string) => [att({ name, dataUrl: `data:image/png;base64,${'A'.repeat(1_000_000)}` })]
+
+    store.setDraftAttachments('1', mid('1.png'))
+    store.setDraftAttachments('2', mid('2.png'))
+    store.setDraftAttachments('3', mid('3.png'))
+
+    // 1+2+3 超 2.5MB 总预算 → 最旧的 "1" 淘汰，"2" 与 "3" 落盘
+    let stored = JSON.parse(storage.getItem('seedcode_input_draft_attachments')!)
+    assert.deepEqual(Object.keys(stored).sort(), ['2', '3'])
+
+    // 切回 "1" 写入新附件：即便 "1" 数值最小，也必须刷新 LRU 尾部且受 protectedKey 保护，
+    // 淘汰更旧的 "2"，保留 "3" 和刚写入的 "1"
+    store.setDraftAttachments('1', mid('1-updated.png'))
+    stored = JSON.parse(storage.getItem('seedcode_input_draft_attachments')!)
+    assert.deepEqual(Object.keys(stored).sort(), ['1', '3'])
+    assert.equal(stored['1'][0].name, '1-updated.png')
+
+    // 重载后顺序保留（["3", "1"]）：再写入 "4" 时应淘汰 "3" 而保留 "1" 和 "4"
+    const reloaded = await createStore()
+    reloaded.setDraftAttachments('4', mid('4.png'))
+    stored = JSON.parse(storage.getItem('seedcode_input_draft_attachments')!)
+    assert.deepEqual(Object.keys(stored).sort(), ['1', '4'])
+})
+
+test('legacy unordered storage without order metadata automatically reconciles order on load', async () => {
+    storage.setItem('seedcode_input_history', JSON.stringify({ 'legacy-a': ['a'], 'legacy-b': ['b'] }))
+    storage.setItem('seedcode_input_drafts', JSON.stringify({ 'legacy-a': 'da', 'legacy-b': 'db' }))
+
+    const store = await createStore()
+    assert.deepEqual(store.historyOrder, ['legacy-a', 'legacy-b'])
+    assert.deepEqual(store.draftOrder, ['legacy-a', 'legacy-b'])
 })

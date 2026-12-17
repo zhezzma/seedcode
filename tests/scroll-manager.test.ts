@@ -4,10 +4,13 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import {
+    collectIntersectingCandidatesByBinarySearch,
     getScrollStateAfterNonUserChange,
+    hasViewportCoveringCandidate,
     selectScrollSaveTarget,
     shouldContinueScrollTopStabilization,
     shouldSuppressAutoBottomSync,
+    type ScrollAnchorCandidate,
     type ScrollMetrics,
 } from '../src/composables/useScrollManager.ts'
 
@@ -157,4 +160,48 @@ test('scrollToBottom guards in-flight nextTick with autoScrollSeq and schedules 
     assert.match(src, /let messagesSyncRafId: number \| null = null/)
     assert.match(src, /clearAllTimers[\s\S]{0,200}clearMessagesSyncRaf\(\)/)
     assert.match(src, /watch\(messages,[\s\S]*?messagesSyncRafId = requestAnimationFrame\([\s\S]*?!isAutoScrolling\.value && !userScrolledUp\.value[\s\S]*?syncScrollStateAfterNonUserChange\(\)/)
+})
+
+test('hasViewportCoveringCandidate short-circuits full DOM scan when a tall row covers the viewport', () => {
+    assert.equal(
+        hasViewportCoveringCandidate(
+            [{ key: 'tall', top: -1500, bottom: 2300, height: 3800 }],
+            474,
+        ),
+        true,
+    )
+    assert.equal(
+        hasViewportCoveringCandidate(
+            [{ key: 'partial', top: -200, bottom: 200, height: 400 }],
+            474,
+        ),
+        false,
+    )
+    assert.equal(hasViewportCoveringCandidate([], 474), false)
+})
+
+test('collectIntersectingCandidatesByBinarySearch finds only visible nodes in O(log N + K) measurements', () => {
+    // 2000 个垂直堆叠的节点（每行 100px），视口在 [100_050, 100_550]（viewportHeight = 500）
+    const total = 2000
+    const rowHeight = 100
+    const scrollOffset = 100_050
+    const viewportHeight = 500
+    const nodes: ScrollAnchorCandidate[] = Array.from({ length: total }, (_, i) => {
+        const top = i * rowHeight - scrollOffset
+        return { key: `row-${i}`, top, bottom: top + rowHeight, height: rowHeight }
+    })
+
+    let measureCount = 0
+    const visible = collectIntersectingCandidatesByBinarySearch(nodes, viewportHeight, (node) => {
+        measureCount += 1
+        return node
+    })
+
+    // 应精准命中 row-1000..row-1005 共 6 条相交节点
+    assert.deepEqual(
+        visible.map(v => v.key),
+        ['row-1000', 'row-1001', 'row-1002', 'row-1003', 'row-1004', 'row-1005'],
+    )
+    // 二分(<=12) + 顺序扫相交节点(<=7) + 终止检查(1) << 2000
+    assert.ok(measureCount < 30, `expected O(log N + K) measurements (< 30), got ${measureCount}`)
 })

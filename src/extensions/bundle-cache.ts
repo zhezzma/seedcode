@@ -10,10 +10,8 @@
 import { useUiSettingsStore } from '../stores/setting'
 import { effectiveGatewayMode, isLocalServerBootFailed, isLocalServerBooting, waitForLocalServerReady } from '../composables/local-server'
 import { matchesExtensionCacheKey } from './extension-registry'
-import { isSafeApiEndpoint } from './extension-guards'
+import { isSafeApiEndpoint, verifyBundleContentHash, verifyBundleEtag } from './extension-guards'
 import type { ExtensionUiManifestEntry, ExtensionViewModule } from './types'
-
-export { matchesExtensionCacheKey }
 
 const DB_NAME = 'seed-ext-bundle-cache'
 const STORE_NAME = 'bundles'
@@ -24,6 +22,7 @@ interface CachedRecord {
     slotKey: string
     hash: string
     code: string
+    bytes?: Uint8Array
     updatedAt: number
 }
 
@@ -152,9 +151,7 @@ const STALE_OTHER_GATEWAY_TTL_MS = 30 * 24 * 60 * 60 * 1000
 /** 清空全部内存与 IndexedDB bundle 缓存（登出/清数据时调用）。 */
 export async function clearAllBundleCache(): Promise<void> {
     globalCacheEpoch += 1
-    for (const extId of [...evictionEpochs.keys()]) {
-        evictionEpochs.set(extId, (evictionEpochs.get(extId) ?? 0) + 1)
-    }
+    evictionEpochs.clear()
     memoryModuleCache.clear()
     inflightLoads.clear()
     const db = await openDb()
@@ -231,7 +228,7 @@ export function resolveGatewayCacheKey(): string {
     return base.replace(/\/+$/, '')
 }
 
-async function fetchBundleSource(path: string): Promise<{ code: string; etag: string | null }> {
+async function fetchBundleSource(path: string): Promise<{ code: string; bytes: Uint8Array; etag: string | null }> {
     if (!path.startsWith('/api/extensions/') || !isSafeApiEndpoint(path)) {
         throw new Error(`Invalid extension UI bundle URL (must be relative /api/extensions/...): ${path}`)
     }
@@ -251,7 +248,12 @@ async function fetchBundleSource(path: string): Promise<{ code: string; etag: st
         throw new Error(`Failed to fetch extension UI bundle (${res.status}): ${path}`)
     }
     const etag = res.headers.get('etag')?.trim() || null
-    return { code: await res.text(), etag }
+    const bytes =
+        typeof res.arrayBuffer === 'function'
+            ? new Uint8Array(await res.arrayBuffer())
+            : new TextEncoder().encode(await res.text())
+    const code = new TextDecoder().decode(bytes)
+    return { code, bytes, etag }
 }
 
 async function importCodeAsEsm(code: string, extId: string, viewId: string): Promise<ExtensionViewModule> {
@@ -325,24 +327,34 @@ export async function loadExtensionViewModule(entry: ExtensionUiManifestEntry): 
 
     const task = (async () => {
         const wantHash = entry.hash!
+        const bundleLabel = `${entry.extensionId}/${entry.id}`
         const slotKey = `${resolveGatewayCacheKey()}\0${entry.extensionId}\0${entry.id}\0${wantHash}`
         let code: string | null = null
-        let hashVerified = true
 
-        // 1. IndexedDB 持久化缓存（Android 后台重载/弱网秒开）
+        // 1. IndexedDB 持久化缓存（Android 后台重载/弱网秒开；读取时复核内容 SHA-256，校验不通过穿透回网络）
         const stored = await idbGet(slotKey)
-        if (stored && stored.hash === wantHash && typeof stored.code === 'string') {
-            code = stored.code
+        if (stored && stored.hash === wantHash) {
+            try {
+                if (stored.bytes instanceof Uint8Array) {
+                    verifyBundleContentHash(stored.bytes, wantHash, bundleLabel)
+                    code = new TextDecoder().decode(stored.bytes)
+                } else if (typeof stored.code === 'string') {
+                    verifyBundleContentHash(new TextEncoder().encode(stored.code), wantHash, bundleLabel)
+                    code = stored.code
+                }
+            } catch {
+                code = null
+            }
         }
 
-        // 2. 鉴权网络拉取 + ETag 防哈希投毒校验后写回缓存
+        // 2. 鉴权网络拉取 + ETag 冲突拦截 + 逐字节 SHA-256 内容校验（fail-closed：失败立即抛错，绝不执行、绝不写缓存）
         if (code === null) {
             const fetched = await fetchBundleSource(entry.url!)
+            verifyBundleEtag(fetched.etag, wantHash, bundleLabel)
+            verifyBundleContentHash(fetched.bytes, wantHash, bundleLabel)
             code = fetched.code
-            const cleanEtag = fetched.etag?.replace(/^W\//i, '').replace(/^"|"$/g, '')
-            hashVerified = !cleanEtag || cleanEtag === wantHash
-            if (isStillCurrent() && hashVerified) {
-                void idbPut({ slotKey, hash: wantHash, code, updatedAt: Date.now() })
+            if (isStillCurrent()) {
+                void idbPut({ slotKey, hash: wantHash, code, bytes: fetched.bytes, updatedAt: Date.now() })
             }
         }
 
@@ -351,9 +363,7 @@ export async function loadExtensionViewModule(entry: ExtensionUiManifestEntry): 
         }
         const mod = await importCodeAsEsm(code, entry.extensionId, entry.id)
         if (isStillCurrent()) {
-            if (hashVerified) {
-                memoryModuleCache.set(modKey, mod)
-            }
+            memoryModuleCache.set(modKey, mod)
             return mod
         }
         throw new Error(`Extension bundle "${entry.extensionId}/${entry.id}" was evicted during evaluation`)

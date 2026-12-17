@@ -430,10 +430,6 @@ const scrollToElement = (element: HTMLElement) => {
 };
 
 export default (md: any, options: Options) => {
-  md.renderer.rules.code_block = renderCode(
-    md.renderer.rules.code_block,
-    options
-  )
   md.renderer.rules.fence = renderCode(md.renderer.rules.fence, options)
 
   // 仅当调用方显式传入回调时更新，避免无参 createMarkdownItInstance() 覆盖真实回调

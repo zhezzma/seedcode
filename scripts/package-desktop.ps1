@@ -227,9 +227,38 @@ else {
         $cached = Join-Path $cache "node-v$NodeVersion.exe"
         if (-not (Test-Path $cached)) {
             New-Item -ItemType Directory -Force -Path $cache | Out-Null
-            $url = "https://nodejs.org/dist/v$NodeVersion/win-x64/node.exe"
+            $baseUrl = "https://nodejs.org/dist/v$NodeVersion"
+            $url = "$baseUrl/win-x64/node.exe"
+            $shasumsUrl = "$baseUrl/SHASUMS256.txt"
+            $tmp = "$cached.download"
             Write-Host "==> downloading $url (仅首次，之后走缓存)"
-            Invoke-WebRequest -Uri $url -OutFile $cached
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            $prevProgressPreference = $ProgressPreference
+            $ProgressPreference = 'SilentlyContinue'
+            try {
+                Invoke-WebRequest -Uri $url -OutFile $tmp -UseBasicParsing
+                Write-Host "==> verifying SHA-256 via $shasumsUrl"
+                $shasums = (Invoke-WebRequest -Uri $shasumsUrl -UseBasicParsing).Content
+                $expectedLine = ($shasums -split "`r?`n") |
+                    Where-Object { $_ -match '^\s*([0-9a-fA-F]{64})\s+win-x64/node\.exe\s*$' } |
+                    Select-Object -First 1
+                if (-not $expectedLine -or $expectedLine -notmatch '^\s*([0-9a-fA-F]{64})\s+win-x64/node\.exe\s*$') {
+                    throw "SHASUMS256.txt 中未找到 win-x64/node.exe 校验项 ($shasumsUrl)"
+                }
+                $expectedHash = $Matches[1].ToLowerInvariant()
+                $actualHash = (Get-FileHash -Path $tmp -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($actualHash -ne $expectedHash) {
+                    throw "node.exe SHA-256 校验失败: expected=$expectedHash actual=$actualHash"
+                }
+                Move-Item -Path $tmp -Destination $cached -Force
+                Write-Host "==> node.exe SHA-256 verified: $actualHash"
+            } catch {
+                if (Test-Path $tmp) { Remove-Item -Force $tmp -ErrorAction SilentlyContinue }
+                if (Test-Path $cached) { Remove-Item -Force $cached -ErrorAction SilentlyContinue }
+                throw
+            } finally {
+                $ProgressPreference = $prevProgressPreference
+            }
         }
         $nodeExe = $cached
     }

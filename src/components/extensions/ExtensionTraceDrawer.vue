@@ -25,7 +25,7 @@ import { createContentConverter, type DisplayMessage } from '../../composables/u
 import { clearSurfacesByPrefix } from '../../composables/useA2UISurfaces'
 import { useTTS } from '../../composables/useTTS'
 import { writeClipboard } from '../../utils/clipboard'
-import { projectTraceEntriesToMessages } from '../../utils/trace-messages'
+import { createTraceMessageProjector } from '../../utils/trace-messages'
 
 const props = defineProps<{
     drawer: ActiveTraceDrawerState
@@ -41,12 +41,15 @@ const { readAloud: ttsReadAloud } = useTTS()
 // ── 通用只读 TraceDrawer 状态机 ──────────────────────────────────────────────
 const TERMINAL_TRACE_STATUSES = new Set(['completed', 'error', 'failed', 'aborted', 'idle', 'orphaned', 'faulted'])
 const RECONCILE_INTERVAL_MS = 8000
+/** 展示窗口上限：防止万条长轨迹无限累积 DOM 节点导致页面卡死 */
+const MAX_TRACE_MESSAGES = 500
 
 const activeTraceTabId = ref('')
 const traceLoading = ref(false)
 const traceLoadError = ref('')
 const traceErrorStatus = ref(0)
-const traceRawEntries = shallowRef<any[]>([])
+const traceMessages = shallowRef<DisplayMessage[]>([])
+const traceOmittedCount = ref(0)
 const traceOffset = ref(0)
 const traceTabStatusOverride = ref<string | undefined>(undefined)
 const traceTabStatusMap = reactive<Record<string, string>>({})
@@ -65,6 +68,11 @@ let traceReconcileTimer: ReturnType<typeof setInterval> | null = null
 let traceFetchSeq = 0
 let traceIncrementalInFlight = false
 let traceDeltaPending = false
+let traceRenderedSurfaces = new Set<string>()
+const traceProjector = createTraceMessageProjector({
+    convertContent: createContentConverter(traceRenderedSurfaces, { namespacePrefix: 'trace:' }),
+    maxMessages: MAX_TRACE_MESSAGES,
+})
 const traceLiveStatusSeq = new Map<string, number>()
 const traceLiveTurnsSeq = new Map<string, number>()
 
@@ -139,11 +147,23 @@ const showTraceSubHeader = computed(() =>
     ),
 )
 
-const traceMessages = computed<DisplayMessage[]>(() => {
-    const renderedSurfaces = new Set<string>()
-    const convert = createContentConverter(renderedSurfaces, { namespacePrefix: 'trace:' })
-    return projectTraceEntriesToMessages(traceRawEntries.value, convert)
-})
+function resetTraceProjection() {
+    traceRenderedSurfaces = new Set<string>()
+    traceProjector.reset(createContentConverter(traceRenderedSurfaces, { namespacePrefix: 'trace:' }))
+    traceOmittedCount.value = 0
+    traceMessages.value = []
+}
+
+/**
+ * 增量投影：委托给 createTraceMessageProjector，仅消费新增 fresh 条目并滚动维护展示窗口上限。
+ */
+function appendTraceEntries(fresh: readonly any[]): boolean {
+    if (!traceProjector.append(fresh)) return false
+    const snap = traceProjector.getSnapshot()
+    traceOmittedCount.value = snap.omittedCount
+    traceMessages.value = snap.messages
+    return true
+}
 
 function scrollTraceToBottom() {
     if (!traceFollowTail.value) return
@@ -247,8 +267,9 @@ function applyPushedTraceDelta(tabId: string, delta: TraceDrawerDeltaPayload): b
     const skip = Math.max(0, traceOffset.value - baseOffset)
     const fresh = delta.entries.slice(skip)
     if (fresh.length > 0) {
-        traceRawEntries.value = [...traceRawEntries.value, ...fresh]
-        scrollTraceToBottom()
+        if (appendTraceEntries(fresh)) {
+            scrollTraceToBottom()
+        }
     } else if (endOffset > traceOffset.value) {
         // 服务端声明 total 推进但推送未带新条目，交由增量 GET 补齐
         return false
@@ -272,7 +293,7 @@ async function loadTraceEntries(tabId: string, reset: boolean) {
         stopTraceReconcile()
         traceIncrementalInFlight = false
         traceDeltaPending = false
-        traceRawEntries.value = []
+        resetTraceProjection()
         traceOffset.value = 0
         traceLoadError.value = ''
         traceErrorStatus.value = 0
@@ -311,17 +332,22 @@ async function loadTraceEntries(tabId: string, reset: boolean) {
         const reportedTotal = typeof res?.total === 'number' ? res.total : reqOffset + incoming.length
         if (reset) {
             clearSurfacesByPrefix('trace:')
-            traceRawEntries.value = incoming
+            resetTraceProjection()
+            if (incoming.length > 0) {
+                if (appendTraceEntries(incoming)) {
+                    scrollTraceToBottom()
+                }
+            }
             traceOffset.value = typeof res?.total === 'number' ? res.total : incoming.length
-            if (incoming.length > 0) scrollTraceToBottom()
         } else if (reportedTotal >= traceOffset.value) {
             // 仅当响应未落后于本地已消费游标时才合并，防止并发推送推进游标后被陈旧 GET 截断覆写
             if (incoming.length > 0) {
                 const skip = Math.max(0, traceOffset.value - reqOffset)
                 const fresh = incoming.slice(skip)
                 if (fresh.length > 0) {
-                    traceRawEntries.value = [...traceRawEntries.value, ...fresh]
-                    scrollTraceToBottom()
+                    if (appendTraceEntries(fresh)) {
+                        scrollTraceToBottom()
+                    }
                 }
             }
             traceOffset.value = Math.max(traceOffset.value, reportedTotal)
@@ -364,7 +390,14 @@ watch(
     () => props.drawer,
     (next) => {
         cleanupTraceSubscription()
+        resetTraceProjection()
         traceFetchSeq++
+        traceOffset.value = 0
+        traceLoadError.value = ''
+        traceErrorStatus.value = 0
+        traceTabStatusOverride.value = undefined
+        traceTabTurnsOverride.value = undefined
+        traceTabDone.value = false
         traceLoading.value = false
         traceIncrementalInFlight = false
         traceDeltaPending = false
@@ -552,6 +585,10 @@ defineExpose({ cleanup })
                 <div v-else-if="!traceLoading && traceMessages.length === 0 && !traceLoadError"
                     class="text-center py-8 text-sm text-base-content/50">
                     {{ $t('agentTrace.empty') }}
+                </div>
+                <div v-if="traceOmittedCount > 0"
+                    class="text-center text-xs text-base-content/50 py-1 px-2 rounded bg-base-200/60 font-mono">
+                    {{ $t('agentTrace.omittedCount', { omitted: traceOmittedCount, shown: traceMessages.length }) }}
                 </div>
                 <MessageBubble
                     v-for="(m, mi) in traceMessages"

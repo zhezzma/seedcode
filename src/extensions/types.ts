@@ -34,7 +34,7 @@ export interface ExtensionUiManifestEntry {
     extensionName: string
     id: string
     slot: ExtensionViewSlot
-    mode: 'bundle' | 'a2ui' | 'declarative'
+    mode: 'bundle' | 'declarative'
     order: number
     url?: string
     hash?: string
@@ -230,7 +230,23 @@ export interface ExtensionHostContext {
         getBaseUrl(): string
     }
     events: {
-        on<T = unknown>(eventName: `ext.${string}`, fn: (data: T, sessionKey?: string) => void): () => void
+        /**
+         * 订阅扩展事件（服务端通过 `ext.*` 推送的瞬态 UI 事件）。
+         *
+         * - `options.replay`：是否在订阅瞬间回放已缓存的最新历史快照（默认 `true`）。
+         * - `options.sessionKey`：仅作用于历史快照回放过滤（只回放匹配该会话的缓存快照），
+         *   不会过滤后续实时推送事件，监听器仍需按回调参数 `sessionKey` 归属会话。
+         */
+        on<T = unknown>(
+            eventName: `ext.${string}`,
+            fn: (data: T, sessionKey?: string) => void,
+            options?: {
+                /** 是否在订阅瞬间回放已缓存的历史快照（默认 `true`）。 */
+                replay?: boolean
+                /** 仅作用于历史快照回放过滤：只回放匹配该 sessionKey 的缓存快照，不过滤后续实时推送。 */
+                sessionKey?: string
+            },
+        ): () => void
         onSessionChange(fn: (sessionKey: string | undefined) => void): () => void
     }
     state: {

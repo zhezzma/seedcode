@@ -26,10 +26,10 @@ import { useChatInput, COMMANDS, type CommandItem } from '../../composables/useC
 import { useModelsState } from '../../composables/useModelsState'
 import { useChatState, type ChatSendOverrides } from '../../composables/useChatState'
 import type { CommandInfo } from '../../composables/useCommandState'
-import { useSessionsState, getSessionCapabilities } from '../../composables/useSessionsState'
+import { getSessionCapabilities } from '../../composables/useSessionsState'
 import { useUiSettingsStore, type BusySendBehavior } from '../../stores/setting'
 import { useCommandState } from '../../composables/useCommandState'
-import { isCommandInvocation } from '../../utils/command-invocation'
+import { isCommandInvocation, isResourceCommand } from '../../utils/command-invocation'
 import { THINKING_LEVELS, type ThinkingLevel } from '../../utils/thinking-levels'
 import { isClientInterceptedCommand } from '../../composables/clientCommands'
 import { computed } from 'vue'
@@ -127,12 +127,7 @@ const knownCommandNames = computed<string[] | null>(() =>
 const busyCommandText = computed(() => {
     const text = inputText.value.trim()
     if (!text.startsWith('/')) return false
-    if (commandsLoaded.value) {
-        const name = (text.slice(1).split(/\s+/)[0] || '').toLowerCase()
-        if (allCommands.value.some(cmd => cmd.name.toLowerCase() === name && (cmd.source === 'prompt' || cmd.source === 'skill'))) {
-            return false
-        }
-    }
+    if (commandsLoaded.value && isResourceCommand(text, allCommands.value)) return false
     return isCommandInvocation(text, knownCommandNames.value)
         || isClientInterceptedCommand(text)
 })
@@ -281,12 +276,7 @@ const adjustHeight = () => {
 }
 
 // 会话能力矩阵（由服务端 origin provider 声明，缺省全 true）
-const sessionsState = useSessionsState()
-const currentSessionRow = computed(() => {
-    const key = chatState.sessionKey
-    if (!key) return null
-    return sessionsState.findSessionLocal(key) ?? null
-})
+const currentSessionRow = computed(() => chatState.currentSession)
 const sessionCapabilities = computed(() => getSessionCapabilities(currentSessionRow.value))
 const inputActionViews = computed(() =>
     getExtensionViewsBySlot('chat-input-action', {

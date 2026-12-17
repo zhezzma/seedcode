@@ -59,4 +59,6 @@ test('voice gateway tts source uses synthesize id field', () => {
 test('voice gateway tts source supports client-first synthesize flow', () => {
   assert.match(source, /await sendSynthesize\(\)/)
   assert.match(source, /if \(type === 'ready'\) \{[\s\S]*await sendSynthesize\(\)/)
+  assert.match(source, /connectTimeoutId/)
+  assert.doesNotMatch(source, /readyTimeoutId/)
 })

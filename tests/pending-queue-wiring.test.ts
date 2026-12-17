@@ -136,7 +136,7 @@ test('子代理报告排队条目：对话流不渲染为用户气泡 + 状态�
     // 状态条可见（解析为人话预览）且不可删（用户排队消息维持可删）
     const sectionStart = chatMessagesSource.indexOf('// 4. 排队中的 steer / follow-up')
     assert.ok(sectionStart > 0, 'pending projection section not found')
-    const sectionEnd = chatMessagesSource.indexOf('return displayMessages', sectionStart)
+    const sectionEnd = chatMessagesSource.indexOf('return {\n            messages: displayMessages,', sectionStart)
     assert.ok(sectionEnd > sectionStart, 'pending projection section end not found')
     const section = chatMessagesSource.slice(sectionStart, sectionEnd)
     assert.match(section, /if \(entry\.source === 'extension'\) continue/)
@@ -153,76 +153,40 @@ test('useChatState: attach message_state 走 applyAttachMessageState 应用快�
     assert.ok(attachIdx > 0)
 })
 
-test('chat-attach: AttachMessageState 携带 pendingQueue + queueRev，经门禁整体替换本地队列', () => {
+test('chat-attach: AttachMessageState 携带 pendingQueue + queueRev，经门禁整体替换本地队列，并在快照/增量/空闲分支清空 liveToolPatches', () => {
     assert.match(chatAttachSource, /pendingQueue\?: ServerQueueEntry\[\]/)
     assert.match(chatAttachSource, /queueRev\?: number/)
     assert.match(chatAttachSource, /applyQueueSnapshot\(sessionData, state\.queueRev, state\.pendingQueue\)/)
+    const clearMatches = chatAttachSource.match(/sessionData\.liveToolPatches = \{\}/g)?.length ?? 0
+    assert.equal(clearMatches, 3, 'applyAttachMessageState 应在 messages 全量替换、deduped deltaMessages 追加、!isBusy 三处清空 liveToolPatches')
 })
 
 test('useChatState: abort 成功后清空本地队列（对齐服务端 clearQueuesAndAbort 清账本）', () => {
     const fn = extractFn(chatStateSource, 'abortChat')
     assert.match(fn, /sd\.pendingQueue = \[\]/)
     assert.ok(!fn.includes('persistPendingQueue'))
-    // 先验存在再比顺序：否则行文本漂移时 indexOf 返回 -1、-1 < 任意位置恒真（vacuous-pass）
     assert.ok(fn.includes('sd.chatMessages = result.messages'), 'abort must persist messages from /abort response')
-    // 流式临时条目与 done/loadChatHistory 同规则：持久化消息落地后一并清空（tasklist details 链路）
-    // 顺序守门：必须先落地 chatMessages 再清临时条目，反序会丢面板快照
-    assert.match(fn, /sd\.chatToolMessages = \[\]/)
-    assert.ok(
-        fn.indexOf('sd.chatMessages = result.messages') < fn.indexOf('sd.chatToolMessages = []'),
-        'abort must persist chatMessages BEFORE clearing chatToolMessages',
-    )
+    assert.ok(!chatStateSource.includes('chatToolMessages'), 'retired chatToolMessages must be removed')
 })
 
-test('useChatState: tool_execution_end 推送对象补齐 toolName/details（TaskBar 流式实时更新的数据源，回归守门）', () => {
+test('useChatState: tool_execution_end 同步写回 details 与终态并清理 liveToolPatches', () => {
     const handler = extractFn(chatStateSource, 'handleSSEEvent')
-    // 缺任一字段 → TaskBar 退化为只在回合结束 done 后更新（最终审查 Critical#1 同型回归）
-    assert.match(handler, /toolName: data\.toolName,/)
-    assert.match(handler, /details: data\.result\?\.details/)
+    assert.match(handler, /toolCallItem\.toolDetails = data\.result\.details/)
+    assert.match(handler, /delete sessionData\.liveToolPatches\[patchId\]/)
 })
 
-test('useChatState: retry/edit/navigate 分支改写后清空 chatToolMessages（防被放弃分支快照 LWW 胜出）', () => {
-    // retry/edit 的清空收口在共享骨架 beginBranchRewriteSSE；两条路径必须经由骨架。
-    // 骨架切片止于 \nconst retryMessage，保证断言落在骨架本体而非其后的函数
+test('useChatState: retry/edit/navigate 分支改写后清空 liveToolPatches', () => {
     const skeletonStart = chatStateSource.indexOf('function beginBranchRewriteSSE')
     assert.ok(skeletonStart >= 0, 'beginBranchRewriteSSE 骨架应存在')
     const skeletonEnd = chatStateSource.indexOf('\nconst retryMessage', skeletonStart)
     assert.ok(skeletonEnd > skeletonStart, '骨架切片终点应有效（indexOf 不得返回 -1）')
     const skeleton = chatStateSource.slice(skeletonStart, skeletonEnd)
-    assert.match(skeleton, /chatToolMessages = \[\]/, '骨架 must clear chatToolMessages after branch rewrite')
+    assert.match(skeleton, /sessionData\.liveToolPatches = \{\}/, '骨架 must clear liveToolPatches after branch rewrite')
     for (const name of ['retryMessage', 'editMessage']) {
-        assert.match(extractFn(chatStateSource, name), /beginBranchRewriteSSE\(targetKey/, `${name} 应经由共享骨架清空 chatToolMessages`)
+        assert.match(extractFn(chatStateSource, name), /beginBranchRewriteSSE\(targetKey/, `${name} 应经由共享骨架`)
     }
     const nav = extractFn(chatStateSource, 'navigateBranch')
-    assert.match(nav, /chatToolMessages = \[\]/, 'navigateBranch must clear chatToolMessages after branch rewrite')
-})
-
-test('chat-attach: 全量 message_state 快照替换时清空 chatToolMessages（跨分支重连残留防护）', () => {
-    const attach = read('src/utils/chat-attach.ts')
-    const fnStart = attach.indexOf('export function applyAttachMessageState')
-    assert.ok(fnStart >= 0, 'applyAttachMessageState not found')
-    const fn = attach.slice(fnStart, attach.indexOf('\nexport function', fnStart + 1))
-    // 全量 messages 分支内必须有清理（收紧位置：清理必须落在 else if 之前，防止被挪进 delta 分支）
-    const ifHead = fn.indexOf('if (Array.isArray(state.messages))')
-    const clearPos = fn.indexOf('chatToolMessages = []')
-    const elseIfPos = fn.indexOf('} else if')
-    assert.ok(ifHead >= 0, 'full-snapshot branch missing')
-    assert.ok(clearPos > ifHead, 'full-snapshot branch must clear chatToolMessages')
-    assert.ok(elseIfPos === -1 || clearPos < elseIfPos, 'cleanup must stay inside the full-snapshot branch, not the delta branch')
-    // delta 分支同样必须清理（他窗改写分支后旧快照以数组尾部位置赢得 LWW；在途由 inflight 重放补齐），
-    // 且必须在 deduped 判断块【内部】（块外语义变为「只要有 delta 就清」，同 run 空重连会误作废在途条目）。
-    // 块闭合按 deduped 行的实际缩进动态定位（换行 + 同缩进 + 右花括号），
-    // 避免固定 4 空格模式匹配到外层 else-if 闭合的假阴
-    const fnTail = fn.slice(elseIfPos)
-    const dedupedPos = fnTail.indexOf('if (deduped.length > 0)')
-    const deltaClearPos = fnTail.indexOf('chatToolMessages = []')
-    assert.ok(dedupedPos >= 0, 'deduped guard missing')
-    assert.ok(deltaClearPos > dedupedPos, 'delta cleanup must come after the deduped guard')
-    const dedupedLineStart = fnTail.lastIndexOf('\n', dedupedPos) + 1
-    const dedupedIndent = dedupedPos - dedupedLineStart // 'if' 前的缩进即块层级
-    assert.ok(dedupedIndent > 0, 'unexpected zero indent for deduped guard')
-    const blockClose = fnTail.indexOf('\n' + ' '.repeat(dedupedIndent) + '}', deltaClearPos)
-    assert.ok(blockClose > deltaClearPos, 'delta cleanup must stay INSIDE the deduped guard block')
+    assert.match(nav, /sd\.liveToolPatches = \{\}/, 'navigateBranch must clear liveToolPatches after branch rewrite')
 })
 
 test('useChatState: getSessionData 初始化空队列（无 localStorage hydrate）+ pendingQueue computed 暴露', () => {

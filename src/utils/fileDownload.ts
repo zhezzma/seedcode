@@ -1,5 +1,4 @@
 import { invoke } from '@tauri-apps/api/core'
-import { BaseDirectory, writeFile } from '@tauri-apps/plugin-fs'
 import { isTauri } from './environment.ts'
 
 /**
@@ -7,7 +6,7 @@ import { isTauri } from './environment.ts'
  * - 文件名 / 扩展名归一：getImageExtension / ensureFileExtension
  * - WebView 下载兜底判定：shouldUseWebDownloadFallbackForUserAgent
  * - 落盘 / 触发下载：saveBlob
- *   - Tauri：写入系统 Download 目录（Android 走 write_download_chunk 4MB 分块自家命令，桌面走 fs 插件）
+ *   - Tauri（桌面 + Android）：统一走 write_download_chunk 4MB 分块落盘至系统 Download 目录
  *   - 浏览器：创建 <a download> 锚点触发；iOS/Android WebView 退回 location.href
  *   返回落盘的目标描述（path），供调用方做 toast 提示。
  */
@@ -69,17 +68,6 @@ export const shouldUseWebDownloadFallbackForUserAgent = (userAgent: string) => {
     return isIOS || isAndroidWebView
 }
 
-const isAndroidTauri = () => {
-    if (typeof navigator === 'undefined') return false
-    return isTauri() && /Android/i.test(navigator.userAgent)
-}
-
-const getTauriDownloadTarget = (fileName: string) => {
-    // 桌面目标：fs 插件原始字节通道直写系统 Download 目录。Android 不走 fs 插件
-    // （见 saveBlob 注释），本函数不再持有移动端分支。
-    return { path: fileName, baseDir: BaseDirectory.Download }
-}
-
 const shouldUseWebDownloadFallback = () => {
     if (typeof navigator === 'undefined') return false
     return shouldUseWebDownloadFallbackForUserAgent(navigator.userAgent || '')
@@ -121,38 +109,49 @@ const blobToBase64 = (blob: Blob): Promise<string> =>
  *  块太大（整文件）就退回 OOM 老路。4MB ≈ 60 次 invoke，JS 堆峰值 ~13MB。 */
 const STREAM_CHUNK_BYTES = 4 * 1024 * 1024
 
-/** 落盘 Blob，返回保存路径（供 toast）。Tauri 写 Download 目录，浏览器走锚点下载。
- *  Android 例外：fs 插件 writeFile 在 Android 走 postMessage JSON 数字数组 IPC（wry
- *  读不了自定义协议请求体，原始字节通道被硬编码禁用），大文件的 Uint8Array 被
- *  Array.from + JSON.stringify 展开成百 MB 字符串、同步冻结 WebView 主线程数十秒——
- *  改走自家 write_download_chunk 命令按 4MB 分块传 base64（原整块 write_download_file
- *  已收口合并，避免大 Blob 整块转 base64 过 IPC OOM），Rust 解码落盘并返回绝对路径。
- *  桌面仍走 fs 插件原始字节通道（octet-stream 无膨胀），零回归。 */
+/** 为单次下载生成唯一传输 ID（仅含 [A-Za-z0-9_-]，长度 1..=64，供 Rust 侧写入
+ *  `<safe_name>.<transferId>.part` 隔离并发同名下载）。 */
+const createTransferId = () =>
+    `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+
+/** 静默清理中断下载残留的 `.part` 文件，不掩盖原始下载异常。 */
+const abortDownloadSilently = async (fileName: string, transferId: string) => {
+    try {
+        await invoke('abort_download', { fileName, transferId })
+    } catch { /* 残片清理失败不阻断上层错误处理 */ }
+}
+
+/** 落盘 Blob，返回保存路径（供 toast）。
+ *  Tauri（桌面 + Android）统一走自家 write_download_chunk 命令按 4MB 分块传 base64 写入
+ *  `.part` 临时文件，全部完成后由 finalize_download 原子重命名并返回最终绝对路径（冲突自动顺延），
+ *  异常中断则由 abort_download 静默清理残片；浏览器走 <a download> 锚点下载。 */
 export async function saveBlob(blob: Blob, fileName: string): Promise<string> {
     if (isTauri()) {
-        if (isAndroidTauri()) {
+        const transferId = createTransferId()
+        try {
             if (blob.size === 0) {
-                return await invoke<string>('write_download_chunk', {
+                await invoke<string>('write_download_chunk', {
                     fileName,
+                    transferId,
                     base64Data: '',
                     append: false,
                 })
+            } else {
+                for (let offset = 0; offset < blob.size; offset += STREAM_CHUNK_BYTES) {
+                    const slice = blob.slice(offset, offset + STREAM_CHUNK_BYTES)
+                    await invoke<string>('write_download_chunk', {
+                        fileName,
+                        transferId,
+                        base64Data: await blobToBase64(slice),
+                        append: offset > 0,
+                    })
+                }
             }
-            let savedPath = ''
-            for (let offset = 0; offset < blob.size; offset += STREAM_CHUNK_BYTES) {
-                const slice = blob.slice(offset, offset + STREAM_CHUNK_BYTES)
-                savedPath = await invoke<string>('write_download_chunk', {
-                    fileName,
-                    base64Data: await blobToBase64(slice),
-                    append: offset > 0,
-                })
-            }
-            return savedPath
+            return await invoke<string>('finalize_download', { fileName, transferId })
+        } catch (err) {
+            await abortDownloadSilently(fileName, transferId)
+            throw err
         }
-        const bytes = new Uint8Array(await blob.arrayBuffer())
-        const target = getTauriDownloadTarget(fileName)
-        await writeFile(target.path, bytes, { baseDir: target.baseDir })
-        return target.path
     }
     downloadBlobInBrowser(blob, fileName)
     return fileName
@@ -162,7 +161,8 @@ export async function saveBlob(blob: Blob, fileName: string): Promise<string> {
  *  替代「整文件 blob → base64 → 一次 invoke」的旧路：237MB debug APK 那种大文件
  *  旧路在 WebView 渲染进程堆峰值 ~3.7×文件大小（blob + base64 串 + IPC 序列化
  *  副本），Android 直接 OOM 崩溃；本路 fetch 流式读取、4MB 分块经
- *  write_download_chunk 逐块落盘，内存峰值与文件大小无关。
+ *  write_download_chunk 逐块写入 `.part` 临时文件，完成后 finalize_download 原子落盘，
+ *  失败时 abort_download 清理残片，内存峰值与文件大小无关。
  *  非 2xx 时解析服务端 JSON 错误消息，行为对齐 workspace-api.fetchDownload。 */
 export async function saveUrlToSystemFile(
     url: string,
@@ -186,8 +186,8 @@ export async function saveUrlToSystemFile(
     if (!reader) {
         throw new Error('Streaming response body is unavailable')
     }
+    const transferId = createTransferId()
     let append = false
-    let savedPath = ''
     let pending: Uint8Array[] = []
     let pendingBytes = 0
     const flush = async () => {
@@ -199,22 +199,28 @@ export async function saveUrlToSystemFile(
         }
         pending = []
         pendingBytes = 0
-        savedPath = await invoke<string>('write_download_chunk', {
+        await invoke<string>('write_download_chunk', {
             fileName,
+            transferId,
             base64Data: await blobToBase64(new Blob([chunk])),
             append,
         })
         append = true
     }
-    while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        if (!value || value.length === 0) continue
-        pending.push(value)
-        pendingBytes += value.length
-        if (pendingBytes >= STREAM_CHUNK_BYTES) await flush()
+    try {
+        while (true) {
+            const { done, value } = await reader.read()
+            if (done) break
+            if (!value || value.length === 0) continue
+            pending.push(value)
+            pendingBytes += value.length
+            if (pendingBytes >= STREAM_CHUNK_BYTES) await flush()
+        }
+        // 空文件也要建出来：一次 append=false 的空块调用即截断建文件
+        if (pendingBytes > 0 || !append) await flush()
+        return await invoke<string>('finalize_download', { fileName, transferId })
+    } catch (err) {
+        await abortDownloadSilently(fileName, transferId)
+        throw err
     }
-    // 空文件也要建出来：一次 append=false 的空块调用即截断建文件
-    if (pendingBytes > 0 || !append) await flush()
-    return savedPath
 }

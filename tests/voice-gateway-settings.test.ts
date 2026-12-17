@@ -70,13 +70,11 @@ test('defaults voice settings to normalized per-engine config arrays', async () 
     ])
 })
 
-test('resolves current configs and token getters from selected engines', async () => {
+test('resolves current configs from selected engines', async () => {
     const store = await createStore()
 
     assert.deepEqual(store.currentAsrConfig, { engine: 'fun-asr', baseUrl: '', token: '', model: '' })
     assert.deepEqual(store.currentTtsConfig, { engine: 'edge', baseUrl: '', token: '', model: '' })
-    assert.equal(store.hasAsrToken, false)
-    assert.equal(store.hasTtsToken, true)
 
     store.save({
         asrEngine: 'voice-gateway',
@@ -104,8 +102,6 @@ test('resolves current configs and token getters from selected engines', async (
         model: 'qwen-model',
         baseUrl: '',
     })
-    assert.equal(store.hasAsrToken, true)
-    assert.equal(store.hasTtsToken, true)
 })
 
 test('save helpers overwrite same-engine config and persist reloadable shape', async () => {

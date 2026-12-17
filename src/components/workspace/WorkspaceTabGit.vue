@@ -6,7 +6,7 @@
  *         每行有 hover 行内按钮 (PC) / 始终可见 (mobile)，右键弹完整菜单
  * - 底部：可折叠 History 区
  */
-import { onMounted, computed, ref, nextTick, watch } from 'vue'
+import { onMounted, onUnmounted, computed, ref, nextTick, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
     PlusIcon, MinusIcon, CheckIcon,
@@ -50,10 +50,14 @@ async function loadAll(repo: string, opts?: { refresh?: boolean }) {
     ])
 }
 
+let unmounted = false
+onUnmounted(() => { unmounted = true })
+
 onMounted(async () => {
     // workspaceRoot 用于拼 git 文件的绝对路径（右键复制路径）；有缓存则跳过。
     void git.loadWorkspaceRoot(props.agentId)
     let reposJustRefreshed = false
+    let reposRefreshPromise: Promise<void> | null = null
     if (git.repos.value.length === 0) {
         // 不跳过在飞请求：前一次挂载发起的 loadRepos 完成后没有任何代码补跑选仓
         // 逻辑（onMounted 不会重跑），tab 会停在「只有下拉、无选中无状态无历史」
@@ -66,13 +70,13 @@ onMounted(async () => {
         // tab 切换是用户最自然的「看一眼最新」时机（首屏仍用缓存零等待）。
         // 挂载即用户主动打开 git 面板：带 refresh=1 让服务端刷 upstream，
         // 下拉徽章直接给真实 behind（fetch 失败降级过期值，不阻塞整表）。
-        void git.loadRepos(props.agentId, { refresh: true })
+        reposRefreshPromise = git.loadRepos(props.agentId, { refresh: true })
     }
     // 归属守护：await 期间可能已切 agent（store 被 ensureAgent 接管、repos 里是
     // 新 agent 的数据）。旧实例的续体不得用新 agent 的 repos[0] 写旧 agent 的
     // 持久化仓库选择（panel.setRepoForAgent），否则切回旧 agent 时对着不存在
     // 路径报错且不自动回退（嵌套仓保留策略）。
-    if (git.currentAgentId !== props.agentId) return
+    if (unmounted || git.currentAgentId !== props.agentId) return
     let repo = selectedRepo.value
     if (!repo) {
         repo = git.repos.value[0]?.path ?? null
@@ -83,17 +87,24 @@ onMounted(async () => {
     // 静默回退 repos[0]，嵌套仓库永远选不中。真正失效的选择（目录被删）由
     // loadStatus 报「Not a git repository」暴露，下方的 statusError watcher 自动恢复。
     if (!repo) return
-    // 已刚 await loadRepos({ refresh: true }) 且 repo 在 /repos 列表内时，服务端刚做过 git fetch，
-    // loadStatus 跳过重复 refresh: true；嵌套仓或未 await 的缓存命中分支保留 refresh: true。
-    const alreadyFetched = reposJustRefreshed && !git.reposError.value && git.repos.value.some(r => r.path === repo)
-    const loadOpts = alreadyFetched ? { refresh: false } : undefined
+    const inRepoList = git.repos.value.some(r => r.path === repo)
+    const alreadyFetched = reposJustRefreshed && !git.reposError.value && inRepoList
     const needStatus = !git.status.value || git.statusRepo !== repo
     const needLog = git.commits.value.length === 0 || git.commitsRepo !== repo
     if (needStatus || needLog) {
-        await loadAll(repo, loadOpts)
+        // 仅在冷启动刚 await loadRepos({ refresh: true }) 成功且命中列表时跳过重复 fetch；
+        // 缓存命中分支切到尚未拉过 status/log 的仓库时保留 refresh: true，保证首屏即拿最新远程状态。
+        await loadAll(repo, alreadyFetched ? { refresh: false } : undefined)
+    } else if (reposRefreshPromise && inRepoList) {
+        // 缓存命中且当前仓已有缓存可展示：将后台 loadAll 串在 reposRefreshPromise 之后，
+        // 既消除同仓并发双 git fetch，又杜绝并发 loadStatus 读旧远程引用和反覆写新鲜 reposData。
+        void reposRefreshPromise.then(() => {
+            if (unmounted || git.currentAgentId !== props.agentId || selectedRepo.value !== repo) return
+            void loadAll(repo, git.reposError.value ? undefined : { refresh: false })
+        })
     } else {
-        // 同上：缓存命中也后台重拉 status + log
-        void loadAll(repo, loadOpts)
+        // 嵌套仓或冷启动已有缓存：直接后台重拉 status + log
+        void loadAll(repo, alreadyFetched ? { refresh: false } : undefined)
     }
 })
 

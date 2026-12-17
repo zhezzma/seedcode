@@ -32,7 +32,7 @@ const isBusy = ref(false);
 // 最近一次路径校验结果（null = 未校验/失败），「更新绑定」以非空门控
 const lastResult = ref<WorkspaceResolvePayload | null>(null);
 
-watch(() => props.show, (v) => { if (v) { path.value = ""; lastResult.value = null; } });
+watch(() => props.show, (v) => { if (v) { path.value = ""; lastResult.value = null; } }, { immediate: true });
 
 const onValidated = ({ result }: { basename: string; result: WorkspaceResolvePayload | null }) => {
     lastResult.value = result;
@@ -51,7 +51,7 @@ async function doRebind() {
 </script>
 
 <template>
-    <div :class="{ modal: true, 'modal-open': show }">
+    <dialog v-if="show" class="modal modal-open" open>
         <div class="modal-box max-w-lg bg-base-100 rounded-2xl p-0 overflow-hidden flex flex-col">
             <div class="px-5 py-4 border-b border-base-300 flex items-center justify-between">
                 <div class="flex items-center gap-2 font-semibold">
@@ -73,5 +73,8 @@ async function doRebind() {
                     @click="doRebind">{{ t('workspaceBinding.rebindAction') }}</button>
             </div>
         </div>
-    </div>
+        <form method="dialog" class="modal-backdrop">
+            <button type="button" @click="emit('close')">close</button>
+        </form>
+    </dialog>
 </template>

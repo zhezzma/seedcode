@@ -104,40 +104,77 @@ export function lineDiff(before: string, after: string): DiffLine[] {
     const n = a.length
     const m = b.length
 
-    // 超大保护：DP 表格数超限放弃对齐，整块 del+add（结果仍正确，只是少了 ctx 行）
-    if (n * m > 1_000_000) {
-        return [
-            ...a.map(text => ({ type: 'del' as const, lineNo: null, text })),
-            ...b.map(text => ({ type: 'add' as const, lineNo: null, text })),
-        ]
+    // 先剥离首尾公共未变行，缩小 LCS DP 规模（100% 保留原有行序与 tie-break 语义）
+    let prefix = 0
+    while (prefix < n && prefix < m && a[prefix] === b[prefix]) {
+        prefix++
     }
-
-    // dp[i][j] = a[i..] 与 b[j..] 的 LCS 长度
-    const dp: Uint32Array[] = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1))
-    for (let i = n - 1; i >= 0; i--) {
-        for (let j = m - 1; j >= 0; j--) {
-            dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1])
-        }
+    let suffix = 0
+    while (
+        suffix < n - prefix
+        && suffix < m - prefix
+        && a[n - 1 - suffix] === b[m - 1 - suffix]
+    ) {
+        suffix++
     }
 
     const out: DiffLine[] = []
-    let i = 0
-    let j = 0
-    while (i < n && j < m) {
-        if (a[i] === b[j]) {
-            out.push({ type: 'ctx', lineNo: null, text: a[i] })
-            i++
-            j++
-        } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-            out.push({ type: 'del', lineNo: null, text: a[i] })
-            i++
-        } else {
-            out.push({ type: 'add', lineNo: null, text: b[j] })
-            j++
-        }
+    for (let k = 0; k < prefix; k++) {
+        out.push({ type: 'ctx', lineNo: null, text: a[k] })
     }
-    while (i < n) out.push({ type: 'del', lineNo: null, text: a[i++] })
-    while (j < m) out.push({ type: 'add', lineNo: null, text: b[j++] })
+
+    const aMidLen = n - prefix - suffix
+    const bMidLen = m - prefix - suffix
+
+    if (aMidLen === 0) {
+        for (let k = 0; k < bMidLen; k++) {
+            out.push({ type: 'add', lineNo: null, text: b[prefix + k] })
+        }
+    } else if (bMidLen === 0) {
+        for (let k = 0; k < aMidLen; k++) {
+            out.push({ type: 'del', lineNo: null, text: a[prefix + k] })
+        }
+    } else if (aMidLen * bMidLen > 1_000_000) {
+        // 超大保护：中间差异区 DP 表格数超限放弃对齐，整块 del+add（首尾公共 ctx 仍保留）
+        for (let k = 0; k < aMidLen; k++) {
+            out.push({ type: 'del', lineNo: null, text: a[prefix + k] })
+        }
+        for (let k = 0; k < bMidLen; k++) {
+            out.push({ type: 'add', lineNo: null, text: b[prefix + k] })
+        }
+    } else {
+        // dp[i][j] = aMid[i..] 与 bMid[j..] 的 LCS 长度
+        const dp: Uint32Array[] = Array.from({ length: aMidLen + 1 }, () => new Uint32Array(bMidLen + 1))
+        for (let i = aMidLen - 1; i >= 0; i--) {
+            for (let j = bMidLen - 1; j >= 0; j--) {
+                dp[i][j] = a[prefix + i] === b[prefix + j]
+                    ? dp[i + 1][j + 1] + 1
+                    : Math.max(dp[i + 1][j], dp[i][j + 1])
+            }
+        }
+
+        let i = 0
+        let j = 0
+        while (i < aMidLen && j < bMidLen) {
+            if (a[prefix + i] === b[prefix + j]) {
+                out.push({ type: 'ctx', lineNo: null, text: a[prefix + i] })
+                i++
+                j++
+            } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+                out.push({ type: 'del', lineNo: null, text: a[prefix + i] })
+                i++
+            } else {
+                out.push({ type: 'add', lineNo: null, text: b[prefix + j] })
+                j++
+            }
+        }
+        while (i < aMidLen) out.push({ type: 'del', lineNo: null, text: a[prefix + i++] })
+        while (j < bMidLen) out.push({ type: 'add', lineNo: null, text: b[prefix + j++] })
+    }
+
+    for (let k = 0; k < suffix; k++) {
+        out.push({ type: 'ctx', lineNo: null, text: a[n - suffix + k] })
+    }
     return out
 }
 

@@ -7,7 +7,7 @@ import type { PcmTTSEngine } from './types'
 export const DEFAULT_VOICE_GATEWAY_TTS_MODEL = 'gemini-3.1-flash-tts-preview'
 export const DEFAULT_VOICE_GATEWAY_TTS_VOICE = 'Aoede'
 
-const READY_TIMEOUT_MS = 10000
+const CONNECT_TIMEOUT_MS = 10000
 const SESSION_INACTIVITY_TIMEOUT_MS = 15000
 
 export function resolveVoiceGatewayTtsToken(token: string): string {
@@ -81,13 +81,13 @@ export class VoiceGatewayTTS implements PcmTTSEngine {
         let finished = false
         let synthesizeSent = false
         let listenerCleanup: (() => void) | null = null
-        let readyTimeoutId: ReturnType<typeof setTimeout> | null = null
+        let connectTimeoutId: ReturnType<typeof setTimeout> | null = null
         let sessionTimeoutId: ReturnType<typeof setTimeout> | null = null
 
-        const clearReadyTimeout = () => {
-            if (readyTimeoutId) {
-                clearTimeout(readyTimeoutId)
-                readyTimeoutId = null
+        const clearConnectTimeout = () => {
+            if (connectTimeoutId) {
+                clearTimeout(connectTimeoutId)
+                connectTimeoutId = null
             }
         }
 
@@ -114,7 +114,7 @@ export class VoiceGatewayTTS implements PcmTTSEngine {
         }
 
         const disconnect = () => {
-            clearReadyTimeout()
+            clearConnectTimeout()
             clearSessionTimeout()
             signal?.removeEventListener('abort', onAbort)
 
@@ -146,7 +146,7 @@ export class VoiceGatewayTTS implements PcmTTSEngine {
             }
 
             synthesizeSent = true
-            clearReadyTimeout()
+            clearConnectTimeout()
             armSessionTimeout()
 
             await ws.send(JSON.stringify({
@@ -179,9 +179,9 @@ export class VoiceGatewayTTS implements PcmTTSEngine {
 
         signal?.addEventListener('abort', onAbort, { once: true })
 
-        readyTimeoutId = setTimeout(() => {
-            fail(new Error('Voice Gateway TTS ready timeout'))
-        }, READY_TIMEOUT_MS)
+        connectTimeoutId = setTimeout(() => {
+            fail(new Error('Voice Gateway TTS connect timeout'))
+        }, CONNECT_TIMEOUT_MS)
 
         try {
             ws = await WebSocket.connect(wsUrl)

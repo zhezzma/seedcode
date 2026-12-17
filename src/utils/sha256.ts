@@ -1,4 +1,4 @@
-/** SHA-256（UTF-8 输入 → hex），标准 FIPS 180-4；与 node:crypto 逐位一致。 */
+/** SHA-256（原始字节流 / UTF-8 字符串 → 64 位小写 hex），标准 FIPS 180-4；与 node:crypto 逐位一致。 */
 const SHA256_K = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -14,8 +14,7 @@ function rotr32(x: number, n: number): number {
     return ((x >>> n) | (x << (32 - n))) | 0
 }
 
-export function sha256Hex(input: string): string {
-    const data = new TextEncoder().encode(input)
+export function sha256BytesHex(data: Uint8Array): string {
     // 填充：msg || 0x80 || 零填充 || 8 字节大端 bit 长度，总长 64 字节对齐
     const totalLen = ((data.length + 9 + 63) >> 6) << 6
     const padded = new Uint8Array(totalLen)
@@ -51,4 +50,8 @@ export function sha256Hex(input: string): string {
         h[4] = (h[4] + e) | 0; h[5] = (h[5] + f) | 0; h[6] = (h[6] + g) | 0; h[7] = (h[7] + hh) | 0
     }
     return h.map((x) => (x >>> 0).toString(16).padStart(8, '0')).join('')
+}
+
+export function sha256Hex(input: string): string {
+    return sha256BytesHex(new TextEncoder().encode(input))
 }

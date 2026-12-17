@@ -13,7 +13,7 @@ import { useWorkspacePanel } from '../../composables/useWorkspacePanel'
 import ViewHeader from '../ViewHeader.vue'
 import SessionCompactionModal from './SessionCompactionModal.vue'
 import { useChatState } from '../../composables/useChatState'
-import { useSessionsState, getSessionCapabilities } from '../../composables/useSessionsState'
+import { getSessionCapabilities } from '../../composables/useSessionsState'
 import { getExtensionConnectionTooltipLines, getExtensionViewsBySlot } from '../../extensions/extension-runtime'
 import { sanitizeExtensionSvg } from '../../extensions/extension-guards'
 import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
@@ -41,11 +41,7 @@ const compactionModalOpen = ref(false)
 
 const isSession = computed(() => Boolean(chatState.sessionKey))
 
-const sessionsState = useSessionsState()
-const currentSessionRow = computed(() => {
-    const key = chatState.sessionKey
-    return key ? sessionsState.findSessionLocal(key) : undefined
-})
+const currentSessionRow = computed(() => chatState.currentSession)
 const sessionCapabilities = computed(() => getSessionCapabilities(currentSessionRow.value))
 
 const refreshPage = () => {
@@ -84,12 +80,7 @@ const agentIconEmoji = computed(() => (agentIconUrl.value ? '' : chatState.curre
 /** Tooltip 各行内容（空数组 = 只显示连接状态；由扩展 headless 视图通过 setConnectionTooltipLines 注入） */
 const statusTipLines = computed<string[]>(() => getExtensionConnectionTooltipLines(chatState.sessionKey))
 
-const activeSessionOwner = computed(() => {
-    const key = chatState.sessionKey
-    if (!key) return undefined
-    const row = sessionsState.findSessionLocal(key) as { ownerExtensionId?: string } | undefined
-    return row?.ownerExtensionId
-})
+const activeSessionOwner = computed(() => currentSessionRow.value?.ownerExtensionId)
 
 const headerActionViews = computed(() =>
     getExtensionViewsBySlot('chat-header-action', { sessionOwner: activeSessionOwner.value }),

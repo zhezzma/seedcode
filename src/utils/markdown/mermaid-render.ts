@@ -2,8 +2,28 @@ import mermaid, { MermaidConfig } from 'mermaid'
 import { watch } from 'vue'  // 添加watch以监视变化
 import { useUiSettingsStore } from '../../stores/setting'
 import { useToast } from '../../composables/useToast'
+import { i18n } from '../../i18n'
 import { isMermaidDarkTheme, mermaidCache, mermaidState, setMermaidCache } from './mermaid-cache'
 import { writeClipboard } from '../clipboard.ts'
+import { saveBlob } from '../fileDownload.ts'
+
+/** 判定是否为确定的 Mermaid 语法/解析错误（仅此类错误写入缓存，避免瞬态异常永久污染缓存） */
+export function isMermaidSyntaxError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const err = error as { name?: unknown; message?: unknown; str?: unknown; hash?: unknown }
+  const name = typeof err.name === 'string' ? err.name : ''
+  if (name === 'UnknownDiagramError' || name === 'SyntaxError') return true
+  if (err.hash && typeof err.hash === 'object' && ('expected' in err.hash || 'token' in err.hash)) {
+    return true
+  }
+  const msg = typeof err.message === 'string'
+    ? err.message
+    : (typeof err.str === 'string' ? err.str : '')
+  return /(?:parse|syntax|lexical)\s+error|no diagram type detected|expecting\s+.+,\s+got\s+/i.test(msg)
+}
+
+/** 单调递增渲染序号，防并发 mermaid.render 产生 DOM ID 碰撞 */
+let mermaidRenderSeq = 0
 
 /** HTML 转义：错误路径里的错误消息与原始图表代码都会拼进 innerHTML，
  *  未转义即 XSS（代码审核 #1） */
@@ -162,22 +182,17 @@ function setupGlobalMermaidEventHandlers() {
         }
         else if (button.classList.contains('mermaid-download')) {
             if (svgEl) {
-                // 下载SVG图表
-                try {
-                    const svgText = svgEl.outerHTML
-                    const blob = new Blob([svgText], { type: 'image/svg+xml' })
-                    const url = URL.createObjectURL(blob)
-                    const a = document.createElement('a')
-                    a.href = url
-                    a.download = `mermaid-${Date.now()}.svg`
-                    document.body.appendChild(a)
-                    a.click()
-                    document.body.removeChild(a)
-                    URL.revokeObjectURL(url)
-                } catch (error) {
-                    console.error('下载SVG图表失败:', error)
-                    useToast().error("下载失败，请稍后再试。")
-                }
+                const svgText = svgEl.outerHTML
+                const blob = new Blob([svgText], { type: 'image/svg+xml' })
+                void (async () => {
+                    try {
+                        const savedPath = await saveBlob(blob, `mermaid-${Date.now()}.svg`)
+                        useToast().success(i18n.global.t('chat.downloadImageSuccess', { path: savedPath }))
+                    } catch (error) {
+                        console.error('下载SVG图表失败:', error)
+                        useToast().error(i18n.global.t('chat.downloadImageFailed'))
+                    }
+                })()
             } else {
                 useToast().error("无法下载图表，因为图表渲染失败或不存在。")
             }
@@ -185,9 +200,7 @@ function setupGlobalMermaidEventHandlers() {
         else if (button.classList.contains('mermaid-copy')) {
             // 复制图表代码
             const originalCode = decodeURIComponent(
-                diagramElement?.getAttribute('data-original-code') ||
-                diagramElement?.getAttribute('data-mermaid') ||
-                ''
+                diagramElement?.getAttribute('data-mermaid') || ''
             )
             writeClipboard(originalCode)
                 .then(() => useToast().success("图表代码已复制到剪贴板!"))
@@ -195,23 +208,106 @@ function setupGlobalMermaidEventHandlers() {
         }
     }, true) // 使用捕获阶段以确保事件被处理
 
-    // 监听Ctrl键按下事件，添加ctrl-pressed类
+    let activeWheelContainer: HTMLElement | null = null;
+
+    const handleContainerWheel = (e: WheelEvent) => {
+        if (!e.ctrlKey) return;
+
+        const container = activeWheelContainer;
+        if (!container || !container.isConnected) {
+            detachContainerWheel();
+            return;
+        }
+
+        // 阻止默认滚动/页面缩放行为
+        e.preventDefault();
+        if (e.deltaY === 0) return;
+
+        // 获取容器的边界矩形
+        const rect = container.getBoundingClientRect();
+
+        // 计算鼠标在容器内的相对位置（考虑当前缩放）
+        const mouseX = (e.clientX - rect.left);
+        const mouseY = (e.clientY - rect.top);
+
+        // 获取当前缩放和位置
+        let oldScale = parseFloat(container.dataset.scale || '1');
+        let newScale = oldScale;
+        let translateX = parseFloat(container.dataset.translateX || '0');
+        let translateY = parseFloat(container.dataset.translateY || '0');
+
+        // 根据滚轮方向缩放
+        if (e.deltaY < 0) {
+            // 向上滚动 / 双指外扩，放大
+            newScale = oldScale + scaleStep;
+        } else {
+            // 向下滚动 / 双指捏合，缩小
+            if (oldScale > scaleStep) {
+                newScale = oldScale - scaleStep;
+            } else {
+                return; // 防止缩放过小
+            }
+        }
+
+        // 计算缩放比例变化
+        const scaleFactor = newScale / oldScale;
+
+        // 调整平移值，使缩放以鼠标位置为中心
+        // 这个公式确保鼠标下的点在缩放前后保持相对位置不变
+        const newTranslateX = translateX - ((mouseX / oldScale) * (scaleFactor - 1));
+        const newTranslateY = translateY - ((mouseY / oldScale) * (scaleFactor - 1));
+
+        // 应用变换
+        updateContainerTransform(container, newScale, newTranslateX, newTranslateY);
+    };
+
+    const detachContainerWheel = () => {
+        if (!activeWheelContainer) return;
+        activeWheelContainer.removeEventListener('wheel', handleContainerWheel);
+        activeWheelContainer = null;
+    };
+
+    const attachContainerWheel = (container: HTMLElement) => {
+        if (activeWheelContainer === container) return;
+        detachContainerWheel();
+        activeWheelContainer = container;
+        container.addEventListener('wheel', handleContainerWheel, { passive: false });
+    };
+
+    // 按 .mermaid-diagram-container 的 pointerenter / pointerleave 按需挂/卸 { passive: false } wheel：
+    // 既避免全页非 passive wheel 阻塞主滚动合成，又完整支持触控板双指捏合（ctrlKey=true 无 keydown）
+    // 及先按 Ctrl 再切焦滚动场景
+    document.addEventListener('pointerenter', (e) => {
+        if (!(e.target instanceof Element)) return;
+        const container = e.target.closest('.mermaid-diagram-container') as HTMLElement | null;
+        if (container) {
+            attachContainerWheel(container);
+        }
+    }, true);
+
+    document.addEventListener('pointerleave', (e) => {
+        if (activeWheelContainer && e.target === activeWheelContainer) {
+            detachContainerWheel();
+        }
+    }, true);
+
+    // 监听Ctrl键按下/释放，仅维护 zoom-in 光标样式
     document.addEventListener('keydown', (e) => {
         if (e.key === 'Control') {
             document.body.classList.add('ctrl-pressed');
         }
     });
 
-    // 监听Ctrl键释放事件，移除ctrl-pressed类
     document.addEventListener('keyup', (e) => {
         if (e.key === 'Control') {
             document.body.classList.remove('ctrl-pressed');
         }
     });
 
-    // 当窗口失去焦点时，确保移除ctrl-pressed类
+    // 当窗口失去焦点时，移除ctrl-pressed类并卸载当前容器 wheel 监听
     window.addEventListener('blur', () => {
         document.body.classList.remove('ctrl-pressed');
+        detachContainerWheel();
     });
 
     // 更新容器变换的辅助函数
@@ -331,56 +427,6 @@ function setupGlobalMermaidEventHandlers() {
         document.addEventListener('touchend', stopTouchDrag);
         document.addEventListener('touchcancel', stopTouchDrag);
     }, { passive: true });
-
-    // 处理Ctrl+鼠标滚轮缩放
-    document.addEventListener('wheel', (e) => {
-        // 检查是否按下Ctrl键
-        if (!e.ctrlKey) return;
-
-        // 查找鼠标下方的图表容器
-        const container = (e.target as HTMLElement).closest('.mermaid-diagram-container') as HTMLElement;
-        if (!container) return;
-
-        // 阻止默认滚动行为
-        e.preventDefault();
-
-        // 获取容器的边界矩形
-        const rect = container.getBoundingClientRect();
-
-        // 计算鼠标在容器内的相对位置（考虑当前缩放）
-        const mouseX = (e.clientX - rect.left);
-        const mouseY = (e.clientY - rect.top);
-
-        // 获取当前缩放和位置
-        let oldScale = parseFloat(container.dataset.scale || '1');
-        let newScale = oldScale;
-        let translateX = parseFloat(container.dataset.translateX || '0');
-        let translateY = parseFloat(container.dataset.translateY || '0');
-
-        // 根据滚轮方向缩放
-        if (e.deltaY < 0) {
-            // 向上滚动，放大
-            newScale = oldScale + scaleStep;
-        } else {
-            // 向下滚动，缩小
-            if (oldScale > scaleStep) {
-                newScale = oldScale - scaleStep;
-            } else {
-                return; // 防止缩放过小
-            }
-        }
-
-        // 计算缩放比例变化
-        const scaleFactor = newScale / oldScale;
-
-        // 调整平移值，使缩放以鼠标位置为中心
-        // 这个公式确保鼠标下的点在缩放前后保持相对位置不变
-        const newTranslateX = translateX - ((mouseX / oldScale) * (scaleFactor - 1));
-        const newTranslateY = translateY - ((mouseY / oldScale) * (scaleFactor - 1));
-
-        // 应用变换
-        updateContainerTransform(container, newScale, newTranslateX, newTranslateY);
-    }, { passive: false }); // passive: false 允许阻止默认行为
 }
 
 
@@ -430,7 +476,7 @@ export async function renderMermaidDiagrams(html: string): Promise<string> {
       .mermaid-diagram-wrapper {
         position: relative;
         margin: 10px 0;
-        border: 1px solid var(--td-border-level-1-color, #e0e0e0);
+        border: 1px solid var(--color-base-300, #e0e0e0);
         border-radius: 4px;
         overflow: hidden;
       }
@@ -440,7 +486,7 @@ export async function renderMermaidDiagrams(html: string): Promise<string> {
         right: 5px;
         display: flex;
         gap: 4px;
-        background: var(--td-bg-color-container-hover, rgba(255, 255, 255, 0.8));
+        background: color-mix(in oklab, var(--color-base-200, #f5f5f5) 85%, transparent);
         border-radius: 4px;
         padding: 2px;
         z-index: 10;
@@ -460,21 +506,20 @@ export async function renderMermaidDiagrams(html: string): Promise<string> {
         align-items: center;
         justify-content: center;
         border-radius: 50%;
-        color: var(--td-text-color-primary, #333);
+        color: var(--color-base-content, #333);
         padding: 0;
       }
       .mermaid-controls button:hover {
-        background: var(--td-bg-color-container-active, rgba(0, 0, 0, 0.1));
+        background: var(--color-base-300, rgba(0, 0, 0, 0.1));
       }
       .mermaid-diagram-container {
         overflow: auto;
         position: relative;
         min-height: 50px;
         transition: transform 0.2s;
-        background: var(--td-bg-color-container, #ffffff);
+        background: var(--color-base-100, #ffffff);
         cursor: grab; /* 添加抓取光标，表示可拖动 */
         transform-origin: center center; /* 确保缩放是从中心点开始的 */
-        will-change: transform; /* 提示浏览器优化变换性能 */
       }
       .mermaid-diagram-container.dragging {
         cursor: grabbing; /* 拖动时的光标 */
@@ -488,7 +533,7 @@ export async function renderMermaidDiagrams(html: string): Promise<string> {
       .mermaid-loading {
         text-align: center;
         padding: 20px;
-        color: var(--td-text-color-secondary, #666);
+        color: color-mix(in oklab, var(--color-base-content, #666) 65%, transparent);
       }
       .mermaid-svg,
       .mermaid-diagram svg {
@@ -499,7 +544,7 @@ export async function renderMermaidDiagrams(html: string): Promise<string> {
       }
       .mermaid-error-container {
         position: relative;
-        border-left: 3px solid var(--td-error-color, #ff5252);
+        border-left: 3px solid var(--color-error, #ff5252);
         padding-left: 8px;
       }
       .mermaid-error-icon {
@@ -511,7 +556,7 @@ export async function renderMermaidDiagrams(html: string): Promise<string> {
       }
       .mermaid-code-container {
         padding: 16px;
-        background: var(--td-bg-color-secondarycontainer, rgba(0,0,0,0.05));
+        background: var(--color-base-200, rgba(0, 0, 0, 0.05));
         border-radius: 8px;
         overflow-x: auto;
         font-family: monospace;
@@ -524,8 +569,8 @@ export async function renderMermaidDiagrams(html: string): Promise<string> {
         background: transparent;
       }
       .mermaid-controls button.active {
-        background: var(--td-brand-color, #0052d9);
-        color: white;
+        background: var(--color-primary, #0052d9);
+        color: var(--color-primary-content, #ffffff);
       }
 
     `
@@ -551,15 +596,16 @@ export async function renderMermaidDiagrams(html: string): Promise<string> {
 
         if (!code) return
 
-        try {
-            const cacheKey = `${isMermaidDarkTheme() ? 'dark' : 'light'}:${code}`;
-            if (mermaidCache.has(cacheKey)) {
-                element.innerHTML = mermaidCache.get(cacheKey)!;
-                return;
-            }
+        const cacheKey = `${isMermaidDarkTheme() ? 'dark' : 'light'}:${code}`;
+        if (mermaidCache.has(cacheKey)) {
+            element.innerHTML = mermaidCache.get(cacheKey)!;
+            return;
+        }
 
-            // 使用mermaid.render异步渲染图表
-            const { svg } = await mermaid.render(`svg-${diagramId}`, code)
+        try {
+            // 使用mermaid.render异步渲染图表，附加单调序号后缀防并发 DOM ID 碰撞
+            const renderId = `svg-${diagramId || 'mermaid'}-${++mermaidRenderSeq}`
+            const { svg } = await mermaid.render(renderId, code)
 
             setMermaidCache(cacheKey, svg);
 
@@ -567,19 +613,23 @@ export async function renderMermaidDiagrams(html: string): Promise<string> {
             element.innerHTML = svg
         } catch (error) {
             console.error('Mermaid渲染错误:', error)
-            // 错误处理保持不变...
             const errorMessage = error instanceof Error ? error.message : '未知错误'
-            const originalCode = decodeURIComponent(element.getAttribute('data-original-code') || code)
+            const originalCode = code
 
             const errorIconSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="red">
         <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/>
       </svg>`
-            element.innerHTML = `
+            const errorHtml = `
         <div class="mermaid-error-container">
           <div class="mermaid-error-icon" title="${escapeHtml(errorMessage)}">${errorIconSvg}</div>
           <pre class="language-mermaid"><code class="language-mermaid">${escapeHtml(originalCode)}</code></pre>
         </div>
       `
+            // 仅确定的语法/解析错误写入缓存，避免瞬态异常永久污染缓存
+            if (isMermaidSyntaxError(error)) {
+                setMermaidCache(cacheKey, errorHtml)
+            }
+            element.innerHTML = errorHtml
         }
     })
 

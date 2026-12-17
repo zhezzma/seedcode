@@ -3,35 +3,13 @@
  * A2UI Modal 组件
  * trigger 组件点击后打开 content 组件
  */
-import { computed, inject, ref, type Component as VueComponent } from 'vue'
+import { ref } from 'vue'
 import type { A2UIComponent } from './types'
+import A2UINode from './A2UINode.vue'
 
-const props = defineProps<{ comp: A2UIComponent }>()
-
-const getComponentById = inject<(id: string) => A2UIComponent | undefined>('a2ui-get-component')!
-const getVueComponent = inject<(name: string) => VueComponent | null>('a2ui-get-vue-component')!
+defineProps<{ comp: A2UIComponent }>()
 
 const isOpen = ref(false)
-
-// Trigger 组件
-const triggerComp = computed(() => {
-  if (!props.comp.trigger) return null
-  return getComponentById(props.comp.trigger)
-})
-const triggerVueComp = computed(() => {
-  if (!triggerComp.value) return null
-  return getVueComponent(triggerComp.value.component)
-})
-
-// Content 组件
-const contentComp = computed(() => {
-  if (!props.comp.content) return null
-  return getComponentById(props.comp.content)
-})
-const contentVueComp = computed(() => {
-  if (!contentComp.value) return null
-  return getVueComponent(contentComp.value.component)
-})
 
 function openModal() {
   isOpen.value = true
@@ -46,17 +24,13 @@ function closeModal() {
   <div class="a2ui-modal inline" :style="comp.weight != null ? { flex: comp.weight } : undefined">
     <!-- Trigger -->
     <div @click="openModal" class="cursor-pointer inline">
-      <component
-        v-if="triggerComp && triggerVueComp"
-        :is="triggerVueComp"
-        :comp="triggerComp"
-      />
+      <A2UINode v-if="comp.trigger" :component-id="comp.trigger" />
     </div>
 
     <!-- Modal -->
     <Teleport to="body">
       <Transition name="fade">
-        <dialog v-if="isOpen" class="modal modal-open z-50">
+        <dialog v-if="isOpen" open class="modal modal-open z-50">
           <button class="modal-backdrop" type="button" aria-label="close"
             @click="closeModal"></button>
           <div class="row-start-1 col-start-1 m-4 bg-base-100 rounded-xl shadow-2xl w-full max-w-lg max-h-[80vh] overflow-auto border border-base-300 p-5 relative">
@@ -71,11 +45,7 @@ function closeModal() {
             </button>
             <!-- 内容 -->
             <div class="mt-2">
-              <component
-                v-if="contentComp && contentVueComp"
-                :is="contentVueComp"
-                :comp="contentComp"
-              />
+              <A2UINode v-if="comp.content" :component-id="comp.content" />
             </div>
           </div>
         </dialog>

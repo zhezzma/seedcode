@@ -55,13 +55,18 @@ export function resolveDynamicNumber(value: DynamicNumber | undefined, dataModel
   return Number(value) || 0
 }
 
-/** 解析动态布尔；v1.0：求值结果可为 ValidationResult（{valid} 解包，布尔返回值兼容） */
-export function resolveDynamicBoolean(value: DynamicBoolean | undefined, dataModel: Record<string, any>): boolean {
+/** 求值动态布尔原始结果（不解包 ValidationResult，供 evaluateChecks 提取结构化 message） */
+function resolveConditionRaw(value: DynamicBoolean | undefined, dataModel: Record<string, any>): unknown {
   if (value === undefined || value === null) return false
   if (typeof value === 'boolean') return value
-  if (isDataBinding(value)) return unwrapValidationResult(getByPath(dataModel, value.path))
-  if (isFunctionCall(value)) return unwrapValidationResult(executeFunctionCall(value, dataModel))
+  if (isDataBinding(value)) return getByPath(dataModel, value.path)
+  if (isFunctionCall(value)) return executeFunctionCall(value, dataModel)
   return false
+}
+
+/** 解析动态布尔；v1.0：求值结果可为 ValidationResult（{valid} 解包，布尔返回值兼容） */
+export function resolveDynamicBoolean(value: DynamicBoolean | undefined, dataModel: Record<string, any>): boolean {
+  return unwrapValidationResult(resolveConditionRaw(value, dataModel))
 }
 
 /** v1.0 ValidationResult 解包：{valid: boolean} 取 valid，其余原样布尔化 */
@@ -315,13 +320,45 @@ function looseEquals(a: unknown, b: unknown): boolean {
   return a == b
 }
 
+/** A2UI 组件树最大渲染深度上限（防恶意/异常深嵌套引发调用栈溢出） */
+export const A2UI_MAX_RENDER_DEPTH = 32
+
+export type A2uiRenderGuardResult =
+  | { ok: true; nextAncestors: ReadonlySet<string>; nextDepth: number }
+  | { ok: false; reason: 'cycle' | 'max-depth' }
+
+/**
+ * A2UI 递归渲染环检测与深度守卫：
+ * - `depth > A2UI_MAX_RENDER_DEPTH`（仅允许 depth <= 32）→ 短路拒渲；
+ * - `componentId` 已存在于 `ancestors` 祖先链路 → 环引用短路拒渲；
+ * - 通过时返回追加当前节点 ID 的新 `ReadonlySet` 与 `depth + 1`（同级兄弟共享同一父级 ancestors，不误报 DAG）。
+ */
+export function checkA2uiRenderGuard(
+  componentId: string | undefined,
+  ancestors: ReadonlySet<string>,
+  depth: number,
+  maxDepth = A2UI_MAX_RENDER_DEPTH,
+): A2uiRenderGuardResult {
+  if (depth > maxDepth) {
+    return { ok: false, reason: 'max-depth' }
+  }
+  if (componentId && ancestors.has(componentId)) {
+    return { ok: false, reason: 'cycle' }
+  }
+  let nextAncestors: ReadonlySet<string> = ancestors
+  if (componentId) {
+    const next = new Set(ancestors)
+    next.add(componentId)
+    nextAncestors = next
+  }
+  return { ok: true, nextAncestors, nextDepth: depth + 1 }
+}
+
 /**
  * 解析组件的 visible 条件（DynamicBoolean 或 {path, equals} 值比较）；缺省可见。
- * 注意覆盖面：仅经 resolveChildList 过滤的 children（Row/Column/List）会应用 visible；
- * 根组件、Card.child、Tabs.tab.child、Modal trigger/content 等单子组件路径不经过该过滤，
- * 在这些位置声明 visible 不会生效。
+ * 由 A2UINode（覆盖根组件及全部容器单子/多子路径）与 resolveChildList 共用。
  */
-function resolveVisibility(comp: A2UIComponent | undefined, dataModel: Record<string, any>): boolean {
+export function resolveVisibility(comp: A2UIComponent | undefined, dataModel: Record<string, any>): boolean {
   if (!comp || comp.visible === undefined || comp.visible === null) return true
   const v = comp.visible
   if (typeof v === 'boolean') return v
@@ -345,6 +382,7 @@ export function resolveChildList(
 
 /**
  * 校验组件 checks 规则：返回首条未通过规则的错误消息；全部通过返回 null。
+ * 优先取 ValidationResult.message（v1.0），缺省再回退 check.message ?? ''。
  * （A2UIButton 判 !== null，输入组件取 || ''，避免未声明 message 的校验被误判为通过。）
  */
 export function evaluateChecks(
@@ -353,8 +391,16 @@ export function evaluateChecks(
 ): string | null {
   if (!checks || checks.length === 0) return null
   for (const check of checks) {
-    if (!resolveDynamicBoolean(check.condition, dataModel)) {
-      return check.message ?? ''
+    const raw = resolveConditionRaw(check.condition, dataModel)
+    if (!unwrapValidationResult(raw)) {
+      const resultMsg =
+        raw != null &&
+        typeof raw === 'object' &&
+        typeof (raw as { message?: unknown }).message === 'string' &&
+        (raw as { message: string }).message.length > 0
+          ? (raw as { message: string }).message
+          : undefined
+      return resultMsg ?? check.message ?? ''
     }
   }
   return null

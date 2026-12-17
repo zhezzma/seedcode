@@ -53,23 +53,13 @@ export type DynamicString = string | DataBinding | FunctionCall
 export type DynamicNumber = number | DataBinding | FunctionCall
 
 /** 动态布尔 */
-export type DynamicBoolean = boolean | DataBinding | LogicExpression
+export type DynamicBoolean = boolean | DataBinding | FunctionCall
 
 /** 动态字符串列表 */
 export type DynamicStringList = string[] | DataBinding | FunctionCall
 
 /** 动态值 */
 export type DynamicValue = string | number | boolean | any[] | DataBinding | FunctionCall
-
-// ==================== 逻辑表达式 ====================
-
-export type LogicExpression =
-  | { and: LogicExpression[] }
-  | { or: LogicExpression[] }
-  | { not: LogicExpression }
-  | FunctionCall
-  | { true: true }
-  | { false: false }
 
 // ==================== 子组件与动作 ====================
 

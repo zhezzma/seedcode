@@ -17,11 +17,7 @@ const toggleAgentSkill = async (agentId: string, skillId: string, enabled: boole
 }
 
 const uninstallAgentSkill = async (agentId: string, skillId: string) => {
-    try {
-        await apiDelete(`/api/skills/${agentId}/${skillId}`)
-    } catch (err: any) {
-        throw err
-    }
+    await apiDelete(`/api/skills/${agentId}/${skillId}`)
 }
 
 const uninstallGlobalSkill = async (agentId: string, skillId: string) => {

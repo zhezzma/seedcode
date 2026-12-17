@@ -7,6 +7,7 @@ import { localServer, effectiveGatewayMode, restartLocalServer } from '../compos
 import { apiGet } from '../composables/api-client'
 import { useModelsState, type KnownApi } from '../composables/useModelsState'
 import { useAgentsState } from '../composables/useAgentsState'
+import { useAppInit } from '../composables/useAppInit'
 
 import {
     ArrowRightIcon,
@@ -29,6 +30,7 @@ const { t } = useI18n()
 const configStore = useUiSettingsStore()
 const modelsState = useModelsState()
 const agentsState = useAgentsState()
+const appInit = useAppInit()
 
 // Wizard State
 const currentStep = ref(1)
@@ -222,6 +224,7 @@ const checkNextSteps = async () => {
 
         // All good, go Home
         configStore.save({ setupDone: true })
+        void appInit.init({ force: true })
         router.push('/')
     } catch (e) {
         console.error("Failed to check next steps", e)
@@ -317,6 +320,7 @@ const handleAgentSubmit = async () => {
 
         // Finish
         configStore.save({ setupDone: true })
+        void appInit.init({ force: true })
         router.push('/')
     } catch (e: any) {
         error.value = e.message || t('setup.agentStep.errorCreate')

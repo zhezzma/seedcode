@@ -33,15 +33,8 @@ import { useToast } from '../../composables/useToast'
 import { useWorkspaceViewer } from '../../composables/useWorkspaceViewer'
 import { notifyGitFileSaved } from '../../utils/gitSaveRefresh'
 import { languageFromPath } from './monaco-languages'
-import MarkdownRenderer from '../chat/MarkdownRenderer.vue'
-
-type MonacoSetup = typeof import('./monaco-setup')
-let monacoSetupPromise: Promise<MonacoSetup> | null = null
-const loadMonacoSetup = (): Promise<MonacoSetup> =>
-    (monacoSetupPromise ??= import('./monaco-setup').catch((err) => {
-        monacoSetupPromise = null
-        throw err
-    }))
+import { loadMonacoSetup, type MonacoSetup } from './monaco-loader'
+import WorkspacePreviewPane from './WorkspacePreviewPane.vue'
 
 const props = defineProps<{
     agentId: string
@@ -111,23 +104,17 @@ async function ensureEditor(seq: number): Promise<MonacoSetup | null> {
     setup.ensureMonacoThemeSync()
     if (!diffEditor) {
         diffEditor = setup.monaco.editor.createDiffEditor(containerRef.value, {
+            ...setup.MONACO_FILE_EDITOR_OPTIONS,
             theme: setup.monacoThemeFromDaisy(),
             // 创建时 result 未到（editable=false）→ 只读；load 落地后按 editable 恢复。
             // fetch 期间保持只读，避免用户输入被随后的 setValue 打丢（同 WorkspaceFileView）。
             readOnly: !editable.value,
             originalEditable: false,
             renderSideBySide: sideBySide.value,
-            automaticLayout: false,
-            minimap: { enabled: false },
-            scrollBeyondLastLine: false,
-            fontSize: 13,
-            fontFamily: 'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace',
-            renderLineHighlight: 'line',
-            wordWrap: 'off',
-            smoothScrolling: true,
             // diff 专属
             ignoreTrimWhitespace: false,
             renderOverviewRuler: true,
+            maxComputationTime: 2500,
         })
         // Ctrl/Cmd+S → save（绑 modified 侧；original 恒只读无需快捷键）。
         // Monaco 默认把 Ctrl+S 给 cmd palette 用，addCommand 直接覆盖。
@@ -270,13 +257,6 @@ const content = ref('')
 // 预览切换：父组件 Preview 按钮调用；file 是 repo 相对路径，扩展名命中即可预览。
 const previewKind = computed(() => previewableExt(props.file))
 
-/** SVG 预览的 srcdoc：把 SVG 源码包成完整 HTML 文档（同 WorkspaceFileView）。
- *  计算属性避免在模板里写多行模板字符串（vue-tsc 对 <template> 内反引号解析易断）。 */
-const svgSrcDoc = computed(() => {
-    if (previewKind.value !== 'svg') return ''
-    return `<!DOCTYPE html><html><head><meta charset="utf-8"></head>
-<body style="margin:0;height:100%;background:white;overflow:hidden;display:flex;align-items:center;justify-content:center;">${content.value}</body></html>`
-})
 function togglePreview() {
     if (previewKind.value === null) return
     const next = !previewMode.value
@@ -446,18 +426,11 @@ defineExpose({
         </div>
 
         <div class="relative flex-1 min-h-0">
-            <!-- 预览（after 侧实时内容，可编辑 diff 含未保存编辑）：渲染分支与沙箱策略
-                 同 WorkspaceFileView 的 file 模式预览。 -->
-            <iframe v-if="previewMode && previewKind === 'html'" :srcdoc="content" sandbox="allow-scripts"
-                class="absolute inset-0 h-full w-full bg-white border-0"
+            <!-- 预览（after 侧实时内容，可编辑 diff 含未保存编辑）：复用共享 WorkspacePreviewPane -->
+            <WorkspacePreviewPane v-if="previewMode && previewKind"
+                :kind="previewKind"
+                :content="content"
                 :title="file" />
-            <iframe v-else-if="previewMode && previewKind === 'svg'" :srcdoc="svgSrcDoc" sandbox=""
-                class="absolute inset-0 h-full w-full bg-white border-0"
-                :title="file" />
-            <div v-else-if="previewMode && previewKind === 'md'"
-                class="absolute inset-0 overflow-auto bg-base-100 p-6">
-                <MarkdownRenderer :content="content" />
-            </div>
 
             <!-- 预览时用 hidden（display:none）+ 退出时显式 layout 补偿（见 previewMode watch）：
                  monaco 内部大量元素显式设置 visibility:visible，会击穿父容器的 visibility:hidden

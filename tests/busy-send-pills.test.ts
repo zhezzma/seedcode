@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CLIENT_COMMANDS, isClientInterceptedCommand } from '../src/composables/clientCommands.ts'
-import { DELIVERY_COMMANDS } from '../src/utils/command-invocation.ts'
+import { DELIVERY_COMMANDS, isResourceCommand } from '../src/utils/command-invocation.ts'
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 
@@ -55,7 +55,8 @@ test('ChatInput: busyCommandText 覆盖全部「mode 不消费」路径（服务
     assert.match(fn, /isClientInterceptedCommand\(text\)/)
     assert.ok(!/['"]\/(?:tree|taskbar|goal)['"]/.test(fn), 'busyCommandText must not hardcode client command names')
     assert.match(chatInputSource, /import \{ isClientInterceptedCommand \} from '\.\.\/\.\.\/composables\/clientCommands'/)
-    assert.match(chatInputSource, /import \{ isCommandInvocation \} from '\.\.\/\.\.\/utils\/command-invocation'/)
+    assert.match(chatInputSource, /import \{[^}]*\bisCommandInvocation\b[^}]*\} from '\.\.\/\.\.\/utils\/command-invocation'/)
+    assert.match(chatInputSource, /isResourceCommand\(text, allCommands\.value\)/)
     // util 保持纯后端语义：客户端命令不得混入
     assert.ok(!commandInvocationSource.includes('/tree'), 'client command /tree must not leak into isCommandInvocation')
     assert.ok(!commandInvocationSource.includes('taskbar'), 'client command /taskbar must not leak into isCommandInvocation')
@@ -121,11 +122,12 @@ test('busy 单源：isBusy 只在 useChatMessages 派生，ChatInput 不再本�
     assert.doesNotMatch(chatInputSource, /isBusy = computed\([^)]*(?:chatSending|chatRunId)/)
 })
 
-test('命令清单单源：HomeView 的 delivery/busyAllowed 正则由共享常量派生，且 delivery ⊆ / 命令下拉', () => {
+test('命令清单单源：HomeView 的 delivery 正则由共享常量派生，且 delivery ⊆ / 命令下拉，无死常量 BUSY_ALLOWED_COMMANDS', () => {
     assert.match(commandInvocationSource, /export const DELIVERY_COMMANDS/)
-    assert.match(commandInvocationSource, /export const BUSY_ALLOWED_COMMANDS/)
+    assert.doesNotMatch(commandInvocationSource, /BUSY_ALLOWED_COMMANDS/)
     assert.match(homeViewSource, /DELIVERY_COMMANDS/)
-    assert.match(homeViewSource, /BUSY_ALLOWED_COMMANDS/)
+    assert.doesNotMatch(homeViewSource, /BUSY_ALLOWED_COMMANDS/)
+    assert.match(homeViewSource, /isResourceCommand\(text, allCommands\.value\)/)
     // HomeView 不得再保留手写命令名清单
     assert.ok(!homeViewSource.includes("['goal']"), 'busyAllowed must be imported, not hardcoded')
     assert.ok(!homeViewSource.includes('follow-up|steer|abort'), 'delivery alternation must be derived, not hardcoded')
@@ -135,6 +137,22 @@ test('命令清单单源：HomeView 的 delivery/busyAllowed 正则由共享常�
     for (const name of DELIVERY_COMMANDS.filter(n => n !== 'abort')) {
         assert.ok(chatInputComposable.includes(`'/${name}'`), `/\${name} missing from COMMANDS dropdown`)
     }
+})
+
+test('isResourceCommand: 准确识别 prompt / skill 资源命令（大小写不敏感）', () => {
+    const commands = [
+        { name: 'handoff', source: 'skill' },
+        { name: 'summarize', source: 'prompt' },
+        { name: 'compact', source: 'builtin' },
+        { name: 'custom', source: 'extension' },
+    ]
+    assert.equal(isResourceCommand('/handoff extra', commands), true)
+    assert.equal(isResourceCommand('  /SUMMARIZE', commands), true)
+    assert.equal(isResourceCommand('/compact', commands), false)
+    assert.equal(isResourceCommand('/custom', commands), false)
+    assert.equal(isResourceCommand('handoff', commands), false)
+    assert.equal(isResourceCommand('/handoff', null), false)
+    assert.equal(isResourceCommand('/handoff', []), false)
 })
 
 test('i18n: chat.busySend 四键在 zh/en 均存在（$t 字符串路径无类型保护，防静默缺键）', () => {

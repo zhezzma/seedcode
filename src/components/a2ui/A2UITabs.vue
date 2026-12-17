@@ -3,14 +3,13 @@
  * A2UI Tabs 组件
  * 使用 DaisyUI tabs
  */
-import { computed, inject, ref, type Component as VueComponent } from 'vue'
+import { computed, inject, ref } from 'vue'
 import type { A2UIComponent, DynamicString } from './types'
+import A2UINode from './A2UINode.vue'
 
 const props = defineProps<{ comp: A2UIComponent }>()
 
 const resolveString = inject<(v: DynamicString) => string>('a2ui-resolve-string')!
-const getComponentById = inject<(id: string) => A2UIComponent | undefined>('a2ui-get-component')!
-const getVueComponent = inject<(name: string) => VueComponent | null>('a2ui-get-vue-component')!
 
 const tabs = computed(() => {
   return (props.comp.tabs || []).map((tab: any, index: number) => ({
@@ -22,15 +21,9 @@ const tabs = computed(() => {
 
 const activeIndex = ref(0)
 
-const activeChild = computed(() => {
+const activeChildId = computed(() => {
   const tab = tabs.value[activeIndex.value]
-  if (!tab) return null
-  return getComponentById(tab.child)
-})
-
-const activeChildVueComp = computed(() => {
-  if (!activeChild.value) return null
-  return getVueComponent(activeChild.value.component)
+  return typeof tab?.child === 'string' && tab.child ? tab.child : null
 })
 </script>
 
@@ -51,11 +44,7 @@ const activeChildVueComp = computed(() => {
     </div>
     <!-- Tab 内容 -->
     <div class="pt-3">
-      <component
-        v-if="activeChild && activeChildVueComp"
-        :is="activeChildVueComp"
-        :comp="activeChild"
-      />
+      <A2UINode v-if="activeChildId" :key="activeChildId" :component-id="activeChildId" />
     </div>
   </div>
 </template>

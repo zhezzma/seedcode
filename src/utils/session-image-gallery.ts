@@ -16,7 +16,7 @@ type MarkdownTokenLike = {
     attrGet: (name: string) => string | null
 }
 
-const extractMarkdownImageSources = (text: string): string[] => {
+const extractMarkdownImageSources = (text: string, writeCache = true): string[] => {
     // Markdown 图片语法（含 carousel 块与引用式图片）均包含 '!['，无此标记可安全跳过完整 AST 解析
     if (!text || !text.includes('![')) return []
 
@@ -43,13 +43,18 @@ const extractMarkdownImageSources = (text: string): string[] => {
 
     visit(galleryMarkdown.parse(text, {}) as MarkdownTokenLike[])
 
-    if (markdownImageCache.size >= MARKDOWN_IMAGE_CACHE_MAX) {
-        const oldestKey = markdownImageCache.keys().next().value
-        if (oldestKey !== undefined) markdownImageCache.delete(oldestKey)
+    if (writeCache) {
+        if (markdownImageCache.size >= MARKDOWN_IMAGE_CACHE_MAX) {
+            const oldestKey = markdownImageCache.keys().next().value
+            if (oldestKey !== undefined) markdownImageCache.delete(oldestKey)
+        }
+        markdownImageCache.set(text, sources)
     }
-    markdownImageCache.set(text, sources)
     return sources
 }
+
+/** 测试可见的缓存尺寸查询（用于验证流式活跃块不污染 LRU 缓存） */
+export const getMarkdownImageCacheSize = (): number => markdownImageCache.size
 
 export const resolveDisplayImageSrc = (
     source: DisplayBlock['source'],
@@ -85,6 +90,7 @@ export const collectSessionImageSources = (
     }
 
     for (const message of messages) {
+        const isStreamingMessage = message.id === 'streaming-pending'
         for (const block of message.blocks || []) {
             if (block.type === 'image') {
                 append(resolveDisplayImageSrc(block.source, apiBaseUrl))
@@ -92,7 +98,8 @@ export const collectSessionImageSources = (
             }
 
             if ((block.type === 'text' || block.type === 'thinking') && block.text) {
-                for (const source of extractMarkdownImageSources(block.text)) {
+                const isLiveBlock = isStreamingMessage || block.streaming === true || block.active === true
+                for (const source of extractMarkdownImageSources(block.text, !isLiveBlock)) {
                     append(source)
                 }
             }

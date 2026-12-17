@@ -86,6 +86,13 @@ const formatJson = (data: any) => {
     }
 }
 
+const formattedArgs = computed(() => {
+    const { args } = props
+    return formatJson(args)
+})
+
+const formattedResult = computed(() => formatJson(props.result))
+
 /**
  * 结果文本部分（纯函数提取，见 utils/tool-result-media.ts）：全文本拼接；
  * 含 image 块的结果取文本部分（图片由 resultImages 缩略图渲染，base64 不再
@@ -163,6 +170,9 @@ const resultImages = computed(() => [
     ...absoluteImageUrls.value,
 ])
 
+const MAX_EXTRACT_PATHS_INPUT_LENGTH = 65_536
+const MAX_EXTRACT_PATHS_RESULTS = 50
+
 /**
  * 从文本中提取合法的文件路径（支持 Unix 和 Windows 路径）
  * Unix:    /home/user/file.txt
@@ -171,22 +181,27 @@ const resultImages = computed(() => [
  */
 function extractPaths(text: string): string[] {
     if (!text) return []
+    const bounded = text.length > MAX_EXTRACT_PATHS_INPUT_LENGTH
+        ? text.slice(0, MAX_EXTRACT_PATHS_INPUT_LENGTH)
+        : text
     // 1. 移除 URL，防止 URL 路径被误提取
-    let cleaned = text.replace(/(?:https?|ftp|wss?):\/\/[^\s"'`,;[\]{}()]+/gi, '')
+    let cleaned = bounded.replace(/(?:https?|ftp|wss?):\/\/[^\s"'`,;[\]{}()]+/gi, '')
     // 2. 移除 JSON 转义序列（\n \t \r 等），防止 \n 被视为路径
     //    使用负向后瞻 (?<!\\) 确保不会破坏路径中的 \\t (如 \\test_xxx.txt)
     //    注意：不包含 0，因为 \0 在路径中常见（如 \00-剧情总纲.md）
     cleaned = cleaned.replace(/(?<!\\)\\[nrtbfv]/g, ' ')
     const patterns = [
         // Windows: D:\ or D:\\ or D:/ 后跟路径段，最终以 .ext 结尾（文件名）
-        /[A-Za-z]:[\\\/](?:[^\s"'`,;\[\]{}()]*[\\\/])*[^\s"'`,;\[\]{}()\\\/]+\.[A-Za-z0-9_]{1,20}/g,
+        /[A-Za-z]:[\\\/](?:[^\s"'`,;\[\]{}()\\\/:]*[\\\/])*[^\s"'`,;\[\]{}()\\\/:]+\.[A-Za-z0-9_]{1,20}/g,
         // Unix absolute: /xxx/... 至少 1 段目录，支持 Unicode（如中文），lookbehind 防止误匹配 a/b/c
         /(?<=^|[\s"'`,;\[\]{}()])\/(?:[\w.\-@\p{L}]+\/)+\.?[\w\-@\p{L}]+(?:\.[\w]{1,20})?/gmu,
     ]
     const results = new Set<string>()
     for (const regex of patterns) {
+        if (results.size >= MAX_EXTRACT_PATHS_RESULTS) break
         const matches = cleaned.match(regex) || []
         for (const m of matches) {
+            if (results.size >= MAX_EXTRACT_PATHS_RESULTS) break
             // 清理尾部的标点符号（但保留 .ext）
             const trimmed = m.replace(/[,;:!?)\]]+$/, '')
             // 确保仍然有扩展名，或者是 .dotfile（以点开头的文件名，如 .env .todos.json）
@@ -209,7 +224,7 @@ const argsPaths = computed(() => {
 
 /** Result 中提取到的路径 */
 const resultPaths = computed(() => {
-    const text = textResultContent.value ?? formatJson(props.result)
+    const text = textResultContent.value ?? formattedResult.value
     return extractPaths(text)
 })
 
@@ -285,7 +300,7 @@ const fileDiffLines = computed<DiffLine[] | null>(() => editDiffLines.value ?? w
                             $t('tool.args') }}</div>
                         <!-- Preview button -->
                         <button class="btn btn-ghost btn-xs gap-0.5 text-base-content/50 hover:text-primary"
-                            @click="previewContent(formatJson(args))" :title="$t('tool.preview')">
+                            @click="previewContent(formattedArgs)" :title="$t('tool.preview')">
                             <EyeIcon class="w-3.5 h-3.5" />
                         </button>
                         <!-- Path buttons（点击优先 git diff，回退直接打开） -->
@@ -299,7 +314,7 @@ const fileDiffLines = computed<DiffLine[] | null>(() => editDiffLines.value ?? w
                          args 不可解析（仅流式拼接期间）回退原始 JSON -->
                     <ToolDiffView v-if="fileDiffLines" :lines="fileDiffLines" />
                     <pre v-else
-                        class="bg-base-300 p-2 rounded text-xs font-mono overflow-x-auto">{{ formatJson(args) }}</pre>
+                        class="bg-base-300 p-2 rounded text-xs font-mono overflow-x-auto">{{ formattedArgs }}</pre>
                 </div>
 
                 <!-- Result -->
@@ -309,7 +324,7 @@ const fileDiffLines = computed<DiffLine[] | null>(() => editDiffLines.value ?? w
                             $t('tool.result') }}</div>
                         <!-- Preview button -->
                         <button class="btn btn-ghost btn-xs gap-0.5 text-base-content/50 hover:text-primary"
-                            @click="previewContent(textResultContent ?? formatJson(result))"
+                            @click="previewContent(textResultContent ?? formattedResult)"
                             :title="$t('tool.preview')">
                             <EyeIcon class="w-3.5 h-3.5" />
                         </button>
@@ -336,7 +351,7 @@ const fileDiffLines = computed<DiffLine[] | null>(() => editDiffLines.value ?? w
 
                     <!-- 无图片且非文本形状时回退原始 JSON -->
                     <pre v-else-if="resultImages.length === 0"
-                        class="bg-base-300 p-2 rounded text-xs font-mono overflow-x-auto max-h-60">{{ formatJson(result) }}</pre>
+                        class="bg-base-300 p-2 rounded text-xs font-mono overflow-x-auto max-h-60">{{ formattedResult }}</pre>
                 </div>
 
                 <!-- Error -->

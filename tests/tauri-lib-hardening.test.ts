@@ -11,9 +11,9 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const libRs = readFileSync(resolve(root, 'src-tauri/src/lib.rs'), 'utf8')
 const serverRs = readFileSync(resolve(root, 'src-tauri/src/server.rs'), 'utf8')
 
-/** 截取 #[cfg(test)] 之前的生产代码段，防止单测自身调用计数污染生产断言 */
+/** 截取 #[cfg(test)] / #[cfg(all(test, desktop))] 之前的生产代码段，防止单测自身调用计数污染生产断言 */
 function productionSource(src: string): string {
-    const idx = src.search(/^#\[cfg\(test\)\]/m)
+    const idx = src.search(/^#\[cfg\((?:test|all\(test,\s*desktop\))\)\]/m)
     return idx === -1 ? src : src.slice(0, idx)
 }
 
@@ -60,16 +60,19 @@ test('lib.rs: 写盘命令共用 sanitize_file_name——分隔符/盘符/非法
     assert.ok(sanitizeFn.includes(`'"'`), 'sanitize_file_name 应替换双引号')
     assert.doesNotMatch(libProd, /file_name\.replace\(\['\/', '\\\\'\], "_"\)/, '旧的可绕过消毒必须移除')
 
-    // write_download_chunk 应先校验文件名/目标路径再做 base64 解码，解码后显式释放 base64_data
+    // write_download_chunk 应先校验文件名/transferId/临时路径再做 base64 解码，解码后显式释放 base64_data
     assert.doesNotMatch(libProd, /fn write_download_file\(/, '冗余整块命令 write_download_file 应已移除')
     const chunkBody = extractBracedBlock(libProd, /fn write_download_chunk\([\s\S]*?-> Result<String, String>\s*\{/)
     assert.ok(chunkBody, 'write_download_chunk 函数体应可提取')
-    const pathIdx = chunkBody.indexOf('download_target_path(&app, &file_name)?')
+    const pathIdx = chunkBody.indexOf('download_part_path(&app, &file_name, &transfer_id)?')
     const decodeIdx = chunkBody.indexOf('.decode(&base64_data)')
     const dropIdx = chunkBody.indexOf('drop(base64_data);')
     assert.ok(pathIdx !== -1 && decodeIdx !== -1 && dropIdx !== -1, 'write_download_chunk 应包含路径校验、base64 解码与显式释放')
-    assert.ok(pathIdx < decodeIdx, 'write_download_chunk 应在 base64 解码前校验文件名')
+    assert.ok(pathIdx < decodeIdx, 'write_download_chunk 应在 base64 解码前校验文件名与 transferId')
     assert.ok(decodeIdx < dropIdx, 'write_download_chunk 应在解码后立即释放 base64_data')
+    assert.match(libProd, /fn finalize_download\(/)
+    assert.match(libProd, /fn abort_download\(/)
+    assert.match(libProd, /fn validate_transfer_id\(/)
 })
 
 test('lib.rs: CloseRequested 仅在 hide() 成功时阻止关闭——失败记日志并放行，绝不 unwrap 或把窗口锁死', () => {
@@ -95,4 +98,16 @@ test('lib.rs: 脚手架遗留的 greet 命令已移除（前端无调用方）',
 test('server.rs: 状态锁中毒不再级联 panic（锁内只做字段赋值/clone，按中毒恢复语义取内值）', () => {
     assert.doesNotMatch(serverProd, /status\s*\.lock\(\)\s*\.unwrap\(\)/)
     assert.ok((serverProd.match(/status\s*\.lock\(\)\s*\.unwrap_or_else\(\|e\| e\.into_inner\(\)\)/g) ?? []).length >= 3)
+})
+
+test('server.rs / lib.rs: 桌面门控收紧与边界加固（BOM、纯空白、~\\、finish_failed 清 url、Unix 回收防僵尸）', () => {
+    assert.match(libProd, /#\[cfg\(desktop\)\]\s*mod ui;/)
+    assert.doesNotMatch(libProd, /#\[cfg\(any\(desktop,\s*test\)\)\]\s*mod ui;/)
+    assert.match(serverRs, /#\[cfg\(all\(test,\s*desktop\)\)\]\s*mod tests/)
+    assert.doesNotMatch(serverProd, /#\[cfg\(any\(desktop,\s*test\)\)\]/)
+    assert.match(serverProd, /strip_prefix\('\\u\{FEFF\}'\)/)
+    assert.match(serverProd, /strip_prefix\("~\/"\)\.or_else\(\|\| raw\.strip_prefix\(r"~\\"\)\)/)
+    assert.match(serverProd, /fn finish_failed\([\s\S]*?st\.url = None;/)
+    assert.match(serverProd, /fn terminate_spawned_child\(/)
+    assert.match(serverProd, /fn open_log_stdio\([\s\S]*?Stdio::null\(\)/)
 })

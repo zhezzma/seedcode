@@ -19,6 +19,7 @@ import {
     resolveManifestErrorAction,
     sanitizeManifestViews,
     shouldHydrateAgentOnSwitch,
+    validateManifestSdkVersion,
     writeCachedManifest,
     type StorageLike,
 } from '../src/extensions/manifest-cache.ts'
@@ -436,9 +437,17 @@ test('SWR wiring guards in useAppInit, ExtensionRouteHostView, bundle-cache, and
     assert.match(runtimeSrc, /seenInitialHelloOk/)
     assert.match(runtimeSrc, /areManifestViewsEqual\(manifestViews\.value, nextViews\)/)
     assert.match(runtimeSrc, /areManifestViewsEqual\(globalManifestViews\.value, nextGlobalViews\)/)
-    assert.match(runtimeSrc, /writeCachedManifest\(currentGatewayKey, agentId, HOST_EXTENSION_UI_SDK_VERSION, nextViews\)/)
-    assert.match(runtimeSrc, /writeCachedManifest\(resolveGatewayCacheKey\(\), agentId \|\| undefined, HOST_EXTENSION_UI_SDK_VERSION, views\)/)
+    assert.match(runtimeSrc, /writeCachedManifest\(currentGatewayKey, agentId, agentCheck\.sdkVersion, nextViews\)/)
+    assert.match(runtimeSrc, /writeCachedManifest\(currentGatewayKey, undefined, globalCheck\.sdkVersion, nextGlobalViews\)/)
+    assert.match(runtimeSrc, /writeCachedManifest\(gatewayKey, agentId \|\| undefined, check\.sdkVersion, views\)/)
+    assert.doesNotMatch(runtimeSrc, /writeCachedManifest\([^)]*HOST_EXTENSION_UI_SDK_VERSION/)
+    assert.equal((runtimeSrc.match(/validateManifestSdkVersion\(/g) ?? []).length, 3)
     assert.match(runtimeSrc, /shouldHydrateAgentOnSwitch\(agentId, lastHydratedAgentId\)/)
+    // Gateway-level sdkVersion mismatch on agent refresh fails closed globally too
+    assert.match(
+        runtimeSrc,
+        /if \(!agentCheck\.ok\) \{[\s\S]*?deleteGatewayManifests\(currentGatewayKey\)[\s\S]*?nextErrViews = \[\][\s\S]*?nextErrGlobalViews = \[\][\s\S]*?globalManifestLoaded\.value = false[\s\S]*?globalManifestHydrated\.value = false[\s\S]*?pendingForceGlobal = true/,
+    )
 
     // B4 & B5: gatewayChanged is inside try/finally and gatewayEpoch bumps unconditionally on gatewayChanged
     const refreshFn = /export async function refreshExtensionUiManifest\([\s\S]*?\n\}/.exec(runtimeSrc)?.[0] ?? ''
@@ -466,4 +475,26 @@ test('SWR wiring guards in useAppInit, ExtensionRouteHostView, bundle-cache, and
     assert.match(agentDetailSrc, /:isolated="true"/)
 
     assert.match(bundleCacheSrc, /isLocalServerBootFailed\(\)/)
+})
+
+test('E-08 & E-07: validateManifestSdkVersion fails closed on mismatch/missing version and rejects retired mode=a2ui', () => {
+    const validView = makeView()
+    const okRes = validateManifestSdkVersion({ sdkVersion: 1, views: [validView] }, 1, 'global')
+    assert.equal(okRes.ok, true)
+    if (okRes.ok) {
+        assert.equal(okRes.sdkVersion, 1)
+        assert.equal(okRes.views.length, 1)
+    }
+
+    // Mismatched, missing, non-number, or null/undefined responses all fail closed
+    assert.equal(validateManifestSdkVersion({ sdkVersion: 2, views: [validView] }, 1, 'global').ok, false)
+    assert.equal(validateManifestSdkVersion({ sdkVersion: 0, views: [validView] }, 1, 'agent:a1').ok, false)
+    assert.equal(validateManifestSdkVersion({ views: [validView] } as any, 1, 'global').ok, false)
+    assert.equal(validateManifestSdkVersion({ sdkVersion: '1', views: [validView] } as any, 1, 'global').ok, false)
+    assert.equal(validateManifestSdkVersion(null, 1, 'global').ok, false)
+    assert.equal(validateManifestSdkVersion(undefined, 1, 'global').ok, false)
+
+    // Retired extension view mode 'a2ui' is rejected by manifest validator
+    assert.equal(isValidManifestEntry(makeView({ mode: 'a2ui' as any })), false)
+    assert.equal(isValidManifestEntry(makeView({ mode: 'bundle' })), true)
 })

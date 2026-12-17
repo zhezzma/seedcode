@@ -20,10 +20,21 @@ const readSrc = (rel: string) => readFileSync(path.resolve(testDir, '..', rel), 
 test('abortChat discards stale snapshot when a new run started (success path)', () => {
     const source = readSrc('src/composables/useChatState.ts')
 
+    const staleFnMatch = source.match(/const abortSnapshotStale = \(\) =>([\s\S]{0,300}?)\n\s*try \{/)
     assert.ok(
-        source.includes(
-            'const abortSnapshotStale = () => sseConnections.has(targetKey) || sd.chatRunId !== runIdAtAbort',
-        ),
+        staleFnMatch,
+        'abortSnapshotStale guard must be defined right before the abort try block',
+    )
+    assert.ok(
+        staleFnMatch[1].includes('epoch !=='),
+        'abortSnapshotStale must guard against session cache epoch changes',
+    )
+    assert.ok(
+        staleFnMatch[1].includes('sseConnections.has(targetKey)'),
+        'abortSnapshotStale must check whether a new SSE connection is bound for targetKey',
+    )
+    assert.ok(
+        staleFnMatch[1].includes('sd.chatRunId !== runIdAtAbort'),
         'abortChat staleness must compare runId change (the aborted run\'s own chatRunId is always set, presence alone would discard every abort response)',
     )
     assert.ok(

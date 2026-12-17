@@ -13,7 +13,7 @@ import { remountLocalReceipts } from '../src/utils/chat-attach.ts'
 
 /** 最小 ChatSessionData 形状（remountLocalReceipts 只触碰 chatMessages/localReceipts） */
 function makeSd(messages: any[], receipts: any[]) {
-    return { chatMessages: messages, chatToolMessages: [], localReceipts: receipts } as any
+    return { chatMessages: messages, localReceipts: receipts } as any
 }
 
 const user1 = { role: 'user', content: 'hi', entryId: 'e1' }

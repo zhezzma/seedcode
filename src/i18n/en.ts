@@ -548,6 +548,9 @@ export default {
         gatewayUrlHint: 'WebSocket URL, e.g. ws://192.168.1.100:18789',
         unknown: 'Unknown',
     },
+    tts: {
+        edgeTauriOnly: 'Edge TTS is only supported in the desktop/mobile app. Please switch to Voice Gateway in Voice Settings.',
+    },
     tool: {
         calling: 'Calling {toolName}...',
         used: 'Used {toolName}',
@@ -557,11 +560,13 @@ export default {
         error: 'Error',
         openFile: 'Open File',
         preview: 'Preview',
+        showAllLines: 'Show all (+{count})',
     },
     agentTrace: {
         empty: 'No trace yet (agent has not produced output)',
         cleaned: ' (trace cleaned up or not yet created)',
         loadFailed: 'Failed to load',
+        omittedCount: '··· {omitted} earlier messages omitted (showing latest {shown})',
         status: {
             pending: 'Pending',
             queued: 'Queued',

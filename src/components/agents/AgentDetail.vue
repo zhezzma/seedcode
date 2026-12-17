@@ -257,7 +257,7 @@ const handleAgentSaved = () => {
         </div>
 
         <!-- Edit Agent Modal -->
-        <AgentFormModal :show="showEditModal" mode="edit" :agent-data="rawAgentData" @close="showEditModal = false"
+        <AgentFormModal v-if="showEditModal" :show="showEditModal" mode="edit" :agent-data="rawAgentData" @close="showEditModal = false"
             @saved="handleAgentSaved" />
     </div>
 </template>

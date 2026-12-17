@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, watch } from 'vue'
 import { KnownApi, useModelsState, OAuthProviders, OpenAICompletionsCompat, AnthropicMessagesCompat, OpenAIResponsesCompat } from '../../composables/useModelsState'
+import { useToast } from '../../composables/useToast'
 import { useI18n } from 'vue-i18n'
 import { EyeIcon, EyeSlashIcon } from '@heroicons/vue/24/outline'
 
@@ -27,6 +28,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const toast = useToast()
 const { saveProvider } = useModelsState()
 
 const formData = reactive({
@@ -43,6 +45,7 @@ const formData = reactive({
 const isKeyless = computed(() => formData.type === 'none')
 const showApiKey = ref(false)
 const isSubmitting = ref(false)
+const hasAttemptedSubmit = ref(false)
 
 // ── Compat 字段定义（按 provider api 类型区分） ──
 // compat 是 provider 级设置：pi 文档明确“provider 级设一次对该 provider 下所有模型生效”。
@@ -182,9 +185,18 @@ watch(() => props.show, (newVal) => {
         showApiKey.value = false
         hasAttemptedSubmit.value = false
     }
-})
+}, { immediate: true })
 
-const hasAttemptedSubmit = ref(false)
+// 独立缓存 headers 的 JSON.parse 校验，避免编辑 id / baseUrl 时重复解析大段 headers 文本
+const headersError = computed(() => {
+    if (!formData.headers) return ''
+    try {
+        JSON.parse(formData.headers)
+        return ''
+    } catch {
+        return t('provider.invalidJson')
+    }
+})
 
 const validationErrors = computed(() => {
     const errors: Record<string, string> = {}
@@ -195,13 +207,8 @@ const validationErrors = computed(() => {
     if (formData.type !== 'oauth' && (props.custom || props.mode === 'add') && !formData.baseUrl.trim()) {
         errors.baseUrl = t('provider.validation.baseUrlRequired')
     }
-    // Headers JSON 格式验证
-    if (formData.headers) {
-        try {
-            JSON.parse(formData.headers)
-        } catch (e) {
-            errors.headers = t('provider.invalidJson')
-        }
+    if (headersError.value) {
+        errors.headers = headersError.value
     }
     return errors
 })
@@ -280,7 +287,7 @@ const handleSubmit = async () => {
         emit('saved', formData.id)
         handleClose()
     } catch (err: any) {
-        alert(err.message || t('provider.saveFailed'))
+        toast.error(err.message || t('provider.saveFailed'))
     } finally {
         isSubmitting.value = false
     }
@@ -288,7 +295,7 @@ const handleSubmit = async () => {
 </script>
 
 <template>
-    <dialog :class="{ 'modal modal-open': show, 'modal': !show }">
+    <dialog v-if="show" class="modal modal-open" open>
         <div class="modal-box w-11/12 max-w-3xl">
             <h3 class="font-bold text-lg mb-6">{{ modalTitle }}</h3>
 

@@ -81,7 +81,7 @@ watch(() => props.show, (newVal) => {
         applyModelFormData(formData)
     }
     rebuildThinkingRows(formData.thinkingLevelMap)
-})
+}, { immediate: true })
 
 const hasSelectedInput = computed(() => formData.input.length > 0)
 
@@ -165,7 +165,7 @@ const handleSubmit = () => {
 </script>
 
 <template>
-    <dialog :class="{ 'modal modal-open': show, 'modal': !show }">
+    <dialog v-if="show" class="modal modal-open" open>
         <div class="modal-box w-11/12 max-w-3xl">
             <h3 class="font-bold text-lg mb-6">
                 {{ mode === 'add' ? $t('model.addTitle') : $t('model.editTitle') }}

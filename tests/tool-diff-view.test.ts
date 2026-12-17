@@ -183,3 +183,54 @@ test('ToolInvocation: 命中动态扩展 tool-card 时交由 ExtensionViewHost �
     assert.match(toolInvocationSource, /findToolCardView\(props\.toolName, props\.details\)/)
     assert.match(toolInvocationSource, /<ExtensionViewHost/)
 })
+
+test('ToolInvocation: Windows 路径正则排除分隔符防 ReDoS，且 extractPaths 带输入与结果上限', () => {
+    const winRegexMatch = toolInvocationSource.match(/(\/\[A-Za-z\]:\[\\\\\\\/\]\([^\n]+\/g)/)
+    assert.ok(winRegexMatch, '应存在 Windows 路径正则')
+    // 构造 40 层反斜杠无扩展名的 ReDoS 病态输入，修复后线性时间内完成
+    const patternBody = winRegexMatch[1].slice(1, -2)
+    const winRegex = new RegExp(patternBody, 'g')
+    const evil = 'C:' + '\\a'.repeat(40) + 'noext'
+    const start = performance.now()
+    assert.equal(evil.match(winRegex), null)
+    assert.ok(performance.now() - start < 50, 'Windows 路径正则应对病态输入在线性时间内返回')
+    // 构造 ~65KB 重复 "C:/" 的二次回溯病态输入（排除冒号后线性时间内完成）
+    const repeatedDrive = 'C:/'.repeat(21845)
+    const driveStart = performance.now()
+    assert.equal(repeatedDrive.match(winRegex), null)
+    assert.ok(performance.now() - driveStart < 50, 'Windows 路径正则应对 65KB 重复 "C:/" 在 50ms 内返回')
+    // 正常单/双反斜杠与正斜杠 Windows 路径仍正确匹配
+    assert.deepEqual('see D:\\folder\\file.ts and D:\\\\dir\\\\a.md and C:/x/y.js'.match(winRegex), [
+        'D:\\folder\\file.ts',
+        'D:\\\\dir\\\\a.md',
+        'C:/x/y.js',
+    ])
+    assert.match(toolInvocationSource, /MAX_EXTRACT_PATHS_INPUT_LENGTH/)
+    assert.match(toolInvocationSource, /MAX_EXTRACT_PATHS_RESULTS/)
+    assert.match(toolInvocationSource, /const formattedArgs = computed\(/)
+    assert.match(toolInvocationSource, /const formattedResult = computed\(/)
+})
+
+test('ToolDiffView: 大 diff 默认截断行数并提供展开全部按钮', () => {
+    const diffViewSrc = readFileSync(path.join(repoRoot, 'src/components/chat/ToolDiffView.vue'), 'utf8')
+    assert.match(diffViewSrc, /DEFAULT_MAX_LINES/)
+    assert.match(diffViewSrc, /v-for="\(l, i\) in visibleLines"/)
+    assert.match(diffViewSrc, /v-if="isTruncated"/)
+    assert.match(diffViewSrc, /@click="expanded = true"/)
+    assert.match(diffViewSrc, /\$t\('tool\.showAllLines', \{ count: hiddenLineCount \}\)/)
+})
+
+test('lineDiff: 首尾公共未变行剥离后超大文本局部修改仍保留 ctx 对齐', () => {
+    const head = Array.from({ length: 800 }, (_, i) => `head-${i}`)
+    const tail = Array.from({ length: 800 }, (_, i) => `tail-${i}`)
+    const before = [...head, 'old-line', ...tail].join('\n')
+    const after = [...head, 'new-line', ...tail].join('\n')
+    const lines = lineDiff(before, after)
+    assert.equal(lines.length, 1602)
+    assert.equal(lines[0].type, 'ctx')
+    assert.equal(lines[799].type, 'ctx')
+    assert.deepEqual(lines[800], { type: 'del', lineNo: null, text: 'old-line' })
+    assert.deepEqual(lines[801], { type: 'add', lineNo: null, text: 'new-line' })
+    assert.equal(lines[802].type, 'ctx')
+    assert.equal(lines[1601].type, 'ctx')
+})

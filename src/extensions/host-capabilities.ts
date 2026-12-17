@@ -42,17 +42,19 @@ export function registerExtensionShadowRoot(shadowRoot: ShadowRoot): () => void 
     }
 }
 
+const OPEN_DIALOG_SELECTOR = 'dialog[open], dialog.modal-open'
+
 /**
- * 当前文档或任一活跃扩展宿主内是否存在打开的原生 <dialog>。两条路径：
- * 1. 顶层 document（如 ConfirmPlugin 等宿主弹层）；
+ * 当前文档或任一活跃扩展宿主内是否存在打开的原生 <dialog>（兼容 DaisyUI `dialog.modal-open`）。两条路径：
+ * 1. 顶层 document（如 ConfirmPlugin / A2UIModal 等宿主弹层）；
  * 2. shadowRoot 注册表（ExtensionViewHost attachShadow 时登记、卸载时注销；跳过已离屏断连宿主防误报）。
  */
 export function hasOpenNativeDialog(doc: Document | undefined = defaultDocument()): boolean {
     if (typeof doc?.querySelector !== 'function') return false
-    if (doc.querySelector('dialog[open]')) return true
+    if (doc.querySelector(OPEN_DIALOG_SELECTOR)) return true
     for (const sr of activeShadowRoots.keys()) {
         if (sr.host && sr.host.isConnected === false) continue
-        if (sr.querySelector('dialog[open]')) return true
+        if (sr.querySelector(OPEN_DIALOG_SELECTOR)) return true
     }
     return false
 }

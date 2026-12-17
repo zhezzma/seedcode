@@ -36,15 +36,8 @@ import { useWorkspaceViewer } from '../../composables/useWorkspaceViewer'
 import { useWorkspaceGit } from '../../composables/useWorkspaceGit'
 import { notifyGitFileSaved } from '../../utils/gitSaveRefresh'
 import { languageFromPath, guessLanguageFromContent, resolveLanguageId } from './monaco-languages'
-import MarkdownRenderer from '../chat/MarkdownRenderer.vue'
-
-type MonacoSetup = typeof import('./monaco-setup')
-let monacoSetupPromise: Promise<MonacoSetup> | null = null
-const loadMonacoSetup = (): Promise<MonacoSetup> =>
-    (monacoSetupPromise ??= import('./monaco-setup').catch((err) => {
-        monacoSetupPromise = null
-        throw err
-    }))
+import { loadMonacoSetup, type MonacoSetup } from './monaco-loader'
+import WorkspacePreviewPane from './WorkspacePreviewPane.vue'
 
 const props = defineProps<{
     /** agentId：workspace/agent scope 需要（走 agent-scoped API）；absolute/text 不用（传空串）。 */
@@ -147,6 +140,23 @@ function disposeEditor() {
         model?.dispose()
         editor = null
     }
+}
+
+/** 清空已有 Monaco Model 文本与监听，避免切到媒体/二进制文件后旧大文本 buffer 滞留内存。 */
+function clearEditorModel() {
+    modelChangeDisposer?.dispose()
+    modelChangeDisposer = null
+    if (editor && monacoSetup) {
+        const model = editor.getModel()
+        if (model) {
+            monacoSetup.monaco.editor.setModelLanguage(model, 'plaintext')
+            model.setValue('')
+        }
+        editor.updateOptions({ readOnly: true })
+    }
+    isDirty.value = false
+    baselineVersionId = 0
+    content.value = ''
 }
 
 function attachModelChangeListener() {
@@ -273,13 +283,8 @@ async function loadFile(path: string) {
             if (unmounted || seq !== loadSeq || abort.signal.aborted) return
             mediaKind.value = kind
             mediaObjectUrl.value = URL.createObjectURL(blob)
-            // 媒体不过 monaco；baseline/content 置空以免误报 dirty。
-            modelChangeDisposer?.dispose()
-            modelChangeDisposer = null
-            isDirty.value = false
-            baselineVersionId = 0
-            content.value = ''
-            editor?.updateOptions({ readOnly: true })
+            // 媒体不过 monaco：复用与二进制分支同款的清理逻辑，避免旧大文本 buffer 滞留内存。
+            clearEditorModel()
             return
         } catch (e: any) {
             // abort 抛出（AbortError）说明这次加载已被放弃，静默返回，不弹错误横幅。
@@ -298,19 +303,7 @@ async function loadFile(path: string) {
         if (data.binary) {
             isBinary.value = true
             // 占位空内容 + 强制只读（若此前已创建 editor，清空其 model 避免旧文本滞留内存）
-            modelChangeDisposer?.dispose()
-            modelChangeDisposer = null
-            if (editor && monacoSetup) {
-                const model = editor.getModel()
-                if (model) {
-                    monacoSetup.monaco.editor.setModelLanguage(model, 'plaintext')
-                    model.setValue('')
-                }
-                editor.updateOptions({ readOnly: true })
-            }
-            isDirty.value = false
-            baselineVersionId = 0
-            content.value = ''
+            clearEditorModel()
             return
         }
         const setup = await ensureEditor(seq)
@@ -392,16 +385,9 @@ async function save(): Promise<boolean> {
 }
 
 // 预览切换：父组件 Preview 按钮调用。
-// .html/.md/.svg 都可切换；渲染分支由模板按 previewKind 选择。
+// .html/.md/.svg 都可切换；渲染分支由 WorkspacePreviewPane 按 previewKind 选择。
 const previewKind = computed(() => previewableExt(props.path))
 
-/** SVG 预览的 srcdoc：把 SVG 源码包成完整 HTML 文档。
- *  计算属性避免在模板里写多行模板字符串（vue-tsc 对 <template> 内反引号解析易断）。 */
-const svgSrcDoc = computed(() => {
-    if (previewKind.value !== 'svg') return ''
-    return `<!DOCTYPE html><html><head><meta charset="utf-8"></head>
-<body style="margin:0;height:100%;background:white;overflow:hidden;display:flex;align-items:center;justify-content:center;">${content.value}</body></html>`
-})
 function togglePreview() {
     if (previewKind.value === null) return
     const next = !previewMode.value
@@ -524,28 +510,11 @@ defineExpose({
                 <video :src="mediaObjectUrl" controls playsinline class="max-w-full max-h-full" />
             </div>
 
-            <!-- HTML 预览：用当前 dirty buffer 走 iframe srcdoc，allow-scripts 但不允许同源。
-                 脚本可执行（用户预览自己的文件属预期功能）；沙箱无 allow-same-origin →
-                 拿不到主文档/存储，隔离面仍然成立。 -->
-            <iframe v-else-if="previewMode && previewKind === 'html'" :srcdoc="content" sandbox="allow-scripts"
-                class="absolute inset-0 h-full w-full bg-white border-0"
+            <!-- HTML / SVG / Markdown 预览（统一沙箱策略见 WorkspacePreviewPane） -->
+            <WorkspacePreviewPane v-else-if="previewMode && previewKind"
+                :kind="previewKind"
+                :content="content"
                 :title="path" />
-
-            <!-- SVG 预览：把 SVG 源码包成完整 HTML 文档走 iframe srcdoc。
-                 sandbox 不加 allow-scripts → 内嵌 <script> / event handler 一律不执行，消除 SVG XSS 面；
-                 同时不加 allow-same-origin → 也无法访问主文档。
-                 与 HTML 预览形成对比：SVG 是纯展示，无交互需求，故比 HTML 更严格。 -->
-            <iframe v-else-if="previewMode && previewKind === 'svg'"
-                :srcdoc="svgSrcDoc"
-                sandbox=""
-                class="absolute inset-0 h-full w-full bg-white border-0"
-                :title="path" />
-
-            <!-- Markdown 预览：复用 chat 的 MarkdownRenderer；v-html 渲染但 markdown-it 默认转义 inline HTML -->
-            <div v-else-if="previewMode && previewKind === 'md'"
-                class="absolute inset-0 overflow-auto bg-base-100 p-6">
-                <MarkdownRenderer :content="content" />
-            </div>
 
             <!-- 编辑器：默认容器；媒体 / previewMode 时隐藏，不卸载以避免重创建成本 -->
             <div ref="containerRef" class="h-full w-full"

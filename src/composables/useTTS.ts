@@ -19,9 +19,14 @@
 import { ref } from 'vue'
 import type { CompressedTTSEngine, PcmTTSEngine, TTSEngine } from '../utils/tts/types'
 import { createTTSEngine } from '../utils/tts'
+import { decodePcm16LeChunk } from '../utils/tts/pcm.ts'
+import { playStreamWithMSE } from '../utils/tts/mse.ts'
+import { isEdgeTtsTauriOnlyError } from '../utils/tts/edge-tts.ts'
 
 import { cleanTextForTTS, splitText } from '../utils/textUtils'
 import { takeAudioControl, releaseAudioControl } from '../utils/audioManager'
+import { useToast } from './useToast'
+import { i18n } from '../i18n'
 
 // Shared state
 const currentReadingMsgId = ref<string | null>(null)
@@ -156,6 +161,9 @@ const readAloud = async (msgId: string, text: string) => {
         }
     } catch (error) {
         console.error('TTS Error:', error)
+        if (isEdgeTtsTauriOnlyError(error) && (sessionId === -1 || playbackSessionId === sessionId)) {
+            useToast().error(i18n.global.t('tts.edgeTauriOnly'))
+        }
         if (sessionId === -1 || playbackSessionId === sessionId) {
             currentReadingMsgId.value = null
             releaseAudioControl(stopPlayback)
@@ -172,152 +180,51 @@ const readAloud = async (msgId: string, text: string) => {
  * Play audio using MediaSource Extensions (streaming)
  */
 const playWithMSE = (
-    tts: CompressedTTSEngine,
+    engine: CompressedTTSEngine,
     text: string,
     _msgId: string,
     sessionId: number,
     signal: AbortSignal
 ): Promise<void> => {
-    return new Promise((resolve) => {
-        if (signal.aborted || playbackSessionId !== sessionId) {
-            resolve()
-            return
-        }
-        let cleaned = false
-        const chunkController = new AbortController()
-        const onParentAbort = () => chunkController.abort()
-        if (signal.aborted) {
-            chunkController.abort()
-        } else {
-            signal.addEventListener('abort', onParentAbort, { once: true })
-        }
-        const mediaSource = new MediaSource()
-        const url = URL.createObjectURL(mediaSource)
-        const audio = new Audio(url)
-        currentAudio.value = audio
-
-        const cleanup = () => {
-            if (cleaned) return
-            cleaned = true
-
-            signal.removeEventListener('abort', onParentAbort)
-            chunkController.abort()
-
-            audio.onended = null
-            audio.onerror = null
-            try {
-                audio.pause()
-                audio.removeAttribute('src')
-            } catch { }
-
+    let fatalError: unknown = null
+    const tts: CompressedTTSEngine = {
+        streamFormat: engine.streamFormat,
+        ttsPromise: (t, s) => engine.ttsPromise(t, s),
+        stream: (t, callbacks, s) => engine.stream(t, {
+            ...callbacks,
+            onError: (err) => {
+                if (isEdgeTtsTauriOnlyError(err)) {
+                    fatalError = err
+                }
+                callbacks.onError(err)
+            },
+        }, s).catch((err) => {
+            if (isEdgeTtsTauriOnlyError(err)) {
+                fatalError = err
+            }
+            throw err
+        }),
+    }
+    return playStreamWithMSE(tts, text, signal, {
+        isActive: () => playbackSessionId === sessionId,
+        onAudioReady: (audio) => {
+            currentAudio.value = audio
+        },
+        onAudioDispose: (audio) => {
             if (currentAudio.value === audio) {
                 currentAudio.value = null
             }
-
-            URL.revokeObjectURL(url)
-
+        },
+        onRegisterCleanup: (cleanup) => {
+            activeCleanup = cleanup
+        },
+        onUnregisterCleanup: (cleanup) => {
             if (activeCleanup === cleanup) {
                 activeCleanup = null
             }
-            resolve()
-        }
-
-        activeCleanup = cleanup
-
-        audio.onended = cleanup
-        audio.onerror = cleanup
-
-        mediaSource.addEventListener('sourceopen', () => {
-            if (cleaned || chunkController.signal.aborted || playbackSessionId !== sessionId) {
-                cleanup()
-                return
-            }
-
-            try {
-                const sb = mediaSource.addSourceBuffer('audio/mpeg')
-                const queue: Uint8Array[] = []
-                let updating = false
-                let streamEnded = false
-
-                const maybeEndStream = () => {
-                    if (cleaned) return
-                    if (streamEnded && mediaSource.readyState === 'open' && !sb.updating && queue.length === 0) {
-                        try {
-                            mediaSource.endOfStream()
-                        } catch { }
-                    }
-                }
-
-                const processQueue = () => {
-                    if (cleaned || updating || sb.updating) return
-                    if (queue.length === 0) {
-                        maybeEndStream()
-                        return
-                    }
-                    updating = true
-                    try {
-                        sb.appendBuffer(queue.shift()! as unknown as BufferSource)
-                    } catch {
-                        updating = false
-                        if (queue.length > 0) {
-                            processQueue()
-                        } else {
-                            maybeEndStream()
-                        }
-                    }
-                }
-
-                sb.addEventListener('updateend', () => {
-                    updating = false
-                    processQueue()
-                })
-
-                tts.stream(text, {
-                    onChunk: (data) => {
-                        if (cleaned || chunkController.signal.aborted || playbackSessionId !== sessionId) {
-                            return
-                        }
-                        if (mediaSource.readyState === 'open') {
-                            queue.push(data)
-                            processQueue()
-                            if (audio.paused && sb.buffered.length > 0) {
-                                if (!cleaned && !chunkController.signal.aborted && playbackSessionId === sessionId) {
-                                    audio.play().catch(() => { })
-                                }
-                            }
-                        }
-                    },
-                    onEnd: () => {
-                        if (cleaned || chunkController.signal.aborted || playbackSessionId !== sessionId) {
-                            return
-                        }
-                        streamEnded = true
-                        maybeEndStream()
-                    },
-                    onError: (e) => {
-                        if (!cleaned && !signal.aborted) {
-                            console.error('TTS Stream Config Error', e)
-                        }
-                        if (mediaSource.readyState === 'open' && !sb.updating) {
-                            try {
-                                mediaSource.endOfStream('network')
-                            } catch { }
-                        }
-                        cleanup()
-                    }
-                }, chunkController.signal).catch((err) => {
-                    if (!cleaned && !signal.aborted) {
-                        console.error('TTS Stream Error', err)
-                    }
-                    cleanup()
-                })
-            } catch {
-                // SourceBuffer creation failed
-                cleanup()
-            }
-        })
-
-        audio.play().catch(() => { cleanup() })
+        },
+    }).then(() => {
+        if (fatalError) throw fatalError
     })
 }
 
@@ -346,12 +253,14 @@ const playWithPCM = (
             signal.addEventListener('abort', onParentAbort, { once: true })
         }
         let nextStartTime = 0
+        let pendingByte: number | null = null
         let endTimer: ReturnType<typeof setTimeout> | null = null
         const activeSources = new Set<AudioBufferSourceNode>()
 
         const cleanup = () => {
             if (cleaned) return
             cleaned = true
+            pendingByte = null
 
             signal.removeEventListener('abort', onParentAbort)
             chunkController.abort()
@@ -405,21 +314,15 @@ const playWithPCM = (
             onChunk: (data: Uint8Array) => {
                 // Abort if session changed or message changed
                 if (cleaned || chunkController.signal.aborted || currentReadingMsgId.value !== msgId || ctx.state === 'closed' || playbackSessionId !== sessionId) return
+                if (data.length === 0) return
 
-                // Convert 16-bit PCM to Float32
-                const numSamples = Math.floor(data.length / 2)
-                if (numSamples <= 0) return
+                // 16-bit PCM 每采样 2 字节（little-endian）：委托纯函数对齐奇偶分片并转 Float32
+                const decoded = decodePcm16LeChunk(data, pendingByte)
+                pendingByte = decoded.pendingByte
+                if (decoded.samples.length === 0) return
 
-                const float32 = new Float32Array(numSamples)
-                const view = new DataView(data.buffer, data.byteOffset, numSamples * 2)
-
-                for (let i = 0; i < numSamples; i++) {
-                    const int16 = view.getInt16(i * 2, true) // Little-endian
-                    float32[i] = int16 / 32768.0
-                }
-
-                const buffer = ctx.createBuffer(1, numSamples, 24000)
-                buffer.getChannelData(0).set(float32)
+                const buffer = ctx.createBuffer(1, decoded.samples.length, 24000)
+                buffer.getChannelData(0).set(decoded.samples)
 
                 const source = ctx.createBufferSource()
                 source.buffer = buffer
@@ -471,12 +374,13 @@ const playWithBlob = (
     sessionId: number,
     signal: AbortSignal
 ): Promise<void> => {
-    return new Promise(async (resolve) => {
+    return new Promise(async (resolve, reject) => {
         if (signal.aborted || playbackSessionId !== sessionId) {
             resolve()
             return
         }
         let cleaned = false
+        let fatalError: unknown = null
         const chunkController = new AbortController()
         const onParentAbort = () => chunkController.abort()
         if (signal.aborted) {
@@ -515,7 +419,11 @@ const playWithBlob = (
             if (activeCleanup === cleanup) {
                 activeCleanup = null
             }
-            resolve()
+            if (fatalError) {
+                reject(fatalError)
+            } else {
+                resolve()
+            }
         }
 
         activeCleanup = cleanup
@@ -546,7 +454,9 @@ const playWithBlob = (
                 cleanup()
             })
         } catch (e) {
-            if (!cleaned && !signal.aborted) {
+            if (isEdgeTtsTauriOnlyError(e)) {
+                fatalError = e
+            } else if (!cleaned && !signal.aborted) {
                 console.error('Blob TTS Error', e)
             }
             cleanup()

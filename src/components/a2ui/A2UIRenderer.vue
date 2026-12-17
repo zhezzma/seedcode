@@ -33,6 +33,7 @@ import A2UISlider from './A2UISlider.vue'
 import A2UIDateTimeInput from './A2UIDateTimeInput.vue'
 import A2UITabs from './A2UITabs.vue'
 import A2UIModal from './A2UIModal.vue'
+import A2UINode from './A2UINode.vue'
 
 const props = defineProps<{
   /** 所有组件列表 */
@@ -139,14 +140,7 @@ provide('a2ui-resolve-children', (v: any) => resolveChildList(v, dataModelRef.va
 <template>
   <div class="a2ui-surface flex flex-col gap-2 relative">
     <template v-for="rootId in resolvedRootIds" :key="rootId">
-      <component
-        v-if="getComponentById(rootId) && getVueComponent(getComponentById(rootId)!.component)"
-        :is="getVueComponent(getComponentById(rootId)!.component)!"
-        :comp="getComponentById(rootId)!"
-      />
-      <div v-else-if="getComponentById(rootId)" class="text-warning text-xs p-1">
-        ⚠ 未知组件类型: {{ getComponentById(rootId)?.component }}
-      </div>
+      <A2UINode :component-id="rootId" show-unknown />
     </template>
     <!-- Action 触发后的交互锁定遮罩 -->
     <div

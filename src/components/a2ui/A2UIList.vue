@@ -2,14 +2,13 @@
 /**
  * A2UI List 组件 - 列表布局
  */
-import { computed, inject, type Component as VueComponent } from 'vue'
+import { computed, inject } from 'vue'
 import type { A2UIComponent, ChildList } from './types'
+import A2UINode from './A2UINode.vue'
 
 const props = defineProps<{ comp: A2UIComponent }>()
 
 const resolveChildren = inject<(v: ChildList) => string[]>('a2ui-resolve-children')!
-const getComponentById = inject<(id: string) => A2UIComponent | undefined>('a2ui-get-component')!
-const getVueComponent = inject<(name: string) => VueComponent | null>('a2ui-get-vue-component')!
 
 const childIds = computed(() => resolveChildren(props.comp.children))
 const direction = computed(() => props.comp.direction || 'vertical')
@@ -35,11 +34,7 @@ const alignClass = computed(() => {
     :style="comp.weight != null ? { flex: comp.weight } : undefined"
   >
     <template v-for="childId in childIds" :key="childId">
-      <component
-        v-if="getComponentById(childId) && getVueComponent(getComponentById(childId)!.component)"
-        :is="getVueComponent(getComponentById(childId)!.component)!"
-        :comp="getComponentById(childId)!"
-      />
+      <A2UINode :component-id="childId" />
     </template>
   </div>
 </template>

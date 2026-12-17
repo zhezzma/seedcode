@@ -9,7 +9,7 @@
  */
 
 import { apiPost } from './api-client'
-import { A2UI_VERSION, SEEDCODE_BASIC_CATALOG_ID } from '../components/a2ui/types'
+import { A2UI_VERSION, SEEDCODE_BASIC_CATALOG_ID, type CallRendererFunctionMessage } from '../components/a2ui/types'
 
 // 纯谓词（版本硬切 / catalog 解析）实现在零依赖的 types.ts，便于 node 原生测试
 export { isSupportedA2uiMessage, isSurfaceCatalogAllowed, isComponentCatalogAllowed } from '../components/a2ui/types'
@@ -36,7 +36,7 @@ export interface A2uiResponseMessage {
     updateComponents?: { surfaceId: string; components: unknown[] }
     deleteSurface?: { surfaceId: string }
     agentFunctionResponse?: { functionCallId: string; value?: any; error?: { code: string; message: string } }
-    callRendererFunction?: { functionCallId: string; callFunction: { call: string; args?: Record<string, unknown>; catalogId: string } }
+    callRendererFunction?: CallRendererFunctionMessage['callRendererFunction']
     [key: string]: any
 }
 

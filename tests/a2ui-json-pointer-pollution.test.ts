@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { setByPath } from '../src/utils/json-pointer.ts'
+import { getByPath, setByPath } from '../src/utils/json-pointer.ts'
 import { updateSurfaceDataModel, getSurface, clearSurfacesExceptPrefix } from '../src/composables/useA2UISurfaces.ts'
 
 /**
@@ -80,4 +80,59 @@ test('clearSurfacesExceptPrefix preserves trace: surfaces while clearing regular
 
     // 清理测试残留
     clearSurfacesExceptPrefix('__nonexistent__')
+})
+
+test('setByPath blocks /toString/call prototype method DoS and rejects malformed array indices', () => {
+    const origToStringCall = Object.prototype.toString.call
+    const origArrayToStringCall = Array.prototype.toString.call
+    try {
+        const obj: any = { list: [{ ok: true }], prim: 'scalar' }
+
+        setByPath(obj, '/toString/call', 'pwned')
+        assert.equal(Object.prototype.toString.call, origToStringCall)
+        assert.equal(Object.prototype.toString.call({}), '[object Object]')
+        assert.equal(typeof obj.toString, 'object')
+        assert.equal(obj.toString.call, 'pwned')
+
+        // Array target rejects non-index segments (e.g. /list/toString/call, negative, float, leading zero, empty)
+        setByPath(obj, '/list/toString/call', 'pwned')
+        setByPath(obj, '/list/-1/x', 1)
+        setByPath(obj, '/list/1.5/x', 1)
+        setByPath(obj, '/list/01/x', 1)
+        setByPath(obj, '/list//x', 1)
+        setByPath(obj, '/list/push', 'evil')
+        assert.equal(Array.prototype.toString.call, origArrayToStringCall)
+        assert.equal(Object.hasOwn(obj.list, 'toString'), false)
+        assert.equal(Object.hasOwn(obj.list, 'push'), false)
+        assert.equal(obj.list.length, 1)
+
+        // Primitive intermediate segment is safely replaced with a fresh plain object instead of throwing
+        setByPath(obj, '/prim/nested', 42)
+        assert.deepEqual(obj.prim, { nested: 42 })
+    } finally {
+        assert.equal(Object.prototype.toString.call, origToStringCall)
+        assert.equal(Array.prototype.toString.call, origArrayToStringCall)
+    }
+})
+
+test('getByPath blocks prototype traversal and enforces own-property reads', () => {
+    assert.equal(getByPath({}, '/constructor/constructor'), undefined)
+    assert.equal(getByPath({}, '/__proto__/toString'), undefined)
+    assert.equal(getByPath({}, '/prototype/x'), undefined)
+    assert.equal(getByPath({}, '/toString/call'), undefined)
+    assert.equal(getByPath({}, '/valueOf'), undefined)
+
+    const model = {
+        user: { name: 'alice', 'a/b': 1, 'c~d': 2 },
+        list: ['zero', { v: 9 }],
+    }
+    assert.equal(getByPath(model, '/user/name'), 'alice')
+    assert.equal(getByPath(model, '/user/a~1b'), 1)
+    assert.equal(getByPath(model, '/user/c~0d'), 2)
+    assert.equal(getByPath(model, '/list/0'), 'zero')
+    assert.equal(getByPath(model, '/list/1/v'), 9)
+    assert.equal(getByPath(model, '/list/push'), undefined)
+    assert.equal(getByPath(model, '/list/01'), undefined)
+    assert.equal(getByPath(model, '/list/-1'), undefined)
+    assert.equal(getByPath(model, '/user/name/toString'), undefined)
 })

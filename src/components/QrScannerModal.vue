@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import jsQR from 'jsqr'
 import { CameraIcon } from '@heroicons/vue/24/outline'
+
+type JsQRDecoder = typeof import('jsqr').default
 
 /**
  * 通用扫码弹窗：getUserMedia + jsQR 逐帧解码。
@@ -27,6 +28,7 @@ let rafId = 0
 let lastScanAt = 0
 let canvas: HTMLCanvasElement | null = null
 let ctx: CanvasRenderingContext2D | null = null
+let decodeQr: JsQRDecoder | null = null
 
 const stopCamera = () => {
     // 令牌自增：所有挂起中的 startCamera 续体（getUserMedia/play 之后）落地即失效
@@ -89,7 +91,8 @@ const scanFrame = () => {
     }
     ctx.drawImage(video, 0, 0, dw, dh)
     const image = ctx.getImageData(0, 0, dw, dh)
-    const code = jsQR(image.data, dw, dh, { inversionAttempts: 'dontInvert' })
+    if (!decodeQr) return
+    const code = decodeQr(image.data, dw, dh, { inversionAttempts: 'dontInvert' })
     if (code?.data) {
         // 命中即收：先停相机再关弹窗，emit 放最后（父组件处理时相机已释放）
         stopCamera()
@@ -125,6 +128,11 @@ const startCamera = async () => {
         video.srcObject = stream
         await video.play()
         if (my !== session) return
+        if (!decodeQr) {
+            const { default: jsQR } = await import('jsqr')
+            if (my !== session) return
+            decodeQr = jsQR
+        }
         rafId = requestAnimationFrame(scanFrame)
     } catch {
         // 迟到的失败续体（旧会话的 getUserMedia 此刻才 reject）：与当前会话无关，

@@ -22,13 +22,10 @@ tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-uuid = { version = "1", features = ["v4"] }
 
 tokio = { version = "1", features = ["sync", "time", "macros"] }
 tokio-tungstenite = { version = "0.28", features = ["native-tls"] }
 futures-util = "0.3"
-# seedui:// 协议 handler 路径 percent 解码（web-static.ts 对齐）；依赖树里 tauri/url 已带，零额外编译
-percent-encoding = "2"
 # 通知插件（社区版）：官方版 Android 点击链路不回传 extra（sourceJson 缺陷，plugins-workspace#2150），
 # 该 fork 修复了全平台点击回传（notificationClicked 事件带 extra），供精确跳转 /chat/:id。
 # 必须关闭默认 notify-rust 后端：否则 Windows/macOS 编译到 notify-rust 实现，仅支持进程存活时的
@@ -43,7 +40,6 @@ tauri-plugin-sharekit = "0.4.0-rc.7" # crates.io 0.4 线仅预发布，裸 "0.4"
 # 分享文件落盘命令用：base64 解码（与 tauri 依赖树同版本，零额外编译成本）
 base64 = "0.22"
 tauri-plugin-log = "2"
-tauri-plugin-fs = "2"
 tauri-plugin-dialog = "2"
 log = "0.4"
 
@@ -57,6 +53,10 @@ tauri-plugin-websocket = { version = "2", default-features = false, features = [
 # 仅桌面平台依赖（arboard 不支持移动端 target，lib.rs 中引用也已用 cfg(desktop) 隔离）。
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 arboard = "3"
+# seedui:// 协议 handler 路径 percent 解码（仅桌面构建编译，web-static.ts 对齐）
+percent-encoding = "2"
+# 内置服务端 bearerToken（uuid v4，仅桌面 server.rs 使用）
+uuid = { version = "1", features = ["v4"] }
 # Android 平台特有配置：强制编译 OpenSSL (vendored)，因为 Android 系统不提供标准 OpenSSL 库
 [target.'cfg(target_os = "android")'.dependencies]
 openssl = { version = "0.10", features = ["vendored"] }
@@ -88,4 +88,10 @@ windows = { version = "0.61", features = [
 # 缺这条会导致 E0433 "cannot find windows_core in the crate root"。
 # 版本与上方 windows 对齐（与通知插件 fork 的写法一致）。
 windows-core = "0.61"
+
+# 轻量发布构建优化：剥离调试符号并启用 thin LTO 减小产物与加快热路径，
+# 保留默认 panic = "unwind" 以兼容 Tauri 与插件错误恢复语义
+[profile.release]
+strip = true
+lto = "thin"
 

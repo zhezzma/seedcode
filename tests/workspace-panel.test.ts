@@ -66,13 +66,21 @@ test('useWorkspacePanel: 每 agent 独立记忆 selectedRepo', async () => {
     assert.equal(panel.getRepoForAgent('unknown'), null)
 })
 
-test('useWorkspacePanel: setTab 切换并持久化', async () => {
+test('useWorkspacePanel: setTab 切换并持久化，坏值回落 files', async () => {
     const { useWorkspacePanel } = await import('../src/composables/useWorkspacePanel.ts')
+    const { useUiSettingsStore } = await import('../src/stores/setting.ts')
     const panel = useWorkspacePanel()
     panel.setTab('git')
     assert.equal(panel.activeTab.value, 'git')
     const raw = JSON.parse(globalThis.localStorage.getItem('openclaw_config') || '{}')
     assert.equal(raw.workspacePanel?.tab, 'git')
+
+    panel.setTab('agent')
+    assert.equal(panel.activeTab.value, 'agent')
+
+    // 坏值对齐 setting.ts 默认值 'files'
+    ;(useUiSettingsStore().workspacePanel as any).tab = 'invalid-tab'
+    assert.equal(panel.activeTab.value, 'files')
 })
 
 test('useWorkspacePanel: setRepoForAgent 持久化到 localStorage', async () => {

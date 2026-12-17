@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { DisplayMessage } from '../src/composables/useChatMessages.ts'
-import { collectSessionImageSources } from '../src/utils/session-image-gallery.ts'
+import { collectSessionImageSources, getMarkdownImageCacheSize } from '../src/utils/session-image-gallery.ts'
 
 const messages: DisplayMessage[] = [
     {
@@ -89,4 +89,35 @@ test('returns an empty gallery when messages have no rendered images', () => {
         ], ''),
         [],
     )
+})
+
+test('does not write streaming active blocks into markdownImageCache (prevents LRU thrashing)', () => {
+    const beforeSize = getMarkdownImageCacheSize()
+    const streamMsgs: DisplayMessage[] = [
+        {
+            id: 'streaming-pending',
+            role: 'assistant',
+            blocks: [
+                { type: 'text', text: '![live1](/media/live1.png) token-1' },
+                { type: 'thinking', text: '![live2](/media/live2.png) token-2', streaming: true },
+            ],
+        },
+        {
+            id: 'merged-assistant',
+            role: 'assistant',
+            blocks: [
+                { type: 'text', text: '![live3](/media/live3.png) token-3', streaming: true },
+                { type: 'thinking', text: '![live4](/media/live4.png) token-4', active: true },
+            ],
+        },
+    ]
+
+    const collected = collectSessionImageSources(streamMsgs, 'https://api.example.com')
+    assert.deepEqual(collected, [
+        'https://api.example.com/media/live1.png',
+        'https://api.example.com/media/live2.png',
+        'https://api.example.com/media/live3.png',
+        'https://api.example.com/media/live4.png',
+    ])
+    assert.equal(getMarkdownImageCacheSize(), beforeSize, 'streaming blocks must not pollute markdownImageCache')
 })

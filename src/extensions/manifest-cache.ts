@@ -7,7 +7,7 @@
  * - 递归稳定序列化对比 areManifestViewsEqual，后台对账无变更时跳过状态提交与重渲；
  * - 严格入口校验 + 原型污染防御（Object.create(null) + 不安全键过滤）。
  */
-import type { ExtensionUiManifestEntry } from './types.ts'
+import type { ExtensionUiManifestEntry, ExtensionUiManifestResponse } from './types.ts'
 import { isSafeApiEndpoint, sanitizeExtensionSvg } from './extension-guards.ts'
 
 export const MANIFEST_CACHE_SCHEMA_VERSION = 1
@@ -18,7 +18,7 @@ export const MANIFEST_CACHE_REWRITE_THROTTLE_MS = 60 * 60 * 1000
 export const MANIFEST_CACHE_MAX_CLOCK_SKEW_MS = 5 * 60 * 1000
 
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
-const VALID_VIEW_MODES = new Set(['bundle', 'a2ui', 'declarative'])
+const VALID_VIEW_MODES = new Set(['bundle', 'declarative'])
 const MATCH_STRING_ARRAY_FIELDS = ['toolNames', 'toolNamePrefixes', 'excludeToolNames', 'customTypes'] as const
 
 export interface CachedManifestRecord {
@@ -191,6 +191,31 @@ export function sanitizeManifestViews(views: readonly unknown[]): ExtensionUiMan
         out.push(sanitizeManifestEntry(item))
     }
     return out
+}
+
+export type ManifestSdkValidationResult =
+    | { ok: true; sdkVersion: number; views: ExtensionUiManifestEntry[] }
+    | { ok: false; errorMessage: string }
+
+/**
+ * 严格校验服务端 ui-manifest 响应的 sdkVersion（fail-closed）：
+ * 仅当 `res?.sdkVersion === expectedSdkVersion` 时返回净化后的视图与已校验版本号；
+ * 缺失、非数字或不匹配时一律拒绝，防止不兼容清单被加载或覆写宿主常量进 localStorage。
+ */
+export function validateManifestSdkVersion(
+    res: ExtensionUiManifestResponse | null | undefined,
+    expectedSdkVersion: number,
+    context: string,
+): ManifestSdkValidationResult {
+    const serverVersion = res?.sdkVersion
+    if (serverVersion !== expectedSdkVersion) {
+        return {
+            ok: false,
+            errorMessage: `SDK version mismatch (${context}): server=${String(serverVersion)}, host=${expectedSdkVersion}`,
+        }
+    }
+    const views = Array.isArray(res?.views) ? sanitizeManifestViews(res.views) : []
+    return { ok: true, sdkVersion: serverVersion, views }
 }
 
 function isTimestampValid(updatedAt: unknown, now: number): updatedAt is number {

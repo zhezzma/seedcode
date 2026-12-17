@@ -13,17 +13,18 @@ const libRs = readFileSync(path.join(repoRoot, 'src-tauri/src/lib.rs'), 'utf8')
 const capability = readFileSync(path.join(repoRoot, 'src-tauri/capabilities/default.json'), 'utf8')
 const manifest = readFileSync(path.join(repoRoot, 'src-tauri/gen/android/app/src/main/AndroidManifest.xml'), 'utf8')
 
-test('tauri download stack includes fs plugin, scoped Download permission, and android storage permissions', () => {
-  assert.match(packageJson, /"@tauri-apps\/plugin-fs"\s*:/)
-  assert.match(cargoToml, /tauri-plugin-fs\s*=\s*"2"/)
-  assert.match(libRs, /\.plugin\(tauri_plugin_fs::init\(\)\)/)
-  assert.match(capability, /"fs:allow-write-file"/)
-  assert.match(capability, /\$DOWNLOAD\/\*/)
+test('tauri download stack uses custom write_download_chunk without tauri-plugin-fs and keeps android storage permissions', () => {
+  assert.doesNotMatch(packageJson, /"@tauri-apps\/plugin-fs"\s*:/)
+  assert.doesNotMatch(cargoToml, /tauri-plugin-fs/)
+  assert.doesNotMatch(libRs, /tauri_plugin_fs/)
+  assert.match(libRs, /fn write_download_chunk/)
   assert.match(manifest, /android\.permission\.READ_EXTERNAL_STORAGE/)
   assert.match(manifest, /android\.permission\.WRITE_EXTERNAL_STORAGE/)
 })
 
-test('tauri config keeps Download scope narrow', () => {
+test('tauri capabilities remove all fs plugin permissions', () => {
+  assert.doesNotMatch(capability, /"fs:allow-write-file"/)
+  assert.doesNotMatch(capability, /\$DOWNLOAD\/\*/)
   assert.doesNotMatch(capability, /\$HOME\/\*\*/)
   assert.doesNotMatch(capability, /"fs:default"/)
 })

@@ -103,6 +103,13 @@ export function createTreeStore(fetcher: TreeFetcher) {
                 state.cache[path] = { seq: mySeq, loading: false, error: null, result: markRaw(r) }
             } catch (err: any) {
                 if (myEpoch !== agentEpoch || state.cache[path]?.seq !== mySeq) return
+                // 目录已被外部删除（404）：清理该路径及其子前缀的 expanded 态，避免后续 refreshAll 反复请求死路径
+                if (path && (err?.code === 404 || err?.status === 404)) {
+                    const hit = (p: string) => p === path || p.startsWith(path + '/')
+                    for (const p of Object.keys(state.expanded)) {
+                        if (hit(p)) delete state.expanded[p]
+                    }
+                }
                 state.cache[path] = {
                     seq: mySeq,
                     loading: false,

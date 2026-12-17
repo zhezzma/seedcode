@@ -3,6 +3,7 @@ import { ref, watch } from 'vue'
 
 import { useSkillsState } from '../../../composables/useSkillsState'
 import { useToast } from '../../../composables/useToast'
+import { useConfirm } from '../../../composables/useConfirm'
 import { useI18n } from 'vue-i18n'
 import { TrashIcon, CubeTransparentIcon, DocumentTextIcon, PuzzlePieceIcon, ChevronDownIcon } from '@heroicons/vue/24/outline'
 
@@ -15,6 +16,7 @@ const props = defineProps<{
 
 const skillsState = useSkillsState()
 const toast = useToast()
+const { confirm } = useConfirm()
 const { t } = useI18n()
 
 const loading = ref(false)
@@ -76,7 +78,7 @@ const fetchSkills = async () => {
 watch(() => props.agent?.id, fetchSkills, { immediate: true })
 
 const handleUninstall = async (skillId: string) => {
-    if (!confirm(t('skills.confirmUninstall', { name: skillId }))) return
+    if (!await confirm(t('skills.confirmUninstall', { name: skillId }), t('common.confirm'), { danger: true })) return
 
     processing.value[skillId] = true
     try {
@@ -113,7 +115,7 @@ const toggleSkill = async (skill: any, event?: Event) => {
 }
 
 const handleUninstallGlobal = async (skillId: string) => {
-    if (!confirm(t('skills.confirmUninstall', { name: skillId }))) return
+    if (!await confirm(t('skills.confirmUninstall', { name: skillId }), t('common.confirm'), { danger: true })) return
 
     processing.value[skillId] = true
     try {
@@ -158,6 +160,7 @@ const toggleExpand = (ext: any) => {
 }
 
 // View Skill Doc Logic
+const skillDocModal = ref<HTMLDialogElement | null>(null)
 const currentSkillDocTitle = ref('')
 const currentSkillDocContent = ref('')
 const loadingDoc = ref(false)
@@ -167,8 +170,7 @@ const openSkillDoc = async (skill: any, type: 'agent' | 'global') => {
     currentSkillDocContent.value = ''
     loadingDoc.value = true
 
-    const modal = document.getElementById('skill_doc_modal') as HTMLDialogElement
-    if (modal) modal.showModal()
+    skillDocModal.value?.showModal()
 
     try {
         let content = null
@@ -382,7 +384,7 @@ const openSkillDoc = async (skill: any, type: 'agent' | 'global') => {
         </div>
 
         <!-- Skill Doc Modal -->
-        <dialog id="skill_doc_modal" class="modal">
+        <dialog ref="skillDocModal" class="modal">
             <div class="modal-box w-11/12 max-w-4xl bg-base-100 p-0 overflow-hidden flex flex-col h-[80vh]">
                 <div class="p-4 border-b border-base-300 flex justify-between items-center bg-base-200/50">
                     <h3 class="font-bold text-lg flex items-center gap-2">

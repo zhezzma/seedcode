@@ -1,4 +1,11 @@
-﻿# 设置控制台编码为 UTF-8 以支持 emoji
+﻿param(
+    # 可选部署目录：默认留空（仅输出到 dist-windows-client），绝不默认撞 package-desktop.ps1 的
+    # bundled 部署目录（D:\Applications\seedcode）；传 -DeployDir 或在环境变量/.env 中设 SEEDCODE_CLIENT_DEPLOY_DIR 时才部署
+    [string]$DeployDir = ""
+)
+$ErrorActionPreference = 'Stop'
+
+# 设置控制台编码为 UTF-8 以支持 emoji
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
 
@@ -14,6 +21,11 @@ if (Test-Path $envFile) {
             [Environment]::SetEnvironmentVariable($matches[1].Trim(), $matches[2].Trim(), "Process")
         }
     }
+}
+
+# 加载 .env 后再回退读取 SEEDCODE_CLIENT_DEPLOY_DIR（显式 -DeployDir 参数仍优先）
+if ([string]::IsNullOrWhiteSpace($DeployDir) -and $env:SEEDCODE_CLIENT_DEPLOY_DIR) {
+    $DeployDir = $env:SEEDCODE_CLIENT_DEPLOY_DIR
 }
 
 # 检查 MSVC C++ 构建工具 (link.exe / cl.exe)，缺失会导致 Tauri 链接失败
@@ -59,8 +71,8 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
-# 3. 收集构建产物
-$distDir = "$projectRoot\dist-windows"
+# 3. 收集构建产物（独立输出目录，避免与 package-desktop.ps1 的 dist-windows 冲突）
+$distDir = "$projectRoot\dist-windows-client"
 if (Test-Path $distDir) { Remove-Item $distDir -Recurse -Force }
 New-Item -ItemType Directory -Path $distDir | Out-Null
 
@@ -94,25 +106,27 @@ if (Test-Path $exeSource) {
     Copy-Item $exeSource "$portableDir\seedcode.exe"
     
     # 如果有外部依赖 DLL (如 OpenSSL/WebView2Loader)，通常也在同级目录，一并复制
-    # 这里简单起见，复制同级所有 .dll 和 .json 资源 (如果有)
+    # 注意：纯客户端绝不盲拷 target\release\resources（避免把 package-desktop.ps1 的服务端残留带进客户端包）
     Get-ChildItem "$projectRoot\src-tauri\target\release" -Filter "*.dll" | Copy-Item -Destination $portableDir
-    Get-ChildItem "$projectRoot\src-tauri\target\release" -Filter "resources" | Copy-Item -Destination $portableDir -Recurse
     
     Write-Host "   [便携版] $portableDir"
     
-    # 4. 部署到指定目录 (D:\Applications\seedcode)
-    $deployDir = "D:\Applications\seedcode"
-    if (-not (Test-Path $deployDir)) {
-        New-Item -ItemType Directory -Path $deployDir -Force | Out-Null
+    # 4. 可选部署（仅显式指定 -DeployDir 或 SEEDCODE_CLIENT_DEPLOY_DIR 时执行）
+    if (-not [string]::IsNullOrWhiteSpace($DeployDir)) {
+        if (-not (Test-Path $DeployDir)) {
+            New-Item -ItemType Directory -Path $DeployDir -Force | Out-Null
+        }
+        Write-Host "`n🚀 正在部署到: $DeployDir ..."
+        Copy-Item "$portableDir\*" -Destination $DeployDir -Recurse -Force
+        Write-Host "✅ 部署成功！" -ForegroundColor Green
+    } else {
+        Write-Host "`nℹ️  未指定 -DeployDir，跳过部署（如需部署请传 -DeployDir <路径>，勿与 bundled 目录混用）。" -ForegroundColor DarkGray
     }
     
-    Write-Host "`n🚀 正在部署到: $deployDir ..."
-    # 复制便携版的所有内容到部署目录
-    Copy-Item "$portableDir\*" -Destination $deployDir -Recurse -Force
-    Write-Host "✅ 部署成功！" -ForegroundColor Green
-    
 } else {
-    Write-Host "   ⚠️  未找到主程序 exe，可能构建失败或路径不匹配。" -ForegroundColor Yellow
+    Write-Host "   ❌ 未找到主程序 exe，可能构建失败或路径不匹配。" -ForegroundColor Red
+    Pause
+    exit 1
 }
 
 Write-Host "`n✅ 所有过程完成！产物目录: $distDir" -ForegroundColor Green

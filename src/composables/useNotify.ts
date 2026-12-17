@@ -105,17 +105,13 @@ export const triggerNotify = (title: string, body: string, sessionKey: string) =
         // 前端不再重复弹通知，仅非 Tauri 浏览器环境使用 Web Notification。
         if (isTauri) return
 
-        if (!('Notification' in window)) {
-            showInAppNotification(title, body, sessionKey)
-        }
-        else if (Notification.permission === 'granted') {
+        if ('Notification' in window && Notification.permission === 'granted') {
             showNativeNotification(title, body, sessionKey)
+            return
         }
-        else if (Notification.permission === 'denied') {
-            showInAppNotification(title, body, sessionKey)
-        }
-        else {
-            showInAppNotification(title, body, sessionKey)
+
+        showInAppNotification(title, body, sessionKey)
+        if ('Notification' in window && Notification.permission === 'default') {
             void Notification.requestPermission()
         }
     } catch (error) {

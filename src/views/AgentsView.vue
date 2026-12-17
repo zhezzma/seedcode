@@ -113,7 +113,7 @@ watch(() => [agentsState.agentsList, route.query.agentId], ([agentsList, current
         </div>
 
         <!-- Add Modal -->
-        <AgentFormModal :show="showAddModal" mode="add" @close="showAddModal = false" @saved="handleAgentCreated" />
+        <AgentFormModal v-if="showAddModal" :show="showAddModal" mode="add" @close="showAddModal = false" @saved="handleAgentCreated" />
     </div>
 </template>
 

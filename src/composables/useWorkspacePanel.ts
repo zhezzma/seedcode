@@ -32,6 +32,10 @@ function clampPersistedHeight(h: number, min: number): number {
     return Math.max(min, Math.min(max, rounded))
 }
 
+function resolvePersistedHeight(raw: unknown, fallback: number, min: number): number {
+    return clampPersistedHeight(typeof raw === 'number' && Number.isFinite(raw) ? raw : fallback, min)
+}
+
 function persistPanel(patch: Partial<{
     open: boolean
     width: number
@@ -68,7 +72,7 @@ export function useWorkspacePanel() {
         }),
         activeTab: computed(() => {
             const tab = store.workspacePanel.tab
-            return tab === 'files' || tab === 'git' ? tab : 'agent'
+            return tab === 'git' || tab === 'agent' ? tab : 'files'
         }),
 
         open() { persistPanel({ open: true }) },
@@ -83,20 +87,15 @@ export function useWorkspacePanel() {
 
         setTab(tab: 'files' | 'git' | 'agent') { persistPanel({ tab }) },
 
-        // 提交历史区高度：getter clamp 兼底旧持久化数据里的非法值（缺键/null 走默认）。
-        historyHeight: computed(() => {
-            const h = store.workspacePanel.historyHeight
-            return clampPersistedHeight(typeof h === 'number' ? h : HISTORY_DEFAULT_HEIGHT, HISTORY_MIN_HEIGHT)
-        }),
+        // 提交历史区 / Files tab Agent 配置区高度：getter clamp 兼底旧持久化数据里的非法值（缺键/null 走默认）。
+        historyHeight: computed(() =>
+            resolvePersistedHeight(store.workspacePanel.historyHeight, HISTORY_DEFAULT_HEIGHT, HISTORY_MIN_HEIGHT)),
         setHistoryHeight(h: number) {
             persistPanel({ historyHeight: clampPersistedHeight(h, HISTORY_MIN_HEIGHT) })
         },
 
-        // Files tab Agent 配置区高度：与 history 区同规格，getter clamp 兼底旧持久化数据。
-        agentFilesHeight: computed(() => {
-            const h = store.workspacePanel.agentFilesHeight
-            return clampPersistedHeight(typeof h === 'number' ? h : AGENT_FILES_DEFAULT_HEIGHT, AGENT_FILES_MIN_HEIGHT)
-        }),
+        agentFilesHeight: computed(() =>
+            resolvePersistedHeight(store.workspacePanel.agentFilesHeight, AGENT_FILES_DEFAULT_HEIGHT, AGENT_FILES_MIN_HEIGHT)),
         setAgentFilesHeight(h: number) {
             persistPanel({ agentFilesHeight: clampPersistedHeight(h, AGENT_FILES_MIN_HEIGHT) })
         },

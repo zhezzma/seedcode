@@ -55,4 +55,26 @@ test('Markdown 绝对路径图片走 fetchRawFile absolute scope 拉取后替换
   // catch 若不区分中止与真失败会把存活 wrapper 静默移除（图片确定性消失）
   assert.match(markdownRendererSource, /catch \{[\s\S]*?if \(abort\.signal\.aborted\) return[\s\S]*?wrapper\.remove\(\)/,
     'catch 必须先查中止再决定移除（中止≠拉取失败）')
+  // 按 diskPath 复用在途 Promise，不再每帧在 hydrateAbsoluteImages 内无条件 abort
+  assert.match(markdownRendererSource, /const absoluteImageInflight = new Map<string, Promise<string>>\(\)/)
+  const hydrateBlock = markdownRendererSource.slice(
+    markdownRendererSource.indexOf('const hydrateAbsoluteImages ='),
+    markdownRendererSource.indexOf('const handleContentClick ='),
+  )
+  assert.doesNotMatch(hydrateBlock, /absoluteImageAbort\?\.abort\(\)/,
+    'hydrateAbsoluteImages 不得每帧无条件中止在途图片请求')
+  // 下载按钮移除常驻 backdrop-filter 合成层开销
+  assert.doesNotMatch(markdownRendererSource, /backdrop-filter:\s*blur/)
+})
+
+test('apiBaseUrl 切换后以 force=true 强制重渲染并重建 DOM，防止同 HTML 早退丢图', () => {
+  assert.match(markdownRendererSource, /const setRenderedHtml = async \(html: string, seq: number, force = false\) =>/)
+  assert.match(markdownRendererSource, /if \(!force && resolved === renderedHtml\.value && pendingDetachedMedia === null && pendingCarouselState === null\)/)
+  assert.match(markdownRendererSource, /if \(force && resolved === renderedHtml\.value\) \{[\s\S]*?renderedHtml\.value = ''[\s\S]*?await nextTick\(\)/)
+  assert.match(markdownRendererSource, /const renderContent = async \(text: string, force = false\) =>/)
+  assert.match(markdownRendererSource, /await setRenderedHtml\(syncHtml,\s*seq,\s*force\)/)
+  assert.match(
+    markdownRendererSource,
+    /watch\(\(\) => settings\.apiBaseUrl[\s\S]*?resetAbsoluteImages\(\)[\s\S]*?void renderContent\(props\.content,\s*true\)/,
+  )
 })

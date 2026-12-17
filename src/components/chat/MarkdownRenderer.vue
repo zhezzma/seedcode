@@ -231,11 +231,11 @@ const getCarouselLabels = () => ({
 let pendingDetachedMedia: DetachedMedia[] | null = null
 let pendingCarouselState: Map<string, number> | null = null
 
-const setRenderedHtml = async (html: string, seq: number) => {
+const setRenderedHtml = async (html: string, seq: number, force = false) => {
     const resolved = resolveMarkdownResourceUrls(html, settings.apiBaseUrl)
     // v-html 值未变化且无在途暂存时直接早退：Vue 不会重绘 DOM，若贸然先摘除
     // 播放器 wrapper，后续 enhanceRenderedMedia 找不到 <a> 可升级，播放器凭空消失
-    if (resolved === renderedHtml.value && pendingDetachedMedia === null && pendingCarouselState === null) {
+    if (!force && resolved === renderedHtml.value && pendingDetachedMedia === null && pendingCarouselState === null) {
         return
     }
     // 摘除必须在 v-html 重写前（旧 DOM 还在）；新 DOM 升级完成后移植回来。
@@ -247,6 +247,14 @@ const setRenderedHtml = async (html: string, seq: number) => {
     }
     if (pendingDetachedMedia === null) {
         pendingDetachedMedia = detachMediaWrappers()
+    }
+    // force=true 且 resolved 未变（如仅含 data-absolute-src 绝对路径图片，切换
+    // apiBaseUrl 后占位 HTML 字符串一致，但旧 DOM 里已写入已撤销的 blob: 或失败被删）：
+    // 先置空再恢复，迫使 Vue 重建 DOM，清空旧失效 blob: 并允许后续重新 hydrate
+    if (force && resolved === renderedHtml.value) {
+        renderedHtml.value = ''
+        await nextTick()
+        if (seq !== renderSeq) return
     }
     renderedHtml.value = resolved
     await nextTick()
@@ -270,45 +278,72 @@ const setRenderedHtml = async (html: string, seq: number) => {
  *  不出裂图。objectURL 按 path 缓存：流式重渲染 v-html 重建 DOM，同路径不
  *  重拉；卸载统一 revoke。AbortController 只作废在途拉取（缓存值不受影响）。 */
 const absoluteImageObjectUrls = new Map<string, string>()
+const absoluteImageInflight = new Map<string, Promise<string>>()
 let absoluteImageAbort: AbortController | null = null
+
+const resetAbsoluteImages = () => {
+    absoluteImageAbort?.abort()
+    absoluteImageAbort = null
+    absoluteImageInflight.clear()
+    for (const u of absoluteImageObjectUrls.values()) URL.revokeObjectURL(u)
+    absoluteImageObjectUrls.clear()
+}
+
+const loadAbsoluteImage = (diskPath: string, abort: AbortController): Promise<string> => {
+    const existing = absoluteImageInflight.get(diskPath)
+    if (existing) return existing
+    const task = (async () => {
+        // 预览大小硬顶与 ToolInvocation / WorkspaceFileView 媒体分支一致；
+        // 超限/不存在抛错 → catch → 静默移除
+        const blob = await fetchRawFile('', diskPath, 'absolute', abort.signal, {
+            maxBytes: 64 * 1024 * 1024,
+        })
+        if (abort.signal.aborted) {
+            throw new DOMException('Aborted', 'AbortError')
+        }
+        const url = URL.createObjectURL(blob)
+        absoluteImageObjectUrls.set(diskPath, url)
+        return url
+    })().finally(() => {
+        if (absoluteImageInflight.get(diskPath) === task) {
+            absoluteImageInflight.delete(diskPath)
+        }
+    })
+    absoluteImageInflight.set(diskPath, task)
+    return task
+}
 
 const hydrateAbsoluteImages = async () => {
     const container = contentElement.value
     if (!container) return
     const targets = Array.from(container.querySelectorAll<HTMLImageElement>('img[data-absolute-src]'))
     if (targets.length === 0) return
-    absoluteImageAbort?.abort()
-    const abort = new AbortController()
-    absoluteImageAbort = abort
-    for (const image of targets) {
+    if (!absoluteImageAbort || absoluteImageAbort.signal.aborted) {
+        absoluteImageAbort = new AbortController()
+    }
+    const abort = absoluteImageAbort
+    await Promise.all(targets.map(async (image) => {
         // 属性值已由 resolveMarkdownResourceUrls 剥百分号编码（浏览器解析时还原
         // 实体），此处拿到的就是 raw 端点直接可查的磁盘路径
         const diskPath = image.getAttribute('data-absolute-src')
-        if (!diskPath) continue
+        if (!diskPath) return
         let url = absoluteImageObjectUrls.get(diskPath)
         if (!url) {
             try {
-                // 预览大小硬顶与 ToolInvocation / WorkspaceFileView 媒体分支一致；
-                // 超限/不存在抛错 → catch → 静默移除
-                const blob = await fetchRawFile('', diskPath, 'absolute', abort.signal, {
-                    maxBytes: 64 * 1024 * 1024,
-                })
+                url = await loadAbsoluteImage(diskPath, abort)
                 if (abort.signal.aborted) return
-                url = URL.createObjectURL(blob)
-                absoluteImageObjectUrls.set(diskPath, url)
             } catch {
-                // 中止≠拉取失败：新一轮渲染已接管（挂载期 watch immediate 与
-                // onMounted 双发 renderContent，v-html 同值不重建 DOM，旧轮 fetch
-                // 以 AbortError 拒绝但元素仍存活）——退出不动 DOM，由新轮接管
+                // 中止≠拉取失败：卸载或切换 apiBaseUrl 中止在途请求时退出不动 DOM，
+                // 避免把仍存活的节点误移除
                 if (abort.signal.aborted) return
                 // 拉不到就不显示（不能显示就不显示）：已包装的连 wrapper 一起移除
                 const wrapper = image.closest('.markdown-image-preview')
                 if (wrapper) wrapper.remove()
                 else image.remove()
-                continue
+                return
             }
         }
-        if (abort.signal.aborted) return
+        if (abort.signal.aborted || !image.isConnected) return
         image.src = url
         // 占位 1x1 已被 enhance 记过尺寸；真图加载后重记并修正 aspect-ratio
         // （同 enhanceRenderedImages 的 load 监听逻辑）
@@ -317,7 +352,7 @@ const hydrateAbsoluteImages = async () => {
             const fresh = reservedImageStyle(image.currentSrc || image.src)
             image.style.aspectRatio = fresh ? fresh.aspectRatio : ''
         }, { once: true })
-    }
+    }))
 }
 
 const handleContentClick = (event: MouseEvent) => {
@@ -375,13 +410,13 @@ const handleContentKeydown = (event: KeyboardEvent) => {
     openLightbox(image.currentSrc || image.src)
 }
 
-const renderContent = async (text: string) => {
+const renderContent = async (text: string, force = false) => {
     const seq = ++renderSeq
     const normalizedText = text || ''
     try {
         // 先同步渲染确保立即可见；无待渲染 mermaid 图表时单次渲染直接结束
         const syncHtml = md.renderSync(normalizedText)
-        await setRenderedHtml(syncHtml, seq)
+        await setRenderedHtml(syncHtml, seq, force)
         if (seq !== renderSeq || !syncHtml.includes('mermaid-loading')) return
 
         // 仅含待渲染 mermaid 图表时按需异步渲染，直接消费 syncHtml 并在 await 后丢弃过期结果
@@ -410,10 +445,8 @@ watch(() => settings.apiBaseUrl, (newBase, oldBase) => {
     if (oldBase !== undefined && oldBase !== newBase) {
         cancelScheduledRender()
         ++renderSeq
-        absoluteImageAbort?.abort()
-        for (const u of absoluteImageObjectUrls.values()) URL.revokeObjectURL(u)
-        absoluteImageObjectUrls.clear()
-        void renderContent(props.content)
+        resetAbsoluteImages()
+        void renderContent(props.content, true)
     }
 })
 
@@ -432,9 +465,7 @@ onUnmounted(() => {
     disposeDetachedMedia(pendingDetachedMedia)
     pendingDetachedMedia = null
     pendingCarouselState = null
-    absoluteImageAbort?.abort()
-    for (const u of absoluteImageObjectUrls.values()) URL.revokeObjectURL(u)
-    absoluteImageObjectUrls.clear()
+    resetAbsoluteImages()
 })
 </script>
 
@@ -501,8 +532,7 @@ onUnmounted(() => {
     border: 1px solid rgb(255 255 255 / 20%);
     border-radius: 9999px;
     color: white;
-    background: rgb(0 0 0 / 40%);
-    backdrop-filter: blur(4px);
+    background: rgb(0 0 0 / 60%);
     cursor: pointer;
     transition: opacity 0.2s, background-color 0.2s;
 }
@@ -513,7 +543,7 @@ onUnmounted(() => {
 }
 
 .markdown-body :deep([data-markdown-image-download]:hover) {
-    background: rgb(0 0 0 / 60%);
+    background: rgb(0 0 0 / 75%);
 }
 
 @media (min-width: 768px) {

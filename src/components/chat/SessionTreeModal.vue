@@ -51,17 +51,38 @@ const rows = computed<TreeRow[]>(() => {
     // 当前分支（leaf → root）路径
     const activePathIds = new Set<string>()
     let cursor = props.leafId ?? null
-    while (cursor) {
+    while (cursor && !activePathIds.has(cursor)) {
         activePathIds.add(cursor)
         cursor = entryById.get(cursor)?.parentId ?? null
     }
 
     const output: TreeRow[] = []
 
-    const visit = (node: SessionTreeEntry, gutters: boolean[], isLast: boolean, depth: number) => {
-        let prefix = ''
-        for (const hasNext of gutters) prefix += hasNext ? '│  ' : '   '
-        if (depth > 0) prefix += isLast ? '└─ ' : '├─ '
+    type StackFrame = {
+        node: SessionTreeEntry
+        gutterPrefix: string
+        isLast: boolean
+        depth: number
+    }
+    const stack: StackFrame[] = []
+    const visited = new Set<string>()
+    const roots = childrenByParent.get(null) ?? []
+    for (let i = roots.length - 1; i >= 0; i--) {
+        stack.push({
+            node: roots[i],
+            gutterPrefix: '',
+            isLast: i === roots.length - 1,
+            depth: 0,
+        })
+    }
+
+    while (stack.length > 0) {
+        const { node, gutterPrefix, isLast, depth } = stack.pop()!
+        if (visited.has(node.id)) continue
+        visited.add(node.id)
+        const prefix = depth > 0
+            ? `${gutterPrefix}${isLast ? '└─ ' : '├─ '}`
+            : ''
 
         output.push({
             entry: node,
@@ -70,17 +91,22 @@ const rows = computed<TreeRow[]>(() => {
             isOnActivePath: activePathIds.has(node.id),
         })
 
-        const children = childrenByParent.get(node.id) ?? []
-        children.forEach((child, i) => {
-            const childIsLast = i === children.length - 1
-            visit(child, depth > 0 ? [...gutters, !isLast] : gutters, childIsLast, depth + 1)
-        })
+        const children = childrenByParent.get(node.id)
+        if (children && children.length > 0) {
+            const nextGutterPrefix = depth > 0
+                ? `${gutterPrefix}${!isLast ? '│  ' : '   '}`
+                : gutterPrefix
+            for (let i = children.length - 1; i >= 0; i--) {
+                if (visited.has(children[i].id)) continue
+                stack.push({
+                    node: children[i],
+                    gutterPrefix: nextGutterPrefix,
+                    isLast: i === children.length - 1,
+                    depth: depth + 1,
+                })
+            }
+        }
     }
-
-    const roots = childrenByParent.get(null) ?? []
-    roots.forEach((root, i) => {
-        visit(root, [], i === roots.length - 1, 0)
-    })
 
     return output
 })
@@ -128,7 +154,7 @@ const onRowClick = (row: TreeRow) => {
 <template>
     <Teleport to="body">
         <Transition name="session-tree-fade">
-            <dialog v-if="open" class="modal modal-open z-[210]">
+            <dialog v-if="open" open class="modal modal-open z-[210]">
                 <button class="modal-backdrop" type="button"
                     :aria-label="$t('common.close')" @click="emit('close')"></button>
 

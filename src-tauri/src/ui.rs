@@ -26,25 +26,41 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use tauri::http::{Response, StatusCode};
 
-/// 扩展名 → Content-Type，逐项对齐 web-static.ts MIME_TYPES（缺省 application/octet-stream）。
+/// 扩展名（不含前导点）→ Content-Type，ASCII 大小写不敏感，逐项对齐 web-static.ts MIME_TYPES
+/// （缺省 application/octet-stream）。
 fn web_mime(ext: &str) -> &'static str {
-    match ext {
-        ".html" => "text/html; charset=utf-8",
-        ".js" | ".mjs" => "text/javascript; charset=utf-8",
-        ".css" => "text/css; charset=utf-8",
-        ".json" | ".map" => "application/json; charset=utf-8",
-        ".svg" => "image/svg+xml",
-        ".png" => "image/png",
-        ".jpg" | ".jpeg" => "image/jpeg",
-        ".gif" => "image/gif",
-        ".webp" => "image/webp",
-        ".ico" => "image/x-icon",
-        ".woff" => "font/woff",
-        ".woff2" => "font/woff2",
-        ".ttf" => "font/ttf",
-        ".txt" => "text/plain; charset=utf-8",
-        ".wasm" => "application/wasm",
-        _ => "application/octet-stream",
+    if ext.eq_ignore_ascii_case("html") {
+        "text/html; charset=utf-8"
+    } else if ext.eq_ignore_ascii_case("js") || ext.eq_ignore_ascii_case("mjs") {
+        "text/javascript; charset=utf-8"
+    } else if ext.eq_ignore_ascii_case("css") {
+        "text/css; charset=utf-8"
+    } else if ext.eq_ignore_ascii_case("json") || ext.eq_ignore_ascii_case("map") {
+        "application/json; charset=utf-8"
+    } else if ext.eq_ignore_ascii_case("svg") {
+        "image/svg+xml"
+    } else if ext.eq_ignore_ascii_case("png") {
+        "image/png"
+    } else if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") {
+        "image/jpeg"
+    } else if ext.eq_ignore_ascii_case("gif") {
+        "image/gif"
+    } else if ext.eq_ignore_ascii_case("webp") {
+        "image/webp"
+    } else if ext.eq_ignore_ascii_case("ico") {
+        "image/x-icon"
+    } else if ext.eq_ignore_ascii_case("woff") {
+        "font/woff"
+    } else if ext.eq_ignore_ascii_case("woff2") {
+        "font/woff2"
+    } else if ext.eq_ignore_ascii_case("ttf") {
+        "font/ttf"
+    } else if ext.eq_ignore_ascii_case("txt") {
+        "text/plain; charset=utf-8"
+    } else if ext.eq_ignore_ascii_case("wasm") {
+        "application/wasm"
+    } else {
+        "application/octet-stream"
     }
 }
 
@@ -182,12 +198,17 @@ pub fn serve_from_web_dir(web_dir: Option<&Path>, raw_path: &str) -> Response<Co
     // 遇 `..` 段直接拒绝走 404/SPA 分支，不像 TS 侧那样把 /static/../x 解析成真实路径，
     // 防止变形路径绕过长缓存判定）
     if let Some(file) = resolve_web_file(web_dir, &decoded) {
-        let ext = file
+        let mime = file
             .extension()
-            .map(|e| format!(".{}", e.to_string_lossy()))
-            .unwrap_or_default();
-        let mime = web_mime(&ext);
-        let cache_control = if file.starts_with(web_dir.join("static")) {
+            .and_then(|e| e.to_str())
+            .map(web_mime)
+            .unwrap_or("application/octet-stream");
+        let cache_control = if file
+            .strip_prefix(web_dir)
+            .ok()
+            .and_then(|rel| rel.components().next())
+            .is_some_and(|c| c == std::path::Component::Normal(std::ffi::OsStr::new("static")))
+        {
             "public, max-age=31536000, immutable"
         } else {
             "no-cache"
@@ -275,6 +296,19 @@ mod tests {
         assert_eq!(header(&resp, "x-content-type-options"), "nosniff");
         assert_eq!(resp.body().as_ref(), b"<svg/>");
         let _ = std::fs::remove_dir_all(&_root);
+    }
+
+    #[test]
+    fn serves_uppercase_extension_with_case_insensitive_mime() {
+        let (root, web) = temp_web("upper-mime");
+        std::fs::write(web.join("logo.PNG"), b"\x89PNG").unwrap();
+        let resp = serve_from_web_dir(Some(&web), "/logo.PNG");
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(header(&resp, "content-type"), "image/png");
+        assert_eq!(web_mime("PNG"), "image/png");
+        assert_eq!(web_mime("Js"), "text/javascript; charset=utf-8");
+        assert_eq!(web_mime("WOFF2"), "font/woff2");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

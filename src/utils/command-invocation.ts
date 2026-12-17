@@ -6,10 +6,19 @@
 export const DELIVERY_COMMANDS = ['follow-up', 'steer', 'abort'] as const
 
 /**
- * busy 时仍放行走 /chat 的命令白名单（其余已知命令 busy 不可用）。
- * 投递类命令不在此列（见 DELIVERY_COMMANDS）；各扩展的运行期控制均走独立扩展路由，故白名单为空。
+ * 判断一条输入是否命中「资源命令」（prompt 模板 / skill）：
+ * busy 期间资源命令与普通文本同交互（走 steer / follow-up），不触发「运行中不可用」拦截。
  */
-export const BUSY_ALLOWED_COMMANDS = [] as const
+export function isResourceCommand(
+    text: string,
+    commands: readonly { name: string; source?: string }[] | null,
+): boolean {
+    if (!commands || commands.length === 0) return false
+    const trimmed = text.trimStart()
+    if (!trimmed.startsWith('/')) return false
+    const name = (trimmed.slice(1).split(/\s+/)[0] || '').toLowerCase()
+    return commands.some(cmd => cmd.name.toLowerCase() === name && (cmd.source === 'prompt' || cmd.source === 'skill'))
+}
 
 /**
  * 判断一条用户消息是否会被后端按「命令」处理（而非作为普通 prompt 发给模型）。

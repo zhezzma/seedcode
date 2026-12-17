@@ -9,7 +9,7 @@
  * 连接/断开（乐观开关 + 失败回滚）、工具抽屉（请求代次保护）、
  * OAuth 授权引导（openExternalLink + 按服务器轮询单点状态直至收敛）。
  */
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
     ServerStackIcon,
@@ -74,6 +74,16 @@ const loadError = ref('')
 
 // 弹窗：null=关闭；{ mode:'new' } 新增；{ mode:'edit', item } 编辑
 const editing = ref<{ mode: 'new'; item?: undefined } | { mode: 'edit'; item: McpServerItem } | null>(null)
+const editorDialogRef = ref<HTMLDialogElement | null>(null)
+const toolsDialogRef = ref<HTMLDialogElement | null>(null)
+const resourcesDialogRef = ref<HTMLDialogElement | null>(null)
+const promptsDialogRef = ref<HTMLDialogElement | null>(null)
+
+function focusDialog(dialogRef: { value: HTMLDialogElement | null }) {
+    void nextTick(() => {
+        dialogRef.value?.focus()
+    })
+}
 const form = ref<McpServerForm>(emptyForm())
 const saving = ref(false)
 const formErrors = ref<McpFormErrorKey[]>([])
@@ -114,8 +124,13 @@ const resourcesLoading = ref(false)
 let resourcesSeq = 0
 /** 已展开读取内容的资源（uri → 内容 JSON 文本）。 */
 const resourceContents = ref<Record<string, string>>({})
-/** 已订阅的资源 uri 集合（本地跟踪；不持久化）。 */
+/** 已订阅的资源集合（键为 `${serverId}\0${uri}`，跨服务器隔离；本地跟踪不持久化）。 */
 const subscribedUris = ref<Set<string>>(new Set())
+const subscribeKey = (serverId: string, uri: string) => `${serverId}\0${uri}`
+const isSubscribed = (uri: string) => {
+    const id = resourcesTarget.value?.id
+    return id ? subscribedUris.value.has(subscribeKey(id, uri)) : false
+}
 
 // ─── 提示抽屉 ────────────────────────────────────────────
 
@@ -138,8 +153,16 @@ let promptsSeq = 0
 /** 当前展开参数表单的 prompt 名与已渲染结果（name → messages JSON）。 */
 const promptArgInputs = ref<Record<string, Record<string, string>>>({})
 const promptResults = ref<Record<string, string>>({})
-/** 参数补全候选（`<promptName>/<argName>` → values）。 */
+/** 参数补全候选缓存（`${serverId}/${promptName}/${argName}/${value}` → values）。 */
 const completionCache = new Map<string, string[]>()
+/** 按字段（`${promptName}/${argName}`）防抖计时器与请求代次。 */
+const completionTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const completionSeqs = new Map<string, number>()
+
+function clearCompletionTimers() {
+    for (const timer of completionTimers.values()) clearTimeout(timer)
+    completionTimers.clear()
+}
 
 // ─── 服务器日志（notifications/message）─────────────────
 
@@ -203,12 +226,14 @@ function openNew() {
     form.value = emptyForm()
     formErrors.value = []
     editing.value = { mode: 'new' }
+    focusDialog(editorDialogRef)
 }
 
 function openEdit(item: McpServerItem) {
     form.value = formFromItem(item)
     formErrors.value = []
     editing.value = { mode: 'edit', item }
+    focusDialog(editorDialogRef)
 }
 
 function closeEdit() {
@@ -218,7 +243,9 @@ function closeEdit() {
 function setTransportKind(kind: 'stdio' | 'http') {
     if (form.value.transportKind === kind) return
     form.value.transportKind = kind
-    // 切换传输类型后清掉属于旧类型的错误键（url ↔ command）
+    // 切换传输类型时清空旧传输的未知字段透传，避免 stdio ↔ http 残留脏字段
+    form.value.extraTransport = {}
+    // 切换传输类型后清掉属于旧类型的错误键（url / 鉴权 ↔ command）
     formErrors.value = errorsForTransportKind(form.value, formErrors.value)
 }
 
@@ -277,12 +304,21 @@ async function toggleEnabled(item: McpServerItem) {
     item.enabled = next // 乐观更新，失败回滚（对齐 ExtensionsView）
     try {
         await apiPut(`/api/mcp/servers/${encodeURIComponent(item.id)}`, { enabled: next })
-        await loadServers(true)
-        // 后端对启停变更是异步 reconcile（断开/重连不阻塞 PUT 返回），PUT 后立刻拉到的
-        // 快照可能还是旧状态（如刚禁用仍显示 connected）：立即单查一次 + 起轮询跟到收敛
-        //（pollServerOnce 对非 converging/auth 状态会自行停表，不会多转）
-        await pollServerOnce(item.id)
-        startPolling(item.id)
+        // 后端对启停变更是异步 reconcile（断开/重连不阻塞 PUT 返回）：
+        // 先单查一次（不必全量 loadServers(true)）；若因 pollingInFlight 跳过未刷新，
+        // 或快照尚未收敛到目标态（停用时仍 connected / 启用时仍 idle/disconnected/disabled），
+        // 再启动轮询跟进直至收敛。
+        const refreshed = await pollServerOnce(item.id)
+        const latest = servers.value.find((s) => s.id === item.id)
+        const currentState: string | undefined = latest?.state
+        const notConverged = !refreshed
+            || (latest !== undefined && (
+                needsAuthPolling(latest)
+                || needsConvergePolling(latest)
+                || (!next && currentState === 'connected')
+                || (next && (currentState === 'idle' || currentState === 'disconnected' || currentState === 'disabled'))
+            ))
+        if (notConverged) startPolling(item.id)
     } catch {
         item.enabled = previous
     }
@@ -326,8 +362,8 @@ function stopAllPolling() {
     for (const serverId of [...pollTimers.keys()]) stopPolling(serverId)
 }
 
-async function pollServerOnce(serverId: string, opts?: { restartTimer?: boolean }) {
-    if (!alive || pollingInFlight.has(serverId)) return
+async function pollServerOnce(serverId: string, opts?: { restartTimer?: boolean }): Promise<boolean> {
+    if (!alive || pollingInFlight.has(serverId)) return false
     pollingInFlight.add(serverId)
     try {
         // 单点查询，避免全量列表覆盖用户正在操作的列表状态
@@ -335,12 +371,12 @@ async function pollServerOnce(serverId: string, opts?: { restartTimer?: boolean 
             `/api/mcp/servers/${encodeURIComponent(serverId)}`,
             true,
         )
-        if (!alive) return
+        if (!alive) return false
         const item = res?.server
         if (!item) {
             stopPolling(serverId) // 服务器被删：停轮询并全量刷新
             await loadServers(true)
-            return
+            return true
         }
         const index = servers.value.findIndex((s) => s.id === serverId)
         if (index >= 0) servers.value[index] = item
@@ -350,8 +386,10 @@ async function pollServerOnce(serverId: string, opts?: { restartTimer?: boolean 
         // openAuthorization 800ms 专属循环调用时传 restartTimer: false 避免并发双轮询，
         // 且 authStarting 匹配本服务器时禁止旧在飞请求拉活轮询
         else if (opts?.restartTimer !== false && authStarting.value !== serverId) startPolling(serverId)
+        return true
     } catch {
         stopPolling(serverId)
+        return false
     } finally {
         pollingInFlight.delete(serverId)
     }
@@ -458,6 +496,7 @@ async function submitCallbackUrl(item: McpServerItem) {
 
 async function openTools(item: McpServerItem) {
     toolsTarget.value = item
+    focusDialog(toolsDialogRef)
     const seq = ++toolsSeq
     toolsLoading.value = true
     tools.value = []
@@ -486,6 +525,7 @@ async function openTools(item: McpServerItem) {
 
 async function openResources(item: McpServerItem) {
     resourcesTarget.value = item
+    focusDialog(resourcesDialogRef)
     const seq = ++resourcesSeq
     resourcesLoading.value = true
     resources.value = []
@@ -530,15 +570,16 @@ async function toggleResourceContent(uri: string) {
 async function toggleSubscribe(uri: string) {
     const id = resourcesTarget.value?.id
     if (!id) return
-    const subscribing = !subscribedUris.value.has(uri)
+    const key = subscribeKey(id, uri)
+    const subscribing = !subscribedUris.value.has(key)
     try {
         await apiPost(
             `/api/mcp/servers/${encodeURIComponent(id)}/resources/${subscribing ? 'subscribe' : 'unsubscribe'}`,
             { uri },
         )
         const next = new Set(subscribedUris.value)
-        if (subscribing) next.add(uri)
-        else next.delete(uri)
+        if (subscribing) next.add(key)
+        else next.delete(key)
         subscribedUris.value = next
     } catch {
         // api-client 已弹 toast
@@ -547,14 +588,22 @@ async function toggleSubscribe(uri: string) {
 
 // ─── 提示抽屉 ────────────────────────────────────────────────────
 
+function closePrompts() {
+    promptsTarget.value = null
+    clearCompletionTimers()
+}
+
 async function openPrompts(item: McpServerItem) {
     promptsTarget.value = item
+    focusDialog(promptsDialogRef)
     const seq = ++promptsSeq
     promptsLoading.value = true
     prompts.value = []
     promptArgInputs.value = {}
     promptResults.value = {}
     completionValues.value = {}
+    clearCompletionTimers()
+    completionSeqs.clear()
     completionCache.clear()
     try {
         const res = await apiGet<{ prompts?: McpPromptWire[] }>(
@@ -594,27 +643,41 @@ async function getPromptInDrawer(prompt: McpPromptWire) {
 /** 参数补全候选（`<promptName>/<argName>` → values）；模板经 on-input 事件异步填充，不能在模板里 await。 */
 const completionValues = ref<Record<string, string[]>>({})
 
-async function onPromptArgInput(prompt: McpPromptWire, argName: string) {
-    const key = `${prompt.name}/${argName}`
-    const cached = completionCache.get(key)
+function onPromptArgInput(prompt: McpPromptWire, argName: string) {
+    const serverId = promptsTarget.value?.id
+    if (!serverId) return
+    const fieldKey = `${prompt.name}/${argName}`
+    const prevTimer = completionTimers.get(fieldKey)
+    if (prevTimer !== undefined) {
+        clearTimeout(prevTimer)
+        completionTimers.delete(fieldKey)
+    }
+    const seq = (completionSeqs.get(fieldKey) ?? 0) + 1
+    completionSeqs.set(fieldKey, seq)
+    const value = promptArgInputs.value[prompt.name]?.[argName] ?? ''
+    const cacheKey = `${serverId}/${prompt.name}/${argName}/${value}`
+    const cached = completionCache.get(cacheKey)
     if (cached) {
-        completionValues.value = { ...completionValues.value, [key]: cached }
+        completionValues.value = { ...completionValues.value, [fieldKey]: cached }
         return
     }
-    const id = promptsTarget.value?.id
-    if (!id) return
-    try {
-        const value = promptArgInputs.value[prompt.name]?.[argName] ?? ''
-        const res = await apiPost<{ values?: string[] }>(
-            `/api/mcp/servers/${encodeURIComponent(id)}/complete`,
-            { ref: { type: 'ref/prompt', name: prompt.name }, argument: { name: argName, value } },
-        )
-        const values = res?.values ?? []
-        completionCache.set(key, values)
-        completionValues.value = { ...completionValues.value, [key]: values }
-    } catch {
-        // 不支持补全的服务器静默降级（参数输入仍可用）
-    }
+    const timer = setTimeout(async () => {
+        completionTimers.delete(fieldKey)
+        if (!alive || promptsTarget.value?.id !== serverId || completionSeqs.get(fieldKey) !== seq) return
+        try {
+            const res = await apiPost<{ values?: string[] }>(
+                `/api/mcp/servers/${encodeURIComponent(serverId)}/complete`,
+                { ref: { type: 'ref/prompt', name: prompt.name }, argument: { name: argName, value } },
+            )
+            if (!alive || promptsTarget.value?.id !== serverId || completionSeqs.get(fieldKey) !== seq) return
+            const values = res?.values ?? []
+            completionCache.set(cacheKey, values)
+            completionValues.value = { ...completionValues.value, [fieldKey]: values }
+        } catch {
+            // 不支持补全的服务器静默降级（参数输入仍可用）
+        }
+    }, 250)
+    completionTimers.set(fieldKey, timer)
 }
 
 // ─── 服务器日志 / ping / 凭据失效 ─────────────────────────────
@@ -739,6 +802,7 @@ onMounted(async () => {
 onUnmounted(() => {
     alive = false
     stopAllPolling()
+    clearCompletionTimers()
     document.removeEventListener('click', closeOpenDropdowns)
 })
 </script>
@@ -999,8 +1063,8 @@ onUnmounted(() => {
 
 
         <!-- 新增/编辑弹窗 -->
-        <dialog class="modal" :class="{ 'modal-open': editing !== null }" data-testid="mcp-editor"
-            @keydown.esc.prevent="closeEdit">
+        <dialog v-if="editing !== null" class="modal modal-open" open data-testid="mcp-editor" ref="editorDialogRef"
+            tabindex="-1" @keydown.esc.prevent="closeEdit">
             <div class="modal-box w-full max-w-lg sm:max-w-2xl">
                 <form method="dialog">
                     <button class="btn btn-sm btn-circle btn-ghost absolute right-2 top-2" :title="t('common.close')"
@@ -1517,8 +1581,8 @@ onUnmounted(() => {
         </dialog>
 
         <!-- 工具抽屉 -->
-        <dialog class="modal" :class="{ 'modal-open': toolsTarget !== null }" data-testid="mcp-tools-modal"
-            @keydown.esc.prevent="toolsTarget = null">
+        <dialog v-if="toolsTarget !== null" class="modal modal-open" open data-testid="mcp-tools-modal"
+            ref="toolsDialogRef" tabindex="-1" @keydown.esc.prevent="toolsTarget = null">
             <div class="modal-box w-full max-w-lg">
                 <form method="dialog">
                     <button class="btn btn-sm btn-circle btn-ghost absolute right-2 top-2" @click="toolsTarget = null">
@@ -1548,8 +1612,8 @@ onUnmounted(() => {
         </dialog>
 
         <!-- 资源抽屉 -->
-        <dialog class="modal" :class="{ 'modal-open': resourcesTarget !== null }" data-testid="mcp-resources-modal"
-            @keydown.esc.prevent="resourcesTarget = null">
+        <dialog v-if="resourcesTarget !== null" class="modal modal-open" open data-testid="mcp-resources-modal"
+            ref="resourcesDialogRef" tabindex="-1" @keydown.esc.prevent="resourcesTarget = null">
             <div class="modal-box w-full max-w-lg">
                 <form method="dialog">
                     <button class="btn btn-sm btn-circle btn-ghost absolute right-2 top-2" @click="resourcesTarget = null">
@@ -1573,9 +1637,9 @@ onUnmounted(() => {
                                 <div v-if="resource.mimeType" class="text-xs opacity-50">{{ resource.mimeType }}</div>
                             </div>
                             <button class="btn btn-ghost btn-xs shrink-0" :title="t('mcp.subscribe')"
-                                :class="subscribedUris.has(resource.uri) ? 'text-success' : ''"
+                                :class="isSubscribed(resource.uri) ? 'text-success' : ''"
                                 @click="toggleSubscribe(resource.uri)">
-                                <span v-if="subscribedUris.has(resource.uri)">{{ t('mcp.subscribed') }}</span>
+                                <span v-if="isSubscribed(resource.uri)">{{ t('mcp.subscribed') }}</span>
                                 <span v-else>{{ t('mcp.subscribe') }}</span>
                             </button>
                         </div>
@@ -1600,11 +1664,11 @@ onUnmounted(() => {
         </dialog>
 
         <!-- 提示抽屉 -->
-        <dialog class="modal" :class="{ 'modal-open': promptsTarget !== null }" data-testid="mcp-prompts-modal"
-            @keydown.esc.prevent="promptsTarget = null">
+        <dialog v-if="promptsTarget !== null" class="modal modal-open" open data-testid="mcp-prompts-modal"
+            ref="promptsDialogRef" tabindex="-1" @keydown.esc.prevent="closePrompts">
             <div class="modal-box w-full max-w-lg">
                 <form method="dialog">
-                    <button class="btn btn-sm btn-circle btn-ghost absolute right-2 top-2" @click="promptsTarget = null">
+                    <button class="btn btn-sm btn-circle btn-ghost absolute right-2 top-2" @click="closePrompts">
                         <XMarkIcon class="w-4 h-4" />
                     </button>
                 </form>
@@ -1648,10 +1712,10 @@ onUnmounted(() => {
                     </li>
                 </ul>
                 <div class="modal-action">
-                    <button class="btn" @click="promptsTarget = null">{{ t('common.close') }}</button>
+                    <button class="btn" @click="closePrompts">{{ t('common.close') }}</button>
                 </div>
             </div>
-            <form method="dialog" class="modal-backdrop" @click="promptsTarget = null">
+            <form method="dialog" class="modal-backdrop" @click="closePrompts">
                 <button>close</button>
             </form>
         </dialog>

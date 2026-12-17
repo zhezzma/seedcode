@@ -384,45 +384,323 @@ function setupMutationRoutes() {
     return counts
 }
 
-test('commit 后重拉 repos（下拉菜单 branch/dirty/ahead/head 的数据源）', async () => {
+test('commit：同仓且在 reposData 时跳过全仓 loadRepos，由 loadStatus -> syncRepoSummary 回填摘要', async () => {
     await setupSettings()
-    const counts = setupMutationRoutes()
+    const counts = { repos: 0, status: 0, log: 0, commit: 0 }
+    let committed = false
+    mockRoutes({
+        '/workspace/repos': () => {
+            counts.repos++
+            return {
+                repos: [
+                    { name: 'r1', path: 'r1', branch: 'main', head: 'old-head', dirty: 2, ahead: 0, behind: 1, error: 'stale err' },
+                ],
+            }
+        },
+        '/workspace/repo/status': () => {
+            counts.status++
+            return committed
+                ? {
+                    branch: 'main', upstream: 'origin/main', head: 'commit-head', ahead: 1, behind: 0,
+                    staged: [], unstaged: [{ path: 'b.ts', status: 'M' }], untracked: [],
+                }
+                : {
+                    branch: 'main', upstream: 'origin/main', head: 'old-head', ahead: 0, behind: 1,
+                    staged: [{ path: 'a.ts', status: 'M' }], unstaged: [{ path: 'b.ts', status: 'M' }], untracked: [],
+                }
+        },
+        '/workspace/repo/log': () => { counts.log++; return { commits: [] } },
+        '/workspace/repo/commit': () => { counts.commit++; committed = true; return { ok: true, head: 'commit-head', output: '' } },
+    })
     const { useWorkspaceGit } = await import('../src/composables/useWorkspaceGit.ts')
     const git = useWorkspaceGit()
     git.reset()
     git.currentAgentId = 'coder'
+    await git.loadRepos('coder')
+    assert.equal(git.repos.value[0].error, 'stale err')
+    await git.loadStatus('coder', 'r1')
+    assert.equal(git.repos.value[0].error, undefined, 'syncRepoSummary 成功回填后应清除残留 error')
+    const reposBefore = counts.repos
+    const statusBefore = counts.status
+    const logBefore = counts.log
     await git.commit('coder', 'r1', 'msg')
     assert.equal(counts.commit, 1)
-    assert.equal(counts.repos, 1, 'commit 必须重拉 repos，否则 RepoSelector 下拉与按钮摘要停在旧值')
-    assert.equal(counts.status, 1)
-    assert.equal(counts.log, 1)
+    assert.equal(counts.repos, reposBefore, '同仓且已在 reposData 时跳过全仓 loadRepos，避免多仓扫描')
+    assert.equal(counts.status, statusBefore + 1)
+    assert.equal(counts.log, logBefore + 1)
+    assert.equal(git.repos.value[0].head, 'commit-head', 'commit 后 repos 摘要 head 应由 syncRepoSummary 更新')
+    assert.equal(git.repos.value[0].ahead, 1, 'commit 后 repos 摘要 ahead 应更新')
+    assert.equal(git.repos.value[0].behind, 0, 'commit 后 repos 摘要 behind 应更新')
+    assert.equal(git.repos.value[0].dirty, 1, 'commit 后 repos 摘要 dirty 应按新 status 重算')
+    assert.equal(git.repos.value[0].error, undefined)
 })
 
-test('sync 后重拉 repos（pull/push 改变 ahead/behind）', async () => {
+test('sync：同仓且在 reposData 时跳过全仓 loadRepos，由 loadStatus -> syncRepoSummary 回填摘要', async () => {
     await setupSettings()
-    const counts = setupMutationRoutes()
+    const counts = { repos: 0, status: 0, log: 0, sync: 0 }
+    let synced = false
+    mockRoutes({
+        '/workspace/repos': () => {
+            counts.repos++
+            return {
+                repos: [
+                    { name: 'r1', path: 'r1', branch: 'main', head: 'local-head', dirty: 1, ahead: 2, behind: 3 },
+                ],
+            }
+        },
+        '/workspace/repo/status': () => {
+            counts.status++
+            return synced
+                ? {
+                    branch: 'main', upstream: 'origin/main', head: 'synced-head', ahead: 0, behind: 0,
+                    staged: [], unstaged: [], untracked: [],
+                }
+                : {
+                    branch: 'main', upstream: 'origin/main', head: 'local-head', ahead: 2, behind: 3,
+                    staged: [], unstaged: [{ path: 'a.ts', status: 'M' }], untracked: [],
+                }
+        },
+        '/workspace/repo/log': () => { counts.log++; return { commits: [] } },
+        '/workspace/repo/sync': () => { counts.sync++; synced = true; return { ok: true, head: 'synced-head', pulled: '', pushed: true, pushOutput: '' } },
+    })
     const { useWorkspaceGit } = await import('../src/composables/useWorkspaceGit.ts')
     const git = useWorkspaceGit()
     git.reset()
     git.currentAgentId = 'coder'
+    await git.loadRepos('coder')
+    await git.loadStatus('coder', 'r1')
+    const reposBefore = counts.repos
+    const statusBefore = counts.status
+    const logBefore = counts.log
     await git.sync('coder', 'r1')
     assert.equal(counts.sync, 1)
-    assert.equal(counts.repos, 1, 'sync 必须重拉 repos，否则下拉菜单的 ↑/↓ 徽标过期')
-    assert.equal(counts.status, 1)
-    assert.equal(counts.log, 1)
+    assert.equal(counts.repos, reposBefore, '同仓且已在 reposData 时跳过全仓 loadRepos')
+    assert.equal(counts.status, statusBefore + 1)
+    assert.equal(counts.log, logBefore + 1)
+    assert.equal(git.repos.value[0].head, 'synced-head', 'sync 后 repos 摘要 head 应更新')
+    assert.equal(git.repos.value[0].ahead, 0, 'sync 后 repos 摘要 ahead 应归零')
+    assert.equal(git.repos.value[0].behind, 0, 'sync 后 repos 摘要 behind 应归零')
+    assert.equal(git.repos.value[0].dirty, 0, 'sync 后 repos 摘要 dirty 应更新')
 })
 
-test('discard 后重拉 repos（revert/删除使 dirty 总数变化）', async () => {
+test('discard：同仓且在 reposData 时跳过全仓 loadRepos，由 loadStatus -> syncRepoSummary 回填摘要', async () => {
+    await setupSettings()
+    const counts = { repos: 0, status: 0, discard: 0 }
+    let discarded = false
+    mockRoutes({
+        '/workspace/repos': () => {
+            counts.repos++
+            return {
+                repos: [
+                    { name: 'r1', path: 'r1', branch: 'main', head: 'abc', dirty: 3, ahead: 1, behind: 0 },
+                ],
+            }
+        },
+        '/workspace/repo/status': () => {
+            counts.status++
+            return discarded
+                ? {
+                    branch: 'main', upstream: 'origin/main', head: 'abc', ahead: 1, behind: 0,
+                    staged: [{ path: 's.ts', status: 'M' }], unstaged: [], untracked: [],
+                }
+                : {
+                    branch: 'main', upstream: 'origin/main', head: 'abc', ahead: 1, behind: 0,
+                    staged: [{ path: 's.ts', status: 'M' }],
+                    unstaged: [{ path: 'a.ts', status: 'M' }],
+                    untracked: [{ path: 'u.ts', status: '?' }],
+                }
+        },
+        '/workspace/repo/discard': () => { counts.discard++; discarded = true; return { ok: true } },
+    })
+    const { useWorkspaceGit } = await import('../src/composables/useWorkspaceGit.ts')
+    const git = useWorkspaceGit()
+    git.reset()
+    git.currentAgentId = 'coder'
+    await git.loadRepos('coder')
+    await git.loadStatus('coder', 'r1')
+    const reposBefore = counts.repos
+    const statusBefore = counts.status
+    await git.discard('coder', 'r1', ['a.ts', 'u.ts'])
+    assert.equal(counts.discard, 1)
+    assert.equal(counts.repos, reposBefore, '同仓且已在 reposData 时跳过全仓 loadRepos')
+    assert.equal(counts.status, statusBefore + 1)
+    assert.equal(git.repos.value[0].head, 'abc')
+    assert.equal(git.repos.value[0].ahead, 1)
+    assert.equal(git.repos.value[0].behind, 0)
+    assert.equal(git.repos.value[0].dirty, 1, 'discard 后 repos 摘要 dirty 应减少为仅剩 staged 的 1 项')
+})
+
+test('mutation 竞态：在飞慢 loadRepos 不得回滚 mutation 后的 repos 摘要', async () => {
+    await setupSettings()
+    let reposCall = 0
+    let resolveSlowRepos: ((v: Response) => void) | null = null
+    let committed = false
+    globalThis.fetch = (async (url: string) => {
+        if (url.includes('/workspace/repos')) {
+            reposCall++
+            if (reposCall === 1) {
+                return new Response(JSON.stringify({
+                    ok: true,
+                    payload: { repos: [{ name: 'r1', path: 'r1', branch: 'main', head: 'v1', dirty: 2, ahead: 0, behind: 0 }] },
+                }), { status: 200 })
+            }
+            if (reposCall === 2) {
+                // mutation 前发起的慢 loadRepos：挂起，稍后返回旧摘要
+                return new Promise(resolve => { resolveSlowRepos = resolve })
+            }
+            // mutation 触发的新 loadRepos（reposSeq++ 作废第 2 次慢请求）：返回最新摘要
+            return new Response(JSON.stringify({
+                ok: true,
+                payload: { repos: [{ name: 'r1', path: 'r1', branch: 'main', head: 'v2', dirty: 0, ahead: 1, behind: 0 }] },
+            }), { status: 200 })
+        }
+        if (url.includes('/workspace/repo/status')) {
+            return new Response(JSON.stringify({
+                ok: true,
+                payload: committed
+                    ? { branch: 'main', upstream: 'origin/main', head: 'v2', ahead: 1, behind: 0, staged: [], unstaged: [], untracked: [] }
+                    : { branch: 'main', upstream: 'origin/main', head: 'v1', ahead: 0, behind: 0, staged: [{ path: 'a.ts', status: 'M' }], unstaged: [{ path: 'b.ts', status: 'M' }], untracked: [] },
+            }), { status: 200 })
+        }
+        if (url.includes('/workspace/repo/log')) {
+            return new Response(JSON.stringify({ ok: true, payload: { commits: [] } }), { status: 200 })
+        }
+        if (url.includes('/workspace/repo/commit')) {
+            committed = true
+            return new Response(JSON.stringify({ ok: true, payload: { ok: true, head: 'v2', output: '' } }), { status: 200 })
+        }
+        return new Response('', { status: 500 })
+    }) as any
+
+    const { useWorkspaceGit } = await import('../src/composables/useWorkspaceGit.ts')
+    const git = useWorkspaceGit()
+    git.reset()
+    git.ensureAgent('coder')
+    await git.loadRepos('coder')
+    await git.loadStatus('coder', 'r1')
+
+    // 1) mutation 前已有慢 loadRepos 在飞
+    const slowRepos = git.loadRepos('coder', { refresh: true })
+    assert.equal(git.reposLoading.value, true)
+
+    // 2) 执行 commit：由于 _reposLoading 为 true，不跳过 loadRepos（用 reposSeq++ 作废慢请求）
+    await git.commit('coder', 'r1', 'feat: v2')
+    assert.equal(reposCall, 3, '有在飞 loadRepos 时 mutation 必须触发新 loadRepos 作废旧慢响应')
+    assert.equal(git.repos.value[0].head, 'v2')
+    assert.equal(git.repos.value[0].dirty, 0)
+    assert.equal(git.repos.value[0].ahead, 1)
+
+    // 3) 慢 loadRepos 迟到返回旧摘要：必须被 reposSeq 丢弃，不得回滚
+    resolveSlowRepos!(new Response(JSON.stringify({
+        ok: true,
+        payload: { repos: [{ name: 'r1', path: 'r1', branch: 'main', head: 'v1', dirty: 2, ahead: 0, behind: 0 }] },
+    }), { status: 200 }))
+    await slowRepos
+    assert.equal(git.repos.value[0].head, 'v2', '迟到的慢 loadRepos 不得回滚 head')
+    assert.equal(git.repos.value[0].dirty, 0, '迟到的慢 loadRepos 不得回滚 dirty')
+    assert.equal(git.repos.value[0].ahead, 1, '迟到的慢 loadRepos 不得回滚 ahead')
+})
+
+test('mutation 竞态：loadStatus 期间用户切仓，兜底重拉 loadRepos 更新旧仓摘要且不回写 statusRepo', async () => {
+    await setupSettings()
+    let reposCall = 0
+    let r1StatusCall = 0
+    let resolveR1PostCommitStatus: ((v: Response) => void) | null = null
+    let committed = false
+    globalThis.fetch = (async (url: string) => {
+        if (url.includes('/workspace/repos')) {
+            reposCall++
+            return new Response(JSON.stringify({
+                ok: true,
+                payload: {
+                    repos: [
+                        committed
+                            ? { name: 'r1', path: 'r1', branch: 'main', head: 'v2', dirty: 0, ahead: 1, behind: 0 }
+                            : { name: 'r1', path: 'r1', branch: 'main', head: 'v1', dirty: 2, ahead: 0, behind: 0 },
+                        { name: 'r2', path: 'r2', branch: 'dev', head: 'r2-h', dirty: 0, ahead: 0, behind: 0 },
+                    ],
+                },
+            }), { status: 200 })
+        }
+        if (url.includes('/workspace/repo/status')) {
+            const repoParam = new URL(url).searchParams.get('repo')
+            if (repoParam === 'r1') {
+                r1StatusCall++
+                if (r1StatusCall === 2) {
+                    // commit 后发起的 r1 loadStatus 挂起，等待期间模拟用户切到 r2
+                    return new Promise(resolve => { resolveR1PostCommitStatus = resolve })
+                }
+                return new Response(JSON.stringify({
+                    ok: true,
+                    payload: { branch: 'main', upstream: 'origin/main', head: 'v1', ahead: 0, behind: 0, staged: [{ path: 'a.ts', status: 'M' }], unstaged: [{ path: 'b.ts', status: 'M' }], untracked: [] },
+                }), { status: 200 })
+            }
+            return new Response(JSON.stringify({
+                ok: true,
+                payload: { branch: 'dev', upstream: null, head: 'r2-h', ahead: 0, behind: 0, staged: [], unstaged: [], untracked: [] },
+            }), { status: 200 })
+        }
+        if (url.includes('/workspace/repo/log')) {
+            return new Response(JSON.stringify({ ok: true, payload: { commits: [] } }), { status: 200 })
+        }
+        if (url.includes('/workspace/repo/commit')) {
+            committed = true
+            return new Response(JSON.stringify({ ok: true, payload: { ok: true, head: 'v2', output: '' } }), { status: 200 })
+        }
+        return new Response('', { status: 500 })
+    }) as any
+
+    const { useWorkspaceGit } = await import('../src/composables/useWorkspaceGit.ts')
+    const git = useWorkspaceGit()
+    git.reset()
+    git.ensureAgent('coder')
+    await git.loadRepos('coder')
+    await git.loadStatus('coder', 'r1')
+    const reposBefore = reposCall
+
+    // 1) 发起 commit(r1)：初始 canSyncSummary = true，未直接拉 repos，而是等 loadStatus(r1)
+    const commitPromise = git.commit('coder', 'r1', 'feat: v2')
+    // 等待 apiCommit 完成并进入 loadStatus(r1) 挂起态
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert.ok(resolveR1PostCommitStatus, 'commit 后应已发起 r1 的 loadStatus')
+    assert.equal(reposCall, reposBefore, 'canSyncSummary 命中时起手不拉 loadRepos')
+
+    // 2) loadStatus(r1) 在飞期间用户切到 r2（statusRepo 变为 r2，statusSeq++ 作废 r1 的 loadStatus）
+    await git.loadStatus('coder', 'r2')
+    assert.equal(git.statusRepo, 'r2')
+
+    // 3) 释放 r1 的挂起 loadStatus：它因 seq/repo 失效未调用 syncRepoSummary，触发兜底 loadRepos
+    resolveR1PostCommitStatus!(new Response(JSON.stringify({
+        ok: true,
+        payload: { branch: 'main', upstream: 'origin/main', head: 'v2', ahead: 1, behind: 0, staged: [], unstaged: [], untracked: [] },
+    }), { status: 200 }))
+    await commitPromise
+
+    assert.equal(reposCall, reposBefore + 1, 'loadStatus 期间切仓必须触发兜底 loadRepos，防止 r1 摘要永久陈旧')
+    assert.equal(git.repos.value[0].head, 'v2', '兜底 loadRepos 应刷新 r1 摘要 head')
+    assert.equal(git.repos.value[0].dirty, 0, '兜底 loadRepos 应刷新 r1 摘要 dirty')
+    assert.equal(git.repos.value[0].ahead, 1, '兜底 loadRepos 应刷新 r1 摘要 ahead')
+    assert.equal(git.statusRepo, 'r2', '兜底过程不得回写当前 statusRepo')
+})
+
+test('commit/sync/discard 回退：未加载 repos 或仓不在 reposData 时回退 loadRepos', async () => {
     await setupSettings()
     const counts = setupMutationRoutes()
     const { useWorkspaceGit } = await import('../src/composables/useWorkspaceGit.ts')
     const git = useWorkspaceGit()
     git.reset()
     git.currentAgentId = 'coder'
-    await git.discard('coder', 'r1', ['a.ts'])
-    assert.equal(counts.discard, 1)
-    assert.equal(counts.repos, 1, 'discard 改动 worktree，dirty 总数变化，必须重拉 repos')
-    assert.equal(counts.status, 1)
+    // 场景 1：reposData 为空 / statusRepo 为 null -> 必须回退 loadRepos
+    await git.commit('coder', 'r1', 'msg')
+    assert.equal(counts.repos, 1, 'reposData 未加载时 commit 必须回退 loadRepos')
+    // 场景 2：嵌套仓不在 reposData -> 即使 statusRepo 匹配也回退 loadRepos
+    await git.loadStatus('coder', 'nested/repo')
+    const reposBeforeSync = counts.repos
+    await git.sync('coder', 'nested/repo')
+    assert.equal(counts.repos, reposBeforeSync + 1, '仓不在 reposData 时 sync 必须回退 loadRepos')
+    const reposBeforeDiscard = counts.repos
+    await git.discard('coder', 'nested/repo', ['a.ts'])
+    assert.equal(counts.repos, reposBeforeDiscard + 1, '仓不在 reposData 时 discard 必须回退 loadRepos')
 })
 
 test('stage / unstage 不重拉 repos（dirty 是去重路径总数，桶间搬家不变量）', async () => {

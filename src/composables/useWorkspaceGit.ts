@@ -281,6 +281,7 @@ const _methods = {
         entry.behind = r.behind
         // 与服务端 /repos 的 dirty 语义一致：去重后的变更路径数
         entry.dirty = new Set([...r.staged, ...r.unstaged, ...r.untracked].map((fc) => fc.path)).size
+        delete entry.error
     },
 
     /** 丢弃当前 status 视图（数据 / 错误 / 归属仓库）：选中仓库被证实失效后的清理入口。
@@ -293,8 +294,8 @@ const _methods = {
         state.statusRepo = null
     },
 
-    async loadStatus(agentId: string, repo: string, opts?: { refresh?: boolean }) {
-        if (!ownedBy(agentId)) return
+    async loadStatus(agentId: string, repo: string, opts?: { refresh?: boolean }): Promise<boolean> {
+        if (!ownedBy(agentId)) return false
         const myEpoch = agentEpoch
         const mySeq = ++statusSeq
         state._statusLoading = true
@@ -302,16 +303,19 @@ const _methods = {
         state.statusRepo = repo
         try {
             const r = await fetchStatus(agentId, repo, opts)
-            if (myEpoch !== agentEpoch || mySeq !== statusSeq) return
+            if (myEpoch !== agentEpoch || mySeq !== statusSeq) return false
             // 同 agent 内仓库切换的过期保护
             if (state.statusRepo === repo) {
                 state.statusData = r
                 // 回填 /repos 摘要：下拉徽章即时跟上最新事实（含 mutation 后的不带 refresh 重载）
                 this.syncRepoSummary(repo, r)
+                return true
             }
+            return false
         } catch (err: any) {
-            if (myEpoch !== agentEpoch || mySeq !== statusSeq) return
+            if (myEpoch !== agentEpoch || mySeq !== statusSeq) return false
             if (state.statusRepo === repo) state._statusError = err?.message || String(err)
+            return false
         } finally {
             if (myEpoch === agentEpoch && mySeq === statusSeq && state.statusRepo === repo) state._statusLoading = false
         }
@@ -409,9 +413,12 @@ const _methods = {
         }
     },
 
-    // ── Mutation：stage / unstage / discard / commit ──
+    // ── Mutation：stage / unstage / discard / commit / sync ──
     // 所有 mutation 退出后重拉 status；commit / sync 额外重拉 log；
-    // discard / commit / sync 额外重拉 repos（RepoSelector 下拉菜单的数据源）。
+    // discard / commit / sync 同步 repos 摘要（RepoSelector 下拉菜单的数据源）：
+    // 无在飞 loadRepos 且当前 statusRepo 命中 reposData 时，由 loadStatus -> syncRepoSummary
+    // 原地回填摘要，跳过全仓 loadRepos；否则（有在飞 loadRepos、切仓、仓不在列表或
+    // loadStatus 失败/期间切仓）回退或兜底 loadRepos（并借 reposSeq++ 作废旧慢响应）。
     // stage / unstage 特意不拉 repos：服务端 dirty = staged+unstaged+untracked 的
     // 去重路径总数，stage 只是把同批文件在桶间搬家，总数不变（省 N 仓 git status）。
     // 错误上抛让调用者决定怎么处理（toast / 保留输入等）。
@@ -469,12 +476,23 @@ const _methods = {
             // 改绑场景）。此时树缓存 / viewer 已指向新世界，caller 的 afterDiscard
             //（失效目录 / 关 viewer）必须凭 stale 跳过，不能按旧 workspace 的路径表执行。
             if (myEpoch !== agentEpoch) return { stale: true }
-            // discard 真改 worktree（tracked 还原 / untracked 删除）→ dirty 总数变化 → repos 同步
-            const jobs: Promise<unknown>[] = [_gitState.loadRepos(agentId)]
+            // discard 真改 worktree（tracked 还原 / untracked 删除）→ dirty 总数变化：
+            // 当无在飞 loadRepos、statusRepo === repo 且仓已在 reposData 时，由 loadStatus 内的
+            // syncRepoSummary 即时回填摘要；有在飞 loadRepos 时不跳过（reposSeq++ 作废旧慢响应）。
+            const jobs: Promise<unknown>[] = []
+            const canSyncSummary = !state._reposLoading && state.statusRepo === repo && state.reposData.some((e) => e.path === repo)
+            if (!canSyncSummary) {
+                jobs.push(_gitState.loadRepos(agentId))
+            }
+            let statusSucceeded = false
             if (state.statusRepo === null || state.statusRepo === repo) {
-                jobs.push(_gitState.loadStatus(agentId, repo))
+                jobs.push(_gitState.loadStatus(agentId, repo).then((ok) => { statusSucceeded = ok }))
             }
             await Promise.all(jobs)
+            // 兜底：若原计划靠 loadStatus 回填摘要，但期间用户切仓或 loadStatus 失败，补调 loadRepos 避免旧仓摘要陈旧
+            if (canSyncSummary && myEpoch === agentEpoch && (state.statusRepo !== repo || !statusSucceeded)) {
+                await _gitState.loadRepos(agentId)
+            }
             return {}
         } finally {
             if (myEpoch === agentEpoch) state._mutating = false
@@ -489,18 +507,26 @@ const _methods = {
             // commit 在服务端已成功，返回 head 让 caller toast。但 agent 变了不要写 reactive state，
             // stale=true 让 caller 跳过 toast（在别的 agent 界面弹旧 agent 的提交成功会误导归属）。
             if (myEpoch !== agentEpoch) return { head: r.head, stale: true }
-            // 提交成功：清 message + 重拉 status + log + repos。
-            // repos 是 RepoSelector 下拉菜单 / 顶部摘要的数据源：提交后 dirty 减少、
-            // ahead+1、head 前移，不重拉的话下拉菜单永远停在提交前的旧值。
+            // 提交成功：清 message + 重拉 status + log（无在飞 loadRepos、statusRepo === repo 且
+            // 仓已在 reposData 时由 loadStatus -> syncRepoSummary 回填下拉摘要，跳过全仓 loadRepos；
+            // 否则回退 loadRepos，有在飞请求时借 reposSeq++ 作废旧慢响应）。
             delete state.commitMessages[repo]
-            const jobs: Promise<unknown>[] = [_gitState.loadRepos(agentId)]
+            const jobs: Promise<unknown>[] = []
+            const canSyncSummary = !state._reposLoading && state.statusRepo === repo && state.reposData.some((e) => e.path === repo)
+            if (!canSyncSummary) {
+                jobs.push(_gitState.loadRepos(agentId))
+            }
+            let statusSucceeded = false
             if (state.statusRepo === null || state.statusRepo === repo) {
-                jobs.push(_gitState.loadStatus(agentId, repo))
+                jobs.push(_gitState.loadStatus(agentId, repo).then((ok) => { statusSucceeded = ok }))
             }
             if (state.commitsRepo === null || state.commitsRepo === repo) {
                 jobs.push(_gitState.loadLog(agentId, repo))
             }
             await Promise.all(jobs)
+            if (canSyncSummary && myEpoch === agentEpoch && (state.statusRepo !== repo || !statusSucceeded)) {
+                await _gitState.loadRepos(agentId)
+            }
             return { head: r.head }
         } finally {
             if (myEpoch === agentEpoch) state._mutating = false
@@ -525,16 +551,25 @@ const _methods = {
         try {
             const r = await apiSync(agentId, repo)
             if (myEpoch !== agentEpoch) return { head: r.head, pushed: r.pushed, stale: true }
-            // 同步可能改变 HEAD（pull 合并远程）、历史与 ahead/behind → 重拉 status + log + repos
-            // （不拉 repos 的话下拉菜单的 ↑/↓ 徽标与 branch 摘要停在同步前）
-            const jobs: Promise<unknown>[] = [_gitState.loadRepos(agentId)]
+            // 同步可能改变 HEAD（pull 合并远程）、历史与 ahead/behind：
+            // 无在飞 loadRepos、statusRepo === repo 且仓已在 reposData 时由 loadStatus -> syncRepoSummary
+            // 回填下拉摘要，跳过全仓 loadRepos；否则回退/兜底 loadRepos。
+            const jobs: Promise<unknown>[] = []
+            const canSyncSummary = !state._reposLoading && state.statusRepo === repo && state.reposData.some((e) => e.path === repo)
+            if (!canSyncSummary) {
+                jobs.push(_gitState.loadRepos(agentId))
+            }
+            let statusSucceeded = false
             if (state.statusRepo === null || state.statusRepo === repo) {
-                jobs.push(_gitState.loadStatus(agentId, repo))
+                jobs.push(_gitState.loadStatus(agentId, repo).then((ok) => { statusSucceeded = ok }))
             }
             if (state.commitsRepo === null || state.commitsRepo === repo) {
                 jobs.push(_gitState.loadLog(agentId, repo))
             }
             await Promise.all(jobs)
+            if (canSyncSummary && myEpoch === agentEpoch && (state.statusRepo !== repo || !statusSucceeded)) {
+                await _gitState.loadRepos(agentId)
+            }
             return { head: r.head, pushed: r.pushed }
         } finally {
             if (myEpoch === agentEpoch) state._mutating = false

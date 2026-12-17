@@ -104,7 +104,7 @@ export class FunASRService implements ASREngine {
             // Need to convert Int16Array to number[] or Uint8Array (as standard WS usually takes ArrayBuffer/Blob)
             // The plugin document says: send(message: string | number[] | { [key: string]: any })
             // For binary, we usually send number[] of bytes.
-            const buffer = new Uint8Array(pcmData.buffer); // View as bytes
+            const buffer = new Uint8Array(pcmData.buffer, pcmData.byteOffset, pcmData.byteLength); // View as bytes
             const data = Array.from(buffer); // Convert to number array for plugin
             try {
                 await this.ws.send(data);
@@ -184,7 +184,6 @@ export class FunASRService implements ASREngine {
                 console.log('Task started');
                 break;
             case 'result-generated':
-            case 'result-partially-generated': // Handle partials if needed, though 'result-generated' covers streaming usually in DashScope
                 const sentence = message.payload?.output?.sentence;
                 if (!sentence) return;
 

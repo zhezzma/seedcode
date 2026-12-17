@@ -270,8 +270,9 @@ test('扫码弹窗：showModal 异常只告警不开采集（不残留 visibilit
     assert.ok(visAt > scanner.indexOf('showModal()'), 'visibilitychange 注册必须在 showModal 成功之后')
 })
 
-test('扫码弹窗使用 jsQR 解码（全平台一致，不依赖 BarcodeDetector）', () => {
-    assert.ok(scanner.includes("from 'jsqr'"))
+test('扫码弹窗使用 jsQR 解码（按需动态加载，全平台一致，不依赖 BarcodeDetector）', () => {
+    assert.match(scanner, /await import\(['"]jsqr['"]\)/)
+    assert.ok(!scanner.includes("from 'jsqr'"), 'jsqr 应按需动态加载，避免静态打入设置页主包')
     assert.ok(!scanner.toLowerCase().includes('barcodedetector'))
 })
 

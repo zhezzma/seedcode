@@ -12,7 +12,7 @@ import {
 function createSessionData() {
     return {
         chatMessages: [],
-        chatToolMessages: [],
+        liveToolPatches: {} as Record<string, any>,
         sessionTree: null,
         chatStream: null,
         chatStreamStartedAt: null,
@@ -236,4 +236,53 @@ test('applyAttachMessageState clears compacting when snapshot says idle', () => 
 
     assert.equal(sessionData.compacting, false)
     assert.equal(sessionData.chatSending, false)
+})
+
+test('applyAttachMessageState clears liveToolPatches on full messages snapshot replacement (cross-branch reconnect)', () => {
+    const sessionData = createSessionData()
+    sessionData.chatMessages = [{ role: 'assistant', content: [{ type: 'toolCall', id: 'c1' }], entryId: 'e1' }] as any
+    sessionData.liveToolPatches = { c1: { toolResult: 'partial-from-old-branch', toolDetails: { step: 1 } } }
+
+    applyAttachMessageState(sessionData as any, {
+        messages: [{ role: 'assistant', content: 'branch-b', entryId: 'e2' }] as any,
+        streamMessage: null,
+        isStreaming: true,
+    })
+
+    assert.deepEqual(sessionData.liveToolPatches, {})
+})
+
+test('applyAttachMessageState clears liveToolPatches when deduped deltaMessages are appended, preserves when all duplicates', () => {
+    const sessionData = createSessionData()
+    sessionData.chatMessages = [{ role: 'assistant', content: [{ type: 'toolCall', id: 'c1' }], entryId: 'e1' }] as any
+    sessionData.liveToolPatches = { c1: { toolResult: 'streaming' } }
+
+    // 全部为重复 entryId 且仍在流式：不应误清进行中的 liveToolPatches
+    applyAttachMessageState(sessionData as any, {
+        deltaMessages: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'c1' }], entryId: 'e1' }] as any,
+        streamMessage: null,
+        isStreaming: true,
+    })
+    assert.deepEqual(sessionData.liveToolPatches, { c1: { toolResult: 'streaming' } })
+
+    // 有新持久化 deltaMessage（如 toolResult 落盘）追加：清空旧 patch
+    applyAttachMessageState(sessionData as any, {
+        deltaMessages: [{ role: 'toolResult', toolCallId: 'c1', content: 'done', entryId: 'e2' }] as any,
+        streamMessage: null,
+        isStreaming: true,
+    })
+    assert.deepEqual(sessionData.liveToolPatches, {})
+})
+
+test('applyAttachMessageState clears liveToolPatches when snapshot reports !isBusy', () => {
+    const sessionData = createSessionData()
+    sessionData.liveToolPatches = { c1: { toolResult: 'stale-live-patch' } }
+
+    applyAttachMessageState(sessionData as any, {
+        streamMessage: null,
+        isStreaming: false,
+        compacting: false,
+    })
+
+    assert.deepEqual(sessionData.liveToolPatches, {})
 })

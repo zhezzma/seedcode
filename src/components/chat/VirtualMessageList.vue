@@ -31,6 +31,8 @@ import MessageBubble from './MessageBubble.vue'
 // ──────────────────────────────────────────────────────────────────────────
 const props = defineProps<{
     messages: DisplayMessage[]
+    /** 已落盘消息投影（可选）：branchInfoMap 优先依赖它，避免流式每 chunk 全量重算分支信息 */
+    settledMessages?: DisplayMessage[]
     isBusy: boolean
     scrollContainer: HTMLElement | null
     getBranchInfo: (msg: DisplayMessage) => BranchInfo | null
@@ -153,11 +155,13 @@ const enrichedItems = computed(() => {
     }))
 })
 
-// 按 entryId 缓存 branchInfo，流式 token 期间内容与索引不变时复用对象引用
+// 按 entryId 缓存 branchInfo：优先依赖 settledMessages（流式 token 期间引用不变 → 零重算），
+// 未传 settledMessages 时回退 props.messages；内容与索引不变时复用对象引用
 let prevBranchInfoMap = new Map<string, BranchInfo | null>()
 const branchInfoMap = computed(() => {
+    const source = props.settledMessages ?? props.messages
     const map = new Map<string, BranchInfo | null>()
-    for (const msg of props.messages) {
+    for (const msg of source) {
         const entryId = msg.entryId
         if (!entryId || map.has(entryId)) continue
         const next = props.getBranchInfo(msg)

@@ -67,6 +67,33 @@ export interface AgentInfo {
     skills?: string[]
 }
 
+/** 局部字段允许传 null（删键回落默认）的请求面 Patch 类型。 */
+export type NullablePatch<T> = {
+    [K in keyof T]?: T[K] | null;
+}
+
+export type CompactionSettingsPatch = NullablePatch<CompactionSettings> & {
+    modelOverrides?: Record<string, NullablePatch<CompactionSettings> | null> | null;
+}
+
+export type RetrySettingsPatch = NullablePatch<RetrySettings>
+
+export type ProgressSettingsPatch = NullablePatch<ProgressSettings>
+
+/** PATCH /api/agents/:id 请求体（不含 agentId）：对齐服务端 UpdateAgentConfigRequest，
+ *  允许 maxTurns / workspaceDir 及 compaction / retry / progress 顶层与子字段传 null 删键回落默认。 */
+export type UpdateAgentPatch = Partial<
+    Omit<AgentInfo, 'id' | 'maxTurns' | 'workspaceDir' | 'compaction' | 'retry' | 'progress'>
+> & {
+    maxTurns?: number | null
+    workspaceDir?: string | null
+    compaction?: CompactionSettingsPatch | null
+    retry?: RetrySettingsPatch | null
+    progress?: ProgressSettingsPatch | null
+}
+
+export type UpdateAgentInput = FormData | ({ agentId: string } & UpdateAgentPatch)
+
 export interface AgentTool {
     name: string
     description?: string
@@ -108,7 +135,7 @@ const createAgent = async (params: FormData | any) => {
     return res
 }
 
-const updateAgent = async (params: FormData | ({ agentId: string } & Record<string, any>)) => {
+const updateAgent = async (params: UpdateAgentInput) => {
     let res
     if (params instanceof FormData) {
         const agentId = params.get('id') as string

@@ -16,3 +16,41 @@ test('ModelDetail: 渲染键对齐数据身份键 (id, type)——同 id 的 cha
     assert.match(source, /:key="`\$\{item\.id\}:\$\{item\.type\}`"/,
         '模型卡片 v-for 键应为 `${item.id}:${item.type}`（pi-ai 模型身份键是 id+type）')
 })
+
+test('ModelsView: ModelDetail 绑定 :key="selectedProviderId" 防切换提供商状态残留', () => {
+    const viewSource = readFileSync(path.resolve(testDir, '../src/views/ModelsView.vue'), 'utf8')
+    assert.match(viewSource, /<ModelDetail v-if="selectedProviderId" :key="selectedProviderId"/,
+        'ModelDetail must key on selectedProviderId so switching providers resets modal/sync state')
+})
+
+test('Models/Prompts/WorkspaceBindDialog 弹窗按需挂载 v-if + open 属性 + 无原生 confirm/alert', () => {
+    const detailSource = readFileSync(detailPath, 'utf8')
+    const providerFormSource = readFileSync(path.resolve(testDir, '../src/components/models/ProviderFormModal.vue'), 'utf8')
+    const modelFormSource = readFileSync(path.resolve(testDir, '../src/components/models/ModelFormModal.vue'), 'utf8')
+    const oauthModalSource = readFileSync(path.resolve(testDir, '../src/components/models/OAuthModal.vue'), 'utf8')
+    const promptModalSource = readFileSync(path.resolve(testDir, '../src/components/prompts/PromptEditorModal.vue'), 'utf8')
+    const bindDialogSource = readFileSync(path.resolve(testDir, '../src/components/workspace/WorkspaceBindDialog.vue'), 'utf8')
+
+    for (const [name, src] of [
+        ['ProviderFormModal', providerFormSource],
+        ['ModelFormModal', modelFormSource],
+        ['OAuthModal', oauthModalSource],
+        ['PromptEditorModal', promptModalSource],
+        ['WorkspaceBindDialog', bindDialogSource],
+    ]) {
+        assert.match(src, /<dialog v-if="show" class="modal modal-open" open>/, `${name} must use v-if="show" and native open attr`)
+        assert.match(src, /immediate:\s*true/, `${name} show watcher must use immediate: true`)
+    }
+    assert.match(providerFormSource, /const headersError = computed\(/, 'ProviderFormModal must cache headers JSON validation in dedicated headersError computed')
+    const hasAttemptedIdx = providerFormSource.indexOf('const hasAttemptedSubmit = ref(false)')
+    const showWatchIdx = providerFormSource.indexOf('watch(() => props.show')
+    assert.ok(hasAttemptedIdx !== -1 && showWatchIdx !== -1 && hasAttemptedIdx < showWatchIdx,
+        'ProviderFormModal must declare hasAttemptedSubmit before immediate watch on props.show to avoid TDZ ReferenceError')
+    assert.match(oauthModalSource, /<button type="button" :disabled="status === 'pending'" @click="handleClose">/,
+        'OAuthModal backdrop button must be type="button" and disabled while status === pending')
+    assert.equal(detailSource.split("t('common.confirm'), { danger: true }").length - 1, 3,
+        'ModelDetail destructive confirms must pass title and { danger: true }')
+    assert.doesNotMatch(detailSource, /\balert\(/, 'ModelDetail must use toast instead of alert')
+    assert.doesNotMatch(detailSource, /if \(!confirm\(/, 'ModelDetail must use await confirm() from useConfirm')
+    assert.doesNotMatch(providerFormSource, /\balert\(/, 'ProviderFormModal must use toast instead of alert')
+})

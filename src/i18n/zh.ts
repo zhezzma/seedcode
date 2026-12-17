@@ -548,6 +548,9 @@ export default {
         gatewayUrlHint: 'WebSocket 地址，例如: ws://192.168.1.100:18789',
         unknown: '未知',
     },
+    tts: {
+        edgeTauriOnly: '浏览器端不支持 Edge TTS，请在语音设置中切换为 Voice Gateway',
+    },
     tool: {
         calling: '正在调用 {toolName}...',
         used: '已使用 {toolName}',
@@ -557,11 +560,13 @@ export default {
         error: '错误信息',
         openFile: '打开文件',
         preview: '预览',
+        showAllLines: '显示全部 (+{count})',
     },
     agentTrace: {
         empty: '暂无轨迹（代理尚未产出）',
         cleaned: '（轨迹已清理或尚未创建）',
         loadFailed: '加载失败',
+        omittedCount: '··· 已省略较早的 {omitted} 条消息（仅显示最近 {shown} 条）',
         status: {
             pending: '等待中',
             queued: '排队中',

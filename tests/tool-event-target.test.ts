@@ -55,15 +55,11 @@ test('二级查找仅作兑底：每次调用必须紧跟 if (!toolCallItem) 守
     )
 })
 
-test('done 分支重拉消息后同步清空本地 chatToolMessages（静态断言）', () => {
+test('退役 chatToolMessages 已移除，历史工具卡更新经 liveToolPatches 并在 resetStreamState 清空（静态断言）', () => {
     const source = readFileSync(path.resolve(testDir, '../src/composables/useChatState.ts'), 'utf8')
-    // done 后服务端已持久化全部 toolResult entry，本地临时 toolResult 条目若不清空
-    // 会与持久化消息双重参与 1.1 合并（幂等但永久残留）；loadChatHistory 已同规则清理。
-    const clears = source.match(/chatToolMessages = \[\]/g)?.length ?? 0
-    assert.ok(
-        clears >= 4, // 初始化 + loadChatHistory + message_end 固化 + done 重拉
-        `chatToolMessages = [] 应至少 4 处（含 done 分支），实际 ${clears}`,
-    )
+    assert.ok(!source.includes('chatToolMessages'), 'retired chatToolMessages must be removed')
+    assert.match(source, /sd\.liveToolPatches = \{\}/)
+    assert.match(source, /sessionData\.liveToolPatches/)
 })
 
 test('集成：reactive 历史块的就地赋值能触发 computed 重算（响应性契约）', async () => {
@@ -73,7 +69,6 @@ test('集成：reactive 历史块的就地赋值能触发 computed 重算（响�
     const block = { type: 'toolCall', id: 'call-r', name: 'subagent', arguments: {}, toolState: 'calling' }
     const sessionData = reactive({
         chatMessages: [{ role: 'assistant', content: [{ type: 'text', text: 'hi' }, block] }],
-        chatToolMessages: [],
     })
 
     // 模拟 processedMessages：从代理链读块字段建 DisplayBlock（同 useChatMessages converter 形状）
@@ -112,4 +107,41 @@ test('useChatState 的 start case 同样接入 stream+历史查重（重放/重�
     assert.match(startCase, /stream\.find\(item => item\.type === 'toolCall' && item\.id === data\.toolCallId\)/)
     assert.match(startCase, /findToolBlockInMessages\(sessionData\.chatMessages, data\.toolCallId\)/)
     assert.match(startCase, /if \(existing\) break/)
+})
+
+test('useChatState: sendMessage / abortChat / loadChatHistory 清理 delta buffer 与 liveToolPatches', () => {
+    const source = readFileSync(path.resolve(testDir, '../src/composables/useChatState.ts'), 'utf8')
+    const sendStart = source.indexOf('const sendMessage = ')
+    const sendEnd = source.indexOf('\nconst handleCommandDelta', sendStart)
+    const sendFn = source.slice(sendStart, sendEnd)
+    const clearBufIdx = sendFn.indexOf('clearDeltaBuffer(targetKey)')
+    const clearPatchIdx = sendFn.indexOf('sessionData.liveToolPatches = {}')
+    const initStreamIdx = sendFn.indexOf('sessionData.chatStream = []')
+    assert.ok(clearBufIdx > 0 && clearBufIdx < initStreamIdx, 'sendMessage 应在初始化新流前清理 delta buffer')
+    assert.ok(clearPatchIdx > 0 && clearPatchIdx < initStreamIdx, 'sendMessage 应在初始化新流前清空 liveToolPatches')
+
+    const abortStart = source.indexOf('const abortChat = ')
+    const abortEnd = source.indexOf('\nconst loadChatHistory', abortStart)
+    const abortFn = source.slice(abortStart, abortEnd)
+    assert.match(
+        abortFn,
+        /sse\.abort\(\)\s*\r?\n\s*sseConnections\.delete\(targetKey\)\s*\r?\n\s*clearDeltaBuffer\(targetKey\)/,
+        'abortChat 应在断开 SSE 处立刻清理 delta buffer',
+    )
+
+    const loadStart = source.indexOf('const loadChatHistory = ')
+    const loadEnd = source.indexOf('\n/**\n * 切换到已有会话', loadStart)
+    const loadFn = source.slice(loadStart, loadEnd)
+    assert.match(loadFn, /sd\.chatMessages = result\?\.messages \|\| \[\]\s*\r?\n\s*sd\.liveToolPatches = \{\}/)
+})
+
+test('useChatState: tool_execution_end 保留 prevPatch.toolDetails 并对齐 toolResult 错误口径', () => {
+    const source = readFileSync(path.resolve(testDir, '../src/composables/useChatState.ts'), 'utf8')
+    const endCase = source.match(/case 'tool_execution_end':[\s\S]*?\n\s*break/)?.[0]
+    assert.ok(endCase, 'tool_execution_end case 应存在')
+    assert.match(endCase, /if \(!data\.result\?\.details && prevPatch\?\.toolDetails !== undefined\) \{\s*\r?\n\s*toolCallItem\.toolDetails = prevPatch\.toolDetails/)
+    assert.match(endCase, /const isDetailError = !data\.isError && data\.result\?\.details\?\.status === 'error'/)
+    assert.match(endCase, /toolCallItem\.toolState = \(data\.isError \|\| isDetailError\) \? 'error' : 'success'/)
+    assert.match(endCase, /typeof data\.result\?\.content === 'string' \? data\.result\.content : JSON\.stringify\(data\.result\?\.content\)/)
+    assert.match(endCase, /data\.result\?\.details\?\.error \|\| 'Unknown error'/)
 })

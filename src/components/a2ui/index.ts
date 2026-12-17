@@ -30,6 +30,7 @@ export { ICON_NAMES, A2UI_VERSION, SEEDCODE_BASIC_CATALOG_ID } from './types'
 
 // 组件导出
 export { default as A2UIRenderer } from './A2UIRenderer.vue'
+export { default as A2UINode } from './A2UINode.vue'
 export { default as A2UIText } from './A2UIText.vue'
 export { default as A2UIImage } from './A2UIImage.vue'
 export { default as A2UIIcon } from './A2UIIcon.vue'

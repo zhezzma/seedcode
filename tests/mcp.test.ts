@@ -62,17 +62,27 @@ test('validateForm: stdio 缺 command / http 非法 url / agents 空 均被拦�
     assert.deepEqual(validateForm(noAgents), ['agentsRequired'])
 })
 
-test('errorsForTransportKind: 切换传输类型清掉旧类型的错误键', () => {
-    // 切到 http：清掉 stdio 的 commandRequired；切到 stdio：清掉 http 的 url 错误
+test('errorsForTransportKind: 切换传输类型清掉旧类型的错误键（切 stdio 一并清 apiKey 与 OAuth 错误）', () => {
+    // 切到 http：清掉 stdio 的 commandRequired；切到 stdio：清掉 http 的 url / apiKey / OAuth 错误
     const httpForm = { ...emptyForm(), transportKind: 'http' as const }
     assert.deepEqual(errorsForTransportKind(httpForm, ['urlInvalid', 'commandRequired', 'agentsRequired']), [
         'urlInvalid',
         'agentsRequired',
     ])
     const stdioForm = { ...emptyForm(), transportKind: 'stdio' as const }
-    assert.deepEqual(errorsForTransportKind(stdioForm, ['urlRequired', 'urlInvalid', 'commandRequired']), [
-        'commandRequired',
-    ])
+    assert.deepEqual(
+        errorsForTransportKind(stdioForm, [
+            'urlRequired',
+            'urlInvalid',
+            'apiKeyRequired',
+            'callbackPortInvalid',
+            'cimdConflict',
+            'resourceMetadataUrlInvalid',
+            'commandRequired',
+            'agentsRequired',
+        ]),
+        ['commandRequired', 'agentsRequired'],
+    )
 })
 
 test('formToPayload: stdio 表单 → wire 格式（args 切分、agentsAll → "*"）', () => {

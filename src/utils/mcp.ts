@@ -8,8 +8,6 @@
 
 import { sha256Hex } from './sha256.ts'
 
-export { sha256Hex }
-
 export type McpTransportKind = 'stdio' | 'http'
 
 /**
@@ -630,16 +628,7 @@ export function validateForm(form: McpServerForm): McpFormErrorKey[] {
     return errors
 }
 
-/** 切换传输类型后重算表单错误（旧传输的错误键不应残留；调优字段键随所属传输清理）。 */
-export function errorsForTransportKind(form: McpServerForm, previous: McpFormErrorKey[]): McpFormErrorKey[] {
-    const stale: McpFormErrorKey[] =
-        form.transportKind === 'stdio'
-            ? ['urlRequired', 'urlInvalid', 'reconnectInvalid']
-            : ['commandRequired', 'maxStderrBytesInvalid', 'closeTimeoutInvalid']
-    return previous.filter((key) => !stale.includes(key))
-}
-
-/** OAuth 模式专属错误键（切到其他鉴权方式时清理）。 */
+/** OAuth 模式专属错误键（切到其他鉴权方式或切到 stdio 时清理）。 */
 const OAUTH_ERROR_KEYS = new Set<McpFormErrorKey>([
     'callbackPortInvalid',
     'callbackTimeoutInvalid',
@@ -651,6 +640,22 @@ const OAUTH_ERROR_KEYS = new Set<McpFormErrorKey>([
     'authMetadataUrlInvalid',
     'resourceMetadataUrlInvalid',
 ])
+
+/** 切换传输类型后重算表单错误（旧传输的错误键不应残留；切到 stdio 时一并清掉 http 鉴权与 OAuth 错误键）。 */
+export function errorsForTransportKind(form: McpServerForm, previous: McpFormErrorKey[]): McpFormErrorKey[] {
+    if (form.transportKind === 'stdio') {
+        return previous.filter(
+            (key) =>
+                key !== 'urlRequired'
+                && key !== 'urlInvalid'
+                && key !== 'reconnectInvalid'
+                && key !== 'apiKeyRequired'
+                && !OAUTH_ERROR_KEYS.has(key),
+        )
+    }
+    const stale: McpFormErrorKey[] = ['commandRequired', 'maxStderrBytesInvalid', 'closeTimeoutInvalid']
+    return previous.filter((key) => !stale.includes(key))
+}
 
 /** 切换鉴权方式后重算表单错误（离开旧模式时清掉其专属错误键）。 */
 export function errorsForAuthMode(form: McpServerForm, previous: McpFormErrorKey[]): McpFormErrorKey[] {

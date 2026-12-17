@@ -58,7 +58,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: '24'
           cache: npm
 
       - name: Install frontend dependencies
@@ -117,9 +117,9 @@ jobs:
       - name: setup node
         uses: actions/setup-node@v5
         with:
-          # 含 server 腿用 23：seedagent 构建要求 Node 23（原生模块 ABI 锁主版本），
-          # 且打包脚本按主版本匹配直接拷贝 runner 的 node.exe 作为内置运行时
-          node-version: ${{ matrix.bundleServer && '23' || '20' }}
+          # 全平台统一使用 Node 24：node:sqlite 的 FTS5 从 Node 24 起默认编入，
+          # 含 server 腿打包脚本按主版本匹配直接拷贝 runner 的 node.exe 作为内置运行时
+          node-version: '24'
           cache: npm
 
       - name: install Rust stable
@@ -243,7 +243,7 @@ jobs:
       - name: setup node
         uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: '24'
           cache: npm
 
       - name: install java

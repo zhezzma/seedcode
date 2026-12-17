@@ -103,4 +103,27 @@ test('mermaid error path escapes code and message; securityLevel is strict (sour
     assert.match(source, /securityLevel: 'strict'/)
     assert.ok(!source.includes("securityLevel: 'loose'"),
         'loose 放大攻击面且应用侧从未注册 mermaid click 回调，不得回退')
+    // 仅确定的语法/解析错误写入缓存，避免瞬态异常永久污染缓存
+    assert.match(source, /export function isMermaidSyntaxError\(/)
+    assert.match(source, /if \(isMermaidSyntaxError\(error\)\) \{\s*setMermaidCache\(cacheKey,\s*errorHtml\)\s*\}/)
+    // renderId 带单调递增计数器后缀防并发渲染 DOM ID 碰撞
+    assert.match(source, /let mermaidRenderSeq = 0/)
+    assert.match(source, /`svg-\$\{diagramId \|\| 'mermaid'\}-\$\{\+\+mermaidRenderSeq\}`/)
+    // 移除冗余 data-original-code 双属性、失效 --td-* CSS 变量、常驻 will-change 和全局常驻非 passive wheel
+    assert.doesNotMatch(source, /data-original-code/)
+    assert.doesNotMatch(source, /--td-/)
+    assert.doesNotMatch(source, /will-change:\s*transform/)
+    assert.doesNotMatch(source, /document\.addEventListener\('wheel'/)
+    assert.match(source, /document\.addEventListener\('pointerenter',/)
+    assert.match(source, /document\.addEventListener\('pointerleave',/)
+    assert.match(source, /container\.addEventListener\('wheel',\s*handleContainerWheel,\s*\{\s*passive:\s*false\s*\}\)/)
+    // SVG 下载复用 saveBlob 并消费 savedPath 弹出既有 i18n 成功 toast
+    assert.match(source, /const savedPath = await saveBlob\(blob,/)
+    assert.match(source, /useToast\(\)\.success\(i18n\.global\.t\('chat\.downloadImageSuccess',\s*\{\s*path:\s*savedPath\s*\}\)\)/)
+
+    const mermaidPluginSource = readFileSync(
+        path.resolve(testDir, '../src/utils/markdown/markdown-it-mermaid.ts'),
+        'utf8'
+    )
+    assert.doesNotMatch(mermaidPluginSource, /data-original-code/)
 })

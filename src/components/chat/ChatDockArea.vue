@@ -5,17 +5,10 @@ import PendingQueueBar from './PendingQueueBar.vue'
 import { getExtensionViewsBySlot } from '../../extensions/extension-runtime'
 import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
 import { useChatState } from '../../composables/useChatState'
-import { useSessionsState } from '../../composables/useSessionsState'
 
 const chatState = useChatState()
-const sessionsState = useSessionsState()
 
-const currentSessionOwner = computed(() => {
-    const key = chatState.sessionKey
-    if (!key) return undefined
-    const row = sessionsState.findSessionLocal(key) as { ownerExtensionId?: string } | undefined
-    return row?.ownerExtensionId
-})
+const currentSessionOwner = computed(() => chatState.currentSession?.ownerExtensionId)
 
 const extensionDockViews = computed(() =>
     getExtensionViewsBySlot('chat-dock', { sessionOwner: currentSessionOwner.value }),

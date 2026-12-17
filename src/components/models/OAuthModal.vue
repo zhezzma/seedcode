@@ -156,7 +156,7 @@ watch(() => props.show, (newVal) => {
         error.value = ''
         startFlow(seq)
     }
-})
+}, { immediate: true })
 
 onUnmounted(() => {
     flowSeq++
@@ -166,7 +166,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-    <dialog :class="{ 'modal modal-open': show, 'modal': !show }">
+    <dialog v-if="show" class="modal modal-open" open>
         <div class="modal-box max-w-md">
             <h3 class="font-bold text-lg mb-4">{{ $t('provider.oauthLogin', 'OAuth Login') }}: {{ providerId }}</h3>
 
@@ -241,7 +241,7 @@ onUnmounted(() => {
             </div>
         </div>
         <form method="dialog" class="modal-backdrop">
-            <button @click="handleClose">{{ $t('common.close') }}</button>
+            <button type="button" :disabled="status === 'pending'" @click="handleClose">{{ $t('common.close') }}</button>
         </form>
     </dialog>
 </template>

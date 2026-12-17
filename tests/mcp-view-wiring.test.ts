@@ -213,9 +213,29 @@ test('编辑弹窗 PC 端加宽，回调端口/超时各占 1/2', () => {
     assert.match(view, /<div class="form-control w-full sm:flex-1">\s*\n\s*<label class="label"><span class="label-text">\{\{ t\('mcp\.form\.callbackPort'\)/)
 })
 
-test('启停切换后轮询收敛（后端 reconcile 异步，PUT 后快照可能仍旧状态）', () => {
+test('启停切换后单点轮询收敛（不冗余全量拉表；未收敛或跳过刷新时条件起表跟进）', () => {
     assert.match(view, /await apiPut\(`\/api\/mcp\/servers\/\$\{encodeURIComponent\(item\.id\)\}`, \{ enabled: next \}\)/)
-    assert.match(view, /await pollServerOnce\(item\.id\)\s*\n\s*startPolling\(item\.id\)/, 'toggle must poll until state settles')
+    const toggleFn = view.match(/async function toggleEnabled\([\s\S]*?\n\}/)
+    assert.ok(toggleFn, 'toggleEnabled must exist')
+    const bodyWithoutComments = toggleFn[0].replace(/\/\/.*$/gm, '')
+    assert.match(bodyWithoutComments, /const refreshed = await pollServerOnce\(item\.id\)/, 'toggle must poll single server once and inspect whether refresh occurred')
+    assert.doesNotMatch(bodyWithoutComments, /loadServers\(/, 'toggle should not trigger redundant full list loadServers')
+    assert.match(bodyWithoutComments, /if \(notConverged\) startPolling\(item\.id\)/, 'toggle must conditionally startPolling when server has not converged or poll was skipped')
+    assert.match(bodyWithoutComments, /!next && currentState === 'connected'/, 'disabling while still connected must trigger convergence polling')
+    assert.match(bodyWithoutComments, /next && \(currentState === 'idle' \|\| currentState === 'disconnected' \|\| currentState === 'disabled'\)/, 'enabling while still inactive must trigger convergence polling')
+})
+
+test('MCP 四个修复回归：补全键防抖代次 / 切传输清 extraTransport / 订阅按 serverId 隔离 / 4 个弹窗 v-if + open + tabindex 聚焦 + closePrompts', () => {
+    assert.match(view, /const cacheKey = `\$\{serverId\}\/\$\{prompt\.name\}\/\$\{argName\}\/\$\{value\}`/)
+    assert.match(view, /completionSeqs\.get\(fieldKey\) !== seq/)
+    assert.match(view, /form\.value\.extraTransport = \{\}/)
+    assert.match(view, /const subscribeKey = \(serverId: string, uri: string\) => `\$\{serverId\}\\0\$\{uri\}`/)
+    for (const tid of ['mcp-editor', 'mcp-tools-modal', 'mcp-resources-modal', 'mcp-prompts-modal']) {
+        assert.match(view, new RegExp(`<dialog v-if="[^"]+" class="modal modal-open" open data-testid="${tid}"[\\s\\S]{0,120}tabindex="-1"`), `${tid} must be v-if mounted with native open attr and tabindex="-1"`)
+    }
+    assert.match(view, /function closePrompts\(\) \{\s*promptsTarget\.value = null\s*clearCompletionTimers\(\)\s*\}/)
+    assert.ok(view.split('closePrompts').length >= 6, 'closePrompts should be defined once and reused across all 4 close entry points')
+    assert.match(view, /function focusDialog\(/)
 })
 
 test('溢出菜单 i18n 键 zh/en 双侧齐全', () => {

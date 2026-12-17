@@ -19,15 +19,16 @@ const {
 } = await import(pathToFileURL(path.join(repoRoot, 'src/utils/fileDownload.ts')).href)
 
 test('blob saving logic lives in shared fileDownload util (Tauri + browser), reused by image download', () => {
-  // 落盘逻辑已抽到 utils/fileDownload.ts，两者（图片 / 任意文件）共用 saveBlob。
-  assert.match(fileDownloadSource, /from '@tauri-apps\/plugin-fs'/)
-  assert.match(fileDownloadSource, /BaseDirectory\.Download/)
-  // 安卓大文件改走 write_download_chunk 4MB 分块 base64 命令，fs 插件不再持有 Home 分支
+  // 落盘逻辑已抽到 utils/fileDownload.ts，两者（图片 / 任意文件）共用 saveBlob；
+  // 桌面与 Android 全部 Tauri 平台统一走 write_download_chunk 4MB 分块命令，彻底移除 plugin-fs。
+  assert.doesNotMatch(fileDownloadSource, /from '@tauri-apps\/plugin-fs'/)
+  assert.doesNotMatch(fileDownloadSource, /BaseDirectory/)
+  assert.doesNotMatch(fileDownloadSource, /getTauriDownloadTarget/)
+  assert.doesNotMatch(fileDownloadSource, /isAndroidTauri/)
   assert.match(fileDownloadSource, /write_download_chunk/)
-  assert.doesNotMatch(fileDownloadSource, /BaseDirectory\.Home/)
-  assert.match(fileDownloadSource, /getTauriDownloadTarget/)
-  assert.match(fileDownloadSource, /writeFile\(target\.path, bytes, \{ baseDir: target\.baseDir \}\)/)
-  assert.match(fileDownloadSource, /isAndroidTauri/)
+  assert.match(fileDownloadSource, /finalize_download/)
+  assert.match(fileDownloadSource, /abort_download/)
+  assert.match(fileDownloadSource, /transferId/)
   assert.match(fileDownloadSource, /from '\.\/environment(?:\.ts)?'/)
   assert.match(environmentSource, /typeof window !== 'undefined'/)
   assert.match(environmentSource, /__TAURI_INTERNALS__/)

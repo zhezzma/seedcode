@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-import { projectTraceEntriesToMessages } from '../src/utils/trace-messages.ts'
+import { createTraceMessageProjector, projectTraceEntriesToMessages } from '../src/utils/trace-messages.ts'
 import type { DisplayBlock } from '../src/composables/useChatMessages.ts'
 
 /** 与 createContentConverter 同构的轻量转换器（无 Pinia/store 依赖） */
@@ -227,4 +227,167 @@ test('ExtensionOverlayHost 懒加载 ExtensionTraceDrawer 且通用轨迹抽屉�
     assert.match(overlaySrc, /@before-leave="onTraceDrawerBeforeLeave"/)
     assert.match(overlaySrc, /ref="traceDrawerRef"/)
     assert.match(overlaySrc, /traceDrawerRef\.value\?\.cleanup\?\.\(\)/)
+
+    // E-01: 增量投影 + 展示窗口上限（消费 createTraceMessageProjector，空 tab 切换重置，i18n 省略横幅）
+    assert.match(traceDrawerSrc, /import \{ createTraceMessageProjector \} from '\.\.\/\.\.\/utils\/trace-messages'/)
+    assert.match(traceDrawerSrc, /const MAX_TRACE_MESSAGES = \d+/)
+    assert.match(traceDrawerSrc, /function resetTraceProjection\(/)
+    assert.match(traceDrawerSrc, /function appendTraceEntries\(/)
+    assert.match(traceDrawerSrc, /cleanupTraceSubscription\(\)\s*resetTraceProjection\(\)/)
+    assert.match(traceDrawerSrc, /\$t\('agentTrace\.omittedCount', \{ omitted: traceOmittedCount, shown: traceMessages\.length \}\)/)
+    assert.match(traceDrawerSrc, /traceOmittedCount/)
+    assert.doesNotMatch(traceDrawerSrc, /traceRawEntries/)
+})
+
+test('createTraceMessageProjector 500+ 条滑窗裁剪保持窗口上限与省略计数准确', () => {
+    const projector = createTraceMessageProjector({
+        convertContent: simpleConvert,
+        maxMessages: 500,
+    })
+
+    // 首批 520 条消息：裁剪头部 20 条，保留最新 500 条
+    const batch1 = Array.from({ length: 520 }, (_, i) => ({
+        id: `m-${i}`,
+        message: { role: i % 2 === 0 ? 'user' : 'assistant', content: `msg-${i}` },
+    }))
+    assert.equal(projector.append(batch1), true)
+
+    let snap = projector.getSnapshot()
+    assert.equal(snap.messages.length, 500)
+    assert.equal(snap.omittedCount, 20)
+    assert.equal(snap.projectedEntryCount, 520)
+    assert.equal(snap.messages[0].id, 'm-20')
+    assert.equal(snap.messages[499].id, 'm-519')
+
+    // 增量再追加 15 条：累计省略 35 条，窗口仍为 500
+    const batch2 = Array.from({ length: 15 }, (_, i) => ({
+        id: `m-${520 + i}`,
+        message: { role: 'user', content: `msg-${520 + i}` },
+    }))
+    assert.equal(projector.append(batch2), true)
+    snap = projector.getSnapshot()
+    assert.equal(snap.messages.length, 500)
+    assert.equal(snap.omittedCount, 35)
+    assert.equal(snap.projectedEntryCount, 535)
+    assert.equal(snap.messages[0].id, 'm-35')
+    assert.equal(snap.messages[499].id, 'm-534')
+
+    // 空批次返回 false，不触发无意义替换
+    const prevMessagesRef = snap.messages
+    assert.equal(projector.append([]), false)
+    assert.equal(projector.getSnapshot().messages, prevMessagesRef)
+})
+
+test('createTraceMessageProjector 同批/跨批 toolResult 回填、滑窗后索引校准与 reset() 清理', () => {
+    const projector = createTraceMessageProjector({
+        convertContent: simpleConvert,
+        maxMessages: 3,
+    })
+
+    // 1. 同批：assistant 含两个 toolCall，同一批次里回填第一个 toolResult
+    assert.equal(
+        projector.append([
+            {
+                id: 'u-0',
+                message: { role: 'user', content: 'start' },
+            },
+            {
+                id: 'a-1',
+                message: {
+                    role: 'assistant',
+                    content: [
+                        { type: 'toolCall', id: 'tc-1', name: 'ls', arguments: {} },
+                        { type: 'toolCall', id: 'tc-2', name: 'read', arguments: { path: 'x' } },
+                    ],
+                },
+            },
+            {
+                message: {
+                    role: 'toolResult',
+                    toolCallId: 'tc-1',
+                    content: 'ok-1',
+                    isError: false,
+                },
+            },
+        ]),
+        true,
+    )
+
+    const snap1 = projector.getSnapshot()
+    assert.equal(snap1.messages.length, 2)
+    const u0Ref = snap1.messages[0]
+    assert.equal(snap1.messages[1].blocks[0].toolState, 'success')
+    assert.equal(snap1.messages[1].blocks[0].toolResult, 'ok-1')
+    assert.equal(snap1.messages[1].blocks[1].toolState, 'calling')
+
+    // 2. 跨批回填 tc-2：仅浅替换 a-1，u-0 保持原引用
+    assert.equal(
+        projector.append([
+            {
+                message: {
+                    role: 'toolResult',
+                    toolCallId: 'tc-2',
+                    content: [{ type: 'text', text: 'boom' }],
+                    isError: true,
+                    details: { code: 1 },
+                },
+            },
+        ]),
+        true,
+    )
+    const snap2 = projector.getSnapshot()
+    assert.equal(snap2.messages[0], u0Ref)
+    assert.notEqual(snap2.messages[1], snap1.messages[1])
+    assert.equal(snap2.messages[1].blocks[0].toolState, 'success')
+    assert.equal(snap2.messages[1].blocks[1].toolState, 'error')
+    assert.equal(snap2.messages[1].blocks[1].toolError, 'boom')
+    assert.deepEqual(snap2.messages[1].blocks[1].toolDetails, { code: 1 })
+
+    // 3. 触发滑窗裁剪（maxMessages=3）：再推 3 条消息，u-0 与 a-1 被裁掉，a-3 仍在窗口内
+    assert.equal(
+        projector.append([
+            { id: 'u-2', message: { role: 'user', content: 'next' } },
+            {
+                id: 'a-3',
+                message: {
+                    role: 'assistant',
+                    content: [{ type: 'toolCall', id: 'tc-3', name: 'bash', arguments: {} }],
+                },
+            },
+            { id: 'u-4', message: { role: 'user', content: 'tail' } },
+        ]),
+        true,
+    )
+    const snap3 = projector.getSnapshot()
+    assert.equal(snap3.omittedCount, 2)
+    assert.deepEqual(snap3.messages.map((m) => m.id), ['u-2', 'a-3', 'u-4'])
+
+    // 已裁掉的 tc-1 收到迟到 toolResult：安全忽略并返回 false
+    assert.equal(
+        projector.append([{ message: { role: 'toolResult', toolCallId: 'tc-1', content: 'late', isError: false } }]),
+        false,
+    )
+
+    // 仍在窗口内的 tc-3 收到跨批 toolResult：按 absIndex - omittedCount 精确回填到 a-3
+    assert.equal(
+        projector.append([{ message: { role: 'toolResult', toolCallId: 'tc-3', content: 'done-3', isError: false } }]),
+        true,
+    )
+    const snap4 = projector.getSnapshot()
+    assert.equal(snap4.messages[1].id, 'a-3')
+    assert.equal(snap4.messages[1].blocks[0].toolState, 'success')
+    assert.equal(snap4.messages[1].blocks[0].toolResult, 'done-3')
+
+    // 4. reset() 彻底清零消息、省略数、entry 序号与 toolIndex
+    projector.reset()
+    const snapAfterReset = projector.getSnapshot()
+    assert.deepEqual(snapAfterReset, { messages: [], omittedCount: 0, projectedEntryCount: 0 })
+    // reset 后默认 ID 从 trace-0 重新编号
+    assert.equal(projector.append([{ message: { role: 'user', content: 'fresh' } }]), true)
+    assert.equal(projector.getSnapshot().messages[0].id, 'trace-0')
+    // reset 后旧 toolCallId 不应命中
+    assert.equal(
+        projector.append([{ message: { role: 'toolResult', toolCallId: 'tc-3', content: 'ghost', isError: false } }]),
+        false,
+    )
 })

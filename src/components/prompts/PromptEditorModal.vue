@@ -35,7 +35,7 @@ const handleSave = () => {
 </script>
 
 <template>
-    <dialog class="modal" :class="{ 'modal-open': show }">
+    <dialog v-if="show" class="modal modal-open" open>
         <div class="modal-box w-11/12 max-w-2xl">
             <div class="flex justify-between items-center mb-4">
                 <h3 class="font-bold text-lg">

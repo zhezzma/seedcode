@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import {
     PlusIcon,
     ChevronDownIcon,
+    EllipsisVerticalIcon,
     TrashIcon,
     HashtagIcon,
     FolderOpenIcon,
@@ -14,7 +15,6 @@ import {
 import { FolderIcon } from '@heroicons/vue/24/solid'
 import { SIDEBAR_ITEMS, type NavItem } from '../config/navigation'
 import { isDesktopTauri } from '../utils/environment'
-import SessionActionMenu from './chat/SessionActionMenu.vue'
 import SessionInfoModal from './chat/SessionInfoModal.vue'
 import GatewaySwitcher from './GatewaySwitcher.vue'
 
@@ -436,29 +436,6 @@ const getSessionMenuItems = (session: {
     return items
 }
 
-// 会话行右键菜单：通过稳定化 ref setter 绑定对应行的 SessionActionMenu，避免切会话重渲时 ref 抖动
-const sessionMenuRefs = new Map<string, { openMenu: () => void }>()
-const sessionMenuRefSetters = new Map<string, (el: unknown) => void>()
-const getSessionMenuRefSetter = (key: string) => {
-    let setter = sessionMenuRefSetters.get(key)
-    if (!setter) {
-        setter = (el: unknown) => {
-            if (el) {
-                sessionMenuRefs.set(key, el as { openMenu: () => void })
-                sessionMenuRefSetters.set(key, setter!)
-            } else {
-                sessionMenuRefs.delete(key)
-                sessionMenuRefSetters.delete(key)
-            }
-        }
-        sessionMenuRefSetters.set(key, setter)
-    }
-    return setter
-}
-const openSessionContextMenu = (key: string) => {
-    sessionMenuRefs.get(key)?.openMenu()
-}
-
 // 列表渲染模型：分组开 → 组头与行交错；关 → 纯行。
 // 组头/行共用一个 v-for，行模板无需按两种视图复制
 type SessionGroupItem = { kind: 'group', key: string, label: string, groupKey: string, ownerExtensionId?: string }
@@ -474,7 +451,6 @@ type SessionRowItem = {
     capabilities?: Partial<SessionCapabilities>
     deleteAction?: SessionDeleteActionMeta
     menuItems: SessionMenuItem[]
-    setMenuRef: (el: unknown) => void
 }
 type SessionListItem = SessionGroupItem | SessionRowItem
 const toSessionItem = (session: DisplaySession): SessionRowItem => ({
@@ -489,7 +465,177 @@ const toSessionItem = (session: DisplaySession): SessionRowItem => ({
     capabilities: session.capabilities,
     deleteAction: session.deleteAction,
     menuItems: getSessionMenuItems(session),
-    setMenuRef: getSessionMenuRefSetter(session.key),
+})
+
+// 按 key 缓存已构建的行项：折叠/展开分组时只重排引用，不重跑 sanitizeExtensionSvg / getSessionMenuItems
+const sessionItemsByKey = computed(() => {
+    const map = new Map<string, SessionRowItem>()
+    for (const session of displaySessions.value) {
+        map.set(session.key, toSessionItem(session))
+    }
+    return map
+})
+
+// 单例 Teleport 会话行操作菜单（替代每行挂载 SessionActionMenu 实例与 ref setter 缓存）
+const activeSessionMenuKey = ref<string | null>(null)
+const sessionMenuAnchorEl = ref<HTMLElement | null>(null)
+const sessionMenuPoint = ref<{ x: number; y: number } | null>(null)
+const sessionMenuPanelRef = ref<HTMLElement | null>(null)
+const sessionMenuStyle = ref<Record<string, string>>({})
+const activeSessionMenu = computed<SessionRowItem | null>(() =>
+    activeSessionMenuKey.value ? (sessionItemsByKey.value.get(activeSessionMenuKey.value) ?? null) : null,
+)
+
+const updateSessionMenuPosition = () => {
+    if (typeof window === 'undefined') return
+    const margin = 8
+    const panel = sessionMenuPanelRef.value
+    const menuWidth = panel?.offsetWidth || 144
+    const menuHeight = panel?.offsetHeight || 180
+
+    let left = margin
+    let top = margin
+
+    if (sessionMenuPoint.value) {
+        const { x, y } = sessionMenuPoint.value
+        const spaceBelow = window.innerHeight - y
+        const openUpward = spaceBelow < menuHeight + margin && y >= spaceBelow
+        left = Math.max(margin, Math.min(x, window.innerWidth - menuWidth - margin))
+        top = openUpward
+            ? Math.max(margin, y - menuHeight)
+            : Math.max(margin, Math.min(y, window.innerHeight - menuHeight - margin))
+    } else if (sessionMenuAnchorEl.value) {
+        const rect = sessionMenuAnchorEl.value.getBoundingClientRect()
+        const spaceBelow = window.innerHeight - rect.bottom
+        const spaceAbove = rect.top
+        const openUpward = spaceBelow < menuHeight + margin && spaceAbove >= spaceBelow
+        left = Math.max(margin, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - margin))
+        top = openUpward
+            ? Math.max(margin, rect.top - menuHeight - 4)
+            : Math.max(margin, Math.min(rect.bottom + 4, window.innerHeight - menuHeight - margin))
+    } else {
+        return
+    }
+
+    sessionMenuStyle.value = {
+        position: 'fixed',
+        left: `${left}px`,
+        top: `${top}px`,
+    }
+}
+
+const closeSessionMenu = () => {
+    activeSessionMenuKey.value = null
+    sessionMenuAnchorEl.value = null
+    sessionMenuPoint.value = null
+    sessionMenuStyle.value = {}
+}
+
+const toggleSessionMenu = (key: string, event: MouseEvent) => {
+    event.stopPropagation()
+    if (activeSessionMenuKey.value === key) {
+        closeSessionMenu()
+        return
+    }
+    sessionMenuPoint.value = null
+    sessionMenuAnchorEl.value = (event.currentTarget as HTMLElement | null) ?? null
+    sessionMenuStyle.value = { position: 'fixed', visibility: 'hidden' }
+    activeSessionMenuKey.value = key
+    void nextTick(updateSessionMenuPosition)
+}
+
+const openSessionContextMenu = (key: string, event?: MouseEvent) => {
+    if (event && (event.clientX !== 0 || event.clientY !== 0)) {
+        sessionMenuAnchorEl.value = null
+        sessionMenuPoint.value = { x: event.clientX, y: event.clientY }
+    } else {
+        sessionMenuPoint.value = null
+        sessionMenuAnchorEl.value = (event?.currentTarget as HTMLElement | null) ?? null
+    }
+    sessionMenuStyle.value = { position: 'fixed', visibility: 'hidden' }
+    activeSessionMenuKey.value = key
+    void nextTick(updateSessionMenuPosition)
+}
+
+const onSessionMenuSelect = (actionKey: string, event: MouseEvent) => {
+    event.stopPropagation()
+    const target = activeSessionMenu.value
+    closeSessionMenu()
+    if (!target) return
+    void handleSessionMenuSelect(target, actionKey)
+}
+
+const onSessionMenuDocClick = (event: MouseEvent) => {
+    if (!activeSessionMenuKey.value) return
+    const target = event.target as Node | null
+    if (!target) return
+    if (sessionMenuPanelRef.value?.contains(target) || sessionMenuAnchorEl.value?.contains(target)) return
+    closeSessionMenu()
+}
+
+const onSessionMenuKeydown = (event: KeyboardEvent) => {
+    if (event.key === 'Escape' && !event.defaultPrevented && activeSessionMenuKey.value) {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        closeSessionMenu()
+    }
+}
+
+const onSessionMenuViewportChange = (event: Event) => {
+    if (!activeSessionMenuKey.value) return
+    if (event.type === 'resize') {
+        closeSessionMenu()
+        return
+    }
+    const target = event.target
+    if (target === document || target === window) {
+        closeSessionMenu()
+        return
+    }
+    if (
+        target instanceof Node
+        && target !== sessionMenuPanelRef.value
+        && !sessionMenuPanelRef.value?.contains(target)
+        && sessionMenuAnchorEl.value
+        && target.contains(sessionMenuAnchorEl.value)
+    ) {
+        closeSessionMenu()
+    }
+}
+
+let sessionMenuListenersAttached = false
+
+const attachSessionMenuListeners = () => {
+    if (sessionMenuListenersAttached) return
+    sessionMenuListenersAttached = true
+    document.addEventListener('click', onSessionMenuDocClick)
+    document.addEventListener('keydown', onSessionMenuKeydown)
+    window.addEventListener('resize', onSessionMenuViewportChange, { passive: true })
+    window.addEventListener('scroll', onSessionMenuViewportChange, { capture: true, passive: true })
+}
+
+const detachSessionMenuListeners = () => {
+    if (!sessionMenuListenersAttached) return
+    sessionMenuListenersAttached = false
+    document.removeEventListener('click', onSessionMenuDocClick)
+    document.removeEventListener('keydown', onSessionMenuKeydown)
+    window.removeEventListener('resize', onSessionMenuViewportChange)
+    window.removeEventListener('scroll', onSessionMenuViewportChange, true)
+}
+
+watch(activeSessionMenu, (menu) => {
+    if (menu) {
+        attachSessionMenuListeners()
+    } else {
+        detachSessionMenuListeners()
+        if (activeSessionMenuKey.value !== null) {
+            closeSessionMenu()
+        }
+    }
+})
+
+watch([sessionTab, isCollapsed, () => route.fullPath], () => {
+    if (activeSessionMenuKey.value) closeSessionMenu()
 })
 
 // 组的展开/收起状态：按 tab 独立记忆互不干扰（仅会话内记忆，不持久化）
@@ -512,8 +658,9 @@ const toggleGroup = (key: string) => {
 const isGroupCollapsed = (key: string) => collapsedGroups.value[sessionTab.value]?.has(key) ?? false
 
 const sessionListItems = computed<SessionListItem[]>(() => {
+    const byKey = sessionItemsByKey.value
     if (!groupByAgent.value) {
-        return displaySessions.value.map(toSessionItem)
+        return [...byKey.values()]
     }
     const collapsed = collapsedGroups.value[sessionTab.value] ?? new Set<string>()
     const items: SessionListItem[] = []
@@ -523,13 +670,15 @@ const sessionListItems = computed<SessionListItem[]>(() => {
         // 收起的组只保留组头，会话行不进列表
         if (collapsed.has(group.key)) continue
         for (const session of group.sessions) {
-            items.push(toSessionItem(session))
+            const rowItem = byKey.get(session.key)
+            if (rowItem) items.push(rowItem)
         }
     }
     return items
 })
 
 const closeSidebarDrawer = () => {
+    closeSessionMenu()
     const drawer = document.getElementById('sidebar-drawer') as HTMLInputElement
     if (drawer) drawer.checked = false
 }
@@ -637,8 +786,7 @@ watch(createMenuOpen, (open) => {
 
 onBeforeUnmount(() => {
     detachCreateMenuListeners()
-    sessionMenuRefs.clear()
-    sessionMenuRefSetters.clear()
+    detachSessionMenuListeners()
 })
 
 watch([isCollapsed, () => route.fullPath, hasMultipleCreateActions], () => {
@@ -1081,7 +1229,7 @@ const handleExtPageClick = (entry: ExtensionUiManifestEntry) => {
                         </button>
                     </div>
                     <a v-else @click="selectSession(session.key)"
-                        @contextmenu.prevent="openSessionContextMenu(session.key)"
+                        @contextmenu.prevent="openSessionContextMenu(session.key, $event)"
                         class="flex items-center gap-2 px-3 py-1 rounded-xl cursor-pointer transition-colors group"
                         :class="activeSessionKey === session.key
                             ? 'bg-base-300  '
@@ -1108,9 +1256,16 @@ const handleExtPageClick = (entry: ExtensionUiManifestEntry) => {
                                 :title="$t('sidebar.referencedTooltip', { count: session.referencedBy })">
                                 {{ $t('sidebar.referencedBadge', { count: session.referencedBy }) }}
                             </span>
-                            <SessionActionMenu :ref="session.setMenuRef"
-                                :actions="session.menuItems" :menu-id="`recent:${session.key}`"
-                                :title="$t('sidebar.more')" @select="handleSessionMenuSelect(session, $event)" />
+                            <button
+                                type="button"
+                                :aria-expanded="activeSessionMenuKey === session.key"
+                                aria-haspopup="menu"
+                                class="btn btn-ghost btn-sm min-h-0 h-6 px-1.5 rounded-full opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-opacity hover:bg-base-300"
+                                :title="$t('sidebar.more')"
+                                :aria-label="$t('sidebar.more')"
+                                @click="toggleSessionMenu(session.key, $event)">
+                                <EllipsisVerticalIcon class="h-4 w-4" />
+                            </button>
                         </template>
                     </a>
                 </template>
@@ -1121,6 +1276,23 @@ const handleExtPageClick = (entry: ExtensionUiManifestEntry) => {
              菜单关闭时发 navigate，移动端在此收起抽屉 -->
         <GatewaySwitcher :collapsed="isCollapsed" @navigate="closeSidebarDrawer" />
     </div>
+
+    <Teleport to="body">
+        <ul v-if="activeSessionMenu"
+            ref="sessionMenuPanelRef"
+            :style="sessionMenuStyle"
+            role="menu"
+            class="menu fixed p-2 shadow-xl bg-base-100 rounded-box w-36 border border-base-300 z-[160]"
+            @click.stop>
+            <li v-for="action in activeSessionMenu.menuItems" :key="action.key" role="none">
+                <button type="button" class="rounded-lg" role="menuitem" :class="{
+                    'text-error hover:bg-error/10': action.tone === 'danger',
+                }" @click="onSessionMenuSelect(action.key, $event)">
+                    {{ action.label }}
+                </button>
+            </li>
+        </ul>
+    </Teleport>
 
     <SessionInfoModal :open="infoModalOpen" :session="infoSession" :loading="infoLoading"
         @close="infoModalOpen = false" />

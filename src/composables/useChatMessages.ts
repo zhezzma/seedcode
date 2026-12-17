@@ -1,5 +1,5 @@
-import { computed } from 'vue'
-import { useChatState, type ChatMessage } from './useChatState'
+import { computed, watch } from 'vue'
+import { useChatState, type ChatMessage, type LiveToolPatch } from './useChatState'
 import { useUiSettingsStore } from '../stores/setting'
 import type { A2UIComponent } from '../components/a2ui/types'
 import { getOrCreateSurface, updateSurfaceDataModel, deleteSurface } from './useA2UISurfaces'
@@ -76,7 +76,7 @@ export interface DisplayMessage {
 
 export interface ChatStateShape {
     chatMessages: ChatMessage[]
-    chatToolMessages?: ChatMessage[]
+    liveToolPatches?: Record<string, LiveToolPatch>
     chatStream: any[] | null
     chatSending?: boolean
     chatRunId?: string | null
@@ -89,6 +89,23 @@ export interface ChatStateShape {
     [key: string]: any
 }
 
+type A2UISurfaceEffect =
+    | { kind: 'create'; surfaceId: string }
+    | { kind: 'update'; surfaceId: string; path: string | undefined; value: unknown }
+    | { kind: 'delete'; surfaceId: string }
+
+function applySurfaceEffects(effects: readonly A2UISurfaceEffect[]): void {
+    for (const effect of effects) {
+        if (effect.kind === 'create') {
+            getOrCreateSurface(effect.surfaceId)
+        } else if (effect.kind === 'update') {
+            updateSurfaceDataModel(effect.surfaceId, effect.path, effect.value)
+        } else if (effect.kind === 'delete') {
+            deleteSurface(effect.surfaceId)
+        }
+    }
+}
+
 /**
  * 共用的 content → DisplayBlock 转换器（主会话 processedMessages 与子代理轨迹抽屉共用）。
  * 含 <a2ui> 标签解析（surface 注册/更新）、toolCall/image/thinking block 映射。
@@ -97,11 +114,24 @@ export interface ChatStateShape {
  */
 export function createContentConverter(
     renderedSurfaceIds: Set<string>,
-    options?: { namespacePrefix?: string },
+    options?: { namespacePrefix?: string; collectEffects?: A2UISurfaceEffect[] },
 ) {
     const nsPrefix = options?.namespacePrefix ?? ''
+    const collectEffects = options?.collectEffects
     const scopeSurfaceId = (rawId: string | undefined): string | undefined =>
         rawId ? `${nsPrefix}${rawId}` : undefined
+    const emitCreateSurface = (surfaceId: string) => {
+        if (collectEffects) collectEffects.push({ kind: 'create', surfaceId })
+        else getOrCreateSurface(surfaceId)
+    }
+    const emitUpdateSurface = (surfaceId: string, path: string | undefined, value: unknown) => {
+        if (collectEffects) collectEffects.push({ kind: 'update', surfaceId, path, value })
+        else updateSurfaceDataModel(surfaceId, path, value)
+    }
+    const emitDeleteSurface = (surfaceId: string) => {
+        if (collectEffects) collectEffects.push({ kind: 'delete', surfaceId })
+        else deleteSurface(surfaceId)
+    }
 
     // 辅助函数：将API返回的内容项转换为显示 Block
     /**
@@ -172,7 +202,7 @@ export function createContentConverter(
                             }
                             // 注册 Surface
                             surfaceId = scopeSurfaceId(msg.createSurface.surfaceId)
-                            if (surfaceId) getOrCreateSurface(surfaceId)
+                            if (surfaceId) emitCreateSurface(surfaceId)
                             // v1.0：createSurface 可内联 components / 初始 dataModel（单消息整面 UI）
                             if (Array.isArray(msg.createSurface.components)) {
                                 const inline = (msg.createSurface.components as A2UIComponent[]).filter((comp) => {
@@ -183,7 +213,7 @@ export function createContentConverter(
                                 components.push(...inline)
                             }
                             if (msg.createSurface.dataModel && typeof msg.createSurface.dataModel === 'object' && !Array.isArray(msg.createSurface.dataModel) && surfaceId) {
-                                updateSurfaceDataModel(surfaceId, '/', msg.createSurface.dataModel)
+                                emitUpdateSurface(surfaceId, '/', msg.createSurface.dataModel)
                             }
                         } else if (msg.updateComponents) {
                             surfaceId = surfaceId || scopeSurfaceId(msg.updateComponents.surfaceId)
@@ -199,7 +229,7 @@ export function createContentConverter(
                             const targetId = scopeSurfaceId(msg.updateDataModel.surfaceId) || surfaceId
                             if (targetId) {
                                 // 通过 Surface 注册表更新数据模型（reactive，跨消息生效）
-                                updateSurfaceDataModel(
+                                emitUpdateSurface(
                                     targetId,
                                     msg.updateDataModel.path,
                                     msg.updateDataModel.value
@@ -207,7 +237,7 @@ export function createContentConverter(
                             }
                         } else if (msg.deleteSurface) {
                             const targetId = scopeSurfaceId(msg.deleteSurface.surfaceId)
-                            if (targetId) deleteSurface(targetId)
+                            if (targetId) emitDeleteSurface(targetId)
                         } else if (msg.callRendererFunction || msg.agentFunctionResponse) {
                             // v1.0 双向 RPC 消息：当前无 agent 侧发起方/挂起方，可见性告警后丢弃
                             console.warn('[A2UI] chat-stream RPC message without handler:', Object.keys(msg)[1] ?? 'unknown')
@@ -230,7 +260,7 @@ export function createContentConverter(
                     } else {
                         renderedSurfaceIds.add(surfaceId)
                         // 有组件 → 生成 a2ui block（引用 Surface 注册表中的 reactive 数据模型）
-                        getOrCreateSurface(surfaceId)
+                        emitCreateSurface(surfaceId)
 
                         // 计算根组件 ID
                         const childIds = new Set<string>()
@@ -348,11 +378,18 @@ export function createContentConverter(
                         if (processTextWithA2UIEvent(item.text)) {
                             continue
                         }
+                        const live = isLiveStreamBlock(content, item)
                         // 检测是否包含 <a2ui> 标签
                         if (item.text.includes('<a2ui>')) {
-                            blocks.push(...parseA2UIFromText(item.text, renderedSurfaceIds))
+                            const parsed = parseA2UIFromText(item.text, renderedSurfaceIds)
+                            if (live) {
+                                for (const b of parsed) {
+                                    if (b.type === 'text') b.streaming = true
+                                }
+                            }
+                            blocks.push(...parsed)
                         } else {
-                            blocks.push({ type: 'text', text: item.text })
+                            blocks.push(live ? { type: 'text', text: item.text, streaming: true } : { type: 'text', text: item.text })
                         }
                     }
                 } else if (item.type === 'toolCall') {
@@ -433,12 +470,11 @@ const RECEIPT_CUSTOM_TYPES = new Set(['bash-receipt', 'command-response'])
 export function useChatMessages(state: ChatStateShape) {
 
     // 1. 转换已落盘历史消息为显示格式，并合并工具调用结果。
-    //    独立于 chatStream / pendingQueue / compacting / chatSending / chatRunId，
-    //    确保高频 text_delta / thinking_delta 流式输出时完全不重算历史消息。
+    //    独立于 chatStream / liveToolPatches / pendingQueue / compacting / chatSending / chatRunId，
+    //    确保高频 text_delta / thinking_delta / tool_execution_update 流式输出时完全不重算历史消息。
+    //    A2UI surface 副作用只在此收集，由下方 sync watcher 统一应用，保证 computed 纯净无副作用。
     const settledResult = computed(() => {
-        const rawMessages = state.chatMessages || []
-        const toolMessages = state.chatToolMessages || [] // 单独存储的工具调用结果
-        const allMessages = [...rawMessages, ...toolMessages]
+        const allMessages = state.chatMessages || []
         const displayMessages: DisplayMessage[] = []
 
         // 工具调用注册表: map toolCallId -> { messageIndex, blockIndex }
@@ -447,10 +483,11 @@ export function useChatMessages(state: ChatStateShape) {
         // 跨所有消息共享：记录已生成过面板气泡的 surfaceId，同一 surface 只出一个气泡，
         // 后续重渲染只走 updateDataModel 就地更新，不重复出面板。
         const renderedSurfaceIds = new Set<string>()
+        const surfaceEffects: A2UISurfaceEffect[] = []
         const settings = useUiSettingsStore()
         // 读取 apiBaseUrl 以保持历史图片 URL 对 API 基址变化的响应性
         void settings.apiBaseUrl
-        const convertToBlocks = createContentConverter(renderedSurfaceIds)
+        const convertToBlocks = createContentConverter(renderedSurfaceIds, { collectEffects: surfaceEffects })
 
         // 1. 处理历史消息
         for (const msg of allMessages) {
@@ -675,18 +712,52 @@ export function useChatMessages(state: ChatStateShape) {
         return {
             messages: displayMessages,
             renderedSurfaceIds,
+            toolCallRegistry,
+            surfaceEffects,
         }
     })
 
     // 已落盘消息的只读投影（供 sessionTreeItems 等不关心流式末条的消费者复用）
     const settledMessages = computed(() => settledResult.value.messages)
 
-    // 2. 在已落盘结果之上叠加流式输出、加载占位、压缩行与排队消息。
-    //    始终返回新的顶层数组，并在合并末条气泡时浅克隆末条及 blocks，绝不原地 mutate settledResult。
-    const processedMessages = computed(() => {
+    // 2. 在已落盘结果之上叠加运行中工具补丁、流式输出、加载占位、压缩行与排队消息。
+    //    始终返回新的顶层数组，并在修改/合并气泡时浅克隆目标消息及 blocks，绝不原地 mutate settledResult。
+    const processedResult = computed(() => {
         const settled = settledResult.value
         const displayMessages = settled.messages.slice()
         const settings = useUiSettingsStore()
+        const surfaceEffects: A2UISurfaceEffect[] = []
+
+        // 2.0 叠加仅在 SSE 活跃期存活的历史工具卡增量补丁（tool_execution_update），
+        //     只浅克隆被命中的消息与块，不击穿 settledResult 缓存
+        const liveToolPatches = state.liveToolPatches
+        if (liveToolPatches) {
+            const patchEntries = Object.entries(liveToolPatches)
+            if (patchEntries.length > 0) {
+                const clonedMsgIndexes = new Set<number>()
+                for (const [toolCallId, patch] of patchEntries) {
+                    const reg = settled.toolCallRegistry.get(toolCallId)
+                    if (!reg) continue
+                    let targetMsg = displayMessages[reg.msgIdx]
+                    if (!targetMsg) continue
+                    const targetBlock = targetMsg.blocks[reg.blockIdx]
+                    if (!targetBlock || targetBlock.type !== 'tool') continue
+                    if (!clonedMsgIndexes.has(reg.msgIdx)) {
+                        targetMsg = { ...targetMsg, blocks: targetMsg.blocks.slice() }
+                        displayMessages[reg.msgIdx] = targetMsg
+                        clonedMsgIndexes.add(reg.msgIdx)
+                    }
+                    targetMsg.blocks[reg.blockIdx] = {
+                        ...targetBlock,
+                        ...(patch.arguments !== undefined ? { toolArgs: patch.arguments } : {}),
+                        ...(patch.toolResult !== undefined ? { toolResult: patch.toolResult } : {}),
+                        ...(patch.toolDetails !== undefined ? { toolDetails: patch.toolDetails } : {}),
+                        ...(patch.toolState !== undefined ? { toolState: patch.toolState } : {}),
+                        ...(patch.toolError !== undefined ? { toolError: patch.toolError } : {}),
+                    }
+                }
+            }
+        }
 
         // 【条件说明】只有当 chatStream 非空且能转换出实际展示内容时，才进入流式渲染分支。
         //
@@ -706,7 +777,7 @@ export function useChatMessages(state: ChatStateShape) {
 
         // 仅在存在流式内容或排队条目时创建增量 converter，并复用已落盘 surfaceId 的浅拷贝
         const convertToBlocks = (hasStream || hasPending)
-            ? createContentConverter(new Set(settled.renderedSurfaceIds))
+            ? createContentConverter(new Set(settled.renderedSurfaceIds), { collectEffects: surfaceEffects })
             : null
 
         const streamBlocks: DisplayBlock[] = hasStream && convertToBlocks
@@ -811,8 +882,17 @@ export function useChatMessages(state: ChatStateShape) {
             })
         }
 
-        return displayMessages
+        return {
+            messages: displayMessages,
+            surfaceEffects,
+        }
     })
+
+    // 将 A2UI surface 副作用从 computed 迁出至 pre watcher，保持 computed 无副作用且在渲染前批量落位
+    watch(() => settledResult.value.surfaceEffects, applySurfaceEffects, { immediate: true })
+    watch(() => processedResult.value.surfaceEffects, applySurfaceEffects, { immediate: true })
+
+    const processedMessages = computed(() => processedResult.value.messages)
 
     const isLoading = computed(() => state.chatLoading)
     const isBusy = computed(() => state.chatSending || Boolean(state.chatRunId))

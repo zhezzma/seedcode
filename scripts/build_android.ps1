@@ -45,6 +45,12 @@ if ($Debug) {
         $keyPass = $keystorePass
     }
 
+    if (-not (Test-Path $keystore)) {
+        Write-Host "`n❌ 未找到发布签名密钥库：$keystore" -ForegroundColor Red
+        Write-Host "   请先运行 npm run keystore:decrypt 解密恢复 release.keystore（拒绝自动生成新密钥，避免签名变更导致无法覆盖安装）。" -ForegroundColor Yellow
+        exit 1
+    }
+
     # 设置 Gradle 所需的环境变量 (供 build.gradle.kts 使用)
     [Environment]::SetEnvironmentVariable("ANDROID_KEYSTORE_PATH", $keystore, "Process")
     [Environment]::SetEnvironmentVariable("ANDROID_KEYSTORE_PASSWORD", $keystorePass, "Process")
@@ -54,15 +60,21 @@ if ($Debug) {
     Write-Host "ANDROID_KEYSTORE_PATH: $env:ANDROID_KEYSTORE_PATH"
 }
 
-# 设置 Android SDK 路径 (硬编码以避免重装系统后需要重新配置环境变量)
-# 若已设置系统环境变量 ANDROID_HOME 则优先使用它，否则回退到下方固定路径
-$androidSdk = $env:ANDROID_HOME
-if ([string]::IsNullOrWhiteSpace($androidSdk)) { $androidSdk = "D:\Install\Android\Sdk" }
+# 设置 Android SDK 路径：优先环境变量 ANDROID_HOME / ANDROID_SDK_ROOT，再回退常见本地安装路径
+$androidSdk = if (-not [string]::IsNullOrWhiteSpace($env:ANDROID_HOME)) {
+    $env:ANDROID_HOME
+} elseif (-not [string]::IsNullOrWhiteSpace($env:ANDROID_SDK_ROOT)) {
+    $env:ANDROID_SDK_ROOT
+} elseif (Test-Path "$env:LOCALAPPDATA\Android\Sdk") {
+    "$env:LOCALAPPDATA\Android\Sdk"
+} else {
+    "D:\Install\Android\Sdk"
+}
 if (-not (Test-Path $androidSdk)) {
     Write-Host "`n❌ Android SDK 未找到：$androidSdk" -ForegroundColor Red
-    Write-Host "   请确认 SDK 安装位置，或设置 ANDROID_HOME 环境变量。" -ForegroundColor Red
+    Write-Host "   请确认 SDK 安装位置，或设置 ANDROID_HOME / ANDROID_SDK_ROOT 环境变量。" -ForegroundColor Red
     Pause
-    exit
+    exit 1
 }
 [Environment]::SetEnvironmentVariable("ANDROID_HOME", $androidSdk, "Process")
 [Environment]::SetEnvironmentVariable("ANDROID_SDK_ROOT", $androidSdk, "Process")
@@ -81,7 +93,7 @@ if ($devMode -ne 1 -and -not $isAdmin) {
     Write-Host "       New-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Name 'AllowDevelopmentWithoutDevLicense' -Value 1 -PropertyType DWord -Force`n" -ForegroundColor DarkGray
     Write-Host "   方式二：以管理员身份运行本脚本`n" -ForegroundColor Cyan
     Pause
-    exit
+    exit 1
 }
 Write-Host "✅ 符号链接权限检查通过 ($(if ($devMode -eq 1) { '开发者模式已开启' } else { '当前为管理员权限' }))" -ForegroundColor Green
 
@@ -96,9 +108,17 @@ Write-Host "✅ 符号链接权限检查通过 ($(if ($devMode -eq 1) { '开发�
 # ==============================================================================
 
 # OpenSSL (Android) 构建需要产生 Unix 路径的 Perl (MSYS2/Cygwin)，Strawberry Perl (Windows) 会导致路径错误。
-# 检测并使用 Scoop 安装的 MSYS2 环境
-$msys2Bin = "D:\Applications\Scoop\apps\msys2\current\usr\bin"
-if (Test-Path "$msys2Bin\perl.exe") {
+# 优先读取环境变量 MSYS2_BIN / MSYS2_ROOT，再探测常见安装路径
+$msys2Candidates = @()
+if (-not [string]::IsNullOrWhiteSpace($env:MSYS2_BIN)) { $msys2Candidates += $env:MSYS2_BIN }
+if (-not [string]::IsNullOrWhiteSpace($env:MSYS2_ROOT)) { $msys2Candidates += (Join-Path $env:MSYS2_ROOT "usr\bin") }
+$msys2Candidates += @(
+    "C:\msys64\usr\bin",
+    "$env:USERPROFILE\scoop\apps\msys2\current\usr\bin",
+    "D:\Applications\Scoop\apps\msys2\current\usr\bin"
+)
+$msys2Bin = $msys2Candidates | Where-Object { Test-Path (Join-Path $_ "perl.exe") } | Select-Object -First 1
+if ($msys2Bin) {
     Write-Host "`n⚠️  检测到 MSYS2 环境 (Perl/Unix工具链)，正在优先添加到 PATH 以支持 OpenSSL 交叉编译: $msys2Bin" -ForegroundColor Yellow
     # 将 MSYS2 bin 放在最前面以覆盖可能的 Windows Perl
     $env:PATH = "$msys2Bin;$env:PATH"
@@ -126,92 +146,12 @@ if (Test-Path $ndkRoot) {
         $env:CC_aarch64_linux_android = $clangExe
         $env:AR_aarch64_linux_android = $ar
         $env:RANLIB_aarch64_linux_android = $ranlib
-        
-        # 设置 Cargo 惯用的环境变量
-        $env:CC_aarch64_linux_android = $clangExe
-        $env:AR_aarch64_linux_android = $ar
     }
 }
 
-# 确保 Gradle 全局镜像配置存在 (阿里云, 解决国内访问 Maven Central / Google 的 TLS 握手失败)
-# 重装系统后 ~/.gradle 会丢失, 此处自动重建, 无需手动配置
-$initGradleDir = "$env:USERPROFILE\.gradle\init.d"
-$initGradleFile = "$initGradleDir\init.gradle"
-if (-not (Test-Path $initGradleFile)) {
-    Write-Host "`n📦 配置 Gradle 全局镜像 (阿里云) 以加速国内依赖下载..." -ForegroundColor Cyan
-    New-Item -ItemType Directory -Path $initGradleDir -Force | Out-Null
-    $initContent = @'
-// 全局 Gradle 镜像 (阿里云) - 由 build_android.ps1 自动生成
-// 解决国内访问 Maven Central / Google / Gradle Plugin Portal 的 TLS 握手失败
-// 移除所有国外源并注入阿里云镜像, 对所有 Gradle 项目(含 buildSrc / buildscript)生效
-
-def aliyunRepos = [
-    'public'        : 'https://maven.aliyun.com/repository/public',
-    'google'        : 'https://maven.aliyun.com/repository/google',
-    'gradle-plugin' : 'https://maven.aliyun.com/repository/gradle-plugin',
-    'central'       : 'https://maven.aliyun.com/repository/central',
-]
-
-def blocked = [
-    'repo.maven.apache.org/maven2',
-    'repo1.maven.org/maven2',
-    'dl.google.com/dl/android/maven2',
-    'plugins.gradle.org/m2',
-    'jcenter.bintray.com',
-]
-
-allprojects {
-    buildscript {
-        repositories {
-            all { ArtifactRepository repo ->
-                if (repo instanceof MavenArtifactRepository) {
-                    def url = repo.url.toString()
-                    if (blocked.any { url.contains(it) }) { remove repo }
-                }
-            }
-            maven { url aliyunRepos['gradle-plugin'] }
-            maven { url aliyunRepos['google'] }
-            maven { url aliyunRepos['public'] }
-        }
-    }
-    repositories {
-        all { ArtifactRepository repo ->
-            if (repo instanceof MavenArtifactRepository) {
-                def url = repo.url.toString()
-                if (blocked.any { url.contains(it) }) { remove repo }
-            }
-        }
-        maven { url aliyunRepos['google'] }
-        maven { url aliyunRepos['public'] }
-        maven { url aliyunRepos['central'] }
-        maven { url aliyunRepos['gradle-plugin'] }
-    }
-}
-
-settingsEvaluated { settings ->
-    ['pluginManagement', 'dependencyResolutionManagement'].each { blockName ->
-        def block = settings."$blockName"
-        if (block?.hasProperty('repositories')) {
-            block.repositories {
-                all { ArtifactRepository repo ->
-                    if (repo instanceof MavenArtifactRepository) {
-                        def url = repo.url.toString()
-                        if (blocked.any { url.contains(it) }) { remove repo }
-                    }
-                }
-                maven { url aliyunRepos['google'] }
-                maven { url aliyunRepos['public'] }
-                maven { url aliyunRepos['gradle-plugin'] }
-            }
-        }
-    }
-}
-'@
-    [System.IO.File]::WriteAllText($initGradleFile, $initContent, (New-Object System.Text.UTF8Encoding($false)))
-    Write-Host "   已创建：$initGradleFile" -ForegroundColor Green
-} else {
-    Write-Host "✅ Gradle 全局镜像已配置：$initGradleFile" -ForegroundColor DarkGray
-}
+# 注意：不再静默写入全局 ~/.gradle/init.d/init.gradle 以免影响用户机器上其他 Gradle 项目；
+# 项目自身的 src-tauri/gen/android/build.gradle.kts 已配置国内镜像，必要时请自行通过
+# GRADLE_OPTS / 代理环境变量或 Gradle --init-script 控制。
 
 # 1. 构建 APK (Debug 模式由 Gradle 用 debug 密钥自动签名；Release 可能已签名也可能未签名)
 # Android 版不含内置服务端：内置服务端的 resources 只在
@@ -230,7 +170,7 @@ if ($Debug) {
 if ($LASTEXITCODE -ne 0) {
     Write-Host "`n❌ 构建失败！" -ForegroundColor Red
     Pause
-    exit
+    exit 1
 }
 
 # 1.5 Debug 分支：Gradle 已用 debug 密钥自动签名，直接归档退出，无后续签名步骤
@@ -239,7 +179,7 @@ if ($Debug) {
     if (-not (Test-Path $debugApk)) {
         Write-Host "`n❌ 未找到 Debug APK：$debugApk" -ForegroundColor Red
         Pause
-        exit
+        exit 1
     }
     # 归档到根目录 dist-android（.gitignore 已忽略）：固定出口，免每次翻 gen 目录找包
     $distDir = "$projectRoot\dist-android"
@@ -248,7 +188,7 @@ if ($Debug) {
     Write-Host "`n✅ Debug APK 构建成功！" -ForegroundColor Green
     Write-Host "   已归档到：$distDir\app-debug.apk"
     explorer $distDir
-    exit
+    exit 0
 }
 
 # 2. 定位构建产物
@@ -272,7 +212,7 @@ if (Test-Path $gradleSignedApk) {
     Write-Host "`n✅ 成功！已签名 APK 准备就绪 (跳过手动签名)。" -ForegroundColor Green
     explorer $distDir
     # 【重点】如果已经有签名包了，直接退出！不再执行后续的手动签名步骤
-    exit 
+    exit 0
 }
 
 # 如果没找到签名包，检查是否有未签名包 (准备进行手动签名)
@@ -281,16 +221,10 @@ if (-not (Test-Path $unsignedApk)) {
     Write-Host "   已签名版本：   $gradleSignedApk"
     Write-Host "   未签名版本： $unsignedApk"
     Pause
-    exit
+    exit 1
 }
 
-# 3. 如果密钥库不存在则生成 (仅针对手动签名流程)
-if (-not (Test-Path $keystore)) {
-    Write-Host "`n🔑 正在生成密钥库..."
-    keytool -genkey -v -keystore $keystore -storepass $keystorePass -alias $alias -keypass $keyPass -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=zhepama, OU=godgodgame, O=godgodgame, L=bengbu, ST=anhui, C=cn"
-}
-
-# 4. 手动签名 APK (仅当 Gradle 未签名时执行)
+# 3. 手动签名 APK (仅当 Gradle 未签名时执行；keystore 已在构建前强制校验存在)
 Write-Host "`n✍️ 正在手动签名 APK..."
 # 使用 ANDROID_HOME 查找 apksigner
 
@@ -299,7 +233,7 @@ $apksigner = Get-ChildItem "$env:ANDROID_HOME\build-tools\*\apksigner.bat" | Sor
 if (-not $apksigner) {
     Write-Host "`n❌ 在 SDK 中未找到 apksigner！" -ForegroundColor Red
     Pause
-    exit
+    exit 1
 }
 Write-Host "使用 apksigner：$($apksigner.FullName)"
 
@@ -316,6 +250,8 @@ if ($LASTEXITCODE -eq 0) {
     explorer $distDir
 } else {
     Write-Host "`n❌ 手动签名失败！" -ForegroundColor Red
+    Pause
+    exit 1
 }
 
 Pause

@@ -130,7 +130,7 @@ const toggleExpand = (id: string) => {
         </div>
 
         <!-- Editor Modal -->
-        <PromptEditorModal :show="showEditor" :mode="editorMode" :prompt-data="editorData" :saving="saving"
+        <PromptEditorModal v-if="showEditor" :show="showEditor" :mode="editorMode" :prompt-data="editorData" :saving="saving"
             @close="closeEditor" @save="handleSave" />
     </div>
 </template>

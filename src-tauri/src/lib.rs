@@ -9,6 +9,7 @@ use tauri::{
 
 mod notify;
 mod server;
+#[cfg(desktop)]
 mod ui;
 
 // Windows 原生 Toast 的 AUMID 快捷方式自愈注册（仅桌面 Windows 编译）
@@ -259,50 +260,126 @@ async fn write_share_cache_file(
     .map_err(|err| err.to_string())?
 }
 
-// 下载落盘目标路径（write_download_chunk 使用）：
-// 文件名消毒兜底防路径穿越（见 sanitize_file_name）；
+/// 校验单次下载传输 ID：仅允许 `[A-Za-z0-9_-]` 且长度 1..=64，防止注入路径分隔符、
+/// `.` / `..`、盘符或控制字符导致路径穿越。
+fn validate_transfer_id(transfer_id: &str) -> Result<&str, String> {
+    if transfer_id.is_empty()
+        || transfer_id.len() > 64
+        || !transfer_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err("invalid transfer id".into());
+    }
+    Ok(transfer_id)
+}
+
+/// 拆分安全文件名的基名与扩展名（前导点隐藏文件如 `.bashrc` 视为无扩展名，
+/// 避免生成 ` (1).bashrc` 破坏隐藏文件语义）。
+fn split_stem_ext(safe_name: &str) -> (&str, Option<&str>) {
+    match safe_name.rfind('.') {
+        Some(idx) if idx > 0 && idx + 1 < safe_name.len() => {
+            (&safe_name[..idx], Some(&safe_name[idx + 1..]))
+        }
+        _ => (safe_name, None),
+    }
+}
+
+/// 生成第 `index` 个候选最终文件名：0 为原名，>= 1 为 `stem (n).ext` 或 `stem (n)`。
+fn candidate_final_name(safe_name: &str, index: usize) -> String {
+    if index == 0 {
+        return safe_name.to_string();
+    }
+    let (stem, ext) = split_stem_ext(safe_name);
+    match ext {
+        Some(ext) => format!("{stem} ({index}).{ext}"),
+        None => format!("{stem} ({index})"),
+    }
+}
+
+// 下载落盘根目录：
 // 目录对齐前端旧 getTauriDownloadTarget：Android 的 home_dir 在 tauri 解析为
 // 外置存储根 /storage/emulated/0，join("Download") 即公共下载目录；桌面 download_dir。
-fn download_target_path(
-    app: &tauri::AppHandle,
-    file_name: &str,
-) -> Result<std::path::PathBuf, String> {
-    let safe_name = sanitize_file_name(file_name)?;
-    let dir = if cfg!(target_os = "android") {
-        app.path()
+fn download_dir_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    if cfg!(target_os = "android") {
+        Ok(app
+            .path()
             .home_dir()
             .map_err(|err| err.to_string())?
-            .join("Download")
+            .join("Download"))
     } else {
-        app.path().download_dir().map_err(|err| err.to_string())?
-    };
-    Ok(dir.join(safe_name))
+        app.path().download_dir().map_err(|err| err.to_string())
+    }
+}
+
+// 下载临时分片路径：`<download_dir>/<safe_name>.<transfer_id>.part`（与最终文件同目录，
+// 保证 finalize_download 的 rename 在同一文件系统内原子完成，避免并发同名下载写花文件）。
+fn download_part_path(
+    app: &tauri::AppHandle,
+    file_name: &str,
+    transfer_id: &str,
+) -> Result<(PathBuf, String, PathBuf), String> {
+    let safe_name = sanitize_file_name(file_name)?;
+    let tid = validate_transfer_id(transfer_id)?;
+    let dir = download_dir_path(app)?;
+    let part_path = dir.join(format!("{safe_name}.{tid}.part"));
+    Ok((dir, safe_name, part_path))
+}
+
+// 挑选同目录下首个未占用的最终文件名并原子重命名 `.part` 文件：
+// 进程内互斥锁串行化“存在性检查 + rename”，彻底闭合并发下载同时 finalize 时
+// Unix rename 静默覆盖同名文件的窗口；遇外部进程竞争导致的 AlreadyExists 继续顺延。
+fn finalize_download_part(
+    dir: &std::path::Path,
+    safe_name: &str,
+    part_path: &std::path::Path,
+) -> Result<PathBuf, String> {
+    static FINALIZE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = FINALIZE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if !part_path.is_file() {
+        return Err(format!("download part not found: {}", part_path.display()));
+    }
+    for index in 0..=10_000usize {
+        let candidate = dir.join(candidate_final_name(safe_name, index));
+        match std::fs::symlink_metadata(&candidate) {
+            Ok(_) => continue,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.to_string()),
+        }
+        match std::fs::rename(part_path, &candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    Err("could not allocate unique download filename".into())
 }
 
 // 下载流式分块落盘：Android 上 wry 读不了自定义协议请求体，fs 插件 writeFile
 // 被迫走 postMessage JSON 数字数组（大文件膨胀 3-4 倍并冻结 WebView 主线程）；
 // 整块 base64 过 IPC 则会让百 MB 文件触发 WebView 堆峰值 ~3.7× OOM。
-// 前端统一改为 4MB 分块经本命令逐块落盘（append=false 首块建目录+建文件并截断，
-// true 追加）；保持无状态命令不建句柄池；解码后显式释放 base64 字符串降低峰值内存。
+// 前端统一改为 4MB 分块经本命令写入 `<safe_name>.<transfer_id>.part`
+// （append=false 首块建目录+建文件并截断，true 追加），全部完成后由 finalize_download
+// 原子重命名为最终文件，异常中断则由 abort_download 清理残片；
+// 保持无状态命令不建句柄池；解码后显式释放 base64 字符串降低峰值内存。
 #[tauri::command]
 async fn write_download_chunk(
     app: tauri::AppHandle,
     file_name: String,
+    transfer_id: String,
     base64_data: String,
     append: bool,
 ) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         use base64::Engine as _;
         use std::io::Write as _;
-        let path = download_target_path(&app, &file_name)?;
+        let (dir, _safe_name, part_path) = download_part_path(&app, &file_name, &transfer_id)?;
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(&base64_data)
             .map_err(|err| err.to_string())?;
         drop(base64_data);
         if !append {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
-            }
+            std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
         }
         let mut options = std::fs::OpenOptions::new();
         options.create(true).write(true);
@@ -312,9 +389,46 @@ async fn write_download_chunk(
         } else {
             options.truncate(true);
         }
-        let mut file = options.open(&path).map_err(|err| err.to_string())?;
+        let mut file = options.open(&part_path).map_err(|err| err.to_string())?;
         file.write_all(&bytes).map_err(|err| err.to_string())?;
-        Ok(path.to_string_lossy().to_string())
+        Ok(part_path.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+// 完成分块下载：将 `<safe_name>.<transfer_id>.part` 原子重命名为下载目录中首个未占用的
+// 最终文件名（若 `<safe_name>` 已存在则顺延为 `stem (1).ext` / `stem (2).ext`...），
+// 返回最终绝对路径。
+#[tauri::command]
+async fn finalize_download(
+    app: tauri::AppHandle,
+    file_name: String,
+    transfer_id: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (dir, safe_name, part_path) = download_part_path(&app, &file_name, &transfer_id)?;
+        let final_path = finalize_download_part(&dir, &safe_name, &part_path)?;
+        Ok(final_path.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+// 中止分块下载：清理 `<safe_name>.<transfer_id>.part` 残片（不存在则静默成功）。
+#[tauri::command]
+async fn abort_download(
+    app: tauri::AppHandle,
+    file_name: String,
+    transfer_id: String,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_dir, _safe_name, part_path) = download_part_path(&app, &file_name, &transfer_id)?;
+        match std::fs::remove_file(&part_path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err.to_string()),
+        }
     })
     .await
     .map_err(|err| err.to_string())?
@@ -468,61 +582,68 @@ fn open_terminal_at(path: &str) -> Result<(), String> {
     }
 }
 
+#[cfg(desktop)]
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // seedui:// 协议（bundled 版桌面 UI 入口，实现见 ui.rs）：把窗口请求映射到
     // resources/seedagent/web 静态文件。Windows WebView2 把自定义协议请求映射为
     // http://seedui.localhost/...、非 Windows 为 seedui://localhost/...，
     // http::Uri::path() 对两者统一返回路径部分，无需区分。
-    // 用异步版注册：同步版 handler 在 Windows 上于 UI 线程执行（WebResourceRequested），
-    // monaco 这类几十资源的页面/杀毒扫描/热更新替换文件的窗口期，阻塞式 fs::read
-    // 会卡住整个窗口事件循环；改异步 + 工作线程后，每请求重新解析 web 目录的
-    // 热更新语义不变（线程里解析，无缓存状态）。UI 目录探针查 web/index.html
-    // 而非 node.exe（与服务端目录判定解耦）：杀软隔离 node.exe 而 web/ 完好时
-    // UI 仍可加载，由前端自身呈现服务端连接失败态，而非误导性的"资源缺失"诊断页。
-    // 未打包服务端的构建（纯客户端/Android）目录不存在，handler 返回 404 提示页，
-    // 但那些构建的窗口走嵌入资产，不会请求本协议。
     // 用异步版注册 + spawn_blocking 有界线程池：避免同步版在 Windows UI 线程阻塞，
     // 也避免每请求新建 OS 线程；OnceLock 仅缓存成功解析的 resource_dir（失败不缓存，后续请求可重试），
     // web 目录仍每请求重新解析以完整保留 -HostUpdateServer 热更新语义。
-    static SEEDUI_RESOURCE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    let builder =
-        tauri::Builder::default().register_asynchronous_uri_scheme_protocol("seedui", |ctx, request, responder| {
-            // AppHandle 的 clone 是 Arc 级轻量、UriSchemeResponder 内部为 Send 闭包，
-            // 两者与 request 都可安全 move 进 blocking 池交付
-            let app = ctx.app_handle().clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                let resource_dir: Option<&std::path::Path> =
-                    if let Some(dir) = SEEDUI_RESOURCE_DIR.get() {
-                        Some(dir.as_path())
-                    } else {
-                        match app.path().resource_dir() {
-                            Ok(dir) => {
-                                let _ = SEEDUI_RESOURCE_DIR.set(dir);
-                                SEEDUI_RESOURCE_DIR.get().map(PathBuf::as_path)
+    // UI 目录探针查 web/index.html 而非 node.exe（与服务端目录判定解耦）：杀软隔离
+    // node.exe 而 web/ 完好时 UI 仍可加载，由前端自身呈现服务端连接失败态。
+    // 移动端绝不加载 seedui://，通过 #[cfg(desktop)] 门控省去协议与依赖编入。
+    #[cfg(desktop)]
+    let builder = {
+        static SEEDUI_RESOURCE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        tauri::Builder::default().register_asynchronous_uri_scheme_protocol(
+            "seedui",
+            |ctx, request, responder| {
+                // AppHandle 的 clone 是 Arc 级轻量、UriSchemeResponder 内部为 Send 闭包，
+                // 两者与 request 都可安全 move 进 blocking 池交付
+                let app = ctx.app_handle().clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let resource_dir: Option<&std::path::Path> =
+                        if let Some(dir) = SEEDUI_RESOURCE_DIR.get() {
+                            Some(dir.as_path())
+                        } else {
+                            match app.path().resource_dir() {
+                                Ok(dir) => {
+                                    let _ = SEEDUI_RESOURCE_DIR.set(dir);
+                                    SEEDUI_RESOURCE_DIR.get().map(PathBuf::as_path)
+                                }
+                                Err(err) => {
+                                    log::warn!("[ui] failed to resolve resource_dir: {err}");
+                                    None
+                                }
                             }
-                            Err(err) => {
-                                log::warn!("[ui] failed to resolve resource_dir: {err}");
-                                None
-                            }
-                        }
-                    };
-                let web_dir =
-                    crate::server::resolve_seedagent_dir(resource_dir, "web/index.html")
-                        .map(|d| d.join("web"));
-                let resp = ui::serve_from_web_dir(web_dir.as_deref(), request.uri().path());
-                responder.respond(resp);
-            });
-        });
+                        };
+                    let web_dir =
+                        crate::server::resolve_seedagent_dir(resource_dir, "web/index.html")
+                            .map(|d| d.join("web"));
+                    let resp = ui::serve_from_web_dir(web_dir.as_deref(), request.uri().path());
+                    responder.respond(resp);
+                });
+            },
+        )
+    };
+    #[cfg(not(desktop))]
+    let builder = tauri::Builder::default();
 
     #[cfg(target_os = "windows")]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
         // When a second instance is launched, show and focus the existing window
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.show();
-            let _ = window.unminimize();
-            let _ = window.set_focus();
-        }
+        show_main_window(app);
     }));
 
     builder
@@ -535,7 +656,6 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notifications::init())
         .plugin(tauri_plugin_sharekit::init())
-        .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             // 便携版/dev 无安装器：启动时自愈 Windows Toast 身份与激活链路——
@@ -565,10 +685,7 @@ pub fn run() {
                             app.exit(0);
                         }
                         "show" => {
-                            if let Some(window) = app.get_webview_window("main") {
-                                let _ = window.show();
-                                let _ = window.set_focus();
-                            }
+                            show_main_window(app);
                         }
                         _ => {}
                     })
@@ -577,11 +694,7 @@ pub fn run() {
                             button: MouseButton::Left,
                             ..
                         } => {
-                            let app = tray.app_handle();
-                            if let Some(window) = app.get_webview_window("main") {
-                                let _ = window.show();
-                                let _ = window.set_focus();
-                            }
+                            show_main_window(tray.app_handle());
                         }
                         _ => {}
                     })
@@ -617,6 +730,8 @@ pub fn run() {
             write_clipboard_html,
             write_share_cache_file,
             write_download_chunk,
+            finalize_download,
+            abort_download,
             open_in_terminal,
             notify::notify_connect,
             notify::notify_disconnect,
@@ -635,7 +750,9 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::sanitize_file_name;
+    use super::{
+        candidate_final_name, finalize_download_part, sanitize_file_name, validate_transfer_id,
+    };
 
     #[test]
     fn keeps_plain_file_name() {
@@ -750,5 +867,63 @@ mod tests {
                 Err(_) => assert!(name == ".." || name.is_empty(), "{name} 不应被拒绝"),
             }
         }
+    }
+
+    #[test]
+    fn validates_transfer_id_charset_and_length() {
+        assert_eq!(validate_transfer_id("abc123_-Z").unwrap(), "abc123_-Z");
+        let max_len = "a".repeat(64);
+        assert_eq!(validate_transfer_id(&max_len).unwrap(), max_len.as_str());
+        assert!(validate_transfer_id("").is_err());
+        assert!(validate_transfer_id(&"a".repeat(65)).is_err());
+        for bad in ["../x", "a/b", r"a\b", "a.b", "a:b", "a b", "中文"] {
+            assert!(validate_transfer_id(bad).is_err(), "{bad} should be rejected");
+        }
+    }
+
+    #[test]
+    fn formats_collision_suffix_candidates() {
+        assert_eq!(candidate_final_name("photo.png", 0), "photo.png");
+        assert_eq!(candidate_final_name("photo.png", 1), "photo (1).png");
+        assert_eq!(candidate_final_name("photo.png", 2), "photo (2).png");
+        assert_eq!(candidate_final_name("archive.tar.gz", 1), "archive.tar (1).gz");
+        assert_eq!(candidate_final_name("README", 1), "README (1)");
+        assert_eq!(candidate_final_name(".bashrc", 1), ".bashrc (1)");
+    }
+
+    #[test]
+    fn finalize_download_part_renames_and_avoids_overwriting_existing() {
+        let dir = std::env::temp_dir().join(format!(
+            "seedcode-download-finalize-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let p1 = dir.join("report.pdf.tx1.part");
+        std::fs::write(&p1, b"first").unwrap();
+        let f1 = finalize_download_part(&dir, "report.pdf", &p1).unwrap();
+        assert_eq!(f1, dir.join("report.pdf"));
+        assert!(!p1.exists());
+        assert_eq!(std::fs::read(&f1).unwrap(), b"first");
+
+        let p2 = dir.join("report.pdf.tx2.part");
+        std::fs::write(&p2, b"second").unwrap();
+        let f2 = finalize_download_part(&dir, "report.pdf", &p2).unwrap();
+        assert_eq!(f2, dir.join("report (1).pdf"));
+        assert!(!p2.exists());
+        assert_eq!(std::fs::read(&f2).unwrap(), b"second");
+
+        let p3 = dir.join("report.pdf.tx3.part");
+        std::fs::write(&p3, b"third").unwrap();
+        let f3 = finalize_download_part(&dir, "report.pdf", &p3).unwrap();
+        assert_eq!(f3, dir.join("report (2).pdf"));
+        assert_eq!(std::fs::read(&f3).unwrap(), b"third");
+
+        // 缺失 .part 文件返回明确错误
+        let missing = dir.join("report.pdf.missing.part");
+        assert!(finalize_download_part(&dir, "report.pdf", &missing).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

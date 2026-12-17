@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import {
     A2UI_VERSION,
     SEEDCODE_BASIC_CATALOG_ID,
@@ -7,7 +9,14 @@ import {
     isSurfaceCatalogAllowed,
     isComponentCatalogAllowed,
 } from '../src/components/a2ui/types.ts'
-import { resolveDynamicBoolean, evaluateChecks, resolveChildList } from '../src/composables/useA2UIState.ts'
+import {
+    A2UI_MAX_RENDER_DEPTH,
+    checkA2uiRenderGuard,
+    evaluateChecks,
+    resolveChildList,
+    resolveDynamicBoolean,
+    resolveVisibility,
+} from '../src/composables/useA2UIState.ts'
 import { updateSurfaceDataModel, getSurface, deleteSurface } from '../src/composables/useA2UISurfaces.ts'
 
 /** v1.0 硬切：非 v1.0 envelope 一律拒绝 */
@@ -93,4 +102,122 @@ test('resolveChildList returns empty array for non-array children', () => {
         resolveChildList({ componentId: 'tpl', path: '/items' }, { items: ['a', 'b'] }, new Map()),
         [],
     )
+})
+
+/** E-07: evaluateChecks 优先返回 ValidationResult.message，缺失时回退 check.message ?? '' */
+test('E-07: evaluateChecks prefers ValidationResult.message over check.message fallback', () => {
+    const dataModel = {
+        withMsg: { valid: false, code: 'BAD_EMAIL', message: 'Email format invalid' },
+        emptyMsg: { valid: false, code: 'EMPTY', message: '' },
+        noMsg: { valid: false },
+    }
+    assert.equal(
+        evaluateChecks([{ condition: { path: '/withMsg' }, message: 'fallback' }], dataModel),
+        'Email format invalid',
+    )
+    assert.equal(
+        evaluateChecks([{ condition: { path: '/withMsg' } }], dataModel),
+        'Email format invalid',
+    )
+    assert.equal(
+        evaluateChecks([{ condition: { path: '/emptyMsg' }, message: 'fallback' }], dataModel),
+        'fallback',
+    )
+    assert.equal(
+        evaluateChecks([{ condition: { path: '/noMsg' }, message: 'fallback' }], dataModel),
+        'fallback',
+    )
+
+    // A2UIImage & A2UIIcon resolve accessibility.label via resolveString; A2UIIcon guards object comp.name
+    const imageSrc = readFileSync(resolve('src/components/a2ui/A2UIImage.vue'), 'utf-8')
+    const iconSrc = readFileSync(resolve('src/components/a2ui/A2UIIcon.vue'), 'utf-8')
+    const a2uiClientSrc = readFileSync(resolve('src/composables/a2uiClient.ts'), 'utf-8')
+    const a2uiTypesSrc = readFileSync(resolve('src/components/a2ui/types.ts'), 'utf-8')
+    assert.match(imageSrc, /resolveString\(props\.comp\.accessibility\?\.label\)/)
+    assert.match(iconSrc, /resolveString\(label\)/)
+    assert.match(iconSrc, /typeof props\.comp\.name === 'string'/)
+    assert.match(a2uiClientSrc, /CallRendererFunctionMessage\['callRendererFunction'\]/)
+    assert.doesNotMatch(a2uiTypesSrc, /LogicExpression/)
+})
+
+/** E-05 + E-10b: A2UI 环检测、深度上限 (<= 32) 与全树 A2UINode 统一 visible */
+test('E-05 & E-10b: checkA2uiRenderGuard blocks cycles and depth > 32, allows DAG siblings, and A2UINode is wired across all containers', () => {
+    const empty = new Set<string>()
+    const g0 = checkA2uiRenderGuard('root', empty, 0)
+    assert.equal(g0.ok, true)
+    if (!g0.ok) return
+
+    // Direct self-cycle: root -> root
+    const selfCycle = checkA2uiRenderGuard('root', g0.nextAncestors, g0.nextDepth)
+    assert.deepEqual(selfCycle, { ok: false, reason: 'cycle' })
+
+    // Indirect cycle: root -> child -> root
+    const g1 = checkA2uiRenderGuard('child', g0.nextAncestors, g0.nextDepth)
+    assert.equal(g1.ok, true)
+    if (!g1.ok) return
+    assert.deepEqual(checkA2uiRenderGuard('root', g1.nextAncestors, g1.nextDepth), { ok: false, reason: 'cycle' })
+
+    // Sibling DAG reuse is NOT a cycle (same parent ancestors)
+    assert.equal(checkA2uiRenderGuard('shared-icon', g0.nextAncestors, g0.nextDepth).ok, true)
+    assert.equal(checkA2uiRenderGuard('shared-icon', g0.nextAncestors, g0.nextDepth).ok, true)
+
+    // Depth boundary: depth === 32 allowed, depth === 33 rejected
+    assert.equal(A2UI_MAX_RENDER_DEPTH, 32)
+    assert.equal(checkA2uiRenderGuard('deep-ok', empty, 32).ok, true)
+    assert.deepEqual(checkA2uiRenderGuard('deep-fail', empty, 33), { ok: false, reason: 'max-depth' })
+
+    // Standalone resolveVisibility works for root/single-child nodes
+    assert.equal(resolveVisibility({ component: 'Card', id: 'c1', visible: false }, {}), false)
+    assert.equal(resolveVisibility({ component: 'Card', id: 'c1', visible: { path: '/show' } }, { show: true }), true)
+
+    // Renderer + all 7 containers delegate to A2UINode
+    const nodeSrc = readFileSync(resolve('src/components/a2ui/A2UINode.vue'), 'utf-8')
+    assert.match(nodeSrc, /checkA2uiRenderGuard/)
+    assert.match(nodeSrc, /resolveVisibility/)
+    for (const file of [
+        'A2UIRenderer.vue',
+        'A2UIRow.vue',
+        'A2UIColumn.vue',
+        'A2UIList.vue',
+        'A2UICard.vue',
+        'A2UITabs.vue',
+        'A2UIModal.vue',
+        'A2UIButton.vue',
+    ]) {
+        const src = readFileSync(resolve(`src/components/a2ui/${file}`), 'utf-8')
+        assert.match(src, /<A2UINode\b/, `${file} must render children via <A2UINode>`)
+    }
+})
+
+/** E-03: processedHashes 在 force=true 跳过、定长哈希、256 上限、防 JSON.stringify 抛错 */
+test('E-03: updateSurfaceDataModel skips hash on force, bounds processedHashes at 256 with fixed-length hashes, and survives circular values', () => {
+    const sid = `e03-${Date.now()}`
+    try {
+        // force=true skips processedHashes completely
+        assert.equal(updateSurfaceDataModel(sid, '/a', { huge: 'x'.repeat(10_000) }, { force: true }), true)
+        const surf = getSurface(sid)!
+        assert.equal(surf.processedHashes.size, 0)
+
+        // Non-force deduplicates and stores short fixed-length hash (not raw JSON)
+        const bigPayload = { data: 'y'.repeat(5_000) }
+        assert.equal(updateSurfaceDataModel(sid, '/b', bigPayload), true)
+        assert.equal(updateSurfaceDataModel(sid, '/b', bigPayload), false)
+        assert.equal(surf.processedHashes.size, 1)
+        const [storedHash] = [...surf.processedHashes]
+        assert.ok(storedHash.length < 64, `expected compact hash, got length ${storedHash.length}`)
+
+        // Bounded at 256 entries
+        for (let i = 0; i < 300; i++) {
+            updateSurfaceDataModel(sid, '/counter', i)
+        }
+        assert.ok(surf.processedHashes.size <= 256)
+
+        // Circular reference / BigInt does not throw
+        const circular: Record<string, any> = { name: 'loop' }
+        circular.self = circular
+        assert.equal(updateSurfaceDataModel(sid, '/circ', circular), true)
+        assert.equal(surf.dataModel.circ.name, 'loop')
+    } finally {
+        deleteSurface(sid)
+    }
 })

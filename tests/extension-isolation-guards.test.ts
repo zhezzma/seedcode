@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import {
@@ -7,7 +8,10 @@ import {
     isSafeApiEndpoint,
     resolveExtensionApiPath,
     sanitizeExtensionSvg,
+    verifyBundleContentHash,
+    verifyBundleEtag,
 } from '../src/extensions/extension-guards.ts'
+import { sha256BytesHex, sha256Hex } from '../src/utils/sha256.ts'
 import {
     clearExtensionGhostSuggestion,
     connectionTooltipLines,
@@ -63,9 +67,35 @@ test('extension-runtime, ExtensionViewHost, and bundle-cache enforce async resur
     assert.match(cacheSrc, /let globalCacheEpoch = 0/)
     assert.match(cacheSrc, /globalCacheEpoch \+= 1/)
     assert.match(cacheSrc, /globalCacheEpoch === startGlobalEpoch/)
-    assert.match(cacheSrc, /if \(isStillCurrent\(\)\) \{\s*if \(hashVerified\) \{\s*memoryModuleCache\.set\(modKey, mod\)/)
+    assert.match(cacheSrc, /if \(isStillCurrent\(\)\) \{\s*void idbPut\(/)
+    assert.doesNotMatch(cacheSrc, /hashVerified/)
+    assert.match(cacheSrc, /typeof res\.arrayBuffer === 'function'\s*\?\s*new Uint8Array\(await res\.arrayBuffer\(\)\)\s*:\s*new TextEncoder\(\)\.encode\(await res\.text\(\)\)/)
+    assert.match(cacheSrc, /new TextDecoder\(\)\.decode\(bytes\)/)
+    assert.match(cacheSrc, /if \(stored\.bytes instanceof Uint8Array\) \{\s*verifyBundleContentHash\(stored\.bytes, wantHash, bundleLabel\)/)
+    assert.match(cacheSrc, /const mod = await importCodeAsEsm\(code, entry\.extensionId, entry\.id\)\s*if \(isStillCurrent\(\)\) \{\s*memoryModuleCache\.set\(modKey, mod\)\s*return mod\s*\}/)
     assert.doesNotMatch(cacheSrc, /function isSameOriginAsGateway/)
-    assert.match(cacheSrc, /export \{ matchesExtensionCacheKey \}/)
+    assert.doesNotMatch(cacheSrc, /export \{ matchesExtensionCacheKey \}/)
+    // E-09 + Decision 1: verifyBundleEtag -> verifyBundleContentHash(fetched.bytes) -> idbPut -> importCodeAsEsm
+    const verifyEtagIdx = cacheSrc.indexOf('verifyBundleEtag(fetched.etag,')
+    const verifyContentIdx = cacheSrc.indexOf('verifyBundleContentHash(fetched.bytes,')
+    const idbPutIdx = cacheSrc.indexOf('void idbPut(')
+    const importIdx = cacheSrc.indexOf('importCodeAsEsm(code,')
+    assert.ok(
+        verifyEtagIdx !== -1 &&
+            verifyContentIdx !== -1 &&
+            idbPutIdx !== -1 &&
+            importIdx !== -1 &&
+            verifyEtagIdx < verifyContentIdx &&
+            verifyContentIdx < idbPutIdx &&
+            idbPutIdx < importIdx,
+    )
+    // E-06e: clearAllBundleCache uses evictionEpochs.clear() alongside globalCacheEpoch += 1
+    assert.match(cacheSrc, /globalCacheEpoch \+= 1\s*evictionEpochs\.clear\(\)/)
+    // E-06b: rollbackRecorder/rollbackDisposers removed; rollbackActive/rollbackGhostKeys/rollbackTooltipKeys preserved
+    assert.doesNotMatch(runtimeSrc, /rollbackRecorder|rollbackDisposers/)
+    assert.match(runtimeSrc, /rollbackActive/)
+    assert.match(runtimeSrc, /rollbackGhostKeys/)
+    assert.match(runtimeSrc, /rollbackTooltipKeys/)
     assert.match(runtimeSrc, /state:\s*\{[\s\S]*onChange:[\s\S]*if \(!scope\.disposed\) fn\(readStateSnapshot\(\)\)/)
     assert.match(runtimeSrc, /env:\s*\{[\s\S]*onChange:[\s\S]*if \(!scope\.disposed\) fn\(readEnvSnapshot\(\)\)/)
     assert.match(runtimeSrc, /openDrawer:[\s\S]*if \(scope\.disposed\) return \(\) => \{\}/)
@@ -424,4 +454,108 @@ test('shared env/state fan-out watches run in detached effectScope(true) so subs
     const runtimeSrc = readFileSync(resolve('src/extensions/extension-runtime.ts'), 'utf-8')
     assert.match(runtimeSrc, /function subscribeSharedEnvChange[\s\S]*const sharedEnvScope = effectScope\(true\)[\s\S]*sharedEnvScope\.run\([\s\S]*sharedEnvScope\.stop\(\)/)
     assert.match(runtimeSrc, /function subscribeSharedStateChange[\s\S]*const sharedStateScope = effectScope\(true\)[\s\S]*sharedStateScope\.run\([\s\S]*sharedStateScope\.stop\(\)/)
+})
+
+test('E-09: verifyBundleEtag throws on malformed/mismatched ETag and returns false only when ETag is absent', () => {
+    // Exact, quoted, and weak ETag matches allow persistent IDB caching
+    assert.equal(verifyBundleEtag('abc123', 'abc123', 'ext/view'), true)
+    assert.equal(verifyBundleEtag('"abc123"', 'abc123', 'ext/view'), true)
+    assert.equal(verifyBundleEtag('W/"abc123"', 'abc123', 'ext/view'), true)
+
+    // Missing / blank ETag returns false (prevents persisting unverified remote code to IDB)
+    assert.equal(verifyBundleEtag(null, 'abc123', 'ext/view'), false)
+    assert.equal(verifyBundleEtag(undefined, 'abc123', 'ext/view'), false)
+    assert.equal(verifyBundleEtag('', 'abc123', 'ext/view'), false)
+    assert.equal(verifyBundleEtag('   ', 'abc123', 'ext/view'), false)
+
+    // Malformed / empty-quoted ETag immediately throws to block importCodeAsEsm
+    assert.throws(() => verifyBundleEtag('""', 'abc123', 'ext/view'), /malformed ETag/)
+    assert.throws(() => verifyBundleEtag('W/""', 'abc123', 'ext/view'), /malformed ETag/)
+    assert.throws(() => verifyBundleEtag('W/', 'abc123', 'ext/view'), /malformed ETag/)
+    assert.throws(() => verifyBundleEtag('W/abc123', 'abc123', 'ext/view'), /malformed ETag/)
+    assert.throws(() => verifyBundleEtag('"abc123', 'abc123', 'ext/view'), /malformed ETag/)
+    assert.throws(() => verifyBundleEtag('abc123"', 'abc123', 'ext/view'), /malformed ETag/)
+
+    // Mismatched ETag immediately throws to block importCodeAsEsm
+    assert.throws(() => verifyBundleEtag('"tampered"', 'abc123', 'ext/view'), /ETag mismatch/)
+    assert.throws(() => verifyBundleEtag('W/"tampered"', 'abc123', 'ext/view'), /ETag mismatch/)
+    assert.throws(() => verifyBundleEtag('tampered', 'abc123', 'ext/view'), /ETag mismatch/)
+})
+
+test('sha256BytesHex and sha256Hex match Node crypto.createHash("sha256") bit-for-bit across edge cases', () => {
+    const cases: Uint8Array[] = [
+        new Uint8Array(0),
+        new TextEncoder().encode('abc'),
+        new TextEncoder().encode('a'.repeat(55)),
+        new TextEncoder().encode('a'.repeat(56)),
+        new TextEncoder().encode('a'.repeat(63)),
+        new TextEncoder().encode('a'.repeat(64)),
+        new TextEncoder().encode('a'.repeat(65)),
+        new TextEncoder().encode('a'.repeat(128)),
+        new TextEncoder().encode('export default { activate() { return "中文🚀边界测试" } }\n'.repeat(19)),
+        Uint8Array.from({ length: 256 }, (_, i) => i),
+    ]
+    for (const bytes of cases) {
+        const expected = createHash('sha256').update(bytes).digest('hex')
+        assert.equal(sha256BytesHex(bytes), expected)
+    }
+
+    // Subarray with non-zero byteOffset must hash only its slice, not the backing buffer
+    const backing = Uint8Array.from([0xde, 0xad, 0xbe, 0xef, 0x61, 0x62, 0x63, 0xff])
+    const slice = backing.subarray(4, 7) // "abc"
+    assert.equal(sha256BytesHex(slice), createHash('sha256').update(slice).digest('hex'))
+    assert.equal(sha256BytesHex(slice), sha256Hex('abc'))
+
+    // UTF-8 string wrapper sha256Hex delegates identically to sha256BytesHex
+    for (const str of ['', 'hello', 'seedcode/扩展/🧪', 'x'.repeat(1000)]) {
+        const expected = createHash('sha256').update(str, 'utf8').digest('hex')
+        assert.equal(sha256Hex(str), expected)
+    }
+})
+
+test('verifyBundleContentHash enforces fail-closed byte-for-byte SHA-256 verification (1-byte tamper, UTF-8 BOM, and invalid hash)', () => {
+    const bundleText = 'export default { activate(ctx) { ctx.ui.setStatus("ok") } }\n'
+    const rawBytes = new TextEncoder().encode(bundleText)
+    const fullHex = createHash('sha256').update(rawBytes).digest('hex')
+    const serverHash12 = fullHex.slice(0, 12)
+
+    // Standard 12-char server hash, case/whitespace normalization, and 12..64 hex prefixes
+    assert.doesNotThrow(() => verifyBundleContentHash(rawBytes, serverHash12, 'ext/view'))
+    assert.doesNotThrow(() => verifyBundleContentHash(rawBytes, `  ${serverHash12.toUpperCase()}  `, 'ext/view'))
+    assert.doesNotThrow(() => verifyBundleContentHash(rawBytes, fullHex.slice(0, 16), 'ext/view'))
+    assert.doesNotThrow(() => verifyBundleContentHash(rawBytes, fullHex.slice(0, 32), 'ext/view'))
+    assert.doesNotThrow(() => verifyBundleContentHash(rawBytes, fullHex, 'ext/view'))
+
+    // Tampering any single byte (first, middle, last) must immediately throw fail-closed
+    for (const idx of [0, Math.floor(rawBytes.length / 2), rawBytes.length - 1]) {
+        const tampered = new Uint8Array(rawBytes)
+        tampered[idx] ^= 0x01
+        assert.throws(
+            () => verifyBundleContentHash(tampered, serverHash12, 'ext/view'),
+            /content hash mismatch/,
+        )
+    }
+
+    // UTF-8 BOM raw byte consistency: server hashes raw bytes including 0xEF 0xBB 0xBF
+    const bomBytes = new Uint8Array(3 + rawBytes.length)
+    bomBytes.set([0xef, 0xbb, 0xbf], 0)
+    bomBytes.set(rawBytes, 3)
+    const bomServerHash12 = createHash('sha256').update(bomBytes).digest('hex').slice(0, 12)
+    assert.notEqual(bomServerHash12, serverHash12)
+    assert.doesNotThrow(() => verifyBundleContentHash(bomBytes, bomServerHash12, 'ext/bom-view'))
+    // TextDecoder -> TextEncoder strips UTF-8 BOM and diverges from raw wire bytes, proving raw byte verification is required
+    const bomStrippedBytes = new TextEncoder().encode(new TextDecoder().decode(bomBytes))
+    assert.equal(bomStrippedBytes.length, rawBytes.length)
+    assert.throws(
+        () => verifyBundleContentHash(bomStrippedBytes, bomServerHash12, 'ext/bom-view'),
+        /content hash mismatch/,
+    )
+
+    // Invalid / malformed wantHash must fail closed
+    for (const badHash of ['', '   ', 'abc123', 'a'.repeat(11), 'a'.repeat(65), 'zzzzzzzzzzzz', `"${serverHash12}"`]) {
+        assert.throws(
+            () => verifyBundleContentHash(rawBytes, badHash, 'ext/view'),
+            /invalid expected content hash/,
+        )
+    }
 })

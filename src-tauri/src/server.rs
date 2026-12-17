@@ -1,16 +1,25 @@
 use serde::Serialize;
+#[cfg(desktop)]
 use std::net::{TcpStream, ToSocketAddrs};
+#[cfg(desktop)]
 use std::path::{Path, PathBuf};
+#[cfg(desktop)]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, Mutex};
+#[cfg(desktop)]
+use std::sync::Condvar;
+use std::sync::Mutex;
+#[cfg(desktop)]
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::AppHandle;
+#[cfg(desktop)]
+use tauri::{Emitter, Manager};
 
 /// 从 .env 文本内容中读取 key 的首个定义（简易解析，dotenv 子集：
 /// 键值两边容忍空格；未加引号的值遇 # 截断行内注释；配对引号包裹则整体为值、
-/// 内部 # 不算注释；桌面端只读不写该文件）。
-#[cfg(any(desktop, test))]
+/// 内部 # 不算注释；入口先剥离 Windows UTF-8 BOM；桌面端只读不写该文件）。
+#[cfg(desktop)]
 fn parse_env_value(content: &str, key: &str) -> Option<String> {
+    let content = content.strip_prefix('\u{FEFF}').unwrap_or(content);
     for line in content.lines() {
         let line = line.trim();
         let Some((k, v)) = line.split_once('=') else { continue };
@@ -34,7 +43,7 @@ fn parse_env_value(content: &str, key: &str) -> Option<String> {
 
 /// 一次读取 `<exe 目录>/.env` 解析客户端关心的全部键（DATA_DIR / PORT），
 /// 供 init() 诊断日志、数据目录决策与 run_loop() 端口意向复用，避免多次读盘。
-#[cfg(any(desktop, test))]
+#[cfg(desktop)]
 #[derive(Default)]
 struct EnvConfig {
     exists: bool,
@@ -43,12 +52,12 @@ struct EnvConfig {
     port: Option<u16>,
 }
 
-#[cfg(any(desktop, test))]
+#[cfg(desktop)]
 fn load_env_config(exe_dir: Option<&Path>) -> EnvConfig {
     let Some(content) = exe_dir.and_then(|d| std::fs::read_to_string(d.join(".env")).ok()) else {
         return EnvConfig::default();
     };
-    let data_dir = parse_env_value(&content, "DATA_DIR").filter(|v| !v.is_empty());
+    let data_dir = parse_env_value(&content, "DATA_DIR").filter(|v| !v.trim().is_empty());
     let port_raw = parse_env_value(&content, "PORT");
     let port = port_raw.as_deref().and_then(|v| v.parse::<u16>().ok());
     EnvConfig {
@@ -60,12 +69,13 @@ fn load_env_config(exe_dir: Option<&Path>) -> EnvConfig {
 }
 
 /// 解析用户主目录基路径：优先 Tauri `app.path().home_dir()`，失败打 `log::warn!`
-/// 依次兜底 `USERPROFILE`/`HOME` → `app.path().app_data_dir()` → `std::env::temp_dir()`，
-/// 绝不静默回退 `"."`（相对 cwd 写入可能导致只读目录失败或落盘到不可控位置）。
+/// 依次兜底 `USERPROFILE`/`HOME` → `app.path().app_data_dir()`。
+/// 绝不静默回退 `"."` 或 `std::env::temp_dir()`（临时目录可能被系统清理或跨用户共享，
+/// 会导致数据与 desktop.json 凭据丢失或暴露）。
 #[cfg(desktop)]
-fn resolve_base_home_dir(app: &AppHandle) -> PathBuf {
+fn resolve_base_home_dir(app: &AppHandle) -> Result<PathBuf, String> {
     match app.path().home_dir() {
-        Ok(dir) => return dir,
+        Ok(dir) => return Ok(dir),
         Err(err) => log::warn!("[server] app.path().home_dir() failed: {err}"),
     }
     if let Some(dir) = std::env::var_os("USERPROFILE")
@@ -73,7 +83,7 @@ fn resolve_base_home_dir(app: &AppHandle) -> PathBuf {
         .or_else(|| std::env::var_os("HOME").filter(|v| !v.is_empty()))
         .map(PathBuf::from)
     {
-        return dir;
+        return Ok(dir);
     }
     match app.path().app_data_dir() {
         Ok(dir) => {
@@ -81,28 +91,23 @@ fn resolve_base_home_dir(app: &AppHandle) -> PathBuf {
                 "[server] USERPROFILE/HOME unavailable; falling back to app_data_dir {:?}",
                 dir
             );
-            return dir;
+            return Ok(dir);
         }
         Err(err) => log::warn!("[server] app.path().app_data_dir() failed: {err}"),
     }
-    let dir = std::env::temp_dir();
-    log::warn!(
-        "[server] falling back to temp_dir {:?} for data_dir base",
-        dir
-    );
-    dir
+    Err("无法解析用户主目录或应用数据目录，请在程序同级 .env 中通过 DATA_DIR 显式指定数据目录".into())
 }
 
 /// 把 .env 里的 DATA_DIR 原始值解析成绝对路径：
 /// 绝对路径直接用；相对路径相对 exe_dir（便携语义：DATA_DIR=data → <exe 目录>\\data）；
-/// 支持 ~/ 前缀展开（与服务端 paths.ts 约定一致）。
-#[cfg(any(desktop, test))]
+/// 支持 ~/ 与 Windows ~\ 前缀展开（与服务端 paths.ts 约定一致）。
+#[cfg(desktop)]
 fn resolve_data_dir_with_home(exe_dir: &Path, raw: &str, home: &Path) -> PathBuf {
     let raw = raw.trim();
     if raw == "~" {
         return home.to_path_buf();
     }
-    if let Some(rest) = raw.strip_prefix("~/") {
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix(r"~\")) {
         return home.join(rest);
     }
     let p = Path::new(raw);
@@ -116,7 +121,7 @@ fn resolve_data_dir_with_home(exe_dir: &Path, raw: &str, home: &Path) -> PathBuf
 /// 数据目录决策：<exe 目录>/.env 的 DATA_DIR 覆盖优先；否则默认 ~/.seedcode。
 /// dev（tauri dev）默认改用 ~/.seedcode-dev：与打包版隔离数据/凭据/日志，
 /// 使两者可并行运行互不干扰（用户仍可用 .env 的 DATA_DIR 显式指向任意目录）。
-#[cfg(any(desktop, test))]
+#[cfg(desktop)]
 fn resolve_default_data_dir_with_home(
     exe_dir: Option<&Path>,
     env_data_dir: Option<&str>,
@@ -124,14 +129,49 @@ fn resolve_default_data_dir_with_home(
     home: &Path,
 ) -> PathBuf {
     exe_dir
-        .zip(env_data_dir)
+        .zip(env_data_dir.filter(|v| !v.trim().is_empty()))
         .map(|(d, raw)| resolve_data_dir_with_home(d, raw, home))
         .unwrap_or_else(|| home.join(if dev { ".seedcode-dev" } else { ".seedcode" }))
+}
+
+/// 解析最终数据目录：若 `.env` 已给出不依赖 `~` 的显式 `DATA_DIR`（绝对路径或相对 exe 目录），
+/// 即使主目录不可用也可直接解析；否则必须存在有效的 `base_home`，绝不回退临时目录。
+#[cfg(desktop)]
+fn resolve_data_dir_checked(
+    exe_dir: Option<&Path>,
+    env_data_dir: Option<&str>,
+    dev: bool,
+    base_home: Result<&Path, &str>,
+) -> Result<PathBuf, String> {
+    let env_data_dir = env_data_dir.filter(|v| !v.trim().is_empty());
+    if let Some((dir, raw)) = exe_dir.zip(env_data_dir) {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty()
+            && trimmed != "~"
+            && !trimmed.starts_with("~/")
+            && !trimmed.starts_with(r"~\")
+        {
+            let p = Path::new(trimmed);
+            return Ok(if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                dir.join(p)
+            });
+        }
+    }
+    let home = base_home.map_err(str::to_string)?;
+    Ok(resolve_default_data_dir_with_home(
+        exe_dir,
+        env_data_dir,
+        dev,
+        home,
+    ))
 }
 
 /// 端口候选：用户意向优先，随后 18789~18798（去重）。
 /// dev（tauri dev）用独立区间 18889~18898：与打包版区间隔离，
 /// 端口已被占用一律顺延到下一个空闲候选端口，避免与同机其他实例争用。
+#[cfg(desktop)]
 pub fn port_candidates(preferred: Option<u16>, dev: bool) -> Vec<u16> {
     let mut out = Vec::new();
     if let Some(p) = preferred {
@@ -147,7 +187,7 @@ pub fn port_candidates(preferred: Option<u16>, dev: bool) -> Vec<u16> {
 }
 
 /// 读取/生成 <数据目录>/desktop.json 的 bearerToken（uuid v4），首次生成后固定复用。
-#[cfg(any(desktop, test))]
+#[cfg(desktop)]
 pub fn load_or_create_token(data_dir: &Path) -> String {
     let file = data_dir.join("desktop.json");
     if let Ok(content) = std::fs::read_to_string(&file) {
@@ -160,14 +200,31 @@ pub fn load_or_create_token(data_dir: &Path) -> String {
         }
     }
     let token = uuid::Uuid::new_v4().to_string();
-    let _ = std::fs::create_dir_all(data_dir);
+    if let Err(err) = std::fs::create_dir_all(data_dir) {
+        log::warn!(
+            "[server] failed to create data_dir {:?} for desktop.json: {err}",
+            data_dir
+        );
+    }
     let json = serde_json::json!({ "bearerToken": token });
-    let _ = std::fs::write(&file, serde_json::to_string_pretty(&json).unwrap());
+    match serde_json::to_string_pretty(&json) {
+        Ok(serialized) => {
+            if let Err(err) = std::fs::write(&file, serialized) {
+                log::warn!("[server] failed to persist token to {:?}: {err}", file);
+            }
+        }
+        Err(err) => {
+            log::warn!("[server] failed to serialize desktop.json: {err}");
+        }
+    }
     token
 }
 
+#[cfg(desktop)]
 const INTENT_RUN: u8 = 0;
+#[cfg(desktop)]
 const INTENT_RESTART: u8 = 1;
+#[cfg(desktop)]
 const INTENT_STOP: u8 = 2;
 
 #[derive(Clone, Copy, Serialize, PartialEq)]
@@ -195,16 +252,22 @@ pub struct ServerStatus {
 
 pub struct ServerManager {
     bundled: bool,
-    data_dir: PathBuf,
+    #[cfg(desktop)]
+    data_dir: Option<PathBuf>,
     /// `<exe 目录>/.env` 中解析出的 PORT 意向（init 时一次性读取，供 run_loop 复用）
+    #[cfg(desktop)]
     preferred_port: Option<u16>,
+    #[cfg(desktop)]
     server_dir: Option<PathBuf>,
+    #[cfg(desktop)]
     token: String,
     status: Mutex<ServerStatus>,
     /// 生命周期意图（INTENT_RUN / INTENT_RESTART / INTENT_STOP）+ 条件变量：
     /// 替代不可中断的 thread::sleep(backoff)，让重启/退出指令即时唤醒退避休眠
+    #[cfg(desktop)]
     intent: (Mutex<u8>, Condvar),
     /// 监控线程存活标志：run_loop 启动置位、所有退出路径复位；request_restart 据此判断可否重开监控
+    #[cfg(desktop)]
     monitor_running: AtomicBool,
     /// Windows 下托管当前子进程的 Job Object（KILL_ON_JOB_CLOSE）：
     /// 重启/退出时锁外 drop 即由内核原子杀树；父进程崩溃/强杀时同样由 OS 关闭句柄触发杀树
@@ -213,12 +276,12 @@ pub struct ServerManager {
 }
 
 /// resources/seedagent 里的 node 可执行文件名（非 Windows 平台也要能编译，本期只打 Windows 包）。
-#[cfg(target_os = "windows")]
+#[cfg(all(desktop, target_os = "windows"))]
 fn node_binary_name() -> &'static str {
     "node.exe"
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(desktop, not(target_os = "windows")))]
 fn node_binary_name() -> &'static str {
     "node"
 }
@@ -236,6 +299,7 @@ fn node_binary_name() -> &'static str {
 /// 可执行文件；桌面 seedui:// UI 查 web/index.html）——两者解耦：杀软隔离
 /// node.exe 而 web/ 完好时，UI 不能连坐成"资源缺失"诊断页（前端自身会渲染
 /// 服务端连接失败态，语义准确得多）。
+#[cfg(desktop)]
 pub(crate) fn resolve_seedagent_dir(resource_dir: Option<&Path>, probe: &str) -> Option<PathBuf> {
     if let Some(resource_dir) = resource_dir {
         for candidate in [
@@ -264,7 +328,7 @@ pub(crate) fn resolve_seedagent_dir(resource_dir: Option<&Path>, probe: &str) ->
 }
 
 /// 服务端视角的 seedagent 目录：以 node 可执行文件存在为准。
-#[cfg(any(desktop, test))]
+#[cfg(desktop)]
 pub(crate) fn resolve_server_dir(resource_dir: Option<&Path>) -> Option<PathBuf> {
     resolve_seedagent_dir(resource_dir, node_binary_name())
 }
@@ -282,6 +346,10 @@ impl ServerManager {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
+}
+
+#[cfg(desktop)]
+impl ServerManager {
 
     fn load_intent(&self) -> u8 {
         *self.intent.0.lock().unwrap_or_else(|e| e.into_inner())
@@ -392,24 +460,56 @@ impl ServerManager {
         }
     }
 
+    fn update_status_silent(&self, mutate: impl FnOnce(&mut ServerStatus)) -> ServerStatus {
+        let mut guard = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        mutate(&mut guard);
+        guard.clone()
+    }
+
     fn update_status(&self, app: Option<&AppHandle>, mutate: impl FnOnce(&mut ServerStatus)) {
-        let st = {
-            let mut guard = self.status.lock().unwrap_or_else(|e| e.into_inner());
-            mutate(&mut guard);
-            guard.clone()
-        };
+        let st = self.update_status_silent(mutate);
         if let Some(app) = app {
             emit_status(app, &st);
         }
     }
 }
 
+/// 监控线程存活标志 RAII 守卫：覆盖所有早退 / panic 路径，并在 Failed 终态时允许先显式
+/// drop 复位 `monitor_running = false` 再 `emit_status`，闭合重启竞态窗口。
+#[cfg(desktop)]
+struct MonitorGuard<'a>(&'a AtomicBool);
+
+#[cfg(desktop)]
+impl Drop for MonitorGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+#[cfg(desktop)]
+fn finish_failed(
+    mgr: &ServerManager,
+    app: &AppHandle,
+    guard: MonitorGuard<'_>,
+    last_error: String,
+) {
+    let st = mgr.update_status_silent(|st| {
+        st.state = ServerPhase::Failed;
+        st.url = None;
+        st.pid = None;
+        st.last_error = Some(last_error);
+    });
+    drop(guard);
+    emit_status(app, &st);
+}
+
+#[cfg(desktop)]
 fn emit_status(app: &AppHandle, st: &ServerStatus) {
     let _ = app.emit("server://status", st);
 }
 
 /// Windows 下杀进程树（seedagent 会派生 subagent 子进程）。
-#[cfg(target_os = "windows")]
+#[cfg(all(desktop, target_os = "windows"))]
 pub fn kill_tree(pid: u32) {
     use std::os::windows::process::CommandExt;
     let _ = std::process::Command::new("taskkill")
@@ -418,11 +518,95 @@ pub fn kill_tree(pid: u32) {
         .status();
 }
 
-#[cfg(not(target_os = "windows"))]
+/// Unix 下按独立进程组（spawn_child 已设 process_group(0)，故 pgid == pid）终止整棵进程树：
+/// 先发 SIGTERM，短等最多 500ms 后若仍存活则升级 SIGKILL。
+#[cfg(all(desktop, unix))]
 pub fn kill_tree(pid: u32) {
-    let _ = std::process::Command::new("kill")
-        .args(["-TERM", &pid.to_string()])
+    use std::process::{Command, Stdio};
+    let pgid = format!("-{pid}");
+    let _ = Command::new("kill")
+        .args(["-TERM", "--", &pgid])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .status();
+    let deadline = std::time::Instant::now() + Duration::from_millis(500);
+    while std::time::Instant::now() < deadline {
+        let alive = Command::new("kill")
+            .args(["-0", "--", &pgid])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !alive {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &pgid])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// 终止 `run_loop` 持有 `&mut Child` 的已派生子进程树：
+/// - Unix：先发 `-TERM -- -<pid>`，在 500ms 轮询窗口内优先调 `child.try_wait()` 回收直属
+///   子进程消除僵尸态，待直属子进程已回收后再探测 `-0 -- -<pid>`（避免僵尸进程导致
+///   `kill -0` 持续成功而空转 500ms），超时才补发 `-KILL -- -<pid>` 并收尾 `child.wait()`；
+/// - Windows：保持原 `mgr.terminate_child(Some(pid))` + `child.wait()` + 释放 `active_job`
+///   语义（调用方须先清 `st.pid` 再调用本函数）。
+#[cfg(desktop)]
+fn terminate_spawned_child(mgr: &ServerManager, child: &mut std::process::Child, pid: u32) {
+    #[cfg(unix)]
+    {
+        let _ = mgr;
+        use std::process::{Command, Stdio};
+        let pgid = format!("-{pid}");
+        let _ = Command::new("kill")
+            .args(["-TERM", "--", &pgid])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let mut reaped = false;
+        let deadline = std::time::Instant::now() + Duration::from_millis(500);
+        while std::time::Instant::now() < deadline {
+            if !reaped {
+                match child.try_wait() {
+                    Ok(Some(_)) | Err(_) => reaped = true,
+                    Ok(None) => {}
+                }
+            }
+            if reaped {
+                let alive = Command::new("kill")
+                    .args(["-0", "--", &pgid])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if !alive {
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &pgid])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if !reaped {
+            let _ = child.wait();
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        mgr.terminate_child(Some(pid));
+        let _ = child.wait();
+        #[cfg(target_os = "windows")]
+        mgr.set_active_job(None);
+    }
 }
 
 /// setup 钩子调用：检测 bundled、准备 token；spawn/监控由 Task 3 的 start_background 接管。
@@ -443,15 +627,7 @@ pub fn init(app: &AppHandle) -> ServerManager {
         });
         ServerManager {
             bundled: false,
-            data_dir: PathBuf::new(),
-            preferred_port: None,
-            server_dir: None,
-            token: String::new(),
             status,
-            intent: (Mutex::new(INTENT_RUN), Condvar::new()),
-            monitor_running: AtomicBool::new(false),
-            #[cfg(target_os = "windows")]
-            active_job: Mutex::new(None),
         }
     }
     #[cfg(desktop)]
@@ -476,11 +652,11 @@ pub fn init(app: &AppHandle) -> ServerManager {
         let dev = tauri::is_dev();
         let env_cfg = load_env_config(exe_dir.as_deref());
         let base_home = resolve_base_home_dir(app);
-        let data_dir = resolve_default_data_dir_with_home(
+        let data_dir_res = resolve_data_dir_checked(
             exe_dir.as_deref(),
             env_cfg.data_dir.as_deref(),
             dev,
-            &base_home,
+            base_home.as_deref().map_err(String::as_str),
         );
         // 诊断：确认 .env 加载链路（exe_dir → .env → DATA_DIR/PORT → 最终 data_dir）。
         // 落到 tauri-plugin-log（%LOCALAPPDATA%\{identifier}\logs）；
@@ -492,24 +668,42 @@ pub fn init(app: &AppHandle) -> ServerManager {
             env_cfg.exists,
             env_cfg.data_dir,
             env_cfg.port_raw,
-            data_dir
+            data_dir_res
         );
 
-        let token = if bundled { load_or_create_token(&data_dir) } else { String::new() };
+        let (data_dir, token, initial_state, initial_error) = match (bundled, data_dir_res) {
+            (true, Ok(dir)) => {
+                let tok = load_or_create_token(&dir);
+                (Some(dir), tok, ServerPhase::Starting, None)
+            }
+            (true, Err(err)) => {
+                log::error!("[server] bundled server data_dir resolution failed: {err}");
+                (None, String::new(), ServerPhase::Failed, Some(err))
+            }
+            (false, Ok(dir)) => (Some(dir), String::new(), ServerPhase::Unavailable, None),
+            (false, Err(err)) => {
+                log::warn!("[server] non-bundled client could not resolve data_dir (ignored): {err}");
+                (None, String::new(), ServerPhase::Unavailable, None)
+            }
+        };
 
         let status = Mutex::new(ServerStatus {
             bundled,
-            state: if bundled {
-                ServerPhase::Starting
-            } else {
-                ServerPhase::Unavailable
-            },
+            state: initial_state,
             port: None,
             url: None,
-            token: if bundled { Some(token.clone()) } else { None },
+            token: if bundled && !token.is_empty() {
+                Some(token.clone())
+            } else {
+                None
+            },
             pid: None,
-            last_error: None,
-            data_dir: if bundled { Some(data_dir.to_string_lossy().into_owned()) } else { None },
+            last_error: initial_error,
+            data_dir: if bundled {
+                data_dir.as_ref().map(|d| d.to_string_lossy().into_owned())
+            } else {
+                None
+            },
         });
 
         ServerManager {
@@ -532,15 +726,23 @@ pub fn init(app: &AppHandle) -> ServerManager {
 /// （KILL_ON_JOB_CLOSE），父进程任何方式退出（崩溃/被强杀/Ctrl+C）内核都会
 /// 收掉整个 node 进程树；正常退出时通过锁外 drop(job) 原子杀树，无 job 时回退 taskkill。
 pub fn shutdown(app: &AppHandle) {
-    if let Some(mgr) = app.try_state::<ServerManager>() {
-        mgr.set_intent_stop();
-        let pid = mgr.status().pid;
-        mgr.terminate_child(pid);
+    #[cfg(desktop)]
+    {
+        if let Some(mgr) = app.try_state::<ServerManager>() {
+            mgr.set_intent_stop();
+            let pid = mgr.status().pid;
+            mgr.terminate_child(pid);
+        }
+    }
+    #[cfg(mobile)]
+    {
+        let _ = app;
     }
 }
 
 /// 端口是否已可建立 TCP 连接（node 的 serve() 开始监听 ≈ API 可用）。
 /// 纯连接级探测，非 HTTP 健康检查：不产生请求，只验证监听已就绪。
+#[cfg(desktop)]
 fn port_is_open(port: u16) -> bool {
     let Ok(mut addrs) = ("127.0.0.1", port).to_socket_addrs() else {
         return false;
@@ -556,7 +758,7 @@ fn port_is_open(port: u16) -> bool {
 /// RunEvent::Exit"的退出路径是唯一可靠的清理手段。
 /// Job 句柄由 ServerManager.active_job 托管：重启与退出时在锁外 drop 即原子杀树，
 /// 不再 mem::forget 泄漏句柄。
-#[cfg(target_os = "windows")]
+#[cfg(all(desktop, target_os = "windows"))]
 fn attach_job(child: &std::process::Child) -> Result<win32job::Job, String> {
     use std::os::windows::io::AsRawHandle;
     let mut info = win32job::ExtendedLimitInfo::new();
@@ -568,6 +770,50 @@ fn attach_job(child: &std::process::Child) -> Result<win32job::Job, String> {
     Ok(job)
 }
 
+/// 单代日志轮转：新起子进程前，若原日志已存在且非空，先删除旧 `.prev.log`
+/// 再重命名保留上一代现场（Windows 上 `rename` 覆盖已存在目标可能失败），
+/// 防止崩溃自动重启时 `.truncate(true)` 抹掉崩溃堆栈。空文件跳过轮转以免冲掉有效现场。
+#[cfg(desktop)]
+fn rotate_log_file(path: &Path) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return;
+    };
+    if meta.len() == 0 {
+        return;
+    }
+    let prev = path.with_extension("prev.log");
+    let _ = std::fs::remove_file(&prev);
+    if let Err(err) = std::fs::rename(path, &prev) {
+        log::warn!(
+            "[server] failed to rotate log {:?} -> {:?}: {err}",
+            path,
+            prev
+        );
+    }
+}
+
+/// 打开子进程日志文件；遇瞬时文件锁（如杀毒扫描占用）等错误时打 warn 日志并降级
+/// `Stdio::null()`，避免因日志打开失败直接让服务进入 `ServerPhase::Failed` 终态。
+#[cfg(desktop)]
+fn open_log_stdio(path: &Path) -> std::process::Stdio {
+    match std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(path)
+    {
+        Ok(file) => std::process::Stdio::from(file),
+        Err(err) => {
+            log::warn!(
+                "[server] failed to open log file {:?} (falling back to Stdio::null): {err}",
+                path
+            );
+            std::process::Stdio::null()
+        }
+    }
+}
+
+#[cfg(desktop)]
 fn spawn_child(
     server_dir: &Path,
     data_dir: &Path,
@@ -575,13 +821,22 @@ fn spawn_child(
     token: &str,
 ) -> std::io::Result<std::process::Child> {
     let logs = data_dir.join("logs");
-    std::fs::create_dir_all(&logs)?;
-    let stdout = std::fs::OpenOptions::new()
-        .create(true).write(true).truncate(true)
-        .open(logs.join("desktop-stdout.log"))?;
-    let stderr = std::fs::OpenOptions::new()
-        .create(true).write(true).truncate(true)
-        .open(logs.join("desktop-stderr.log"))?;
+    let (stdout_stdio, stderr_stdio) = match std::fs::create_dir_all(&logs) {
+        Ok(()) => {
+            let stdout_path = logs.join("desktop-stdout.log");
+            let stderr_path = logs.join("desktop-stderr.log");
+            rotate_log_file(&stdout_path);
+            rotate_log_file(&stderr_path);
+            (open_log_stdio(&stdout_path), open_log_stdio(&stderr_path))
+        }
+        Err(err) => {
+            log::warn!(
+                "[server] failed to create logs dir {:?} (falling back to Stdio::null): {err}",
+                logs
+            );
+            (std::process::Stdio::null(), std::process::Stdio::null())
+        }
+    };
     let mut cmd = std::process::Command::new(server_dir.join(node_binary_name()));
     cmd.arg("seedserver.mjs")
         .current_dir(server_dir)
@@ -592,65 +847,71 @@ fn spawn_child(
         // 单文件 bundle 部署：显式指定代码根，供服务端定位 .env 与资源
         // （见 seedagent src/config/paths.ts / env-loader.ts）
         .env("SEEDAGENT_CODE_ROOT", server_dir.join("dist"))
-        .stdout(std::process::Stdio::from(stdout))
-        .stderr(std::process::Stdio::from(stderr));
+        .stdout(stdout_stdio)
+        .stderr(stderr_stdio);
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // 独立进程组（pgid == pid），供 kill_tree 按 -<pid> 原子终止整棵子进程树
+        cmd.process_group(0);
     }
     cmd.spawn()
 }
 
 /// setup 里调用：spawn + 退出监控（阻塞线程，不占 async 运行时）。
 pub fn start_background(app: &AppHandle) {
-    let app = app.clone();
-    std::thread::spawn(move || run_loop(app));
+    #[cfg(desktop)]
+    {
+        if let Some(mgr) = app.try_state::<ServerManager>() {
+            if mgr.data_dir.is_none() {
+                return;
+            }
+        }
+        let app = app.clone();
+        std::thread::spawn(move || run_loop(app));
+    }
+    #[cfg(mobile)]
+    {
+        let _ = app;
+    }
 }
 
+#[cfg(desktop)]
 fn run_loop(app: AppHandle) {
     let mgr = match app.try_state::<ServerManager>() {
         Some(m) => m,
         None => return,
     };
-    // 监控存活标志：线程启动即置位，所有退出路径复位（request_restart 据此判断可否重开监控）
+    // 监控存活标志：线程启动即置位，由 RAII 守卫确保所有退出路径复位
     mgr.monitor_running.store(true, Ordering::SeqCst);
+    let monitor_guard = MonitorGuard(&mgr.monitor_running);
     if !mgr.bundled {
-        mgr.monitor_running.store(false, Ordering::SeqCst);
         return;
     }
-    let data_dir = mgr.data_dir.clone();
-    let token = mgr.token.clone();
-    let server_dir = match &mgr.server_dir {
+    let data_dir = match &mgr.data_dir {
         Some(d) => d.clone(),
         None => {
-            mgr.monitor_running.store(false, Ordering::SeqCst);
+            let err = mgr
+                .status()
+                .last_error
+                .unwrap_or_else(|| "数据目录未初始化，请在 .env 中通过 DATA_DIR 指定目录".into());
+            finish_failed(&mgr, &app, monitor_guard, err);
             return;
         }
     };
-
-    // 选端口：<exe 目录>/.env 的 PORT 意向 → 本版本区间（dev 18889~18898 / 打包版 18789~18798）；
-    // 端口已被占用一律顺延，绝不探测/复用已有监听者（避免免鉴权 /api/health 误判与误杀其他实例）
-    let dev = tauri::is_dev();
-    let chosen = port_candidates(mgr.preferred_port, dev)
-        .into_iter()
-        .find(|&port| !port_is_open(port));
-    let Some(port) = chosen else {
-        let range = if dev { 18889..=18898 } else { 18789..=18798 };
-        let range_label = format!("{}~{}", range.start(), range.end());
-        let err_msg = match mgr.preferred_port {
-            Some(p) if !range.contains(&p) => format!("端口 {p} 及 {range_label} 全被占用"),
-            _ => format!("端口 {range_label} 全被占用"),
-        };
-        mgr.update_status(Some(&app), |st| {
-            st.state = ServerPhase::Failed;
-            st.last_error = Some(err_msg);
-        });
-        mgr.monitor_running.store(false, Ordering::SeqCst);
-        return;
+    let token = mgr.token.clone();
+    let server_dir = match &mgr.server_dir {
+        Some(d) => d.clone(),
+        None => return,
     };
-    let url = format!("http://127.0.0.1:{port}");
 
+    let dev = tauri::is_dev();
+    let mut current_port: Option<u16> = None;
     let mut backoff = Duration::from_secs(1);
     let mut consecutive_failures: u32 = 0;
     'supervise: loop {
@@ -658,7 +919,6 @@ fn run_loop(app: AppHandle) {
         // 若残留 RESTART 意图则先消费并复位计数/退避，避免新子进程在 Starting 轮询期被误杀
         let pre_intent = mgr.load_intent();
         if pre_intent == INTENT_STOP {
-            mgr.monitor_running.store(false, Ordering::SeqCst);
             return;
         }
         if pre_intent == INTENT_RESTART {
@@ -666,6 +926,43 @@ fn run_loop(app: AppHandle) {
             consecutive_failures = 0;
             backoff = Duration::from_secs(1);
         }
+
+        // 选端口：<exe 目录>/.env 的 PORT 意向 → 本版本区间（dev 18889~18898 / 打包版 18789~18798）；
+        // 重启时优先复用上次端口，但若该端口在重启间隙被其他进程抢占，立即重选空闲端口并更新 url；
+        // 端口已被占用一律顺延，绝不探测/复用已有监听者（避免免鉴权 /api/health 误判与误杀其他实例）
+        let port = match current_port {
+            Some(p) if !port_is_open(p) => p,
+            prev => {
+                let chosen = port_candidates(mgr.preferred_port, dev)
+                    .into_iter()
+                    .find(|&p| !port_is_open(p));
+                match chosen {
+                    Some(p) => {
+                        if let Some(old) = prev {
+                            log::warn!(
+                                "[server] previous port {old} is now occupied; switching to {p}"
+                            );
+                        }
+                        p
+                    }
+                    None => {
+                        let range = if dev { 18889..=18898 } else { 18789..=18798 };
+                        let range_label = format!("{}~{}", range.start(), range.end());
+                        let err_msg = match mgr.preferred_port {
+                            Some(p) if !range.contains(&p) => {
+                                format!("端口 {p} 及 {range_label} 全被占用")
+                            }
+                            _ => format!("端口 {range_label} 全被占用"),
+                        };
+                        finish_failed(&mgr, &app, monitor_guard, err_msg);
+                        return;
+                    }
+                }
+            }
+        };
+        current_port = Some(port);
+        let url = format!("http://127.0.0.1:{port}");
+
         match spawn_child(&server_dir, &data_dir, port, &token) {
             Ok(mut child) => {
                 let pid = child.id();
@@ -685,6 +982,7 @@ fn run_loop(app: AppHandle) {
                 mgr.update_status(Some(&app), |st| {
                     st.state = ServerPhase::Starting;
                     st.port = Some(port);
+                    st.url = None;
                     st.pid = Some(pid);
                 });
                 // 轮询等待端口真正监听（纯 TCP 连接探测）：监听成功才置 Running，
@@ -694,24 +992,17 @@ fn run_loop(app: AppHandle) {
                 loop {
                     let poll_intent = mgr.load_intent();
                     if poll_intent == INTENT_STOP {
-                        mgr.terminate_child(Some(pid));
-                        let _ = child.wait();
-                        #[cfg(target_os = "windows")]
-                        mgr.set_active_job(None);
                         mgr.update_status(None, |st| {
                             st.pid = None;
                         });
-                        mgr.monitor_running.store(false, Ordering::SeqCst);
+                        terminate_spawned_child(&mgr, &mut child, pid);
                         return;
                     }
                     if poll_intent == INTENT_RESTART {
-                        mgr.terminate_child(Some(pid));
-                        let _ = child.wait();
-                        #[cfg(target_os = "windows")]
-                        mgr.set_active_job(None);
                         mgr.update_status(None, |st| {
                             st.pid = None;
                         });
+                        terminate_spawned_child(&mgr, &mut child, pid);
                         mgr.store_intent(INTENT_RUN);
                         consecutive_failures = 0;
                         backoff = Duration::from_secs(1);
@@ -730,15 +1021,17 @@ fn run_loop(app: AppHandle) {
                     let _ = mgr.wait_backoff(Duration::from_millis(250));
                 }
                 if !listening && child.try_wait().map(|s| s.is_none()).unwrap_or(false) {
-                    // 30s 仍未监听且进程还活着：杀掉转 Failed（留着只会占端口不干活）
-                    mgr.terminate_child(Some(pid));
-                    let _ = child.wait();
-                    mgr.update_status(Some(&app), |st| {
-                        st.state = ServerPhase::Failed;
+                    // 30s 仍未监听且进程还活着：先清 pid 再终止与释放 Job，最后转 Failed
+                    mgr.update_status(None, |st| {
                         st.pid = None;
-                        st.last_error = Some("服务进程 30s 内未开始监听端口".into());
                     });
-                    mgr.monitor_running.store(false, Ordering::SeqCst);
+                    terminate_spawned_child(&mgr, &mut child, pid);
+                    finish_failed(
+                        &mgr,
+                        &app,
+                        monitor_guard,
+                        "服务进程 30s 内未开始监听端口".into(),
+                    );
                     return;
                 }
                 if listening {
@@ -751,19 +1044,19 @@ fn run_loop(app: AppHandle) {
                     });
                 }
                 let exit = child.wait();
-                // 子进程已退出：释放本次 Job（锁外 drop），同时清掉可能残留的孙进程，
-                // 并立即清空已退出进程的 pid，防止窗口期重启/关闭误命中旧 PID
-                #[cfg(target_os = "windows")]
-                mgr.set_active_job(None);
+                // 子进程已退出：先清空已退出进程的 pid，之后再释放 Job Object（锁外 drop），
+                // 闭合窗口期其他线程读到已释放 PID 且 active_job 为空而回退 taskkill 误杀
+                // OS 复用该 PID 的无关进程的风险
                 mgr.update_status(None, |st| {
                     st.pid = None;
                 });
+                #[cfg(target_os = "windows")]
+                mgr.set_active_job(None);
                 let uptime = started.elapsed();
                 let code = exit.ok().and_then(|s| s.code()).unwrap_or(-1);
 
                 let intent = mgr.load_intent();
                 if intent == INTENT_STOP {
-                    mgr.monitor_running.store(false, Ordering::SeqCst);
                     return; // 正常退出路径，进程已结束
                 }
                 if intent == INTENT_RESTART {
@@ -779,12 +1072,12 @@ fn run_loop(app: AppHandle) {
                     consecutive_failures += 1;
                 }
                 if consecutive_failures >= 5 {
-                    mgr.update_status(Some(&app), |st| {
-                        st.state = ServerPhase::Failed;
-                        st.pid = None;
-                        st.last_error = Some(format!("连续快速退出 5 次，最后退出码 {code}"));
-                    });
-                    mgr.monitor_running.store(false, Ordering::SeqCst);
+                    finish_failed(
+                        &mgr,
+                        &app,
+                        monitor_guard,
+                        format!("连续快速退出 5 次，最后退出码 {code}"),
+                    );
                     return;
                 }
                 mgr.update_status(Some(&app), |st| {
@@ -794,7 +1087,6 @@ fn run_loop(app: AppHandle) {
                 });
                 let wake_intent = mgr.wait_backoff(backoff);
                 if wake_intent == INTENT_STOP {
-                    mgr.monitor_running.store(false, Ordering::SeqCst);
                     return;
                 }
                 if wake_intent == INTENT_RESTART {
@@ -806,12 +1098,7 @@ fn run_loop(app: AppHandle) {
                 backoff = std::cmp::min(backoff * 2, Duration::from_secs(15));
             }
             Err(e) => {
-                mgr.update_status(Some(&app), |st| {
-                    st.state = ServerPhase::Failed;
-                    st.pid = None;
-                    st.last_error = Some(format!("spawn 失败: {e}"));
-                });
-                mgr.monitor_running.store(false, Ordering::SeqCst);
+                finish_failed(&mgr, &app, monitor_guard, format!("spawn 失败: {e}"));
                 return;
             }
         }
@@ -825,16 +1112,24 @@ pub fn server_status(state: tauri::State<'_, ServerManager>) -> ServerStatus {
 
 #[tauri::command]
 pub async fn server_restart(app: AppHandle) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        if let Some(mgr) = app.try_state::<ServerManager>() {
-            mgr.request_restart(&app);
-        }
-    })
-    .await
-    .map_err(|err| err.to_string())
+    #[cfg(desktop)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Some(mgr) = app.try_state::<ServerManager>() {
+                mgr.request_restart(&app);
+            }
+        })
+        .await
+        .map_err(|err| err.to_string())
+    }
+    #[cfg(mobile)]
+    {
+        let _ = app;
+        Ok(())
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, desktop))]
 mod tests {
     use super::*;
 
@@ -917,9 +1212,18 @@ mod tests {
     }
 
     #[test]
+    fn parse_env_value_strips_utf8_bom() {
+        let content = "\u{FEFF}DATA_DIR=data\nPORT=18791\n";
+        assert_eq!(parse_env_value(content, "DATA_DIR").as_deref(), Some("data"));
+        assert_eq!(parse_env_value(content, "PORT").as_deref(), Some("18791"));
+    }
+
+    #[test]
     fn load_env_config_empty_data_dir_treated_as_undefined() {
         let dir = temp_home("env-datadir");
         std::fs::write(dir.join(".env"), "DATA_DIR=\n").unwrap();
+        assert_eq!(load_env_config(Some(&dir)).data_dir, None);
+        std::fs::write(dir.join(".env"), "DATA_DIR=\"   \"\n").unwrap();
         assert_eq!(load_env_config(Some(&dir)).data_dir, None);
         std::fs::write(dir.join(".env"), "DATA_DIR=data\n").unwrap();
         assert_eq!(
@@ -938,9 +1242,10 @@ mod tests {
         // 绝对路径：直接用
         let abs = std::env::temp_dir();
         assert_eq!(resolve_data_dir(exe, abs.to_str().unwrap()), abs);
-        // ~/ 展开（与服务端 paths.ts 约定一致）
+        // ~/ 与 Windows ~\ 展开（与服务端 paths.ts 约定一致）
         assert_eq!(resolve_data_dir(exe, "~"), home_dir());
         assert_eq!(resolve_data_dir(exe, "~/seedcode-data"), home_dir().join("seedcode-data"));
+        assert_eq!(resolve_data_dir(exe, r"~\seedcode-data"), home_dir().join("seedcode-data"));
     }
 
     #[test]
@@ -1067,10 +1372,58 @@ mod tests {
     }
 
     #[test]
+    fn rotate_log_file_preserves_previous_and_skips_empty() {
+        let dir = temp_home("rotate-log");
+        let log = dir.join("desktop-stderr.log");
+        let prev = dir.join("desktop-stderr.prev.log");
+
+        // 首次非空日志应轮转到 .prev.log
+        std::fs::write(&log, b"crash stack 1").unwrap();
+        rotate_log_file(&log);
+        assert!(!log.exists());
+        assert_eq!(std::fs::read(&prev).unwrap(), b"crash stack 1");
+
+        // 空日志不覆盖已有 .prev.log
+        std::fs::write(&log, b"").unwrap();
+        rotate_log_file(&log);
+        assert_eq!(std::fs::read(&prev).unwrap(), b"crash stack 1");
+
+        // 新非空日志应覆盖旧 .prev.log（含 Windows 目标已存在场景）
+        std::fs::write(&log, b"crash stack 2").unwrap();
+        rotate_log_file(&log);
+        assert!(!log.exists());
+        assert_eq!(std::fs::read(&prev).unwrap(), b"crash stack 2");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_data_dir_checked_handles_missing_home_and_explicit_data_dir() {
+        let exe = Path::new("/exe-dir");
+        // 主目录不可用且无 DATA_DIR 或纯空白 DATA_DIR → 明确报错，绝不静默落到 temp_dir
+        assert!(resolve_data_dir_checked(Some(exe), None, false, Err("no home")).is_err());
+        assert!(resolve_data_dir_checked(Some(exe), Some("   "), false, Err("no home")).is_err());
+        // 主目录不可用但 DATA_DIR 为 ~/ 或 ~\ → 仍需主目录，明确报错
+        assert!(resolve_data_dir_checked(Some(exe), Some("~/data"), false, Err("no home")).is_err());
+        assert!(resolve_data_dir_checked(Some(exe), Some(r"~\data"), false, Err("no home")).is_err());
+        // 主目录不可用但 .env 显式指定相对/绝对 DATA_DIR → 正常解析
+        assert_eq!(
+            resolve_data_dir_checked(Some(exe), Some("data"), false, Err("no home")).unwrap(),
+            PathBuf::from("/exe-dir").join("data")
+        );
+        let abs = std::env::temp_dir();
+        assert_eq!(
+            resolve_data_dir_checked(Some(exe), Some(abs.to_str().unwrap()), false, Err("no home"))
+                .unwrap(),
+            abs
+        );
+    }
+
+    #[test]
     fn wait_backoff_wakes_immediately_on_intent_change() {
         let mgr = std::sync::Arc::new(ServerManager {
             bundled: false,
-            data_dir: PathBuf::new(),
+            data_dir: None,
             preferred_port: None,
             server_dir: None,
             token: String::new(),
