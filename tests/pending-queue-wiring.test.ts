@@ -89,9 +89,10 @@ test('useChatState: steerMessage/followMessage 捕获服务端 entryId + queueRe
         // 旧实现的根因：POST 前就写 chatMessages → 失败留假气泡
         assert.ok(!fn.includes('chatMessages'), `${name} must not touch chatMessages`)
         assert.match(fn, /: Promise<boolean>/, `${name} must return boolean`)
-        // id/queueRev 来自服务端响应（账本签发）；未入队（id 缺失或 managedExternally）不加排队气泡
+        // id/queueRev 来自服务端响应（账本签发）；未入队（id 缺失或 managedExternally）不加排队气泡，
+        // 且立即执行（!result?.id）时补调 attachToSessionIfNeeded 兜底接上新 run（已有活跃 SSE 时幂等短路）
         assert.match(fn, /apiPost<\{[\s\S]*?id\?: string \| null[\s\S]*?queueRev\?: number[\s\S]*?\}>/)
-        assert.match(fn, /if \((?:result\?\.managedExternally \|\| )?!result\?\.id\) return true/)
+        assert.match(fn, /if \(!result\?\.id\) \{\s*(?:\/\/[^\n]*\n\s*)*attachToSessionIfNeeded\(targetKey\)\s*return true\s*\}/)
         assert.match(fn, new RegExp(`enqueuePendingItem\\(targetKey, result\\.id, optimisticText, '${mode}', result\\.queueRev, imageBlocks\\)`))
         assert.match(fn, /return false/, `${name} must signal failure`)
     }

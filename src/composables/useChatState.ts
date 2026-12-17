@@ -1420,7 +1420,11 @@ const steerMessage = async (
             payload.attachments = attachmentRefs
         }
         const result = await apiPost<{ id?: string | null; queueRev?: number }>(`/api/chat/${targetKey}/steer`, payload)
-        if (!result?.id) return true // 未入队（扩展命令被立即执行）：无排队气泡，消息已生效
+        if (!result?.id) {
+            // 未入队（立即执行）：不加排队气泡；若旧 SSE 刚结束已断开（或空闲态 /steer），补附着接上新 run
+            attachToSessionIfNeeded(targetKey)
+            return true
+        }
         const optimisticText = appendAttachmentMarkersText(message, attachments)
         enqueuePendingItem(targetKey, result.id, optimisticText, 'steer', result.queueRev, imageBlocks)
     } catch (err: any) {
@@ -1478,7 +1482,11 @@ const followMessage = async (
             void refreshSettledMessages(targetKey)
             return true
         }
-        if (!result?.id) return true
+        if (!result?.id) {
+            // 未入队（立即执行）：不加排队气泡；若旧 SSE 已断开（或空闲态 /follow-up），补附着接上新 run
+            attachToSessionIfNeeded(targetKey)
+            return true
+        }
         const optimisticText = appendAttachmentMarkersText(message, attachments)
         enqueuePendingItem(targetKey, result.id, optimisticText, 'follow', result.queueRev, imageBlocks)
     } catch (err: any) {

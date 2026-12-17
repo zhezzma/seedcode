@@ -479,6 +479,7 @@ const sessionItemsByKey = computed(() => {
 // 单例 Teleport 会话行操作菜单（替代每行挂载 SessionActionMenu 实例与 ref setter 缓存）
 const activeSessionMenuKey = ref<string | null>(null)
 const sessionMenuAnchorEl = ref<HTMLElement | null>(null)
+const sessionMenuScrollAnchorEl = ref<HTMLElement | null>(null)
 const sessionMenuPoint = ref<{ x: number; y: number } | null>(null)
 const sessionMenuPanelRef = ref<HTMLElement | null>(null)
 const sessionMenuStyle = ref<Record<string, string>>({})
@@ -527,6 +528,7 @@ const updateSessionMenuPosition = () => {
 const closeSessionMenu = () => {
     activeSessionMenuKey.value = null
     sessionMenuAnchorEl.value = null
+    sessionMenuScrollAnchorEl.value = null
     sessionMenuPoint.value = null
     sessionMenuStyle.value = {}
 }
@@ -538,19 +540,23 @@ const toggleSessionMenu = (key: string, event: MouseEvent) => {
         return
     }
     sessionMenuPoint.value = null
-    sessionMenuAnchorEl.value = (event.currentTarget as HTMLElement | null) ?? null
+    const triggerEl = (event.currentTarget as HTMLElement | null) ?? null
+    sessionMenuAnchorEl.value = triggerEl
+    sessionMenuScrollAnchorEl.value = triggerEl
     sessionMenuStyle.value = { position: 'fixed', visibility: 'hidden' }
     activeSessionMenuKey.value = key
     void nextTick(updateSessionMenuPosition)
 }
 
 const openSessionContextMenu = (key: string, event?: MouseEvent) => {
+    const rowEl = (event?.currentTarget as HTMLElement | null) ?? null
+    sessionMenuScrollAnchorEl.value = rowEl
     if (event && (event.clientX !== 0 || event.clientY !== 0)) {
         sessionMenuAnchorEl.value = null
         sessionMenuPoint.value = { x: event.clientX, y: event.clientY }
     } else {
         sessionMenuPoint.value = null
-        sessionMenuAnchorEl.value = (event?.currentTarget as HTMLElement | null) ?? null
+        sessionMenuAnchorEl.value = rowEl
     }
     sessionMenuStyle.value = { position: 'fixed', visibility: 'hidden' }
     activeSessionMenuKey.value = key
@@ -596,8 +602,8 @@ const onSessionMenuViewportChange = (event: Event) => {
         target instanceof Node
         && target !== sessionMenuPanelRef.value
         && !sessionMenuPanelRef.value?.contains(target)
-        && sessionMenuAnchorEl.value
-        && target.contains(sessionMenuAnchorEl.value)
+        && sessionMenuScrollAnchorEl.value
+        && target.contains(sessionMenuScrollAnchorEl.value)
     ) {
         closeSessionMenu()
     }
