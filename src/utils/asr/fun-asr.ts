@@ -169,7 +169,11 @@ export class FunASRService implements ASREngine {
         const seq = this.sessionSeq;
         this.isFlushingAudio = true;
 
-        const promise = (async () => {
+        // 声明与赋值分离：finally 里要拿 promise 自身做身份比较（只清掉自己的 flushPromise）。
+        // const 自引用过不了 TS2454，且在「循环体未经历 await 就退出 → finally 同步执行」时会撞 TDZ；
+        // 用 ! 断言放行闭包内的读取——该极端路径下读到的是 undefined，身份比较为 false，无害
+        let promise!: Promise<void>;
+        promise = (async () => {
             try {
                 while (
                     this.audioQueue.length > 0

@@ -94,7 +94,10 @@ export class VoiceGatewayASRService implements ASREngine {
             await this.attachListener()
             await this.sendConfig(config.model)
 
-            if (this.sessionSeq !== seq || this.ws !== ws || this.state === 'closed' || this.state === 'stopping') {
+            // 跨 await 后 this.state 可能已被 stop()/cleanup() 改写，而 TS 对 this.state 的窄化不会跨 await 失效；
+            // 用断言取回完整联合类型再比较（直接比较会被判为「无交集」TS2367）
+            const stateAfterSetup = this.state as ConnectionState
+            if (this.sessionSeq !== seq || this.ws !== ws || stateAfterSetup === 'closed' || stateAfterSetup === 'stopping') {
                 throw new Error('Voice Gateway ASR connection closed during startup')
             }
 
