@@ -857,3 +857,226 @@ test('FunASR aborts in-flight connection when stop() is called during start() an
     Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: origLocalStorage })
   }
 })
+
+test('playStreamWithMSE cleans up and calls onError on appendBuffer throw and aborts updating SourceBuffer in cleanup', async () => {
+  const harness = installMockMse({ syncSourceOpenOnLoad: true })
+  try {
+    const controller = new AbortController()
+    let onChunk!: (d: Uint8Array) => void
+    const tts: CompressedTTSEngine = {
+      streamFormat: 'compressed',
+      ttsPromise: async () => new Blob(),
+      stream: (_text, callbacks) => {
+        onChunk = callbacks.onChunk
+        return Promise.resolve()
+      },
+    }
+
+    const errors: unknown[] = []
+    const done = playStreamWithMSE(tts, 'hello', controller.signal, {
+      isActive: () => true,
+      onError: (err) => errors.push(err),
+    })
+
+    const sb = harness.getLastSourceBuffer()!
+    let abortCalls = 0
+    ;(sb as any).abort = () => { abortCalls++ }
+    const quotaErr = new DOMException('Quota exceeded', 'QuotaExceededError')
+    sb.appendBuffer = () => { throw quotaErr }
+
+    onChunk(new Uint8Array([1, 2, 3]))
+    await done
+
+    assert.equal(errors.length, 1)
+    assert.equal(errors[0], quotaErr)
+    assert.deepEqual(harness.revokedUrls, ['blob:mock-mse-url'])
+    assert.equal(harness.getLastAudio()!.loadCalls, 2, 'cleanup must call audio.load() to release media pipeline')
+    assert.equal(abortCalls, 0, 'abort() must not be called when sb.updating is false')
+  } finally {
+    harness.restore()
+  }
+
+  // Part B: cleanup aborts SourceBuffer when mediaSource is open and sb.updating is true
+  const harnessB = installMockMse({ syncSourceOpenOnLoad: true })
+  try {
+    const controller = new AbortController()
+    let onChunk!: (d: Uint8Array) => void
+    const tts: CompressedTTSEngine = {
+      streamFormat: 'compressed',
+      ttsPromise: async () => new Blob(),
+      stream: (_text, callbacks) => {
+        onChunk = callbacks.onChunk
+        return Promise.resolve()
+      },
+    }
+    const done = playStreamWithMSE(tts, 'hello', controller.signal, { isActive: () => true })
+    const sb = harnessB.getLastSourceBuffer()!
+    let abortCalls = 0
+    ;(sb as any).abort = () => { abortCalls++ }
+    onChunk(new Uint8Array([1, 2, 3]))
+    assert.equal(sb.updating, true)
+    controller.abort()
+    await done
+    assert.equal(abortCalls, 1, 'cleanup must call sb.abort() when mediaSource is open and sb.updating is true')
+  } finally {
+    harnessB.restore()
+  }
+})
+
+test('FunASR propagates sendRunTask failure and surfaces runtime task-failed via onError without useToast', async () => {
+  const funAsrSource = readFileSync(path.join(root, 'src/utils/asr/fun-asr.ts'), 'utf8')
+  assert.doesNotMatch(funAsrSource, /useToast/)
+
+  const origLocalStorage = globalThis.localStorage
+  const storeMap = new Map<string, string>()
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v) },
+      removeItem: (k: string) => { storeMap.delete(k) },
+      clear: () => { storeMap.clear() },
+      key: () => null,
+      get length() { return storeMap.size },
+    },
+  })
+
+  try {
+    setActivePinia(createPinia())
+    const { useUiSettingsStore } = await import('../src/stores/setting.ts')
+    const { FunASRService } = await import('../src/utils/asr/fun-asr.ts')
+    useUiSettingsStore().saveAsrEngineConfig('fun-asr', { token: 'fun-key', model: 'fun-asr-realtime' })
+
+    // 1. sendRunTask failure rejects start() and disconnects ws
+    const service1 = new FunASRService()
+    let disconnected1 = 0
+    ;(service1 as any)._connectWebSocket = async () => ({
+      addListener: () => () => {},
+      send: async () => { throw new Error('send run-task failed') },
+      disconnect: async () => { disconnected1++ },
+    })
+    await assert.rejects(() => service1.start(() => {}), /send run-task failed/)
+    assert.equal(disconnected1, 1)
+
+    // 2. runtime task-failed invokes onError and cleans up
+    const service2 = new FunASRService()
+    let listener2: ((msg: any) => void) | null = null
+    let disconnected2 = 0
+    ;(service2 as any)._connectWebSocket = async () => ({
+      addListener: (cb: (msg: any) => void) => { listener2 = cb; return () => { listener2 = null } },
+      send: async () => {},
+      disconnect: async () => { disconnected2++ },
+    })
+    const runtimeErrors: Error[] = []
+    await service2.start(() => {}, (err) => runtimeErrors.push(err))
+    listener2?.({ type: 'Text', data: JSON.stringify({ header: { event: 'task-failed', error_message: 'quota exceeded' } }) })
+    assert.equal(runtimeErrors.length, 1)
+    assert.match(runtimeErrors[0].message, /quota exceeded/)
+    assert.equal(disconnected2, 1)
+
+    // 3. startup task-failed arriving before start() resolves rejects start() with real error and does NOT fire runtime onError
+    const service3 = new FunASRService()
+    let listener3: ((msg: any) => void) | null = null
+    let disconnected3 = 0
+    ;(service3 as any)._connectWebSocket = async () => ({
+      addListener: (cb: (msg: any) => void) => { listener3 = cb; return () => { listener3 = null } },
+      send: async () => {
+        listener3?.({ type: 'Text', data: JSON.stringify({ header: { event: 'task-failed', error_message: 'invalid model param' } }) })
+      },
+      disconnect: async () => { disconnected3++ },
+    })
+    const startupRuntimeErrors: Error[] = []
+    await assert.rejects(
+      () => service3.start(() => {}, (err) => startupRuntimeErrors.push(err)),
+      /invalid model param/,
+    )
+    assert.equal(startupRuntimeErrors.length, 0, 'startup task-failed must reject start() directly without invoking runtime onError')
+    assert.equal(disconnected3, 1)
+
+    // 4. startup task-failed + different send() error during sendRunTask must still reject with startupError instead of resolving silently
+    const service4 = new FunASRService()
+    let listener4: ((msg: any) => void) | null = null
+    let disconnected4 = 0
+    ;(service4 as any)._connectWebSocket = async () => ({
+      addListener: (cb: (msg: any) => void) => { listener4 = cb; return () => { listener4 = null } },
+      send: async () => {
+        listener4?.({ type: 'Text', data: JSON.stringify({ header: { event: 'task-failed', error_message: 'auth rejected' } }) })
+        throw new Error('ws closed while sending run-task')
+      },
+      disconnect: async () => { disconnected4++ },
+    })
+    const startupRuntimeErrors4: Error[] = []
+    await assert.rejects(
+      () => service4.start(() => {}, (err) => startupRuntimeErrors4.push(err)),
+      /auth rejected/,
+    )
+    assert.equal(startupRuntimeErrors4.length, 0, 'startup task-failed followed by send error must reject start() with task-failed error')
+    assert.equal(disconnected4, 1)
+    assert.equal((service4 as any).startupError, null, 'startupError must be cleared after rejection')
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: origLocalStorage })
+  }
+})
+
+test('downsampleTo16kPcm resamples 48kHz to 16kHz and AudioProcessor guards concurrent start()', async () => {
+  const { downsampleTo16kPcm, AudioProcessor } = await import('../src/utils/asr/audioProcessor.ts')
+
+  // 48kHz linear ramp of 48 samples -> 16kHz 16 samples
+  const input48k = new Float32Array(48)
+  for (let i = 0; i < 48; i++) input48k[i] = i / 47
+  const pcm16k = downsampleTo16kPcm(input48k, 48000)
+  assert.equal(pcm16k.length, 16)
+  assert.equal(pcm16k[0], 0)
+  assert.ok(pcm16k[15] > 30000)
+
+  // 16kHz passthrough
+  const pcmSame = downsampleTo16kPcm(new Float32Array([0, 0.5, -1]), 16000)
+  assert.deepEqual(Array.from(pcmSame), [0, Math.trunc(0.5 * 0x7FFF), -0x8000])
+
+  // Non-finite sample rates (NaN / Infinity / -Infinity) safely fall back to passthrough quantization
+  const pcmNan = downsampleTo16kPcm(new Float32Array([0, 0.5, -1]), Number.NaN)
+  assert.deepEqual(Array.from(pcmNan), [0, Math.trunc(0.5 * 0x7FFF), -0x8000])
+  const pcmInf = downsampleTo16kPcm(new Float32Array([0, 0.5, -1]), Number.POSITIVE_INFINITY)
+  assert.deepEqual(Array.from(pcmInf), [0, Math.trunc(0.5 * 0x7FFF), -0x8000])
+
+  // stop() swallows rejected AudioContext.close() without unhandledRejection
+  const procWithRejectClose = new AudioProcessor()
+  let closeCalled = 0
+  ;(procWithRejectClose as any).context = {
+    close: () => {
+      closeCalled++
+      return Promise.reject(new Error('already closed'))
+    },
+  }
+  assert.doesNotThrow(() => procWithRejectClose.stop())
+  assert.equal(closeCalled, 1)
+  await new Promise((r) => setTimeout(r, 0))
+
+  // AudioProcessor concurrent start(): canceled first getUserMedia stops its tracks immediately on resolution
+  const origNavigator = globalThis.navigator
+  const resolvers: Array<(stream: any) => void> = []
+  let stoppedTracks = 0
+  const makeStream = () => ({
+    getTracks: () => [{ stop: () => { stoppedTracks++ } }],
+  })
+
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      mediaDevices: {
+        getUserMedia: () => new Promise((resolve) => { resolvers.push(resolve) }),
+      },
+    },
+  })
+
+  try {
+    const processor = new AudioProcessor()
+    const p1 = processor.start(() => {})
+    processor.stop()
+    resolvers[0](makeStream())
+    await p1
+    assert.equal(stoppedTracks, 1, 'late-resolving MediaStream after stop() must stop tracks immediately')
+  } finally {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNavigator })
+  }
+})

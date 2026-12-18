@@ -72,6 +72,16 @@ test('useGitFileActions: buildGitInlineActions 提供行内按钮配置', () => 
     assert.match(src, /workspace\.git\.unstage/, 'inline must surface unstage for staged')
 })
 
+test('useGitFileActions: 导出 buildGitInlineActionDescriptors 按稳定 key 分发且无死导入 buildAbsolutePath', () => {
+    assert.doesNotMatch(src, /import\s*\{[^}]*buildAbsolutePath/, 'must not keep unused buildAbsolutePath import')
+    assert.match(src, /export type GitInlineActionKey/, 'must export GitInlineActionKey')
+    assert.match(src, /export function buildGitInlineActionDescriptors/, 'must export declarative inline action descriptor builder')
+    assert.match(src, /key:\s*'openFile'/, 'must assign stable openFile key')
+    assert.match(src, /key:\s*'discard'/, 'must assign stable discard key')
+    assert.match(src, /key:\s*'unstage'/, 'must assign stable unstage key')
+    assert.match(src, /key:\s*'stage'/, 'must assign stable stage key')
+})
+
 test('useGitFileActions: buildGitFileMenu 通用工厂产出 打开文件/打开diff/复制路径', () => {
     // 三处 git 文件行（工作区/暂存区/提交历史文件）共用的核心菜单项。
     assert.match(src, /export function buildGitFileMenu/, 'must export buildGitFileMenu')

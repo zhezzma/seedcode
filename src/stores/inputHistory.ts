@@ -8,7 +8,13 @@ export const INPUT_DRAFTS_ORDER_STORAGE_KEY = 'seedcode_input_drafts_order'
 export const INPUT_DRAFT_ATTACHMENTS_ORDER_STORAGE_KEY = 'seedcode_input_draft_attachments_order'
 export const INPUT_HISTORY_MAX = 100
 export const MAX_TOTAL_SESSIONS = 150
+/** 单条输入历史长度上限（避免粘贴大段日志反复撑爆 localStorage） */
+export const INPUT_HISTORY_ENTRY_MAX_LENGTH = 4000
+/** 输入历史落盘总预算（UTF-16 字符数）：超预算按显式 LRU 从最早会话淘汰，仅影响落盘 */
+export const INPUT_HISTORY_TOTAL_MAX_LENGTH = 1 * 1024 * 1024
 export const INPUT_DRAFT_MAX_LENGTH = 20000
+/** 文本草稿落盘总预算（UTF-16 字符数）：防止 150*20k=3MB 叠加附件与历史撑爆 5MB localStorage 配额 */
+export const INPUT_DRAFTS_TOTAL_MAX_LENGTH = 1 * 1024 * 1024
 /** 单会话附件草稿序列化长度上限：超限跳过落盘（内存保留，切会话可恢复，仅刷新后丢） */
 export const INPUT_DRAFT_ATTACHMENTS_MAX_LENGTH = 2 * 1024 * 1024
 /** 附件草稿落盘总预算：防止多会话累计撑爆 localStorage 配额（超预算从最早写入的会话开始整会话淘汰，仅影响落盘） */
@@ -156,7 +162,7 @@ const normalizeHistoryRecord = (
 
         const cleaned = entries
             .filter((entry): entry is string => typeof entry === 'string')
-            .map(entry => entry.trim())
+            .map(entry => entry.trim().slice(0, INPUT_HISTORY_ENTRY_MAX_LENGTH))
             .filter(Boolean)
             .slice(-INPUT_HISTORY_MAX)
 
@@ -267,6 +273,42 @@ const loadDraftAttachmentsWithOrder = (
     }
 }
 
+/** 按显式 LRU 顺序做总字节预算裁剪后序列化为 JSON 对象串（严禁淘汰 protectedKey，仅影响落盘） */
+const serializeRecordWithBudget = <T>(
+    record: Record<string, T>,
+    order: string[],
+    totalBudget: number,
+    protectedKey?: string,
+): { serialized: string; keptKeys: string[] } => {
+    const entries: Array<{ key: string; serialized: string }> = []
+    let totalLength = 2 // "{}"
+    for (const k of order) {
+        if (!(k in record)) continue
+        const entry = `${JSON.stringify(k)}:${JSON.stringify(record[k])}`
+        totalLength += entry.length + (entries.length > 0 ? 1 : 0)
+        entries.push({ key: k, serialized: entry })
+    }
+
+    const kept: Array<{ key: string; serialized: string }> = []
+    let remainingCount = entries.length
+    for (const item of entries) {
+        if (
+            totalLength > totalBudget
+            && (protectedKey === undefined || item.key !== protectedKey)
+        ) {
+            totalLength -= item.serialized.length + (remainingCount > 1 ? 1 : 0)
+            remainingCount--
+            continue
+        }
+        kept.push(item)
+    }
+
+    return {
+        serialized: `{${kept.map(e => e.serialized).join(',')}}`,
+        keptKeys: kept.map(e => e.key),
+    }
+}
+
 export const useInputHistoryStore = defineStore('input-history', {
     state: (): InputHistoryState => {
         const storage = getStorage()
@@ -299,7 +341,7 @@ export const useInputHistoryStore = defineStore('input-history', {
     },
 
     actions: {
-        persistHistories() {
+        persistHistories(protectedKey?: string) {
             try {
                 const storage = getStorage()
                 if (!storage) return
@@ -309,15 +351,26 @@ export const useInputHistoryStore = defineStore('input-history', {
                     storage.removeItem(INPUT_HISTORY_ORDER_STORAGE_KEY)
                 } else {
                     this.historyOrder = reconcileOrder(this.histories, this.historyOrder)
-                    storage.setItem(INPUT_HISTORY_STORAGE_KEY, JSON.stringify(this.histories))
-                    storage.setItem(INPUT_HISTORY_ORDER_STORAGE_KEY, JSON.stringify(this.historyOrder))
+                    const { serialized, keptKeys } = serializeRecordWithBudget(
+                        this.histories,
+                        this.historyOrder,
+                        INPUT_HISTORY_TOTAL_MAX_LENGTH,
+                        protectedKey,
+                    )
+                    if (keptKeys.length === 0) {
+                        storage.removeItem(INPUT_HISTORY_STORAGE_KEY)
+                        storage.removeItem(INPUT_HISTORY_ORDER_STORAGE_KEY)
+                    } else {
+                        storage.setItem(INPUT_HISTORY_STORAGE_KEY, serialized)
+                        storage.setItem(INPUT_HISTORY_ORDER_STORAGE_KEY, JSON.stringify(keptKeys))
+                    }
                 }
             } catch (error) {
                 console.error('Failed to persist input history:', error)
             }
         },
 
-        persistDrafts() {
+        persistDrafts(protectedKey?: string) {
             try {
                 const storage = getStorage()
                 if (!storage) return
@@ -327,8 +380,19 @@ export const useInputHistoryStore = defineStore('input-history', {
                     storage.removeItem(INPUT_DRAFTS_ORDER_STORAGE_KEY)
                 } else {
                     this.draftOrder = reconcileOrder(this.drafts, this.draftOrder)
-                    storage.setItem(INPUT_DRAFTS_STORAGE_KEY, JSON.stringify(this.drafts))
-                    storage.setItem(INPUT_DRAFTS_ORDER_STORAGE_KEY, JSON.stringify(this.draftOrder))
+                    const { serialized, keptKeys } = serializeRecordWithBudget(
+                        this.drafts,
+                        this.draftOrder,
+                        INPUT_DRAFTS_TOTAL_MAX_LENGTH,
+                        protectedKey,
+                    )
+                    if (keptKeys.length === 0) {
+                        storage.removeItem(INPUT_DRAFTS_STORAGE_KEY)
+                        storage.removeItem(INPUT_DRAFTS_ORDER_STORAGE_KEY)
+                    } else {
+                        storage.setItem(INPUT_DRAFTS_STORAGE_KEY, serialized)
+                        storage.setItem(INPUT_DRAFTS_ORDER_STORAGE_KEY, JSON.stringify(keptKeys))
+                    }
                 }
             } catch (error) {
                 console.error('Failed to persist input drafts:', error)
@@ -393,7 +457,7 @@ export const useInputHistoryStore = defineStore('input-history', {
 
         pushHistory(sessionKey: string, text: string) {
             const key = sessionKey.trim()
-            const trimmed = text.trim()
+            const trimmed = text.trim().slice(0, INPUT_HISTORY_ENTRY_MAX_LENGTH)
             if (!key || !trimmed) return
 
             const history = [...(this.histories[key] ?? [])]
@@ -408,7 +472,7 @@ export const useInputHistoryStore = defineStore('input-history', {
             this.histories[key] = history
             touchOrder(this.historyOrder, key)
             pruneOldestSessions(this.histories, this.historyOrder, MAX_TOTAL_SESSIONS, key)
-            this.persistHistories()
+            this.persistHistories(key)
         },
 
         /** 记录 session 当前输入框内容（草稿）；空文本表示清除 */
@@ -430,7 +494,7 @@ export const useInputHistoryStore = defineStore('input-history', {
             this.drafts[key] = value
             touchOrder(this.draftOrder, key)
             pruneOldestSessions(this.drafts, this.draftOrder, MAX_TOTAL_SESSIONS, key)
-            this.persistDrafts()
+            this.persistDrafts(key)
         },
 
         /** 记录 session 当前输入框附件（草稿）：仅持久化已上传至服务端的元数据，/new 本地暂存文件不落盘。 */

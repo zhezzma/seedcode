@@ -75,6 +75,20 @@ test('close 时若 triggerEl 仍可聚焦则把焦点交还（a11y）', () => {
     }
 })
 
+test('openAt / openAtElement 对 items 使用 markRaw（避免组件与闭包被深层 Proxy 包装）', async () => {
+    const { isReactive } = await import('vue')
+    const m = useContextMenu()
+    const items = [{ label: 'A', action: () => { } }]
+    m.openAt(items, { x: 1, y: 2 })
+    assert.equal(isReactive(m.items), false, 'openAt items should be marked raw')
+    assert.equal(m.items, items)
+    const fakeEl = { getBoundingClientRect: () => ({ right: 10, bottom: 20 } as DOMRect) } as unknown as HTMLElement
+    const items2 = [{ label: 'B', action: () => { } }]
+    m.openAtElement(items2, fakeEl)
+    assert.equal(isReactive(m.items), false, 'openAtElement items should be marked raw')
+    assert.equal(m.items, items2)
+})
+
 test('第二次 openAt 覆盖前一次（同时只允许一个菜单）', () => {
     const m = useContextMenu()
     m.openAt([{ label: 'first', action: () => { } }], { x: 1, y: 1 })

@@ -87,18 +87,25 @@ const formatJson = (data: any) => {
 }
 
 const formattedArgs = computed(() => {
+    if (!isOpen.value) return ''
     const { args } = props
     return formatJson(args)
 })
 
-const formattedResult = computed(() => formatJson(props.result))
+const formattedResult = computed(() => {
+    if (!isOpen.value) return ''
+    return formatJson(props.result)
+})
 
 /**
  * 结果文本部分（纯函数提取，见 utils/tool-result-media.ts）：全文本拼接；
  * 含 image 块的结果取文本部分（图片由 resultImages 缩略图渲染，base64 不再
  * JSON 序列化成巨块——read 读图曾整 MB 塞进 <pre>）；null = 回退 JSON 显示。
  */
-const textResultContent = computed(() => toolResultText(props.result))
+const textResultContent = computed(() => {
+    if (!isOpen.value) return null
+    return toolResultText(props.result)
+})
 
 /**
  * 绝对路径 image url（服务端磁盘路径，view_image 传入）→ objectURL：webview
@@ -219,11 +226,13 @@ function basename(path: string): string {
 
 /** Args 中按参数键名提取的路径（path / url / images[]，不做正则文本扫描） */
 const argsPaths = computed(() => {
+    if (!isOpen.value) return []
     return extractArgsPaths(props.args)
 })
 
-/** Result 中提取到的路径 */
+/** Result 中提取到的路径（折叠态或流式 calling 期跳过 64KB 路径正则扫描） */
 const resultPaths = computed(() => {
+    if (!isOpen.value || props.state === 'calling') return []
     const text = textResultContent.value ?? formattedResult.value
     return extractPaths(text)
 })
@@ -245,15 +254,15 @@ function previewContent(content: string) {
 }
 
 // ── write/edit 工具卡 diff 视图（纯客户端自算，见 utils/tool-diff.ts）───
-/** edit：args.edits 的 oldText→newText 自算行级 diff；args 不可解析（流式未拼完）为 null */
+/** edit：args.edits 的 oldText→newText 自算行级 diff；折叠态跳过计算，args 不可解析（流式未拼完）为 null */
 const editDiffLines = computed<DiffLine[] | null>(() => {
-    if (props.toolName !== 'edit') return null
+    if (!isOpen.value || props.toolName !== 'edit') return null
     const edits = extractEdits(props.args)
     return edits ? diffEdits(edits) : null
 })
-/** write：args.content 整体即新增（全绿 + 行号 1..N）；args 不可解析为 null */
+/** write：args.content 整体即新增（全绿 + 行号 1..N）；折叠态跳过计算，args 不可解析为 null */
 const writeDiffLines = computed<DiffLine[] | null>(() => {
-    if (props.toolName !== 'write') return null
+    if (!isOpen.value || props.toolName !== 'write') return null
     const content = extractWriteContent(props.args)
     return content === null ? null : toAddDiffLines(content)
 })

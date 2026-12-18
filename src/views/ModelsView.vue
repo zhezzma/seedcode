@@ -2,19 +2,15 @@
 import { computed, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useModelsState } from '../composables/useModelsState'
-import { useUiSettingsStore } from '@/stores/setting'
 
 // Components
 import ModelSidebar from '../components/models/ModelSidebar.vue'
 import ModelDetail from '../components/models/ModelDetail.vue'
-import { useI18n } from 'vue-i18n'
 
 const router = useRouter()
 const route = useRoute()
 
 const { providers } = useModelsState()
-const configStore = useUiSettingsStore()
-const { t } = useI18n()
 
 // Layout state
 const selectedProviderId = computed(() => {

@@ -239,8 +239,8 @@
 
 /* 弹窗打开期间冻结欢迎页的持续装饰动画（流光/悬浮）：
    animation-play-state 不继承，必须逐元素命中，确保弹窗入场动画独占合成资源 */
-body:has(.modal.modal-open) .welcome-title,
-body:has(.modal.modal-open) .welcome-s-icon {
+body:has(.modal.modal-open, .modal[open]) .welcome-title,
+body:has(.modal.modal-open, .modal[open]) .welcome-s-icon {
     animation-play-state: paused;
 }
 

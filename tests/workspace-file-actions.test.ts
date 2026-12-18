@@ -152,9 +152,12 @@ test('useFileActions: 不跨模块 import composable（避免 HMR 下 singleton 
     assert.match(src, /root:\s*string\s*\|\s*null/, 'BuildArgs must require root passed in by caller')
 })
 
-test('useFileActions.buildAbsolutePath: 跨平台拼接 + 缺省安全退退', () => {
+test('useFileActions.buildAbsolutePath: 跨平台拼接 + 空 relPath / 尾斜杠边界 + 缺省安全退回', () => {
     // root 拿不到 → 退回 relPath，不会报错丢 "undefined/..."
     assert.match(src, /if \(!root\) return relPath/, 'must fall back to relPath when root is unavailable')
+    // 空 relPath 与尾斜杠归一：不产生双斜杠或空 relPath 尾斜杠
+    assert.match(src, /if \(!cleanRel\) return cleanRoot/, 'must return cleaned root when relPath is empty')
+    assert.match(src, /replace\(\/\[\\\\\/\]\+\$\/, ''\)/, 'must strip trailing slashes from non-root paths')
     // Windows 路径含反斜杠时，entry.path 的正斜杠要被转为反斜杠，避免混合分隔符
     assert.match(
         src,

@@ -10,7 +10,7 @@ import { onMounted, onUnmounted, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
     PlusIcon, MinusIcon,
-    ArrowUturnLeftIcon, DocumentCheckIcon, TrashIcon,
+    ArrowUturnLeftIcon,
 } from '@heroicons/vue/24/outline'
 import RepoSelector from './git/RepoSelector.vue'
 import GitCommitBar from './git/GitCommitBar.vue'
@@ -22,8 +22,8 @@ import { useWorkspacePanel, HISTORY_MIN_HEIGHT } from '../../composables/useWork
 import { useWorkspaceViewer } from '../../composables/useWorkspaceViewer'
 import { useConfirm } from '../../composables/useConfirm'
 import {
-    buildGitFileMenuItems, buildGitInlineActions,
-    type GitGroup,
+    buildGitFileMenuItems, buildGitInlineActions, buildGitInlineActionDescriptors,
+    type GitGroup, type GitInlineActionKey,
 } from '../../composables/useGitFileActions'
 import { useGitBulkActions } from '../../composables/useGitBulkActions'
 import { buildAbsolutePath } from '../../composables/useFileActions'
@@ -34,7 +34,7 @@ const git = useWorkspaceGit()
 const panel = useWorkspacePanel()
 const viewer = useWorkspaceViewer()
 const { confirm } = useConfirm()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const selectedRepo = computed(() => panel.getRepoForAgent(props.agentId))
 
@@ -264,66 +264,25 @@ function buildItemsFor(group: GitGroup, change: FileChange) {
     return buildGitFileMenuItems(callbacksFor(group, change))
 }
 
-const isDeletedChange = (c: FileChange) => c.status === 'D'
-
-/** 仅在点击行内按钮时按需调用 buildGitInlineActions（复用 confirm 门控 / 错误 toast 单一真源），
+/** 仅在点击行内按钮时按稳定 key 调用 buildGitInlineActions（复用 confirm 门控 / 错误 toast 单一真源），
  *  避免 v-for 渲染期逐行分配闭包与重复调用 useToast/useConfirm。 */
-async function runInlineAction(group: GitGroup, change: FileChange, label: string) {
+async function runInlineAction(group: GitGroup, change: FileChange, key: GitInlineActionKey) {
     const repo = selectedRepo.value
     if (!repo) return
-    const action = buildGitInlineActions(callbacksFor(group, change)).find((a) => a.label === label)
+    const action = buildGitInlineActions(callbacksFor(group, change)).find((a) => a.key === key)
     if (action && !action.disabled) await action.action()
 }
 
 const stagedInlineActions = computed<StatusInlineAction[]>(() => {
+    void locale.value
     if (!selectedRepo.value) return []
-    const openLabel = t('workspace.menu.openFile')
-    const unstageLabel = t('workspace.git.unstage')
-    return [
-        {
-            key: 'openFile',
-            label: openLabel,
-            icon: DocumentCheckIcon,
-            isDisabled: isDeletedChange,
-            onClick: (c) => runInlineAction('staged', c, openLabel),
-        },
-        {
-            key: 'unstage',
-            label: unstageLabel,
-            icon: MinusIcon,
-            onClick: (c) => runInlineAction('staged', c, unstageLabel),
-        },
-    ]
+    return buildGitInlineActionDescriptors('staged', (key, c) => runInlineAction('staged', c, key))
 })
 
 const unstagedInlineActions = computed<StatusInlineAction[]>(() => {
+    void locale.value
     if (!selectedRepo.value) return []
-    const openLabel = t('workspace.menu.openFile')
-    const discardLabel = t('workspace.git.discard')
-    const stageLabel = t('workspace.git.stage')
-    return [
-        {
-            key: 'openFile',
-            label: openLabel,
-            icon: DocumentCheckIcon,
-            isDisabled: isDeletedChange,
-            onClick: (c) => runInlineAction('unstaged', c, openLabel),
-        },
-        {
-            key: 'discard',
-            label: discardLabel,
-            icon: ArrowUturnLeftIcon,
-            untrackedIcon: TrashIcon,
-            danger: true,
-            onClick: (c) => runInlineAction('unstaged', c, discardLabel),
-        },
-        {
-            key: 'stage',
-            label: stageLabel,
-            icon: PlusIcon,
-            onClick: (c) => runInlineAction('unstaged', c, stageLabel),
-        },
-    ]
+    return buildGitInlineActionDescriptors('unstaged', (key, c) => runInlineAction('unstaged', c, key))
 })
 
 // 稳定回调引用传给 StatusGroup，避免父组件重渲时因内联箭头函数引用变化触发子组件不必要更新。

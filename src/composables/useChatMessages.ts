@@ -87,6 +87,8 @@ type A2UISurfaceEffect =
     | { kind: 'update'; surfaceId: string; path: string | undefined; value: unknown }
     | { kind: 'delete'; surfaceId: string }
 
+const EMPTY_SURFACE_EFFECTS: readonly A2UISurfaceEffect[] = Object.freeze([])
+
 function applySurfaceEffects(effects: readonly A2UISurfaceEffect[]): void {
     for (const effect of effects) {
         if (effect.kind === 'create') {
@@ -164,7 +166,7 @@ export function createContentConverter(
                 let ndjsonOk = lines.length > 0
                 let ndjsonError = ''
 
-                // 优先严格 NDJSON 逐行解析：避免数组启发式正则 `}\s*{` 篡改合法 JSON 字符串字面量
+                // 严格 NDJSON 逐行解析；若整段文本本身是单个合法多行 JSON 对象，回退 JSON.parse(trimmed)
                 for (const line of lines) {
                     try {
                         const parsed = JSON.parse(line)
@@ -181,12 +183,12 @@ export function createContentConverter(
                 if (ndjsonOk) {
                     messages.push(...ndjsonMessages)
                 } else if (lines.length > 0) {
-                    // 回退：将内容包装为数组整体解析（兼容大模型可能输出的带换行的多行格式）
                     try {
-                        let arrayRaw = a2uiContent.trim()
-                        // 替换只用空格/回车分隔的对象 } { 为 },{
-                        arrayRaw = arrayRaw.replace(/}\s*\{/g, '},{')
-                        messages.push(...JSON.parse(`[${arrayRaw}]`))
+                        const single = JSON.parse(a2uiContent)
+                        if (!single || typeof single !== 'object' || Array.isArray(single)) {
+                            throw new Error('A2UI message must be a JSON object')
+                        }
+                        messages.push(single)
                     } catch (e: any) {
                         // 两种解析均失败：保留已成功解析的行并上报错误
                         messages.push(...ndjsonMessages)
@@ -719,7 +721,7 @@ export function useChatMessages(state: ChatStateShape) {
             messages: displayMessages,
             renderedSurfaceIds,
             toolCallRegistry,
-            surfaceEffects,
+            surfaceEffects: surfaceEffects.length > 0 ? surfaceEffects : EMPTY_SURFACE_EFFECTS,
         }
     })
 
@@ -887,7 +889,7 @@ export function useChatMessages(state: ChatStateShape) {
 
         return {
             messages: displayMessages,
-            surfaceEffects,
+            surfaceEffects: surfaceEffects.length > 0 ? surfaceEffects : EMPTY_SURFACE_EFFECTS,
         }
     })
 

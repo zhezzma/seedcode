@@ -210,8 +210,7 @@ test('applyAttachMessageState restores busy + compacting from a mid-compaction s
     assert.equal(sessionData.chatStream, null)
 })
 
-test('applyAttachMessageState ignores absent compacting field (legacy server)', () => {
-    // 旧服务端 message_state 不携带 compacting：缺省不动本地压缩态
+test('applyAttachMessageState resets compacting to false when snapshot omits compacting (strict contract)', () => {
     const sessionData = createSessionData()
     sessionData.compacting = true
 
@@ -220,7 +219,7 @@ test('applyAttachMessageState ignores absent compacting field (legacy server)', 
         isStreaming: true,
     })
 
-    assert.equal(sessionData.compacting, true)
+    assert.equal(sessionData.compacting, false)
     assert.equal(sessionData.chatSending, true)
 })
 

@@ -183,6 +183,26 @@ async function fetchSSE(
         let currentEvent = ''
         let currentData = ''
 
+        const dispatchEvent = (label: string) => {
+            if (!currentEvent && !currentData) return
+            try {
+                let parsedData: any = currentData
+                try {
+                    parsedData = JSON.parse(currentData)
+                } catch {
+                    // keep as string
+                }
+                onEvent({
+                    event: currentEvent || 'message',
+                    data: parsedData,
+                })
+            } catch (e) {
+                console.error(`[SSE] ${label} error:`, e)
+            }
+            currentEvent = ''
+            currentData = ''
+        }
+
         while (true) {
             const { done, value } = await reader.read()
             if (done) break
@@ -199,24 +219,7 @@ async function fetchSSE(
 
                 if (trimmed === '') {
                     // Empty line = dispatch event
-                    if (currentEvent || currentData) {
-                        try {
-                            let parsedData: any = currentData
-                            try {
-                                parsedData = JSON.parse(currentData)
-                            } catch {
-                                // keep as string
-                            }
-                            onEvent({
-                                event: currentEvent || 'message',
-                                data: parsedData,
-                            })
-                        } catch (e) {
-                            console.error('[SSE] Event handler error:', e)
-                        }
-                        currentEvent = ''
-                        currentData = ''
-                    }
+                    dispatchEvent('Event handler')
                 } else if (trimmed.startsWith('event:')) {
                     currentEvent = trimmed.slice(6).trim()
                 } else if (trimmed.startsWith('data:')) {
@@ -229,22 +232,7 @@ async function fetchSSE(
         }
 
         // Process any remaining data in buffer
-        if (currentEvent || currentData) {
-            try {
-                let parsedData: any = currentData
-                try {
-                    parsedData = JSON.parse(currentData)
-                } catch {
-                    // keep as string
-                }
-                onEvent({
-                    event: currentEvent || 'message',
-                    data: parsedData,
-                })
-            } catch (e) {
-                console.error('[SSE] Final event handler error:', e)
-            }
-        }
+        dispatchEvent('Final event handler')
     } catch (error: any) {
         if (error?.name === 'AbortError') {
             // Normal abort, not an error

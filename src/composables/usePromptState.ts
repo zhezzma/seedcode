@@ -18,7 +18,8 @@ interface PromptState {
     systemPrompts: PromptInfo[]
     globalPrompts: PromptInfo[]
     agentPrompts: Record<string, PromptInfo[]>
-    loading: boolean
+    pendingLoads: number
+    readonly loading: boolean
 }
 
 // ==================== State ====================
@@ -26,7 +27,10 @@ const state = reactive<PromptState>({
     systemPrompts: [],
     globalPrompts: [],
     agentPrompts: {},
-    loading: false,
+    pendingLoads: 0,
+    get loading() {
+        return this.pendingLoads > 0
+    },
 })
 
 // ==================== Export ====================
@@ -37,30 +41,30 @@ const state = reactive<PromptState>({
 // ── System Prompts (read-only) ──
 
 const loadSystemPrompts = async () => {
+    state.pendingLoads++
     try {
-        state.loading = true
         const res = await apiGet<{ prompts: PromptInfo[] }>('/api/prompts/system')
         state.systemPrompts = res?.prompts || []
     } catch (err) {
         console.error('Failed to load system prompts:', err)
         state.systemPrompts = []
     } finally {
-        state.loading = false
+        state.pendingLoads = Math.max(0, state.pendingLoads - 1)
     }
 }
 
 // ── Global Prompts (CRUD) ──
 
 const loadGlobalPrompts = async () => {
+    state.pendingLoads++
     try {
-        state.loading = true
         const res = await apiGet<{ prompts: PromptInfo[] }>('/api/prompts/global')
         state.globalPrompts = res?.prompts || []
     } catch (err) {
         console.error('Failed to load global prompts:', err)
         state.globalPrompts = []
     } finally {
-        state.loading = false
+        state.pendingLoads = Math.max(0, state.pendingLoads - 1)
     }
 }
 

@@ -18,12 +18,6 @@ import JsonWorker from 'monaco-editor/esm/vs/language/json/json.worker?worker'
 import CssWorker from 'monaco-editor/esm/vs/language/css/css.worker?worker'
 import HtmlWorker from 'monaco-editor/esm/vs/language/html/html.worker?worker'
 import TsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker'
-export {
-    EXT_TO_LANG,
-    languageFromPath,
-    guessLanguageFromContent,
-    resolveLanguageId,
-} from './monaco-languages'
 
 declare global {
     interface Window {

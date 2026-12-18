@@ -12,12 +12,8 @@ import {
 import ModelSelectDropdown from '../../models/ModelSelectDropdown.vue'
 import { isModelAvailable } from '../../models/model-label'
 import WorkspaceBindDialog from '../../workspace/WorkspaceBindDialog.vue'
-import { useWorkspaceTree } from '../../../composables/useWorkspaceTree'
-import { useWorkspaceGit } from '../../../composables/useWorkspaceGit'
-import { useAgentFiles } from '../../../composables/useAgentFiles'
-import { useWorkspaceViewer } from '../../../composables/useWorkspaceViewer'
-import { useWorkspacePanel } from '../../../composables/useWorkspacePanel'
-import { clearWorkspacePathCaches } from '../../../utils/open-workspace-path'
+import { resetWorkspaceStateForAgent } from '../../../composables/useWorkspaceRefresh'
+import { THINKING_LEVELS } from '../../../utils/thinking-levels'
 
 
 // Props
@@ -41,33 +37,11 @@ const { t } = useI18n()
 const showWorkspaceDialog = ref(false)
 // 改绑 workspace 后强制失效 workspace store：ensureAgent 只认 agentId，
 // 同 agent 改绑（W1→W2）是 no-op，旧 workspace 的树/git 缓存会一直活到手动刷新。
-const wsTree = useWorkspaceTree()
-const wsGit = useWorkspaceGit()
-const wsAgentFiles = useAgentFiles()
-const wsPanelStore = useWorkspacePanel()
-const wsViewer = useWorkspaceViewer()
 const onWorkspaceUpdated = async () => {
     await agentsState.loadAgents()
-    // 仅清归属是该 agent 的（别的 agent 的数据本就不在缓存里，不用陪葬）。
-    const id = props.agent?.id
-    if (id) {
-        // viewer 是全局单槽：还开着旧 workspace 的文件时，改绑后同相对路径会指向
-        // 新 workspace 的另一个文件，保存会写错地方。dirty 时提示（buffer 内容
-        // 随关闭丢弃，与 HomeView 切 agent 的处理一致）。
-        if (wsViewer.current.value) {
-            if (wsViewer.dirty.value) {
-                toast.warning(t('workspace.discardedDirty', { path: wsViewer.dirty.value.path }))
-            }
-            wsViewer.close()
-        }
-        if (wsGit.currentAgentId === id) wsGit.reset()
-        if (wsTree.currentAgentId === id) wsTree.reset()
-        if (wsAgentFiles.currentAgentId === id) wsAgentFiles.reset()
-        // 旧 workspace 里记住的仓库选择一并清除，避免 Git tab 对着不存在的仓库报错。
-        wsPanelStore.clearRepoForAgent(id)
-        // 清工具卡与扩展共享的 workspace root / repos 路径缓存，防止继续解析到旧 workspace
-        clearWorkspacePathCaches()
-    }
+    resetWorkspaceStateForAgent(props.agent.id, {
+        onDirtyViewer: (path) => toast.warning(t('workspace.discardedDirty', { path })),
+    })
     toast.success(t('workspaceBinding.rebindDone'))
 }
 
@@ -492,13 +466,9 @@ const handleDeleteAgent = async () => {
                             <span class="w-32 shrink-0 font-medium text-base-content/90">{{ $t('chat.thinkingLevel') }}</span>
                             <div class="flex-1 max-w-[250px] flex flex-col items-end gap-1">
                                 <select v-model="defaultThinkingLevel" class="select select-bordered select-sm w-full font-sans">
-                                    <option value="off">{{ $t('chat.thinkingLevels.off') }}</option>
-                                    <option value="minimal">{{ $t('chat.thinkingLevels.minimal') }}</option>
-                                    <option value="low">{{ $t('chat.thinkingLevels.low') }}</option>
-                                    <option value="medium">{{ $t('chat.thinkingLevels.medium') }}</option>
-                                    <option value="high">{{ $t('chat.thinkingLevels.high') }}</option>
-                                    <option value="xhigh">{{ $t('chat.thinkingLevels.xhigh') }}</option>
-                                    <option value="max">{{ $t('chat.thinkingLevels.max') }}</option>
+                                    <option v-for="level in THINKING_LEVELS" :key="level" :value="level">
+                                        {{ $t(`chat.thinkingLevels.${level}`) }}
+                                    </option>
                                 </select>
                             </div>
                         </li>

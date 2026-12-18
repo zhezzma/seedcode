@@ -42,8 +42,11 @@ export function cleanTextForTTS(text: string): string {
 
     // 8. Remove kaomoji/emoticons and complex symbols
     // Common patterns: (xxx), （xxx）, ╮(╯▽╰)╭, etc.
-    // Using a broad range of symbols often found in kaomoji or decorative text
-    cleaned = cleaned.replace(/[（(][^)（）]*[◡╯╰▽□°・ω＾≧≦><╮╭ヾo○●◎★☆♪♫♬♡❤❥→←↑↓↔↕⇐⇒⇑⇓∀∂∃∅∇∈∋∏∑√∝∞∟∠∣∥∧∨∩∪∫∬∭∮∯∰∱∲∳][^)（）]*[)）]/g, '')
+    // 单次匹配括号对后检测内部是否含颜文字/装饰符号：避免原正则在含大量括号文本上的二次回溯，
+    // 且移除误含的 ASCII 字母 'o'（原正则会把 (foo)/(hello)/(option) 等正常英文括注全部吞掉）。
+    cleaned = cleaned.replace(/[（(][^()（）]{1,40}[)）]/g, (seg) =>
+        /[◡╯╰▽□°・ω＾≧≦><╮╭ヾ○●◎★☆♪♫♬♡❤❥→←↑↓↔↕⇐⇒⇑⇓∀∂∃∅∇∈∋∏∑√∝∞∟∠∣∥∧∨∩∪∫∬∭∮∯∰∱∲∳]/.test(seg) ? '' : seg
+    )
 
     // 9. Remove standalone special symbols often used decoratively
     cleaned = cleaned.replace(/[~～♪♫♬★☆✦✧❤♡❥→←↑↓⇐⇒●○◎◆◇□■△▲▽▼※✿❀❁❂❃❄❅❆]/g, '')

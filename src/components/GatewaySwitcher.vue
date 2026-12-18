@@ -146,12 +146,12 @@ const gatewayMenuViews = computed(() => getExtensionViewsBySlot('gateway-menu'))
                     :class="avatarClass">
                     {{ avatarLetter }}
                 </span>
-                <span v-if="!collapsed" class="min-w-0 flex-1">
+                <span class="min-w-0 flex-1" :class="collapsed && 'lg:hidden'">
                     <span class="block truncate text-sm font-semibold leading-4 text-base-content">{{ activeName }}</span>
                     <span class="block truncate text-xs leading-4 text-base-content/50">{{ activeHost }}</span>
                 </span>
-                <ServerStackIcon v-if="!collapsed && activeIsLocal" class="h-4 w-4 shrink-0 text-primary" />
-                <CloudIcon v-else-if="!collapsed" class="h-4 w-4 shrink-0 text-base-content/40" />
+                <ServerStackIcon v-if="activeIsLocal" class="h-4 w-4 shrink-0 text-primary" :class="collapsed && 'lg:hidden'" />
+                <CloudIcon v-else class="h-4 w-4 shrink-0 text-base-content/40" :class="collapsed && 'lg:hidden'" />
             </button>
 
 

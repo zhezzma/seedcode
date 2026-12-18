@@ -3,7 +3,6 @@ import { createRuntimeId } from '../runtime-id.ts';
 // UUID generation — replaced ~openclaw import with runtime-safe helper
 const generateUUID = () => createRuntimeId('asr');
 import { useUiSettingsStore } from '../../stores/setting.ts';
-import { useToast } from '../../composables/useToast.ts';
 import { isTauri } from '../environment.ts';
 
 export const FUN_ASR_MAX_PENDING_AUDIO_CHUNKS = 8;
@@ -20,6 +19,8 @@ export class FunASRService implements ASREngine {
     private isConnecting: boolean = false;
     private isConnected: boolean = false;
     private isStopping: boolean = false;
+    private startupCompleted: boolean = false;
+    private startupError: Error | null = null;
     private sessionSeq: number = 0;
     private taskId: string = '';
     private unlisten: (() => void) | null = null;
@@ -36,11 +37,10 @@ export class FunASRService implements ASREngine {
     private currentSentenceBeginTime: number = -1;
 
     private onResultCallback: ((text: string, isFinal: boolean) => void) | null = null;
+    private onErrorCallback: ((error: Error) => void) | null = null;
 
     // 北京地域 URL
     private static readonly URL = 'wss://dashscope.aliyuncs.com/api-ws/v1/inference/';
-
-    constructor() { }
 
     private getApiKey(): string {
         const store = useUiSettingsStore();
@@ -65,7 +65,10 @@ export class FunASRService implements ASREngine {
         });
     }
 
-    async start(onResult: (text: string, isFinal: boolean) => void): Promise<void> {
+    async start(
+        onResult: (text: string, isFinal: boolean) => void,
+        onError?: (error: Error) => void,
+    ): Promise<void> {
         if (this.stopTimer) {
             this.cleanup();
         }
@@ -78,17 +81,19 @@ export class FunASRService implements ASREngine {
         const apiKey = this.getApiKey();
 
         if (!apiKey) {
-            useToast().error('API Key is missing. Please configure it in settings.');
-            throw new Error('API Key is missing');
+            throw new Error('API Key is missing. Please configure it in settings.');
         }
 
         const seq = ++this.sessionSeq;
         this.isConnecting = true;
         this.isStopping = false;
+        this.startupCompleted = false;
+        this.startupError = null;
         this.audioQueue = [];
         this.isFlushingAudio = false;
         this.flushPromise = null;
         this.onResultCallback = onResult;
+        this.onErrorCallback = onError ?? null;
         this.taskId = generateUUID().replace(/-/g, '').slice(0, 32);
 
         // Reset state
@@ -134,12 +139,25 @@ export class FunASRService implements ASREngine {
             console.log('Connected to Aliyun ASR');
             await this.sendRunTask();
 
+            if (this.startupError) {
+                throw this.startupError;
+            }
+            if (this.sessionSeq !== seq || !this.isConnected || this.ws !== ws) {
+                return;
+            }
+
+            this.startupCompleted = true;
+
         } catch (error) {
+            if (this.startupError) {
+                const startupErr = this.startupError
+                this.startupError = null
+                throw startupErr
+            }
             if (this.sessionSeq !== seq) {
                 return;
             }
             console.error('Failed to connect to WebSocket:', error);
-            useToast().error('ASR connection failed. Please check your API Key and Network.');
             this.cleanup();
             throw error;
         }
@@ -290,6 +308,7 @@ export class FunASRService implements ASREngine {
         this.isStopping = false;
         this.isConnecting = false;
         this.isConnected = false;
+        this.startupCompleted = false;
 
         if (this.unlisten) {
             try {
@@ -311,6 +330,7 @@ export class FunASRService implements ASREngine {
             }
         }
         this.onResultCallback = null;
+        this.onErrorCallback = null;
     }
 
     private handleMessage(message: any) {
@@ -354,12 +374,20 @@ export class FunASRService implements ASREngine {
                 console.log('Task finished');
                 this.cleanup();
                 break;
-            case 'task-failed':
+            case 'task-failed': {
                 const errorMsg = message.header.error_message || 'Unknown error';
                 console.error('Task failed:', errorMsg);
-                useToast().error(`ASR Task Failed: ${errorMsg}`);
+                const err = new Error(`ASR Task Failed: ${errorMsg}`);
+                if (!this.startupCompleted) {
+                    this.startupError = err;
+                    this.cleanup();
+                    return;
+                }
+                const onError = this.onErrorCallback;
                 this.cleanup();
+                onError?.(err);
                 break;
+            }
             default:
                 // console.log('Unhandled event:', message.header.event);
                 break;
@@ -388,10 +416,6 @@ export class FunASRService implements ASREngine {
             }
         };
 
-        try {
-            await this.ws.send(JSON.stringify(runTaskMessage));
-        } catch (e) {
-            console.error("Failed to send run-task:", e);
-        }
+        await this.ws.send(JSON.stringify(runTaskMessage));
     }
 }

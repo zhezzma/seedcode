@@ -86,6 +86,18 @@ test('parse: #Token= 大小写变体也识别令牌（手工生成的码常见�
     )
 })
 
+test('parse: 多参数 hash（#token=abc&foo=1 / #foo=1&token=abc）且保留裸 + 不转空格', () => {
+    assert.deepEqual(
+        parseGatewayShareQr('https://h.example.com/#token=abc+123&foo=1'),
+        { apiBaseUrl: 'https://h.example.com', token: 'abc+123' },
+    )
+    assert.deepEqual(
+        parseGatewayShareQr('https://h.example.com/#foo=1&Token=xyz+9/='),
+        { apiBaseUrl: 'https://h.example.com', token: 'xyz+9/=' },
+    )
+    assert.equal(parseGatewayShareQr('https://h.example.com/#foo=1&token=&bar=2'), null)
+})
+
 test('parse: token 首尾空格抹平（%20 首尾）', () => {
     assert.deepEqual(
         parseGatewayShareQr('https://h.example.com/#token=%20abc%20'),

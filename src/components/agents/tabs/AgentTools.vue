@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { watch, computed, ref, nextTick, onDeactivated, onBeforeUnmount } from 'vue'
 import { useAgentsState } from '@/composables/useAgentsState'
-import { CommandLineIcon, ShieldCheckIcon, ShieldExclamationIcon } from '@heroicons/vue/24/outline'
+import { CommandLineIcon } from '@heroicons/vue/24/outline'
 
 // Props
 const props = defineProps<{

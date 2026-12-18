@@ -15,7 +15,6 @@
 import { useToast } from './useToast'
 import { useConfirm } from './useConfirm'
 import { writeClipboard } from '../utils/clipboard'
-import { buildAbsolutePath } from './useFileActions'
 import type { ContextMenuItem } from './useContextMenu'
 import type { FileChange } from './workspace-api'
 import { i18n } from '../i18n'
@@ -193,6 +192,9 @@ export function buildGitFileMenuItems(args: GitFileMenuArgs): ContextMenuItem[] 
     return items
 }
 
+/** 行内动作的稳定标识键（避免用 i18n 译文反查）。 */
+export type GitInlineActionKey = 'openFile' | 'discard' | 'unstage' | 'stage'
+
 /**
  * 行内按钮配置（VSCode 风格 hover 出按钮）。
  * 与右键菜单走同一组 callback；自动按 group 决定可见集合。
@@ -202,6 +204,8 @@ export function buildGitFileMenuItems(args: GitFileMenuArgs): ContextMenuItem[] 
  *   因此调用者传入的 onDiscard 必须自带 confirm（或转给 buildGitFileMenuItems 同样的 callback）。
  */
 export interface InlineAction {
+    /** 稳定动作键（不随 locale 变化） */
+    key: GitInlineActionKey
     /** aria-label / tooltip 文案 */
     label: string
     /** heroicon 组件 */
@@ -214,6 +218,20 @@ export interface InlineAction {
     action: () => void | Promise<void>
 }
 
+/** 声明式行内按钮描述（供 StatusGroup 消费，不在 v-for 渲染期逐行分配闭包）。 */
+export interface GitInlineActionDescriptor {
+    key: GitInlineActionKey
+    label: string
+    icon: any
+    /** 未跟踪文件（status === '?'）的图标覆写（如 TrashIcon 替代 ArrowUturnLeftIcon）。 */
+    untrackedIcon?: any
+    danger?: boolean
+    /** 行级禁用判断（如 status === 'D' 时禁用 Open File）。 */
+    isDisabled?: (change: FileChange) => boolean
+    /** 点击行内按钮时按需执行。 */
+    onClick: (change: FileChange) => void | Promise<void>
+}
+
 export function buildGitInlineActions(args: GitFileMenuArgs): InlineAction[] {
     const { file, group, onOpenFile, onStage, onUnstage, onDiscard } = args
     const toast = useToast()
@@ -224,6 +242,7 @@ export function buildGitInlineActions(args: GitFileMenuArgs): InlineAction[] {
 
     if (onOpenFile) {
         actions.push({
+            key: 'openFile',
             label: tr('workspace.menu.openFile'),
             icon: DocumentCheckIcon,
             disabled: isOpenFileDisabled(file),
@@ -238,6 +257,7 @@ export function buildGitInlineActions(args: GitFileMenuArgs): InlineAction[] {
     // 行内按钮的 confirm 与右键菜单一致：必弹。
     if (group !== 'staged' && onDiscard) {
         actions.push({
+            key: 'discard',
             label: tr('workspace.git.discard'),
             // 同 buildGitFileMenuItems：untracked 是删文件，tracked 是撤销改动。
             icon: isUntracked ? TrashIcon : ArrowUturnLeftIcon,
@@ -256,6 +276,7 @@ export function buildGitInlineActions(args: GitFileMenuArgs): InlineAction[] {
 
     if (group === 'staged' && onUnstage) {
         actions.push({
+            key: 'unstage',
             label: tr('workspace.git.unstage'),
             icon: MinusIcon,
             action: async () => {
@@ -267,6 +288,7 @@ export function buildGitInlineActions(args: GitFileMenuArgs): InlineAction[] {
 
     if (group !== 'staged' && onStage) {
         actions.push({
+            key: 'stage',
             label: tr('workspace.git.stage'),
             icon: PlusIcon,
             action: async () => {
@@ -277,6 +299,50 @@ export function buildGitInlineActions(args: GitFileMenuArgs): InlineAction[] {
     }
 
     return actions
+}
+
+/** 按稳定 key 生成分组级声明式行内按钮表（单一真源）：
+ *  - 视觉描述（key / label / icon / untrackedIcon / danger / isDisabled）仅在分组级构造一次；
+ *  - 点击时按稳定 key 分发给 buildGitInlineActions（零 i18n 译文反查，复用 confirm 门控与错误 toast）。 */
+export function buildGitInlineActionDescriptors(
+    group: GitGroup,
+    onInvoke: (key: GitInlineActionKey, change: FileChange) => void | Promise<void>,
+): GitInlineActionDescriptor[] {
+    const openFileDesc: GitInlineActionDescriptor = {
+        key: 'openFile',
+        label: tr('workspace.menu.openFile'),
+        icon: DocumentCheckIcon,
+        isDisabled: isOpenFileDisabled,
+        onClick: (c) => onInvoke('openFile', c),
+    }
+    if (group === 'staged') {
+        return [
+            openFileDesc,
+            {
+                key: 'unstage',
+                label: tr('workspace.git.unstage'),
+                icon: MinusIcon,
+                onClick: (c) => onInvoke('unstage', c),
+            },
+        ]
+    }
+    return [
+        openFileDesc,
+        {
+            key: 'discard',
+            label: tr('workspace.git.discard'),
+            icon: ArrowUturnLeftIcon,
+            untrackedIcon: TrashIcon,
+            danger: true,
+            onClick: (c) => onInvoke('discard', c),
+        },
+        {
+            key: 'stage',
+            label: tr('workspace.git.stage'),
+            icon: PlusIcon,
+            onClick: (c) => onInvoke('stage', c),
+        },
+    ]
 }
 
 /** 「丢弃所有」共享流程：弹 confirm → 调 onConfirmed → 错误 toast。

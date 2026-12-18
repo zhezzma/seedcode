@@ -18,13 +18,15 @@ export function decodePcm16LeChunk(
     }
 
     let bytes = data
+    let firstSample: number | null = null
     let pendingByte: number | null = null
 
     if (prevPendingByte !== null) {
-        const combined = new Uint8Array(data.length + 1)
-        combined[0] = prevPendingByte
-        combined.set(data, 1)
-        bytes = combined
+        // 零拷贝拼接首采样：低字节为 prevPendingByte，高字节为 data[0]（Int16 Little-Endian）
+        let int16 = (data[0] << 8) | prevPendingByte
+        if (int16 >= 0x8000) int16 -= 0x10000
+        firstSample = int16 / 32768.0
+        bytes = data.subarray(1)
     }
 
     if ((bytes.length & 1) === 1) {
@@ -32,17 +34,24 @@ export function decodePcm16LeChunk(
         bytes = bytes.subarray(0, bytes.length - 1)
     }
 
-    const numSamples = bytes.length / 2
-    if (numSamples <= 0) {
+    const bodySamples = bytes.length / 2
+    const totalSamples = bodySamples + (firstSample !== null ? 1 : 0)
+    if (totalSamples <= 0) {
         return { samples: new Float32Array(0), pendingByte }
     }
 
-    const samples = new Float32Array(numSamples)
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    const samples = new Float32Array(totalSamples)
+    let outIdx = 0
+    if (firstSample !== null) {
+        samples[outIdx++] = firstSample
+    }
 
-    for (let i = 0; i < numSamples; i++) {
-        const int16 = view.getInt16(i * 2, true)
-        samples[i] = int16 / 32768.0
+    if (bodySamples > 0) {
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+        for (let i = 0; i < bodySamples; i++) {
+            const int16 = view.getInt16(i * 2, true)
+            samples[outIdx++] = int16 / 32768.0
+        }
     }
 
     return { samples, pendingByte }

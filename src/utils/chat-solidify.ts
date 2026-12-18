@@ -102,10 +102,7 @@ export function solidifyAssistantContent(
             }
         })
     }
-    // 旧协议 / 非数字 contentIndex 文本块无 _ci，无法与权威块按下标对位——若放行到
-    // 补缺循环，会把同段文本作为「本地缺失」再追加一份造成双份叠加；直接退回本地流固化
-    const hasUnroutedText = dedupedStream.some((block: any) => isTextLike(block) && typeof block?._ci !== 'number')
-    if (authByCi.size === 0 || hasUnroutedText) {
+    if (authByCi.size === 0) {
         return JSON.parse(JSON.stringify(dedupedStream))
     }
 
@@ -127,7 +124,6 @@ export function solidifyAssistantContent(
         if (typeof ci === 'number') anchor = ci
     }
     // 第二步：本地缺失的权威块（跨块首批整体未达 / 末批）落到作者位置
-    //（到达此处的流必全路由：门禁已拦下混有无 _ci 文本块的旧协议流）
     for (const [ci, block] of authByCi) {
         if (!patchedCi.has(ci)) placed.push({ key: ci, block })
     }

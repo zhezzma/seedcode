@@ -84,13 +84,89 @@ test('code language is escaped before interpolation', () => {
     assert.match(html, /<span class="code-language">[^<]*&lt;img/)
 })
 
-test('preview toggle no longer assigns innerHTML (source assertion)', () => {
+test('unclosed svg fence stays in lazy data-srcdoc during streaming and renders srcdoc once closed', () => {
+    const md = makeMd()
+    markdownItCodeTitle(md, { svg: '' })
+
+    const unclosedSource = '```svg\n<svg><circle r="5"/></svg>'
+    const unclosedHtml = md.renderer.rules.fence(
+        [{ info: 'svg', content: '<svg><circle r="5"/></svg>\n', map: [0, 2], markup: '```' }],
+        0,
+        {},
+        { source: unclosedSource },
+    )
+    assert.match(unclosedHtml, /data-srcdoc="/)
+    assert.doesNotMatch(unclosedHtml, /\ssrcdoc="/)
+
+    const closedSource = '```svg\n<svg><circle r="5"/></svg>\n```'
+    const closedHtml = md.renderer.rules.fence(
+        [{ info: 'svg', content: '<svg><circle r="5"/></svg>\n', map: [0, 3], markup: '```' }],
+        0,
+        {},
+        { source: closedSource },
+    )
+    assert.match(closedHtml, /\ssrcdoc="/)
+})
+
+test('closed svg fence inside blockquote renders srcdoc immediately, while non-closing line with marker stays lazy', () => {
+    const md = makeMd()
+    markdownItCodeTitle(md, { svg: '' })
+
+    const quotedClosedSource = '> ```svg\n> <svg><circle r="5"/></svg>\n> ```'
+    const quotedClosedHtml = md.renderer.rules.fence(
+        [{ info: 'svg', content: '<svg><circle r="5"/></svg>\n', map: [0, 3], markup: '```' }],
+        0,
+        {},
+        { source: quotedClosedSource },
+    )
+    assert.match(quotedClosedHtml, /\ssrcdoc="/)
+    assert.doesNotMatch(quotedClosedHtml, /data-srcdoc="/)
+
+    // 含尾部文本的围栏行（如未闭合时正文以 ``` 开头）不得误判为闭合行
+    const trailingTextSource = '```svg\n<svg><circle r="5"/></svg>\n```not-closed'
+    const trailingTextHtml = md.renderer.rules.fence(
+        [{ info: 'svg', content: '<svg><circle r="5"/></svg>\n```not-closed\n', map: [0, 3], markup: '```' }],
+        0,
+        {},
+        { source: trailingTextSource },
+    )
+    assert.match(trailingTextHtml, /data-srcdoc="/)
+    assert.doesNotMatch(trailingTextHtml, /\ssrcdoc="/)
+    // 支持 ~ 围栏闭合（>= 3 个 ~）与无动态 RegExp / Annex B IdentityEscape
+    const tildeClosedSource = '~~~svg\n<svg><circle r="5"/></svg>\n~~~~'
+    const tildeClosedHtml = md.renderer.rules.fence(
+        [{ info: 'svg', content: '<svg><circle r="5"/></svg>\n', map: [0, 3], markup: '~~~' }],
+        0,
+        {},
+        { source: tildeClosedSource },
+    )
+    assert.match(tildeClosedHtml, /\ssrcdoc="/)
+    assert.doesNotMatch(tildeClosedHtml, /data-srcdoc="/)
+})
+
+test('preview toggle no longer assigns innerHTML and isFenceUnclosed avoids dynamic RegExp (source assertion)', () => {
     const source = readFileSync(
         path.resolve(testDir, '../src/utils/markdown/markdown-it-code-title.ts'),
         'utf8'
     )
     assert.ok(!source.includes('previewContent.innerHTML'),
         'toggleCodePreview must not assign innerHTML from clipboard payload')
+    assert.doesNotMatch(source, /new RegExp\(/)
+})
+
+test('MarkdownRenderer re-renders mounted mermaid diagrams on theme switch and protects active lightboxSrc on cache clear', () => {
+    const rendererSource = readFileSync(
+        path.resolve(testDir, '../src/components/chat/MarkdownRenderer.vue'),
+        'utf8'
+    )
+    assert.match(
+        rendererSource,
+        /watch\(\(\) => settings\.isDark,\s*\(\) => \{\s*if \(renderedHtml\.value\.includes\('mermaid-diagram'\)\) \{\s*void renderContent\(props\.content\)\s*\}\s*\}\)/,
+    )
+    assert.match(
+        rendererSource,
+        /const clearAbsoluteImageCache = \(\): void => \{\s*const activeLightboxSrc = useMediaPreview\(\)\.lightboxSrc\.value\s*for \(const u of absoluteImageObjectUrls\.values\(\)\) \{\s*if \(activeLightboxSrc && u === activeLightboxSrc\) continue\s*URL\.revokeObjectURL\(u\)\s*\}\s*absoluteImageObjectUrls\.clear\(\)\s*\}/,
+    )
 })
 
 test('mermaid error path escapes code and message; securityLevel is strict (source assertion)', () => {
@@ -120,6 +196,8 @@ test('mermaid error path escapes code and message; securityLevel is strict (sour
     // SVG 下载复用 saveBlob 并消费 savedPath 弹出既有 i18n 成功 toast
     assert.match(source, /const savedPath = await saveBlob\(blob,/)
     assert.match(source, /useToast\(\)\.success\(i18n\.global\.t\('chat\.downloadImageSuccess',\s*\{\s*path:\s*savedPath\s*\}\)\)/)
+    // renderMermaidInContainer 跳过不含 .mermaid-loading 的已渲染 .mermaid-diagram，避免重复写 innerHTML
+    assert.match(source, /element\.querySelector\('\.mermaid-loading'\)\s*!==\s*null/)
 
     const mermaidPluginSource = readFileSync(
         path.resolve(testDir, '../src/utils/markdown/markdown-it-mermaid.ts'),

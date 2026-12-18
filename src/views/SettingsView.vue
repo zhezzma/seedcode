@@ -30,6 +30,7 @@ import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 import { writeClipboard } from '../utils/clipboard'
 import { localServer, restartLocalServer, switchGateway, gatewaySwitchBlockReason } from '../composables/local-server'
+import { disconnectNotifyServer } from '../composables/notify-server-connection'
 import { clearExtensionEventCache } from '../composables/extension-events'
 import { clearAllExtensionCaches } from '../extensions/extension-runtime'
 import { parseGatewayShareQr } from '../utils/gateway-qr'
@@ -72,8 +73,7 @@ const editingEntry = computed<GatewayProfile | null>(() =>
         ? null
         : configStore.gateways.find((g) => g.id === editForm.value.editingGatewayId) ?? null)
 const editingIsLocal = computed(() => editingEntry.value?.type === 'local')
-// 列表可见条目：local 仅 bundled 构建存在（reconcile 在非 Tauri 的 web 构建
-// 不跑，迁移来的 local 条目留着就是不可激活、不可删的幽灵行）；local 置顶
+// 列表可见条目：local 仅 bundled 构建展示（与 GatewaySwitcher 口径对齐，防未加载完或非 bundled 环境闪现不可删条目）；local 置顶
 const visibleGateways = computed<GatewayProfile[]>(() => {
     const list = configStore.gateways.filter((g) => g.type === 'remote' || localServer.bundled)
     return [...list.filter((g) => g.type === 'local'), ...list.filter((g) => g.type === 'remote')]
@@ -97,6 +97,10 @@ const loadTtsFormForEngine = (engine: TTSEngineType) => {
     editForm.value.ttsConfig = cloneConfig(configStore.getTtsConfig(engine))
 }
 
+const basicSettingsModalRef = ref<HTMLDialogElement | null>(null)
+const asrSettingsModalRef = ref<HTMLDialogElement | null>(null)
+const ttsSettingsModalRef = ref<HTMLDialogElement | null>(null)
+
 const openConnectionModal = () => {
     // 打开时聚焦当前激活条目（没有则落入新增草稿）；
     // 深链 /settings?gateway=new（侧边栏菜单「添加服务器」）强制落入新增草稿
@@ -105,8 +109,7 @@ const openConnectionModal = () => {
     } else {
         startNewGatewayDraft()
     }
-    const modal = document.getElementById('basic_settings_modal') as HTMLDialogElement
-    if (modal) modal.showModal()
+    basicSettingsModalRef.value?.showModal()
 }
 
 // 深链进入：清理 query（避免刷新/前进后退再次弹窗）后自动打开连接弹窗
@@ -176,7 +179,10 @@ const saveGatewayForm = (): boolean => {
         })
         // 编辑态跟随新条目：保存后可直接点该行「连接」激活
         editForm.value.editingGatewayId = entry.id
-        if (!configStore.activeGateway) configStore.setActiveGateway(entry.id)
+        if (!configStore.activeGateway) {
+            switchGateway(entry.id)
+            return true
+        }
         toast.success(t('common.savedSuccess'))
         return true
     }
@@ -234,6 +240,10 @@ const removeGatewayEntry = async (entry: GatewayProfile) => {
         switchGateway(active.id)
         return
     }
+    // 删光了所有网关（原激活条目无替代者）：主动断开通知 WS，避免后台继续连接已删除服务器
+    if (wasActive && !active) {
+        await disconnectNotifyServer()
+    }
     // 无剩余网关（或删的不是激活条目）：仅修正编辑态，不 reload
     if (editForm.value.editingGatewayId === entry.id) {
         if (active) selectGatewayForEdit(active.id)
@@ -243,14 +253,12 @@ const removeGatewayEntry = async (entry: GatewayProfile) => {
 
 const openAsrModal = () => {
     loadAsrFormForEngine(configStore.asrEngine || 'fun-asr')
-    const modal = document.getElementById('asr_settings_modal') as HTMLDialogElement
-    if (modal) modal.showModal()
+    asrSettingsModalRef.value?.showModal()
 }
 
 const openTtsModal = () => {
     loadTtsFormForEngine(configStore.ttsEngine || 'edge')
-    const modal = document.getElementById('tts_settings_modal') as HTMLDialogElement
-    if (modal) modal.showModal()
+    ttsSettingsModalRef.value?.showModal()
 }
 
 const onAsrEngineChange = (event: Event) => {
@@ -334,6 +342,7 @@ const getTtsEngineLabel = (engine?: string) => {
 
 const logout = async () => {
     if (await confirm(t('settings.clearDataConfirm'), t('settings.confirmLogout'))) {
+        await disconnectNotifyServer()
         clearExtensionEventCache()
         await clearAllExtensionCaches()
         configStore.clear()
@@ -537,7 +546,7 @@ const logout = async () => {
         </div>
     </div>
 
-    <dialog id="basic_settings_modal" class="modal">
+    <dialog id="basic_settings_modal" ref="basicSettingsModalRef" class="modal">
         <div class="modal-box">
             <h3 class="font-bold text-lg mb-4">{{ $t('settings.gatewaySettings') }}</h3>
 
@@ -654,7 +663,7 @@ const logout = async () => {
 
     <QrScannerModal ref="qrScannerRef" @decoded="onQrDecoded" />
 
-    <dialog id="asr_settings_modal" class="modal">
+    <dialog id="asr_settings_modal" ref="asrSettingsModalRef" class="modal">
         <div class="modal-box">
             <h3 class="font-bold text-lg mb-4">{{ $t('settings.asr') }}</h3>
             <div class="form-control w-full space-y-4">
@@ -703,7 +712,7 @@ const logout = async () => {
         </form>
     </dialog>
 
-    <dialog id="tts_settings_modal" class="modal">
+    <dialog id="tts_settings_modal" ref="ttsSettingsModalRef" class="modal">
         <div class="modal-box">
             <h3 class="font-bold text-lg mb-4">{{ $t('settings.tts') }}</h3>
             <div class="form-control w-full space-y-4">

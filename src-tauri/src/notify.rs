@@ -24,6 +24,7 @@ pub enum NotifyCommand {
         origin: String,
         conn_id: u64,
     },
+    Disconnect,
     Check(oneshot::Sender<bool>),
 }
 
@@ -44,88 +45,81 @@ pub struct NotifyState {
     pub tx: mpsc::Sender<NotifyCommand>,
 }
 
-// Context for the background WebSocket task
-struct NotifyContext<R: Runtime> {
-    app_handle: AppHandle<R>,
+/// Send a system notification carrying the sessionKey extra.
+///
+/// extra 携带 sessionKey：全平台点击通知后由插件的 notificationClicked
+/// 事件回传，前端据此精确跳转 /chat/:sessionKey。
+fn trigger_notification<R: Runtime>(
+    app_handle: &AppHandle<R>,
+    session_key: &str,
+    title: &str,
+    body: &str,
+) {
+    // Generate a unique notification ID from session_key
+    let mut hasher = DefaultHasher::new();
+    session_key.hash(&mut hasher);
+    let id = hasher.finish() as i32;
+
+    let builder = app_handle
+        .notifications()
+        .builder()
+        .title(title)
+        .body(body)
+        .id(id)
+        .extra("sessionKey", session_key);
+
+    // show() 是 async：桌面端在后台线程等待点击回调，移动端走移动插件 IPC
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = builder.show().await {
+            // eprintln! 在 release（windows_subsystem="windows"）下不可见；
+            // log 走 tauri-plugin-log 的 LogDir 文件，诊断系统通知失败必需
+            log::error!("[Rust Notify] Failed to show notification: {e}");
+        }
+    });
 }
 
-impl<R: Runtime> NotifyContext<R> {
-    fn new(app: AppHandle<R>) -> Self {
-        Self { app_handle: app }
+/// Parse incoming WS message and trigger system notification for `notification` events
+fn check_notification<R: Runtime>(app_handle: &AppHandle<R>, text: &str) {
+    if !text.contains("\"notification\"") {
+        return;
     }
-
-    /// Send a system notification carrying the sessionKey extra.
-    ///
-    /// extra 携带 sessionKey：全平台点击通知后由插件的 notificationClicked
-    /// 事件回传，前端据此精确跳转 /chat/:sessionKey。
-    fn trigger_notification(&self, session_key: &str, title: &str, body: &str) {
-        // Generate a unique notification ID from session_key
-        let mut hasher = DefaultHasher::new();
-        session_key.hash(&mut hasher);
-        let id = hasher.finish() as i32;
-
-        let builder = self
-            .app_handle
-            .notifications()
-            .builder()
-            .title(title)
-            .body(body)
-            .id(id)
-            .extra("sessionKey", session_key);
-
-        // show() 是 async：桌面端在后台线程等待点击回调，移动端走移动插件 IPC
-        tauri::async_runtime::spawn(async move {
-            if let Err(e) = builder.show().await {
-                // eprintln! 在 release（windows_subsystem="windows"）下不可见；
-                // log 走 tauri-plugin-log 的 LogDir 文件，诊断系统通知失败必需
-                log::error!("[Rust Notify] Failed to show notification: {e}");
-            }
-        });
-    }
-
-    /// Parse incoming WS message and trigger system notification for `notification` events
-    fn check_notification(&self, text: &str) {
-        if !text.contains("\"notification\"") {
+    let msg: serde_json::Value = match serde_json::from_str(text) {
+        Ok(v) => v,
+        Err(e) => {
+            log::warn!("[Rust Notify] Failed to parse notification JSON: {e}");
             return;
         }
-        let msg: serde_json::Value = match serde_json::from_str(text) {
-            Ok(v) => v,
-            Err(e) => {
-                log::warn!("[Rust Notify] Failed to parse notification JSON: {e}");
-                return;
-            }
-        };
-        if msg.get("event").and_then(|v| v.as_str()) != Some("notification") {
-            return;
-        }
-        let Some(payload) = msg.get("payload").and_then(|v| v.as_object()) else {
-            return;
-        };
-        let title = payload
-            .get("title")
-            .and_then(|v| v.as_str())
-            .unwrap_or("你有一条新的消息");
-        let session_id = payload
-            .get("sessionId")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let message = payload
-            .get("message")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Task finished successfully.");
-        // Truncate if too long (char-safe for multi-byte UTF-8)
-        let body = if message.chars().count() > 80 {
-            let end = message
-                .char_indices()
-                .nth(80)
-                .map(|(i, _)| i)
-                .unwrap_or(message.len());
-            format!("{}…", &message[..end])
-        } else {
-            message.to_string()
-        };
-        self.trigger_notification(session_id, title.trim(), body.trim());
+    };
+    if msg.get("event").and_then(|v| v.as_str()) != Some("notification") {
+        return;
     }
+    let Some(payload) = msg.get("payload").and_then(|v| v.as_object()) else {
+        return;
+    };
+    let title = payload
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("你有一条新的消息");
+    let session_id = payload
+        .get("sessionId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let message = payload
+        .get("message")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Task finished successfully.");
+    // Truncate if too long (char-safe for multi-byte UTF-8)
+    let body = if message.chars().count() > 80 {
+        let end = message
+            .char_indices()
+            .nth(80)
+            .map(|(i, _)| i)
+            .unwrap_or(message.len());
+        format!("{}…", &message[..end])
+    } else {
+        message.to_string()
+    };
+    trigger_notification(app_handle, session_id, title.trim(), body.trim());
 }
 
 pub fn init<R: Runtime>(app: &AppHandle<R>) -> NotifyState {
@@ -135,6 +129,7 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> NotifyState {
     tauri::async_runtime::spawn(async move {
         let mut connection_task: Option<tauri::async_runtime::JoinHandle<()>> = None;
         let mut check_tx_channel: Option<mpsc::Sender<()>> = None;
+        let mut current_conn_id: Option<u64> = None;
 
         while let Some(cmd) = rx.recv().await {
             match cmd {
@@ -152,31 +147,28 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> NotifyState {
 
                     let (check_tx, mut check_rx) = mpsc::channel::<()>(1);
                     check_tx_channel = Some(check_tx);
+                    current_conn_id = Some(conn_id);
 
                     let app_clone = app_handle.clone();
-                    let url_clone = url.clone();
-                    let origin_clone = origin.clone();
-                    let token_clone = token.clone();
 
                     // Spawn reconnection loop
                     connection_task = Some(tauri::async_runtime::spawn(async move {
                         let mut backoff = 1000u64;
                         let mut last_failure_kind: Option<ConnectFailureKind> = None;
                         let mut consecutive_failures: u32 = 0;
-                        let context = NotifyContext::new(app_clone.clone());
 
                         loop {
                             if consecutive_failures == 0 {
-                                log::info!("[Rust Notify] Connecting to {}", url_clone);
+                                log::info!("[Rust Notify] Connecting to {}", url);
                             } else {
                                 log::debug!(
                                     "[Rust Notify] Reconnecting to {} (attempt {})",
-                                    url_clone,
+                                    url,
                                     consecutive_failures + 1
                                 );
                             }
 
-                            let mut request = match url_clone.clone().into_client_request() {
+                            let mut request = match url.as_str().into_client_request() {
                                 Ok(r) => r,
                                 Err(e) => {
                                     log::error!("[Rust Notify] Invalid URL: {}", e);
@@ -186,14 +178,14 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> NotifyState {
 
                             // Set Origin header：非法 origin（含非法字符）会使通知静默失效，
                             // 记日志并放弃本次连接，不能 panic（tokio 任务里 unwrap 会被吞且断连）
-                            match HeaderValue::from_str(&origin_clone) {
+                            match HeaderValue::from_str(&origin) {
                                 Ok(origin_val) => {
                                     request.headers_mut().insert("Origin", origin_val);
                                 }
                                 Err(e) => {
                                     log::error!(
                                         "[Rust Notify] Invalid origin '{}': {}",
-                                        origin_clone,
+                                        origin,
                                         e
                                     );
                                     return;
@@ -201,7 +193,7 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> NotifyState {
                             }
 
                             // Set Authorization header if token provided
-                            if let Some(ref tok) = token_clone {
+                            if let Some(ref tok) = token {
                                 if !tok.is_empty() {
                                     if let Ok(val) =
                                         HeaderValue::from_str(&format!("Bearer {}", tok))
@@ -318,7 +310,7 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> NotifyState {
                                                         awaiting_pong = false;
                                                         probe_deadline = None;
                                                         // Check for notifications (system notification)
-                                                        context.check_notification(text.as_str());
+                                                        check_notification(&app_clone, text.as_str());
                                                         // Forward to frontend (for in-app toast)
                                                         let _ = app_clone.emit("notify://message", text.as_str());
                                                     }
@@ -432,6 +424,22 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> NotifyState {
                         }
                     }));
                 }
+                NotifyCommand::Disconnect => {
+                    if let Some(h) = connection_task.take() {
+                        h.abort();
+                        let _ = h.await;
+                    }
+                    check_tx_channel = None;
+                    if let Some(conn_id) = current_conn_id.take() {
+                        let _ = app_handle.emit(
+                            "notify://connection-state",
+                            NotifyConnectionStatePayload {
+                                state: "disconnected",
+                                conn_id,
+                            },
+                        );
+                    }
+                }
                 NotifyCommand::Check(reply) => {
                     let active = match check_tx_channel.as_ref().map(|tx| tx.try_send(())) {
                         Some(Ok(()) | Err(mpsc::error::TrySendError::Full(()))) => true,
@@ -469,6 +477,15 @@ pub async fn notify_connect(
             origin,
             conn_id,
         })
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn notify_disconnect(state: tauri::State<'_, NotifyState>) -> Result<(), String> {
+    state
+        .tx
+        .send(NotifyCommand::Disconnect)
         .await
         .map_err(|e| e.to_string())
 }

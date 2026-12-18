@@ -37,7 +37,7 @@ function onPick(repo: string) {
 </script>
 
 <template>
-    <div ref="root" class="relative   bg-base-300 sticky  top-0 z-10">
+    <div ref="root" class="sticky top-0 z-10 bg-base-300">
         <button class="flex items-center gap-2 w-full text-left text-sm  cursor-pointer  rounded p-2  "
             :title="current?.path" @click="open = !open">
             <span class="font-mono text-xs">⎇</span>

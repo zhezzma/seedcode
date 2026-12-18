@@ -374,11 +374,63 @@ test('fetchRawFile: maxBytes 预检——content-length 超限抛 413 不拉 bod
     const ok = await api.fetchRawFile('coder', 's.mp4', 'workspace', undefined, { maxBytes: 64 * 1024 * 1024 })
     assert.ok(ok instanceof Blob)
 
-    // content-length 缺失（代理剥离/合成响应）：放行，blob() 兑底
+    // content-length 缺失且未超限：流式读取并组装 Blob
     globalThis.fetch = (async () =>
         new Response(new Blob(['x'], { type: 'video/mp4' }), { status: 200 })) as any
     const fallback = await api.fetchRawFile('coder', 's.mp4', 'workspace', undefined, { maxBytes: 64 * 1024 * 1024 })
     assert.ok(fallback instanceof Blob)
+    assert.equal(fallback.size, 1)
+
+    // content-length 缺失但流式实际字节超限：中途 cancel reader 并抛 413 防 OOM
+    let cancelled = false
+    let emitted = 0
+    globalThis.fetch = (async () => {
+        const stream = new ReadableStream<Uint8Array>({
+            pull(controller) {
+                emitted++
+                controller.enqueue(new Uint8Array(6))
+                if (emitted >= 5) controller.close()
+            },
+            cancel() { cancelled = true },
+        })
+        return new Response(stream, { status: 200, headers: { 'content-type': 'video/mp4' } })
+    }) as any
+    await assert.rejects(
+        () => api.fetchRawFile('coder', 'stream-big.mp4', 'workspace', undefined, { maxBytes: 10 }),
+        (err: any) => err.name === 'WorkspaceApiError' && err.code === 413 && /文件过大/.test(err.message),
+    )
+    assert.equal(cancelled, true, '流式超限时必须 cancel reader 立即止损')
+    assert.ok(emitted < 5, '流式超限后不得继续拉取后续分块')
+
+    // 空串 / 非法 Content-Length（如 '' / 'abc' / '-5'）不得绕过 maxBytes 流式限流，且能安全跳过空分块
+    for (const invalidHeader of ['', '   ', 'abc', '-5', '12.5']) {
+        let invalidCancelled = false
+        globalThis.fetch = (async () => {
+            let step = 0
+            const stream = new ReadableStream<Uint8Array>({
+                pull(controller) {
+                    step++
+                    if (step === 1) {
+                        controller.enqueue(new Uint8Array(0))
+                        return
+                    }
+                    controller.enqueue(new Uint8Array(6))
+                    if (step >= 5) controller.close()
+                },
+                cancel() { invalidCancelled = true },
+            })
+            return new Response(stream, {
+                status: 200,
+                headers: { 'content-type': 'video/mp4', 'content-length': invalidHeader },
+            })
+        }) as any
+        await assert.rejects(
+            () => api.fetchRawFile('coder', 'bad-cl.mp4', 'workspace', undefined, { maxBytes: 10 }),
+            (err: any) => err.name === 'WorkspaceApiError' && err.code === 413 && /文件过大/.test(err.message),
+            `invalid content-length "${invalidHeader}" must still enforce maxBytes`,
+        )
+        assert.equal(invalidCancelled, true, `invalid content-length "${invalidHeader}" must cancel stream reader`)
+    }
 })
 
 test('uploadFile: POST multipart 到 /upload，parentPath 进 query，含 file 字段', async () => {

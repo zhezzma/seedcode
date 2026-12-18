@@ -16,6 +16,7 @@ import {
 } from '@heroicons/vue/24/outline'
 import WorkspacePathField from '../workspace/WorkspacePathField.vue'
 import ModelSelectDropdown from '../models/ModelSelectDropdown.vue'
+import { THINKING_LEVELS } from '../../utils/thinking-levels'
 
 
 const props = defineProps<{
@@ -159,6 +160,7 @@ const selectedModelValue = computed({
             formData.value.defaultProvider = p
             formData.value.defaultModel = m.join('/')
         } else {
+            formData.value.defaultProvider = ''
             formData.value.defaultModel = val
         }
     }
@@ -356,13 +358,9 @@ const submitForm = async () => {
                             </span>
                         </label>
                         <select v-model="formData.defaultThinkingLevel" class="select select-bordered w-full">
-                            <option value="off">{{ t('chat.thinkingLevels.off') }}</option>
-                            <option value="minimal">{{ t('chat.thinkingLevels.minimal') }}</option>
-                            <option value="low">{{ t('chat.thinkingLevels.low') }}</option>
-                            <option value="medium">{{ t('chat.thinkingLevels.medium') }}</option>
-                            <option value="high">{{ t('chat.thinkingLevels.high') }}</option>
-                            <option value="xhigh">{{ t('chat.thinkingLevels.xhigh') }}</option>
-                            <option value="max">{{ t('chat.thinkingLevels.max') }}</option>
+                            <option v-for="level in THINKING_LEVELS" :key="level" :value="level">
+                                {{ t(`chat.thinkingLevels.${level}`) }}
+                            </option>
                         </select>
                     </div>
 

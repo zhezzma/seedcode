@@ -15,43 +15,46 @@ const escapeHtml = (text: string) => text
 
 interface Options {
   svg: string
-  buttonClass?: string
-  buttonStyle?: string
-  collapseButtonClass?: string
-  collapseButtonStyle?: string
-  headerClass?: string
-  headerStyle?: string
   onCopySuccess?: (text: string, element: HTMLElement) => void
   onCopyError?: (error: Error, element: HTMLElement) => void
   onFullscreen?: (text: string, element: HTMLElement) => void
 }
 
 type RulesArgs = [Array<{
-  info: string;
+  info: string
   content: string
-}>, number, ...any[]]
-
-const defaultOptions: Options = {
-  svg: '',
-  buttonClass: '',
-  buttonStyle: '',
-  collapseButtonClass: '',
-  collapseButtonStyle: '',
-  headerClass: '',
-  headerStyle: ''
-}
+  map?: [number, number] | null
+  markup?: string
+}>, number, any?, any?, any?]
 
 const buildClipboardTextPayload = (text: string) => text.replace(/^\uFEFF/, '')
+
+/** 判定 fence 在原始 Markdown 中是否已闭合（与 markdown-it-mermaid 同源）：
+ *  流式输出未闭合的 ```svg 若默认渲染 <iframe srcdoc>，每次 chunk 重写都会重建 iframe。 */
+const isFenceUnclosed = (token: { map?: [number, number] | null; markup?: string }, env: any): boolean => {
+  if (!env || typeof env.source !== 'string' || !token.map || !token.markup) return false
+  const lines = env.source.split('\n')
+  const endLineIdx = token.map[1] - 1
+  if (endLineIdx < 0 || endLineIdx >= lines.length) return false
+  const line = lines[endLineIdx].replace(/^(?:\s*>\s*)+/, '').trim()
+  const marker = token.markup[0]
+  if (marker !== '`' && marker !== '~') return false
+  if (!line.startsWith(token.markup)) return true
+  for (let i = token.markup.length; i < line.length; i++) {
+    if (line[i] !== marker) return true
+  }
+  return false
+}
 
 const renderCode = (
   origRule: (...args: RulesArgs) => string,
   options: Options
 ) => {
-  options = { ...defaultOptions, ...options }
+  const svgIcon = options?.svg ?? ''
   return (...args: RulesArgs) => {
-    const [tokens, idx] = args;
+    const [tokens, idx, , env] = args;
     //处理这种```html:index.html
-    const token = tokens[idx] as any;
+    const token = tokens[idx];
     // Check if we need to handle language with file extension
     if (token.info && token.info.includes(':')) {
       // Split the language and filename
@@ -61,7 +64,7 @@ const renderCode = (
     }
 
 
-    const rawContent = tokens[idx].content
+    const rawContent = token.content
     // 属性上下文转义：& 必须最先替换，否则会二次编码后续实体
     const clipboardContent = buildClipboardTextPayload(rawContent)
       .replaceAll('&', '&amp;')
@@ -77,40 +80,42 @@ const renderCode = (
       // If there's an error with the language, fallback to plain text
       console.warn(`Markdown rendering error: ${(error as any).message}`);
       // Temporarily modify the token to use 'text' language instead
-      const originalInfo = tokens[idx].info;
-      tokens[idx].info = 'text';
+      const originalInfo = token.info;
+      token.info = 'text';
       origRendered = origRule(...args);
       // Restore the original language info
-      tokens[idx].info = originalInfo;
+      token.info = originalInfo;
     }
 
     if (rawContent.length === 0) {
       return origRendered;
     }
     // Get language from token info if available
-    const language = tokens[idx].info || '';
+    const language = token.info || '';
     const langLower = language.toLowerCase();
     const isPreviewable = ['html', 'svg', 'xml'].includes(langLower);
     const isSvg = langLower === 'svg';
+    // 流式输出未闭合的 ```svg 暂不默认创建 <iframe srcdoc>，闭合后再立即切到预览态
+    const autoPreviewSvg = isSvg && !isFenceUnclosed(token, env);
 
     // 预览走 sandbox iframe（sandbox 不含 allow-scripts → 内嵌 <script>/事件处理器一律不执行，
     // 消除预览按钮 innerHTML 赋值带来的 XSS 面；正确范本见 WorkspaceFileView.vue）。
     // allow-same-origin 仅为让父文档读取 contentDocument 自适应高度；
-    // html/xml 默认不渲染（data-srcdoc 惰性赋值），svg 默认渲染。
+    // html/xml 及未闭合流式 svg 默认不渲染（data-srcdoc 惰性赋值），已闭合 svg 默认渲染。
     const previewSrcDoc = isPreviewable
       ? `<!DOCTYPE html><html><head><meta charset="utf-8"></head><body style="margin:0;background:white;">${rawContent}</body></html>`
       : ''
     const previewAttr = escapeHtml(previewSrcDoc)
     const previewIframe = isPreviewable
-      ? `<iframe class="code-preview-frame" sandbox="allow-same-origin" title="Preview"${isSvg ? ` srcdoc="${previewAttr}"` : ` data-srcdoc="${previewAttr}"`}></iframe>`
+      ? `<iframe class="code-preview-frame" sandbox="allow-same-origin" title="Preview"${autoPreviewSvg ? ` srcdoc="${previewAttr}"` : ` data-srcdoc="${previewAttr}"`}></iframe>`
       : ''
 
     return `
 <div class="markdown-it-code-title">
-  <div class="code-header ${options.headerClass}" style="${options.headerStyle}">
+  <div class="code-header">
     <div class="code-header-left">
       <span class="code-language">${escapeHtml(language)}</span>
-      <button class="code-collapse-button ${options.collapseButtonClass}" style="${options.collapseButtonStyle}" title="Toggle code" >
+      <button class="code-collapse-button" title="Toggle code" >
         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <polyline points="6 9 12 15 18 9"></polyline>
         </svg>
@@ -118,19 +123,19 @@ const renderCode = (
     </div>
     <div class="code-header-right">
       ${isPreviewable ? `
-      <button class="code-preview-button${isSvg ? ' active' : ''}" title="Preview">
+      <button class="code-preview-button${autoPreviewSvg ? ' active' : ''}" title="Preview">
         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
       </button>` : ''}
       <button class="code-fullscreen-button" title="Fullscreen">
         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"></path></svg>
       </button>
-      <button data-clipboard-text="${clipboardContent}" class="code-copy-button ${options.buttonClass}" style="${options.buttonStyle}" title="Copy code">
-        ${options.svg}
+      <button data-clipboard-text="${clipboardContent}" class="code-copy-button" title="Copy code">
+        ${svgIcon}
       </button>
     </div>
   </div>
-  <div class="code-preview${isSvg ? '' : ' hidden'}">${previewIframe}</div>
-  <div class="code-content${isSvg ? ' hidden' : ''}">
+  <div class="code-preview${autoPreviewSvg ? '' : ' hidden'}">${previewIframe}</div>
+  <div class="code-content${autoPreviewSvg ? ' hidden' : ''}">
     ${origRendered}
     <button class="code-scroll-top-button${rawContent.length > 500 ? '' : ' hidden'}" title="Scroll to code header">
       <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -143,168 +148,6 @@ const renderCode = (
   }
 }
 
-const STYLE_ELEMENT_ID = 'markdown-it-code-title-styles'
-
-const CODE_TITLE_CSS = `
-.markdown-it-code-title {
-  position: relative;
-  border-radius: 6px;
-  overflow: hidden;
-}
-.markdown-it-code-title .code-header {
-  position: relative;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 8px 16px;
-  font-size: 0.9em;
-  background-color: var(--color-base-200);
-  z-index:1;
-}
-
-.markdown-it-code-title .code-header-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.markdown-it-code-title .code-header-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-}
-.markdown-it-code-title .code-language {
-  text-transform: uppercase;
-  font-size: 0.8em;
-  font-weight: bold;
-  color: #999;
-}
-.markdown-it-code-title .code-collapse-button {
-  background: none;
-  border: none;
-  color: #999;
-  cursor: pointer;
-  padding: 2px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: transform 0.2s;
-}
-.markdown-it-code-title .code-collapse-button.collapsed {
-  transform: rotate(-90deg);
-}
-
-.markdown-it-code-title .code-copy-button {
-  background: none;
-  border: none;
-  color: #999;
-  cursor: pointer;
-  padding: 4px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  opacity: 0.6;
-  transition: opacity 0.2s;
-}
-.markdown-it-code-title .code-copy-button:hover {
-  opacity: 1;
-}
-
-.markdown-it-code-title .code-preview-button {
-  background: none;
-  border: none;
-  color: #999;
-  cursor: pointer;
-  padding: 4px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  opacity: 0.6;
-  transition: opacity 0.2s;
-}
-.markdown-it-code-title .code-preview-button:hover,
-.markdown-it-code-title .code-preview-button.active {
-  opacity: 1;
-  color: #fff;
-}
-
-.markdown-it-code-title .code-preview {
-  padding: 16px;
-  background: white;
-  overflow: auto;
-  min-height: 50px;
-}
-.markdown-it-code-title .code-preview-frame {
-  border: none;
-  width: 100%;
-  height: 150px;
-  display: block;
-  background: white;
-}
-.markdown-it-code-title .code-preview.hidden {
-  display: none;
-}
-.markdown-it-code-title .code-preview.collapsed {
-  display: none;
-}
-
-.markdown-it-code-title .code-content {
-  position: relative;
-  transition: max-height 0.3s ease-out, opacity 0.2s ease;
-  max-height: 100%;
-  overflow: visible;
-  z-index:0;
-}
-.markdown-it-code-title .code-content.collapsed {
-  max-height: 0;
-  overflow: hidden;
-  opacity: 0.8;
-}
-
-.markdown-it-code-title .code-scroll-top-button {
-  position: absolute;
-  bottom: 10px;
-  right: 10px;
-  color: #555;
-  cursor: pointer;
-  padding: 4px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  opacity: 0.6;
-  transition: all 0.2s ease;
-  border-radius: 50%;
-  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.1);
-  z-index: 10;
-  background-color: color-mix(in oklab, var(--color-base-100) 80%, transparent);
-}
-
-.markdown-it-code-title .code-scroll-top-button:hover {
-  opacity: 1;
-}
-.markdown-it-code-title .code-scroll-top-button.hidden {
-  opacity: 0;
-  visibility: hidden;
-}
-
-.markdown-it-code-title .code-fullscreen-button {
-  background: none;
-  border: none;
-  color: #999;
-  cursor: pointer;
-  padding: 4px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  opacity: 0.6;
-  transition: opacity 0.2s;
-}
-.markdown-it-code-title .code-fullscreen-button:hover {
-  opacity: 1;
-}
-`
-
 let delegationInstalled = false
 let activeOnCopySuccess: Options['onCopySuccess']
 let activeOnCopyError: Options['onCopyError']
@@ -314,6 +157,7 @@ let activeOnFullscreen: Options['onFullscreen']
 // 同时内嵌脚本因缺少 allow-scripts 无法执行
 export const resizeCodePreview = (iframe: HTMLIFrameElement) => {
   const measure = () => {
+    if (!iframe.isConnected) return
     try {
       const doc = iframe.contentDocument;
       if (!doc || !doc.body) return;
@@ -475,13 +319,6 @@ export default (md: any, options: Options) => {
           resizeCodePreview(t as HTMLIFrameElement);
         }
       }, true);
-    }
-
-    if (!document.getElementById(STYLE_ELEMENT_ID) && document.head) {
-      const style = document.createElement('style');
-      style.id = STYLE_ELEMENT_ID;
-      style.appendChild(document.createTextNode(CODE_TITLE_CSS));
-      document.head.appendChild(style);
     }
   }
 }

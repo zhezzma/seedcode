@@ -1,8 +1,8 @@
 /**
  * 纯语言查表与轻量启发式探测（零运行时依赖，不拉起 Monaco Editor / Workers）。
  *
- * 供 WorkspaceFileView / WorkspaceDiffEditor 静态导入（不影响首屏/非编辑器的按需加载），
- * 也由 monaco-setup.ts re-export 保持向后兼容。
+ * 供 WorkspaceFileView / WorkspaceDiffEditor 静态导入（不影响首屏/非编辑器的按需加载）；
+ * monaco-setup.ts 不再 re-export 本模块，避免误从 monaco-setup 导入语言工具而拉进 2MB Monaco。
  */
 
 /** 文件扩展名 → Monaco language id */

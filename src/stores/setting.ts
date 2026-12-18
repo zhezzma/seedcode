@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { activeHostLocale } from '../extensions/extension-registry.ts'
+import { i18n } from '../i18n/index.ts'
 import { gatewayHostLabel } from '../utils/gateway-url.ts'
 import { createRuntimeId } from '../utils/runtime-id.ts'
 import { type SendShortcut, DEFAULT_SEND_SHORTCUT, normalizeSendShortcut } from '../utils/send-shortcut.ts'
@@ -161,16 +162,10 @@ const mergeEngineConfigs = <T extends string>(
         }
 
         const existingIndex = merged.findIndex((config) => config.engine === engine)
-        const fallback = existingIndex >= 0
-            ? merged[existingIndex]
-            : { engine, baseUrl: '', token: '', model: '' }
-        const normalized = normalizeEngineConfig(item, fallback)
-
-        if (existingIndex >= 0) {
-            merged[existingIndex] = normalized
-        } else {
-            merged.push(normalized)
+        if (existingIndex < 0) {
+            continue
         }
+        merged[existingIndex] = normalizeEngineConfig(item, merged[existingIndex])
     }
 
     return merged
@@ -301,6 +296,20 @@ const getDefaultSettings = (): UiSettings => ({
     },
 })
 
+const pickKnownKeys = <T extends Record<string, any>>(defaults: T, source: unknown): Partial<T> => {
+    const picked: Partial<T> = {}
+    if (!source || typeof source !== 'object' || Array.isArray(source)) {
+        return picked
+    }
+    const record = source as Record<string, unknown>
+    for (const key of Object.keys(defaults) as Array<keyof T>) {
+        if (record[key as string] !== undefined) {
+            picked[key] = record[key as string] as T[keyof T]
+        }
+    }
+    return picked
+}
+
 const loadConfig = (): UiSettings => {
     try {
         const saved = localStorage.getItem(CONFIG_KEY)
@@ -308,18 +317,21 @@ const loadConfig = (): UiSettings => {
             const parsed = JSON.parse(saved)
 
             const defaults = getDefaultSettings()
-            // workspacePanel 需要深合并，防止子对象字段缺省时丢失默认值
-            const parsedWsPanel = parsed?.workspacePanel ?? {}
-            const mergedWsPanel = {
+            // workspacePanel 需要深合并，防止子对象字段缺省时丢失默认值；同时按默认键白名单剔除废弃旧字段
+            const parsedWsPanel = parsed?.workspacePanel
+            const mergedWsPanel: UiSettings['workspacePanel'] = {
                 ...defaults.workspacePanel,
-                ...parsedWsPanel,
+                ...pickKnownKeys(defaults.workspacePanel, parsedWsPanel),
+                repoByAgent: parsedWsPanel?.repoByAgent && typeof parsedWsPanel.repoByAgent === 'object' && !Array.isArray(parsedWsPanel.repoByAgent)
+                    ? { ...parsedWsPanel.repoByAgent }
+                    : defaults.workspacePanel.repoByAgent,
                 bottomSections: {
                     ...defaults.workspacePanel.bottomSections,
-                    ...(parsedWsPanel.bottomSections ?? {}),
+                    ...pickKnownKeys(defaults.workspacePanel.bottomSections, parsedWsPanel?.bottomSections),
                 },
                 statusGroups: {
                     ...defaults.workspacePanel.statusGroups,
-                    ...(parsedWsPanel.statusGroups ?? {}),
+                    ...pickKnownKeys(defaults.workspacePanel.statusGroups, parsedWsPanel?.statusGroups),
                 },
             }
             const { gateways, activeGatewayId } = migrateGateways(parsed)
@@ -332,7 +344,7 @@ const loadConfig = (): UiSettings => {
             const effectiveToken = useActiveRemote ? activeEntry.token : fallbackToken
             const merged: UiSettings = {
                 ...defaults,
-                ...parsed,
+                ...pickKnownKeys(defaults, parsed),
                 apiBaseUrl: effectiveUrl,
                 token: effectiveToken,
                 gateways,
@@ -412,7 +424,11 @@ export const useUiSettingsStore = defineStore('ui-settings', {
 
     actions: {
         persist() {
-            localStorage.setItem(CONFIG_KEY, JSON.stringify(this.$state))
+            try {
+                localStorage.setItem(CONFIG_KEY, JSON.stringify(this.$state))
+            } catch (e) {
+                console.error('Failed to persist config:', e)
+            }
         },
 
         save(newConfig?: Partial<UiSettings>) {
@@ -422,7 +438,11 @@ export const useUiSettingsStore = defineStore('ui-settings', {
 
         clear() {
             Object.assign(this.$state, getDefaultSettings())
-            localStorage.removeItem(CONFIG_KEY)
+            try {
+                localStorage.removeItem(CONFIG_KEY)
+            } catch (e) {
+                console.error('Failed to clear config:', e)
+            }
         },
 
         saveAsrEngineConfig(engine: ASREngineType, patch: Partial<Omit<EngineConfig<ASREngineType>, 'engine'>>) {
@@ -579,18 +599,14 @@ export const useUiSettingsStore = defineStore('ui-settings', {
         setLanguage(lang: 'zh' | 'en') {
             this.language = lang
             activeHostLocale.value = lang
-            import('../i18n').then(({ i18n }) => {
-                i18n.global.locale.value = lang
-            })
+            i18n.global.locale.value = lang
             this.persist()
         },
 
         initLanguage() {
             const lang = this.language
             activeHostLocale.value = lang
-            import('../i18n').then(({ i18n }) => {
-                i18n.global.locale.value = lang
-            })
+            i18n.global.locale.value = lang
         },
     },
 })

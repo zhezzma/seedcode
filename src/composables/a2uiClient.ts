@@ -10,6 +10,7 @@
 
 import { apiPost } from './api-client'
 import { A2UI_VERSION, SEEDCODE_BASIC_CATALOG_ID, type CallRendererFunctionMessage } from '../components/a2ui/types'
+import { createRuntimeId } from '../utils/runtime-id'
 
 // 纯谓词（版本硬切 / catalog 解析）实现在零依赖的 types.ts，便于 node 原生测试
 export { isSupportedA2uiMessage, isSurfaceCatalogAllowed, isComponentCatalogAllowed } from '../components/a2ui/types'
@@ -38,12 +39,6 @@ export interface A2uiResponseMessage {
     agentFunctionResponse?: { functionCallId: string; value?: any; error?: { code: string; message: string } }
     callRendererFunction?: CallRendererFunctionMessage['callRendererFunction']
     [key: string]: any
-}
-
-function newCallId(): string {
-    return typeof crypto !== 'undefined' && 'randomUUID' in crypto
-        ? crypto.randomUUID()
-        : `call-${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
 
 /** 面板 action 上送；响应 messages 交调用方应用 */
@@ -75,7 +70,7 @@ export async function callA2uiAgentFunction(input: {
     args: Record<string, unknown>
     surfaces: Record<string, Record<string, any>>
 }): Promise<{ value?: any; error?: { code: string; message: string }; messages: A2uiResponseMessage[] }> {
-    const functionCallId = newCallId()
+    const functionCallId = createRuntimeId('call')
     const payload = await apiPost<{ messages?: A2uiResponseMessage[] }>(A2UI_EVENTS_ENDPOINT, {
         version: A2UI_VERSION,
         callAgentFunction: {

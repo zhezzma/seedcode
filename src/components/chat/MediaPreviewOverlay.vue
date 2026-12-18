@@ -52,7 +52,7 @@ onBeforeUnmount(() => {
     <Teleport to="body">
         <Transition name="fade">
             <div v-if="lightboxOpen" @click.self="closeLightbox"
-                class="fixed inset-0 z-[140] bg-black/95 backdrop-blur-md overflow-hidden flex items-center justify-center touch-none"
+                class="fixed inset-0 z-[140] bg-black/95 overflow-hidden flex items-center justify-center touch-none"
                 @mousemove="handleMouseMove" @mouseup="handleMouseUp" @mouseleave="handleMouseUp">
 
                 <div class="relative w-full h-full flex items-center justify-center p-2 sm:p-4"

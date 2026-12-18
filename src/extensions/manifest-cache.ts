@@ -269,12 +269,12 @@ function pruneExpiredEntries(entries: Record<string, CachedManifestRecord>, now:
 
 function findOldestEvictableKey(
     entries: Record<string, CachedManifestRecord>,
-    protectedKey: string,
+    protectedKeys: ReadonlySet<string>,
 ): string | null {
     let oldestKey: string | null = null
     let oldestTime = Infinity
     for (const [k, rec] of Object.entries(entries)) {
-        if (k === protectedKey) continue
+        if (protectedKeys.has(k)) continue
         const ts = typeof rec?.updatedAt === 'number' && Number.isFinite(rec.updatedAt) ? rec.updatedAt : -Infinity
         if (ts < oldestTime) {
             oldestTime = ts
@@ -357,6 +357,62 @@ function isQuotaExceededError(err: unknown): boolean {
     return false
 }
 
+function applyManifestEntry(
+    entries: Record<string, CachedManifestRecord>,
+    key: string,
+    sdkVersion: number,
+    views: readonly ExtensionUiManifestEntry[],
+    now: number,
+): boolean {
+    const existing = Object.hasOwn(entries, key) ? entries[key] : undefined
+    if (
+        existing &&
+        existing.sdkVersion === sdkVersion &&
+        Array.isArray(existing.views) &&
+        areManifestViewsEqual(existing.views, views) &&
+        typeof existing.updatedAt === 'number' &&
+        Number.isFinite(existing.updatedAt) &&
+        now >= existing.updatedAt &&
+        now - existing.updatedAt < MANIFEST_CACHE_REWRITE_THROTTLE_MS
+    ) {
+        return false
+    }
+    entries[key] = {
+        sdkVersion,
+        views: [...views],
+        updatedAt: now,
+    }
+    return true
+}
+
+function persistEnvelope(
+    storage: StorageLike,
+    env: ManifestCacheEnvelope,
+    protectedKeys: ReadonlySet<string>,
+): boolean {
+    while (Object.keys(env.entries).length > MANIFEST_CACHE_MAX_ENTRIES) {
+        const victim = findOldestEvictableKey(env.entries, protectedKeys)
+        if (!victim) break
+        delete env.entries[victim]
+    }
+
+    while (true) {
+        try {
+            storage.setItem(MANIFEST_CACHE_STORAGE_KEY, JSON.stringify(env))
+            return true
+        } catch (err) {
+            if (!isQuotaExceededError(err)) {
+                return false
+            }
+            const victim = findOldestEvictableKey(env.entries, protectedKeys)
+            if (!victim) {
+                return false
+            }
+            delete env.entries[victim]
+        }
+    }
+}
+
 /** 写入本地持久化清单缓存；内容一致且未回拨时钟且距上次落盘不足 1 小时时跳过重复写入；配额满时自动淘汰最旧条目。 */
 export function writeCachedManifest(
     gatewayKey: string,
@@ -372,47 +428,45 @@ export function writeCachedManifest(
     pruneExpiredEntries(env.entries, now)
 
     const key = makeManifestCacheKey(gatewayKey, agentId)
-    const existing = Object.hasOwn(env.entries, key) ? env.entries[key] : undefined
-    if (
-        existing &&
-        existing.sdkVersion === sdkVersion &&
-        Array.isArray(existing.views) &&
-        areManifestViewsEqual(existing.views, views) &&
-        typeof existing.updatedAt === 'number' &&
-        Number.isFinite(existing.updatedAt) &&
-        now >= existing.updatedAt &&
-        now - existing.updatedAt < MANIFEST_CACHE_REWRITE_THROTTLE_MS
-    ) {
+    if (!applyManifestEntry(env.entries, key, sdkVersion, views, now)) {
         return false
     }
+    return persistEnvelope(storage, env, new Set([key]))
+}
 
-    env.entries[key] = {
-        sdkVersion,
-        views: [...views],
-        updatedAt: now,
-    }
+/** 单次读改写同时持久化当前网关的 agent 与 global 清单缓存（合并连续两次 localStorage 读写）。 */
+export function writeCachedManifestPair(
+    gatewayKey: string,
+    pair: {
+        agent?: { agentId: string | undefined; sdkVersion: number; views: readonly ExtensionUiManifestEntry[] }
+        global?: { sdkVersion: number; views: readonly ExtensionUiManifestEntry[] }
+    },
+    opts?: { storage?: StorageLike | null; now?: number },
+): boolean {
+    const storage = opts?.storage !== undefined ? opts.storage : resolveDefaultStorage()
+    if (!storage) return false
+    const now = opts?.now ?? Date.now()
+    const env = readEnvelope(storage)
+    pruneExpiredEntries(env.entries, now)
 
-    while (Object.keys(env.entries).length > MANIFEST_CACHE_MAX_ENTRIES) {
-        const victim = findOldestEvictableKey(env.entries, key)
-        if (!victim) break
-        delete env.entries[victim]
-    }
-
-    while (true) {
-        try {
-            storage.setItem(MANIFEST_CACHE_STORAGE_KEY, JSON.stringify(env))
-            return true
-        } catch (err) {
-            if (!isQuotaExceededError(err)) {
-                return false
-            }
-            const victim = findOldestEvictableKey(env.entries, key)
-            if (!victim) {
-                return false
-            }
-            delete env.entries[victim]
+    const protectedKeys = new Set<string>()
+    let mutated = false
+    if (pair.agent) {
+        const agentKey = makeManifestCacheKey(gatewayKey, pair.agent.agentId)
+        protectedKeys.add(agentKey)
+        if (applyManifestEntry(env.entries, agentKey, pair.agent.sdkVersion, pair.agent.views, now)) {
+            mutated = true
         }
     }
+    if (pair.global) {
+        const globalKey = makeManifestCacheKey(gatewayKey, undefined)
+        protectedKeys.add(globalKey)
+        if (applyManifestEntry(env.entries, globalKey, pair.global.sdkVersion, pair.global.views, now)) {
+            mutated = true
+        }
+    }
+    if (!mutated) return false
+    return persistEnvelope(storage, env, protectedKeys)
 }
 
 /** 删除指定网关下的全部清单缓存（鉴权失败/切网关清理用）。 */

@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useUiSettingsStore, LOCAL_GATEWAY_ID } from '../stores/setting'
 import { localServer, effectiveGatewayMode, restartLocalServer } from '../composables/local-server'
-import { apiGet } from '../composables/api-client'
 import { useModelsState, type KnownApi } from '../composables/useModelsState'
 import { useAgentsState } from '../composables/useAgentsState'
 import { useAppInit } from '../composables/useAppInit'
@@ -13,7 +12,6 @@ import {
     ArrowRightIcon,
     EyeIcon,
     EyeSlashIcon,
-    CheckCircleIcon,
     ServerIcon,
     UserCircleIcon,
     CpuChipIcon,
@@ -21,8 +19,7 @@ import {
     CubeIcon,
     GlobeAltIcon,
     KeyIcon,
-    PhotoIcon,
-    IdentificationIcon
+    PhotoIcon
 } from '@heroicons/vue/24/outline'
 
 const router = useRouter()
@@ -237,7 +234,7 @@ const checkNextSteps = async () => {
 
 const handleModelSubmit = async () => {
     const isCustom = modelProviderId.value === 'custom'
-    const finalProviderId = isCustom ? customProviderId.value : modelProviderId.value
+    const finalProviderId = isCustom ? customProviderId.value.trim() : modelProviderId.value
 
     if (!finalProviderId || !modelBaseUrl.value) {
         error.value = t('setup.modelStep.errorMissingFields')
@@ -249,11 +246,23 @@ const handleModelSubmit = async () => {
 
     try {
         // Save provider
+        // 仅对自定义 provider 显式传 authMode（内置 provider 不发 authMode，避免服务端 400 拒绝）：
+        // - 本地免 key 预设（ollama）留空 key 视为 keyless（authMode: 'none'）；
+        // - 其他自定义 provider 留空 key 显式传 authMode: 'apiKey'，防止被服务端静默归为 keyless 可用网关。
+        const existingProvider = modelsState.providers.value.find(p => p.id === finalProviderId)
+        const isCustomProvider = !existingProvider || existingProvider.custom
+        const isKeylessPreset = isCustomProvider && finalProviderId === 'ollama' && !modelApiKey.value.trim()
+        const providerType = isKeylessPreset ? 'none' as const : 'api_key' as const
+        const explicitAuthMode = isCustomProvider
+            ? (isKeylessPreset ? 'none' as const : 'apiKey' as const)
+            : undefined
+
         await modelsState.saveProvider({
             id: finalProviderId,
             baseUrl: modelBaseUrl.value,
-            type: 'api_key',
-            apiKey: modelApiKey.value,
+            type: providerType,
+            authMode: explicitAuthMode,
+            apiKey: isKeylessPreset ? undefined : modelApiKey.value,
             api: modelApiType.value
         })
 

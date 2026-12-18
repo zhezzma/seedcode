@@ -1,7 +1,7 @@
 import { ref } from 'vue'
 import { useUiSettingsStore } from '../stores/setting'
 import { isTauri as detectTauri } from '../utils/environment.ts'
-import { connectBrowserWs, getWsUrl } from './notify-client'
+import { connectBrowserWs, disconnectBrowserWs, getWsUrl } from './notify-client'
 
 // ==================== Types ====================
 
@@ -27,6 +27,7 @@ export const isConnected = ref(false)
 let tauriUnlisteners: (() => void)[] = []
 let tauriConnSeq = 0
 let authFailedKey: string | null = null
+let manuallyDisconnected = false
 
 
 // ==================== Public API ====================
@@ -42,6 +43,7 @@ function getAuthKey(): string {
 }
 
 export function connectServer() {
+    manuallyDisconnected = false
     authFailedKey = null
     if (isTauri) {
         initTauriConnection()
@@ -50,9 +52,31 @@ export function connectServer() {
     }
 }
 
+export async function disconnectNotifyServer() {
+    manuallyDisconnected = true
+    authFailedKey = null
+    isConnected.value = false
+    if (isTauri) {
+        const seq = ++tauriConnSeq
+        cleanupTauriListeners()
+        try {
+            const { invoke } = await import('@tauri-apps/api/core')
+            if (seq !== tauriConnSeq) return
+            await invoke('notify_disconnect')
+        } catch (err) {
+            console.warn('[notify-server-connection] notify_disconnect failed:', err)
+        }
+    } else {
+        disconnectBrowserWs()
+    }
+}
+
 let lastCheckTime = 0;
 
 export function checkConnection() {
+    if (manuallyDisconnected) {
+        return
+    }
     const now = Date.now();
     // Throttle checks to once every 5 seconds to avoid spamming if focus events fire rapidly
     if (now - lastCheckTime < 5000) {
@@ -76,12 +100,18 @@ export function checkConnection() {
 }
 
 async function checkTauriConnection() {
+    if (manuallyDisconnected) {
+        return
+    }
     if (authFailedKey !== null && authFailedKey === getAuthKey()) {
         return
     }
     try {
         const { invoke } = await import('@tauri-apps/api/core')
         const active = await invoke<boolean>('notify_check')
+        if (manuallyDisconnected) {
+            return
+        }
         if (!active && !isConnected.value) {
             if (authFailedKey !== null && authFailedKey === getAuthKey()) {
                 return
@@ -91,6 +121,9 @@ async function checkTauriConnection() {
         }
     } catch (err) {
         console.warn('[notify-server-connection] notify_check failed, falling back:', err)
+        if (manuallyDisconnected) {
+            return
+        }
         if (!isConnected.value && (authFailedKey === null || authFailedKey !== getAuthKey())) {
             connectServer()
         }
@@ -136,6 +169,8 @@ function initBrowserConnection() {
 
 async function initTauriConnection() {
     const seq = ++tauriConnSeq
+    let unlistenMessage: (() => void) | null = null
+    let unlistenState: (() => void) | null = null
     try {
         const { invoke } = await import('@tauri-apps/api/core')
         const { listen } = await import('@tauri-apps/api/event')
@@ -158,7 +193,7 @@ async function initTauriConnection() {
         const origin = `${parsedWsUrl.protocol === 'wss:' ? 'https:' : 'http:'}//${parsedWsUrl.host}`
 
         // Listen for messages from Rust
-        const unlistenMessage = await listen<string>('notify://message', (event) => {
+        unlistenMessage = await listen<string>('notify://message', (event) => {
             if (seq !== tauriConnSeq) return
             try {
                 const msg: WsMessage = JSON.parse(event.payload)
@@ -169,11 +204,12 @@ async function initTauriConnection() {
         })
         if (seq !== tauriConnSeq) {
             unlistenMessage()
+            unlistenMessage = null
             return
         }
 
         // Listen for connection state changes
-        const unlistenState = await listen<NotifyConnectionStatePayload>('notify://connection-state', (event) => {
+        unlistenState = await listen<NotifyConnectionStatePayload>('notify://connection-state', (event) => {
             if (seq !== tauriConnSeq || event.payload.connId !== seq) return
             if (event.payload.state === 'connected') {
                 authFailedKey = null
@@ -187,6 +223,8 @@ async function initTauriConnection() {
         if (seq !== tauriConnSeq) {
             unlistenState()
             unlistenMessage()
+            unlistenState = null
+            unlistenMessage = null
             return
         }
         tauriUnlisteners.push(unlistenMessage, unlistenState)
@@ -197,6 +235,11 @@ async function initTauriConnection() {
         console.log('[server-connection] Tauri notify_connect invoked successfully')
 
     } catch (err) {
+        if (seq === tauriConnSeq) {
+            cleanupTauriListeners()
+        }
+        unlistenState?.()
+        unlistenMessage?.()
         console.error('[server-connection] Failed to initialize Tauri connection:', err)
     }
 }

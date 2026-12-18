@@ -22,7 +22,7 @@ import type { TraceDrawerDeltaPayload } from '../../extensions/types'
 import ExtensionViewHost from './ExtensionViewHost.vue'
 import MessageBubble from '../chat/MessageBubble.vue'
 import { createContentConverter, type DisplayMessage } from '../../composables/useChatMessages'
-import { clearSurfacesByPrefix } from '../../composables/useA2UISurfaces'
+import { clearSurfacesByPrefix, deleteSurface } from '../../composables/useA2UISurfaces'
 import { useTTS } from '../../composables/useTTS'
 import { writeClipboard } from '../../utils/clipboard'
 import { createTraceMessageProjector } from '../../utils/trace-messages'
@@ -72,6 +72,23 @@ let traceRenderedSurfaces = new Set<string>()
 const traceProjector = createTraceMessageProjector({
     convertContent: createContentConverter(traceRenderedSurfaces, { namespacePrefix: 'trace:' }),
     maxMessages: MAX_TRACE_MESSAGES,
+    onDropMessages(dropped) {
+        const retained = new Set<string>()
+        for (const msg of traceProjector.getSnapshot().messages) {
+            for (const b of msg.blocks) {
+                if (b.a2uiSurfaceId) retained.add(b.a2uiSurfaceId)
+            }
+        }
+        for (const msg of dropped) {
+            for (const b of msg.blocks) {
+                const sid = b.a2uiSurfaceId
+                if (sid && sid.startsWith('trace:') && !retained.has(sid)) {
+                    deleteSurface(sid)
+                    traceRenderedSurfaces.delete(sid)
+                }
+            }
+        }
+    },
 })
 const traceLiveStatusSeq = new Map<string, number>()
 const traceLiveTurnsSeq = new Map<string, number>()

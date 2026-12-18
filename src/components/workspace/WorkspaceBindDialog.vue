@@ -2,7 +2,7 @@
 /**
  * 工作区改绑弹窗：传入 agentId，恒为单阶段。
  * - WorkspacePathField 校验路径（含 bound-agent 提示 / 信任区块）；
- * - 「更新绑定」→ updateAgent（PATCH workspaceDir，空串传 null 清除绑定）→ emit updated。
+ * - 「更新绑定」按钮由校验通过结果（lastResult）门控，点击后 updateAgent（PATCH workspaceDir）→ emit updated。
  */
 import { ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -39,10 +39,12 @@ const onValidated = ({ result }: { basename: string; result: WorkspaceResolvePay
 };
 
 async function doRebind() {
+    const dir = path.value.trim();
+    if (!dir || !lastResult.value) return;
     isBusy.value = true;
     try {
-        await agentsState.updateAgent({ agentId: props.agentId, workspaceDir: path.value.trim() || null });
-        emit("updated", path.value.trim() || null);
+        await agentsState.updateAgent({ agentId: props.agentId, workspaceDir: dir });
+        emit("updated", dir);
         emit("close");
     } catch (e: any) {
         toast.error(e?.message || String(e));

@@ -228,28 +228,6 @@ export class VoiceGatewayTTS implements PcmTTSEngine {
             }
         }
 
-        let pendingQueue: Promise<void> | null = null
-
-        const enqueue = (task: () => void | Promise<void>) => {
-            const run = async () => {
-                if (finished) {
-                    return
-                }
-                try {
-                    await task()
-                } catch (error) {
-                    fail(error)
-                }
-            }
-            const next = pendingQueue ? pendingQueue.then(run) : run()
-            const tracked = next.finally(() => {
-                if (pendingQueue === tracked) {
-                    pendingQueue = null
-                }
-            })
-            pendingQueue = tracked
-        }
-
         const processTextMessage = async (data: string) => {
             if (finished) {
                 return
@@ -292,66 +270,34 @@ export class VoiceGatewayTTS implements PcmTTSEngine {
             const data = event.data
 
             if (data instanceof ArrayBuffer) {
-                if (pendingQueue) {
-                    enqueue(() => handleBinaryChunk(new Uint8Array(data)))
-                } else {
-                    handleBinaryChunk(new Uint8Array(data))
-                }
+                handleBinaryChunk(new Uint8Array(data))
                 return
             }
 
             if (ArrayBuffer.isView(data)) {
-                const chunk = new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
-                if (pendingQueue) {
-                    enqueue(() => handleBinaryChunk(chunk))
-                } else {
-                    handleBinaryChunk(chunk)
-                }
-                return
-            }
-
-            if (typeof Blob !== 'undefined' && data instanceof Blob) {
-                enqueue(async () => {
-                    const buf = await data.arrayBuffer()
-                    handleBinaryChunk(new Uint8Array(buf))
-                })
+                handleBinaryChunk(new Uint8Array(data.buffer, data.byteOffset, data.byteLength))
                 return
             }
 
             if (typeof data === 'string') {
-                if (pendingQueue) {
-                    enqueue(() => processTextMessage(data))
-                } else {
-                    void processTextMessage(data)
-                }
+                void processTextMessage(data)
+                return
             }
+
+            console.warn('[VoiceGatewayTTS] Unexpected WebSocket message payload type:', typeof data)
         }
 
         const onError = () => {
-            const handleError = () => {
-                if (!finished && !signal?.aborted) {
-                    fail(new Error('Voice Gateway TTS WebSocket error'))
-                }
-            }
-            if (pendingQueue) {
-                enqueue(handleError)
-            } else {
-                handleError()
+            if (!finished && !signal?.aborted) {
+                fail(new Error('Voice Gateway TTS WebSocket error'))
             }
         }
 
         const onClose = (event: CloseEvent) => {
-            const handleClose = () => {
-                if (!finished && !signal?.aborted) {
-                    const code = event?.code
-                    const reason = event?.reason
-                    fail(new Error(`Voice Gateway TTS connection closed: ${code ?? 'unknown'} ${reason ?? ''}`.trim()))
-                }
-            }
-            if (pendingQueue) {
-                enqueue(handleClose)
-            } else {
-                handleClose()
+            if (!finished && !signal?.aborted) {
+                const code = event?.code
+                const reason = event?.reason
+                fail(new Error(`Voice Gateway TTS connection closed: ${code ?? 'unknown'} ${reason ?? ''}`.trim()))
             }
         }
 
@@ -365,10 +311,6 @@ export class VoiceGatewayTTS implements PcmTTSEngine {
             conn.removeEventListener('message', onMessage)
             conn.removeEventListener('error', onError)
             conn.removeEventListener('close', onClose)
-        }
-
-        if (conn.readyState === WebSocket.OPEN) {
-            await onOpen()
         }
     }
 }

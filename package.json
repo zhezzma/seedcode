@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite --host",
     "test": "node --experimental-strip-types --test \"tests/*.test.ts\"",
-    "tcs": " vue-tsc --noEmit &&  tsc --noEmit --skipLibCheck",
+    "tcs": "vue-tsc --noEmit",
     "build": "npm run tcs && vite build",
     "preview": "vite preview",
     "tauri": "tauri",

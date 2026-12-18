@@ -4,9 +4,9 @@
  * 1. 维护祖先链路 ancestors (ReadonlySet<string>) 与递归深度 depth (<= 32)，遇环或超深立即 warn 短路；
  * 2. 统一执行 resolveVisibility，使根组件及全部容器（多子/单子）路径上的 visible 条件均生效。
  */
-import { computed, inject, provide, watch, type Component as VueComponent, type ComputedRef, type Ref } from 'vue'
-import type { A2UIComponent } from './types'
+import { computed, inject, provide, watch, type ComputedRef } from 'vue'
 import { A2UI_MAX_RENDER_DEPTH, checkA2uiRenderGuard, resolveVisibility } from '../../composables/useA2UIState'
+import { useA2UIContext } from './context'
 
 interface A2uiRenderContext {
   ancestors: ReadonlySet<string>
@@ -20,9 +20,7 @@ const props = defineProps<{
   showUnknown?: boolean
 }>()
 
-const getComponentById = inject<(id: string) => A2UIComponent | undefined>('a2ui-get-component')!
-const getVueComponent = inject<(name: string) => VueComponent | null>('a2ui-get-vue-component')!
-const dataModelRef = inject<Ref<Record<string, any>>>('a2ui-data-model')!
+const { getComponentById, getVueComponent, dataModelRef } = useA2UIContext()
 const parentContext = inject<ComputedRef<A2uiRenderContext> | null>('a2ui-render-context', null)
 
 const comp = computed(() => (props.componentId ? getComponentById(props.componentId) : undefined))
@@ -53,10 +51,10 @@ const nextContext = computed<A2uiRenderContext>(() => {
 provide('a2ui-render-context', nextContext)
 
 watch(
-  guard,
-  (g) => {
-    if (g.ok) return
-    if (g.reason === 'cycle') {
+  () => (guard.value.ok ? null : guard.value.reason),
+  (reason) => {
+    if (!reason) return
+    if (reason === 'cycle') {
       console.warn(`[A2UI] Detected cyclic component reference for id="${props.componentId}"; rendering aborted.`)
     } else {
       console.warn(`[A2UI] Max render depth (${A2UI_MAX_RENDER_DEPTH}) exceeded at id="${props.componentId}"; rendering aborted.`)

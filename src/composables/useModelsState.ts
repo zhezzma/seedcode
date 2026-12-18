@@ -206,13 +206,32 @@ const state = reactive<ModelsState>({
 
 // ==================== Derived Computeds（模块级，仅初始化一次）====================
 
+/** Provider 是否已配置（可用于会话选择与默认侧栏展示）：有 apiKey 或自定义 keyless 网关 */
+export function isProviderConfigured(p: Pick<ProviderConfig, 'apiKey' | 'custom' | 'type' | 'authMode'>): boolean {
+    return !!p.apiKey || (p.custom && (p.type === 'none' || p.authMode === 'none'))
+}
+
+/** 与服务端对齐的 authMode 派生：显式声明优先，否则按 type / apiKey 归一 */
+function resolveProviderAuthMode(
+    authMode: ProviderConfig['authMode'],
+    type: ProviderConfig['type'],
+    apiKey: string | undefined,
+    includeNoneFromType = false,
+): ProviderConfig['authMode'] {
+    if (authMode) return authMode
+    if (type === 'oauth') return 'oauth'
+    if (apiKey) return 'apiKey'
+    if (includeNoneFromType && type === 'none') return 'none'
+    return undefined
+}
+
 /** All available models grouped by provider, filtered by auth availability（keyless 网关无 key 但可用） */
 const availableModels = computed<ProviderInfo[]>(() => {
     const result: ProviderInfo[] = []
     for (const [id, config] of Object.entries(state.providers)) {
         // 无鉴权网关（type/authMode = none）无 apiKey 也可用；仅限自定义 provider（内置
         // provider 手改 overlay 的边缘态不误放行）；其余无 key 视为未配置
-        if (!config.apiKey && !(config.custom && (config.type === 'none' || config.authMode === 'none'))) continue
+        if (!isProviderConfigured(config)) continue
         // 会话模型选择器只收 chat 模型：image/classifier 不支持 stream（type 缺省 = chat，兼容旧响应）。
         const chatOnly = { ...config, models: config.models?.filter(m => !m.type || m.type === 'chat') }
         result.push({ id, name: id, provider: id, ...chatOnly })
@@ -271,10 +290,7 @@ const saveProvider = async (providerData: { id: string, baseUrl: string, type?: 
         const hasCompat = !!providerData.compat && Object.keys(providerData.compat).length > 0
         // 与服务端对齐的 authMode 派生：显式声明优先，否则 oauth→oauth、有 key→apiKey、
         // 派生不出（未发 authMode 且无 key）时保留 existing 旧值（auth.json 凭据场景）
-        const nextAuthMode = providerData.authMode
-            ?? (providerData.type === 'oauth' ? 'oauth'
-                : normalizeApiKey ? 'apiKey'
-                : undefined)
+        const nextAuthMode = resolveProviderAuthMode(providerData.authMode, providerData.type, normalizeApiKey)
         const nextApiKey = providerData.type === 'none'
             ? undefined
             : providerData.apiKey !== undefined ? normalizeApiKey : existing.apiKey
@@ -293,11 +309,7 @@ const saveProvider = async (providerData: { id: string, baseUrl: string, type?: 
         const newProvider: ProviderConfig = {
             baseUrl: providerData.baseUrl,
             type: providerData.type,
-            authMode: providerData.authMode
-                ?? (providerData.type === 'oauth' ? 'oauth'
-                    : normalizeApiKey ? 'apiKey'
-                    : providerData.type === 'none' ? 'none'
-                    : undefined),
+            authMode: resolveProviderAuthMode(providerData.authMode, providerData.type, normalizeApiKey, true),
             apiKey: normalizeApiKey,
             api: providerData.api,
             headers: providerData.headers,

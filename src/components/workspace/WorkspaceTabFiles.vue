@@ -111,17 +111,15 @@ const agentFilesCount = computed(() => agentRootResult.value?.entries.length ?? 
 const workspaceFilesCount = computed(() => rootResult.value?.entries.length ?? null)
 
 // ── 根目录 toolbar：runNew* 由 useFileActions 暴露，与右键菜单共用一套流程。
-//    onMutated 在本组件内的 composable 实例上 invalidate + loadPath，避免 HMR singleton 分裂。
+//    onMutated 在本组件内的 composable 实例上 force 原地重拉（SWR 不闪白），避免 HMR singleton 分裂。
 async function onMutatedWorkspace(parent: string) {
-    tree.invalidate(parent)
-    await tree.loadPath(props.agentId, parent)
+    await tree.loadPath(props.agentId, parent, { force: true })
     // workspace 磁盘变了 → git status / repos 下拉摘要可能变（新建=untracked、
     // 删除/改名=条目消失）。未打开过 Git tab 时 refreshWorktreeState 内部 no-op。
     void git.refreshWorktreeState(props.agentId)
 }
 async function onMutatedAgent(parent: string) {
-    agentFiles.invalidate(parent)
-    await agentFiles.loadPath(props.agentId, parent)
+    await agentFiles.loadPath(props.agentId, parent, { force: true })
 }
 
 /** 删除与改名共用的收尾（上提到每棵树 1 份，由 FileTreeNode 通过 inject 复用）：
@@ -235,7 +233,7 @@ function onBlankAreaClick(e: MouseEvent) {
         <!-- 主区：workspace 目录树（flex-1 + 内部滚动）；点空白处刷新 -->
         <div class="flex-1 min-h-0 overflow-y-auto" @pointerdown="onBlankAreaPointerDown"
             @click.self="onBlankAreaClick">
-            <div v-if="tree.isLoading('')" class="p-3 text-base-content/60">
+            <div v-if="tree.isLoading('') && !rootResult" class="p-3 text-base-content/60">
                 <span class="loading loading-spinner loading-xs mr-2" />{{ $t('common.loading') }}
             </div>
             <div v-else-if="tree.errorAt('')" class="p-3 text-error text-xs wrap-anywhere">
@@ -270,7 +268,7 @@ function onBlankAreaClick(e: MouseEvent) {
                 </button>
             </template>
 
-            <div v-if="agentFiles.isLoading('')" class="p-3 text-base-content/60">
+            <div v-if="agentFiles.isLoading('') && !agentRootResult" class="p-3 text-base-content/60">
                 <span class="loading loading-spinner loading-xs mr-2" />{{ $t('common.loading') }}
             </div>
             <div v-else-if="agentFiles.errorAt('')" class="p-3 text-error text-xs">

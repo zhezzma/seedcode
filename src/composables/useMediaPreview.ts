@@ -1,12 +1,12 @@
 import { computed, ref } from 'vue'
-import { ensureFileExtension, getImageExtension, getMediaExtension, saveBlob } from '../utils/fileDownload.ts'
+import { ensureFileExtension, getImageExtension, getMediaExtension, saveBlob, saveUrlToSystemFile } from '../utils/fileDownload.ts'
 import { useToast } from './useToast.ts'
-import { isTauri } from '../utils/environment.ts'
+import { isMobile, isTauri } from '../utils/environment.ts'
+import { mediaKindFromPath } from '../utils/media-kind.ts'
 
 // ==================== Image Lightbox State ====================
 
-// Node <21 无全局 navigator（测试环境）：顶层直接访问会让整个模块 import 即 ReferenceError
-const isMobileDevice = /Android|iPhone|iPad|iPod/i.test(typeof navigator !== 'undefined' ? navigator.userAgent : '')
+const isMobileDevice = isMobile()
 
 /** 兑底命名的同一毫秒并发防重：同秒双击两个无扩展名 URL 会重名互相覆写，加自增序号 */
 let fallbackNameSeq = 0
@@ -35,8 +35,43 @@ let lastTouchDoubleTapAt = 0
 const isMouseDragging = ref(false)
 let lastMouseX = 0
 let lastMouseY = 0
+let pendingTranslateX = 0
+let pendingTranslateY = 0
+let dragRafId: number | null = null
+
+const cancelDragRaf = () => {
+    if (dragRafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(dragRafId)
+    }
+    dragRafId = null
+}
+
+const flushDragTranslate = () => {
+    dragRafId = null
+    imgTranslateX.value = pendingTranslateX
+    imgTranslateY.value = pendingTranslateY
+}
+
+const queueDragTranslate = (dx: number, dy: number) => {
+    if (dragRafId === null) {
+        pendingTranslateX = imgTranslateX.value
+        pendingTranslateY = imgTranslateY.value
+    }
+    pendingTranslateX += dx
+    pendingTranslateY += dy
+    if (typeof requestAnimationFrame !== 'function') {
+        flushDragTranslate()
+        return
+    }
+    if (dragRafId === null) {
+        dragRafId = requestAnimationFrame(flushDragTranslate)
+    }
+}
 
 const resetZoomState = () => {
+    cancelDragRaf()
+    pendingTranslateX = 0
+    pendingTranslateY = 0
     imgScale.value = 1
     imgTranslateX.value = 0
     imgTranslateY.value = 0
@@ -262,14 +297,15 @@ const handleTouchStart = (e: TouchEvent) => {
 const handleTouchMove = (e: TouchEvent) => {
     if (e.touches.length === 2) {
         const currentDistance = getDistance(e.touches)
-        const scaleChange = currentDistance / lastDistance
-        imgScale.value = Math.min(Math.max(1, imgScale.value * scaleChange), 5)
+        if (lastDistance > 0 && currentDistance > 0) {
+            const scaleChange = currentDistance / lastDistance
+            imgScale.value = Math.min(Math.max(1, imgScale.value * scaleChange), 5)
+        }
         lastDistance = currentDistance
     } else if (e.touches.length === 1 && isDragging.value && imgScale.value > 1) {
         const currentX = e.touches[0].clientX
         const currentY = e.touches[0].clientY
-        imgTranslateX.value += currentX - lastX
-        imgTranslateY.value += currentY - lastY
+        queueDragTranslate(currentX - lastX, currentY - lastY)
         lastX = currentX
         lastY = currentY
     }
@@ -280,6 +316,10 @@ const handleTouchEnd = (e: TouchEvent) => {
         lastDistance = 0
     }
     if (e.touches.length === 0) {
+        if (dragRafId !== null) {
+            cancelDragRaf()
+            flushDragTranslate()
+        }
         isDragging.value = false
         if (imgScale.value <= 1) {
             resetZoomState()
@@ -332,8 +372,7 @@ const handleMouseMove = (e: MouseEvent) => {
         e.preventDefault()
         const currentX = e.clientX
         const currentY = e.clientY
-        imgTranslateX.value += currentX - lastMouseX
-        imgTranslateY.value += currentY - lastMouseY
+        queueDragTranslate(currentX - lastMouseX, currentY - lastMouseY)
         lastMouseX = currentX
         lastMouseY = currentY
     }
@@ -341,9 +380,47 @@ const handleMouseMove = (e: MouseEvent) => {
 
 const handleMouseUp = (_e: MouseEvent) => {
     if (isMouseDragging.value) {
+        if (dragRafId !== null) {
+            cancelDragRaf()
+            flushDragTranslate()
+        }
         isMouseDragging.value = false
     }
 }
+
+const isAllowedDirectExtension = (fileName: string, mode: 'image' | 'media'): boolean => {
+    if (!/[^.\s]\.[a-z0-9]+$/i.test(fileName)) return false
+    const kind = mediaKindFromPath(fileName)
+    return mode === 'image' ? kind === 'image' : kind !== null
+}
+
+/** 仅当 http(s) URL 末段自带白名单扩展名（或显式 defaultName 带白名单扩展名）时，可走流式直下
+ *  saveUrlToSystemFile 跳过整文件 blob 驻堆；否则仍走 fetch → blob 按 MIME 推展名再 saveBlob。
+ *  若调用方传了无扩展名 explicitName（如 'my-photo'），不跳过它改用 URL 末段覆盖，直接返回 null
+ *  回退 blob 按真实 MIME 补全扩展名。 */
+export const resolveDirectHttpFileName = (
+    src: string,
+    mode: 'image' | 'media' = 'media',
+    explicitName?: string,
+): string | null => {
+    if (!/^https?:/i.test(src)) return null
+    if (explicitName !== undefined) {
+        const sanitized = explicitName.replace(/[\\/]+/g, '_')
+        return isAllowedDirectExtension(sanitized, mode) ? sanitized : null
+    }
+    try {
+        const { pathname } = new URL(src)
+        if (!pathname.endsWith('/')) {
+            const lastSegment = decodeURIComponent(pathname.split('/').filter(Boolean).pop() || '')
+            const sanitized = lastSegment.replace(/[\\/]+/g, '_')
+            if (isAllowedDirectExtension(sanitized, mode)) return sanitized
+        }
+    } catch { /* 非法 URL 回退 blob 路径 */ }
+    return null
+}
+
+const isStreamingBodyUnavailableError = (error: unknown): boolean =>
+    error instanceof Error && /Streaming response body is unavailable/i.test(error.message)
 
 const downloadImage = async (src: string, defaultName?: string) => {
     const toast = useToast()
@@ -357,14 +434,25 @@ const downloadImage = async (src: string, defaultName?: string) => {
     activeDownloads.add(src)
 
     try {
-        const response = await fetch(src)
-        // 非 2xx（404/500 页）也会得到 blob：不查 ok 会把 JSON 错误体存成 .png 并报成功
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        const blob = await response.blob()
-        const extension = getImageExtension(blob.type)
-        const fileName = ensureFileExtension(defaultName || `image-${nextFallbackStamp()}`, extension)
-        // 落盘逻辑与任意文件下载共用 saveBlob：Tauri 写 Download 目录、浏览器走锚点。
-        const savedPath = await saveBlob(blob, fileName)
+        const directFileName = resolveDirectHttpFileName(src, 'image', defaultName)
+        let savedPath: string | null = null
+        if (directFileName) {
+            try {
+                savedPath = await saveUrlToSystemFile(src, undefined, directFileName)
+            } catch (error) {
+                if (!isStreamingBodyUnavailableError(error)) throw error
+            }
+        }
+        if (savedPath === null) {
+            const response = await fetch(src)
+            // 非 2xx（404/500 页）也会得到 blob：不查 ok 会把 JSON 错误体存成 .png 并报成功
+            if (!response.ok) throw new Error(`HTTP ${response.status}`)
+            const blob = await response.blob()
+            const extension = getImageExtension(blob.type)
+            const fileName = ensureFileExtension(defaultName || `image-${nextFallbackStamp()}`, extension)
+            // 落盘逻辑与任意文件下载共用 saveBlob：Tauri 写 Download 目录、浏览器走锚点。
+            savedPath = await saveBlob(blob, fileName)
+        }
         toast.success(_t('chat.downloadImageSuccess', { path: savedPath }))
     } catch (error) {
         console.error('Download failed:', error)
@@ -393,12 +481,23 @@ const downloadMedia = async (src: string) => {
     const _t = (key: string, named?: Record<string, unknown>) => named ? i18n.global.t(key, named) : i18n.global.t(key)
 
     try {
-        const response = await fetch(src)
-        // 非 2xx（404/413/500）也会得到 blob：不查 ok 会把 JSON 错误体存成 .mp3 并报成功
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        const blob = await response.blob()
-        const fileName = getMediaFileName(src, blob.type || 'application/octet-stream')
-        const savedPath = await saveBlob(blob, fileName)
+        const directFileName = resolveDirectHttpFileName(src, 'media')
+        let savedPath: string | null = null
+        if (directFileName) {
+            try {
+                savedPath = await saveUrlToSystemFile(src, undefined, directFileName)
+            } catch (error) {
+                if (!isStreamingBodyUnavailableError(error)) throw error
+            }
+        }
+        if (savedPath === null) {
+            const response = await fetch(src)
+            // 非 2xx（404/413/500）也会得到 blob：不查 ok 会把 JSON 错误体存成 .mp3 并报成功
+            if (!response.ok) throw new Error(`HTTP ${response.status}`)
+            const blob = await response.blob()
+            const fileName = getMediaFileName(src, blob.type || 'application/octet-stream')
+            savedPath = await saveBlob(blob, fileName)
+        }
         toast.success(_t('chat.downloadMediaSuccess', { path: savedPath }))
     } catch (error) {
         console.error('Media download failed:', error)

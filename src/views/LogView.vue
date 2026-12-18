@@ -110,17 +110,21 @@ const getLevelIcon = (level: LogLevel | string | null | undefined) => {
     }
 }
 
+// 缓存随 locale 变化的 Intl.DateTimeFormat，避免每行日志渲染重复构造格式化器
+const timeFormatter = computed(() => new Intl.DateTimeFormat(locale.value || undefined, {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false
+}))
+
 // Format time
 const formatTime = (time: string | null | undefined): string => {
     if (!time) return ''
     try {
         const date = new Date(time)
-        return date.toLocaleTimeString(locale.value || undefined, {
-            hour: '2-digit',
-            minute: '2-digit',
-            second: '2-digit',
-            hour12: false
-        })
+        if (Number.isNaN(date.getTime())) return time
+        return timeFormatter.value.format(date)
     } catch {
         return time
     }

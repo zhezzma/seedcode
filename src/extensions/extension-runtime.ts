@@ -30,7 +30,7 @@ import { resolveMediaUrl } from '../utils/media-url'
 import { openExternalLink } from '../utils/external-link'
 import { writeClipboard } from '../utils/clipboard'
 import { pauseOtherChatMedia, registerExclusiveChatMedia } from '../utils/chat-media'
-import { isTauri } from '../composables/notify-server-connection'
+import { isMobile as isMobileUa, isTauri } from '../utils/environment'
 import {
     clearAllBundleCache,
     evictExtensionModuleCache,
@@ -53,6 +53,7 @@ import {
     shouldHydrateAgentOnSwitch,
     validateManifestSdkVersion,
     writeCachedManifest,
+    writeCachedManifestPair,
 } from './manifest-cache'
 import { mountVueWithHostContext } from './shared-runtime'
 import {
@@ -142,6 +143,15 @@ interface ExtensionDisposableScope {
 }
 
 let manifestRequestSeq = 0
+let inflightManifestRefresh: {
+    key: string
+    promise: Promise<void>
+} | null = null
+let pendingFollowUpRefresh: {
+    agentId: string | undefined
+    forceGlobal: boolean
+    notifyOtherAgents: boolean
+} | null = null
 let lastRequestedAgentId: string | undefined
 let lastNetworkVerifiedAgentId: string | undefined
 let lastHydratedAgentId: string | undefined
@@ -368,11 +378,9 @@ export function ensureViewStyleInjected(
     scope.styleEls.set(styleKey, el)
 }
 
-const IS_MOBILE_UA = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
-
 function detectPlatform(): HostPlatform {
-    if (!isTauri) return 'web'
-    if (IS_MOBILE_UA) return 'android'
+    if (!isTauri()) return 'web'
+    if (isMobileUa()) return 'android'
     return effectiveGatewayMode() === 'local' ? 'desktop-bundled' : 'desktop-remote'
 }
 
@@ -380,7 +388,7 @@ function readEnvSnapshot(): HostEnvSnapshot {
     const settings = useUiSettingsStore()
     const isMobile =
         typeof window !== 'undefined'
-            ? window.innerWidth < 1024 || IS_MOBILE_UA
+            ? window.innerWidth < 1024 || isMobileUa()
             : false
     return {
         platform: detectPlatform(),
@@ -391,17 +399,18 @@ function readEnvSnapshot(): HostEnvSnapshot {
 }
 
 /** 模块级共享 env.onChange 扇出中心：独立 detached effectScope + 单一 Vue watch + 单一 matchMedia 监听，归零自动注销。 */
-const envChangeListeners = new Set<() => void>()
+const envChangeListeners = new Set<(snap: HostEnvSnapshot) => void>()
 let stopSharedEnvWatch: (() => void) | null = null
 
-function subscribeSharedEnvChange(listener: () => void): () => void {
+function subscribeSharedEnvChange(listener: (snap: HostEnvSnapshot) => void): () => void {
     envChangeListeners.add(listener)
     if (!stopSharedEnvWatch) {
         const settings = useUiSettingsStore()
         const notifyEnvChange = () => {
+            const snap = readEnvSnapshot()
             for (const fn of [...envChangeListeners]) {
                 try {
-                    fn()
+                    fn(snap)
                 } catch (e) {
                     console.warn('[extension-runtime] env.onChange listener error:', e)
                 }
@@ -413,7 +422,7 @@ function subscribeSharedEnvChange(listener: () => void): () => void {
             watch(() => [settings.isDark, settings.language, detectPlatform()], notifyEnvChange)
         })
         let stopMediaQuery: (() => void) | null = null
-        if (!IS_MOBILE_UA && typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+        if (!isMobileUa() && typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
             const mql = window.matchMedia('(max-width: 1023px)')
             let lastMobile = readEnvSnapshot().isMobile
             const onMediaChange = () => {
@@ -467,10 +476,10 @@ function avatarFingerprint(avatar: string | null | undefined): string {
 }
 
 /** 模块级共享 state.onChange 扇出中心：独立 detached effectScope 托管三分片 computed + 单一数组 watch，归零自动清理。 */
-const stateChangeListeners = new Set<() => void>()
+const stateChangeListeners = new Set<(snap: HostStateSnapshot) => void>()
 let stopSharedStateWatch: (() => void) | null = null
 
-function subscribeSharedStateChange(listener: () => void): () => void {
+function subscribeSharedStateChange(listener: (snap: HostStateSnapshot) => void): () => void {
     stateChangeListeners.add(listener)
     if (!stopSharedStateWatch) {
         // 使用独立 detached effectScope，避免首个订阅者卸载时连带停止共享 computed 与 watch
@@ -505,9 +514,10 @@ function subscribeSharedStateChange(listener: () => void): () => void {
             watch(
                 [sharedSessionFingerprint, sharedAgentsFingerprint, sharedModelsFingerprint],
                 () => {
+                    const snap = readStateSnapshot()
                     for (const fn of [...stateChangeListeners]) {
                         try {
-                            fn()
+                            fn(snap)
                         } catch (e) {
                             console.warn('[extension-runtime] state.onChange listener error:', e)
                         }
@@ -683,8 +693,8 @@ export function createHostContext(
             get: () => readStateSnapshot(),
             onChange: (fn) => {
                 if (scope.disposed) return () => {}
-                const unsub = subscribeSharedStateChange(() => {
-                    if (!scope.disposed) fn(readStateSnapshot())
+                const unsub = subscribeSharedStateChange((snap) => {
+                    if (!scope.disposed) fn(snap)
                 })
                 return trackDisposer(unsub, true)
             },
@@ -693,8 +703,8 @@ export function createHostContext(
             get: () => readEnvSnapshot(),
             onChange: (fn) => {
                 if (scope.disposed) return () => {}
-                const unsub = subscribeSharedEnvChange(() => {
-                    if (!scope.disposed) fn(readEnvSnapshot())
+                const unsub = subscribeSharedEnvChange((snap) => {
+                    if (!scope.disposed) fn(snap)
                 })
                 return trackDisposer(unsub, true)
             },
@@ -951,7 +961,14 @@ export function createHostContext(
             comp: Component,
             container: HTMLElement,
             initialProps: P,
-        ) => mountVueWithHostContext(comp, container, initialProps, ctx),
+        ) => {
+            const handle = mountVueWithHostContext(comp, container, initialProps, ctx)
+            const disposeMount = trackDisposer(() => handle.unmount(), true)
+            return {
+                update: handle.update,
+                unmount: disposeMount,
+            }
+        },
     }
 
     return ctx
@@ -1186,6 +1203,8 @@ async function teardownDetachedScopes(detachedScopes: ExtensionDisposableScope[]
 /** 原子重置扩展清单与运行时作用域（用于本地服务启动失败等终止路径）。 */
 export function resetExtensionUiManifestState(opts?: { error?: string; markLoaded?: boolean }): void {
     manifestRequestSeq += 1
+    inflightManifestRefresh = null
+    pendingFollowUpRefresh = null
     manifestRefreshing.value = false
     const allExtIds = new Set<string>([
         ...scopes.keys(),
@@ -1200,7 +1219,7 @@ export function resetExtensionUiManifestState(opts?: { error?: string; markLoade
             bumpExtensionScopeEpoch(extId)
         }
         clearExtensionRegistrySideEffects(extId)
-        evictExtensionModuleCache(extId)
+        evictExtensionModuleCache(extId, { includeMemory: true })
     }
     shadowStyleSheetCache.clear()
     manifestViews.value = []
@@ -1273,10 +1292,32 @@ export async function refreshExtensionUiManifest(
 ): Promise<void> {
     if (opts?.forceGlobal) pendingForceGlobal = true
     if (opts?.notifyOtherAgents) pendingNotifyOtherAgents = true
+    const currentGatewayKey = resolveGatewayCacheKey()
+    const refreshKey = `${currentGatewayKey}\0${agentId ?? ''}\0${pendingForceGlobal ? 1 : 0}\0${pendingNotifyOtherAgents ? 1 : 0}`
+    if (inflightManifestRefresh && inflightManifestRefresh.key === refreshKey) {
+        if (opts?.forceGlobal || opts?.notifyOtherAgents) {
+            // 有在途同键刷新时若新到达热更新/强刷请求（如扩展 A 启停未完紧接扩展 B 启停触发 extensions_ui_changed），
+            // 记录 trailing-edge 补刷一次而不是静默丢弃，确保 B 的 UI 清单绝不漏刷。
+            pendingFollowUpRefresh = {
+                agentId,
+                forceGlobal: Boolean(pendingFollowUpRefresh?.forceGlobal || opts?.forceGlobal),
+                notifyOtherAgents: Boolean(pendingFollowUpRefresh?.notifyOtherAgents || opts?.notifyOtherAgents),
+            }
+        }
+        return inflightManifestRefresh.promise
+    }
+    // 未命中同键合并、即将开启新 task：若存在旧 agent 残留的 pendingFollowUpRefresh，
+    // 将其 forceGlobal/notifyOtherAgents 标记合入本次新请求后清空，防止后续 task 结束时把界面回滚到旧 agent。
+    if (pendingFollowUpRefresh) {
+        if (pendingFollowUpRefresh.forceGlobal) pendingForceGlobal = true
+        if (pendingFollowUpRefresh.notifyOtherAgents) pendingNotifyOtherAgents = true
+        pendingFollowUpRefresh = null
+    }
+    const taskRefreshKey = `${currentGatewayKey}\0${agentId ?? ''}\0${pendingForceGlobal ? 1 : 0}\0${pendingNotifyOtherAgents ? 1 : 0}`
     const seq = ++manifestRequestSeq
     manifestRefreshing.value = true
     lastRequestedAgentId = agentId
-    const currentGatewayKey = resolveGatewayCacheKey()
+    const task = (async () => {
     try {
         const gatewayChanged = lastGatewayKey !== null && lastGatewayKey !== currentGatewayKey
         if (gatewayChanged) {
@@ -1305,7 +1346,7 @@ export async function refreshExtensionUiManifest(
                     detachedOnSwitch.push(oldScope)
                 }
                 clearExtensionRegistrySideEffects(extId)
-                evictExtensionModuleCache(extId)
+                evictExtensionModuleCache(extId, { includeMemory: true })
             }
             shadowStyleSheetCache.clear()
             manifestViews.value = []
@@ -1416,9 +1457,13 @@ export async function refreshExtensionUiManifest(
                 ? globalCheck.views
                 : globalManifestViews.value
 
-        writeCachedManifest(currentGatewayKey, agentId, agentCheck.sdkVersion, nextViews)
         if (agentId && globalCheck) {
-            writeCachedManifest(currentGatewayKey, undefined, globalCheck.sdkVersion, nextGlobalViews)
+            writeCachedManifestPair(currentGatewayKey, {
+                agent: { agentId, sdkVersion: agentCheck.sdkVersion, views: nextViews },
+                global: { sdkVersion: globalCheck.sdkVersion, views: nextGlobalViews },
+            })
+        } else {
+            writeCachedManifest(currentGatewayKey, agentId, agentCheck.sdkVersion, nextViews)
         }
 
         if (shouldFetchGlobal && agentId && globalFetchError && !globalManifestLoaded.value) {
@@ -1502,7 +1547,21 @@ export async function refreshExtensionUiManifest(
                 manifestLoaded.value = true
             }
         }
+        if (inflightManifestRefresh?.promise === task) {
+            inflightManifestRefresh = null
+        }
+        if (seq === manifestRequestSeq && pendingFollowUpRefresh) {
+            const followUp = pendingFollowUpRefresh
+            pendingFollowUpRefresh = null
+            await refreshExtensionUiManifest(followUp.agentId, {
+                forceGlobal: followUp.forceGlobal,
+                notifyOtherAgents: followUp.notifyOtherAgents,
+            })
+        }
     }
+    })()
+    inflightManifestRefresh = { key: taskRefreshKey, promise: task }
+    return task
 }
 
 /** 扩展 UI 清单变更计数：每次刷新或收到 extensions_ui_changed 时递增，供按 agent 独立拉取清单的页面联动刷新。 */

@@ -86,14 +86,29 @@ export function createTreeStore(fetcher: TreeFetcher) {
             for (const p of Object.keys(state.cache)) if (hit(p)) delete state.cache[p]
             for (const p of Object.keys(state.expanded)) if (hit(p)) delete state.expanded[p]
         },
-        async loadPath(agentId: string, path: string): Promise<void> {
-            if (state.cache[path]?.result) return
+        /** 清理所有未展开的非根路径缓存：供 SWR 刷新在保留可见路径旧数据（防闪白）的同时，
+         *  作废已折叠目录的旧缓存，避免用户后续重新展开时看到刷新前的陈旧数据。 */
+        pruneCollapsed(expectedAgentId?: string) {
+            if (expectedAgentId !== undefined && state.currentAgentId !== null && state.currentAgentId !== expectedAgentId) {
+                return
+            }
+            for (const p of Object.keys(state.cache)) {
+                if (p !== '' && state.expanded[p] !== true) {
+                    delete state.cache[p]
+                }
+            }
+        },
+        async loadPath(agentId: string, path: string, opts?: { force?: boolean }): Promise<void> {
+            const force = opts?.force === true
+            if (!force && state.cache[path]?.result) return
             // 归属守护：store 已归属别的 agent 时（旧组件的迟到续体）不再写入。
             // currentAgentId 为 null 是「从未 ensureAgent」——放行（测试/首次场景）。
             if (state.currentAgentId !== null && state.currentAgentId !== agentId) return
             const myEpoch = agentEpoch
             const mySeq = ++nextEntrySeq
-            state.cache[path] = { seq: mySeq, loading: true, error: null, result: null }
+            // SWR（force=true）：保留既有 result 让 UI 不销毁树节点/不丢滚动位置，新响应回来后原地替换
+            const prevResult = force ? (state.cache[path]?.result ?? null) : null
+            state.cache[path] = { seq: mySeq, loading: true, error: null, result: prevResult }
             try {
                 const r = await fetcher(agentId, path)
                 // 双过期防护：agent 切换（epoch 变）或该 path 的占位已被替换/失效
@@ -103,12 +118,16 @@ export function createTreeStore(fetcher: TreeFetcher) {
                 state.cache[path] = { seq: mySeq, loading: false, error: null, result: markRaw(r) }
             } catch (err: any) {
                 if (myEpoch !== agentEpoch || state.cache[path]?.seq !== mySeq) return
-                // 目录已被外部删除（404）：清理该路径及其子前缀的 expanded 态，避免后续 refreshAll 反复请求死路径
+                // 目录已被外部删除（404）：清理该路径及其子前缀的 expanded 态与缓存条目，避免后续 refreshAll 反复请求死路径或子目录旧缓存幽灵滞留
                 if (path && (err?.code === 404 || err?.status === 404)) {
                     const hit = (p: string) => p === path || p.startsWith(path + '/')
                     for (const p of Object.keys(state.expanded)) {
                         if (hit(p)) delete state.expanded[p]
                     }
+                    for (const p of Object.keys(state.cache)) {
+                        if (hit(p)) delete state.cache[p]
+                    }
+                    return
                 }
                 state.cache[path] = {
                     seq: mySeq,

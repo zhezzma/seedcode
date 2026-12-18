@@ -61,7 +61,7 @@ const handleToastClick = (toast: Toast) => {
 <style scoped>
 .toast-fade-enter-active,
 .toast-fade-leave-active {
-    transition: all 0.3s ease;
+    transition: opacity 0.3s ease, transform 0.3s ease;
 }
 
 .toast-fade-enter-from,

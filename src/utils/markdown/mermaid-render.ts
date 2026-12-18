@@ -95,6 +95,26 @@ function setupGlobalMermaidEventHandlers() {
     let activeContainer: HTMLElement | null = null;
     const scaleStep = 0.1; // 缩放步长
 
+    const zoomAtCenter = (container: HTMLElement, delta: number) => {
+        const oldScale = parseFloat(container.dataset.scale || '1');
+        const newScale = oldScale + delta;
+        if (newScale <= 0) return;
+
+        // 获取容器的中心点
+        const rect = container.getBoundingClientRect();
+        const centerX = rect.width / 2;
+        const centerY = rect.height / 2;
+        const scaleFactor = newScale / oldScale;
+
+        // 从当前容器读取平移值，避免多图之间共享拖动状态导致缩放漂移
+        const translateX = parseFloat(container.dataset.translateX || '0');
+        const translateY = parseFloat(container.dataset.translateY || '0');
+        const newX = translateX - ((centerX / oldScale) * (scaleFactor - 1));
+        const newY = translateY - ((centerY / oldScale) * (scaleFactor - 1));
+
+        updateContainerTransform(container, newScale, newX, newY);
+    };
+
     // 使用事件代理模式，在document级别监听所有控制按钮点击
     document.addEventListener('click', (e) => {
         const target = e.target as HTMLElement
@@ -112,58 +132,18 @@ function setupGlobalMermaidEventHandlers() {
         const hasErrorContainer = diagramElement?.querySelector('.mermaid-error-container')
         // 只获取正常渲染的SVG，排除错误图标
         const svgEl = !hasErrorContainer ? diagramElement?.querySelector('svg') : null
-        let scale = parseFloat(container?.dataset.scale || '1')
-        const scaleStep = 0.1
         // 根据按钮类型执行不同操作
         if (button.classList.contains('mermaid-zoom-in')) {
-            if (!container) return;
-            // 获取容器的中心点
-            const rect = container.getBoundingClientRect();
-            const centerX = rect.width / 2;
-            const centerY = rect.height / 2;
-
-            // 计算新的缩放值
-            const oldScale = scale;
-            scale += scaleStep;
-
-            // 计算缩放比例变化
-            const scaleFactor = scale / oldScale;
-
-            // 从当前容器读取平移值，避免多图之间共享拖动状态导致缩放漂移
-            const translateX = parseFloat(container.dataset.translateX || '0');
-            const translateY = parseFloat(container.dataset.translateY || '0');
-            const newX = translateX - ((centerX / oldScale) * (scaleFactor - 1));
-            const newY = translateY - ((centerY / oldScale) * (scaleFactor - 1));
-
-            updateContainerTransform(container, scale, newX, newY);
+            if (container) zoomAtCenter(container, scaleStep);
         }
         else if (button.classList.contains('mermaid-zoom-out')) {
-            if (container && scale > scaleStep) {
-                // 获取容器的中心点
-                const rect = container.getBoundingClientRect();
-                const centerX = rect.width / 2;
-                const centerY = rect.height / 2;
-
-                // 计算新的缩放值
-                const oldScale = scale;
-                scale -= scaleStep;
-
-                // 计算缩放比例变化
-                const scaleFactor = scale / oldScale;
-
-                // 从当前容器读取平移值，避免多图之间共享拖动状态导致缩放漂移
-                const translateX = parseFloat(container.dataset.translateX || '0');
-                const translateY = parseFloat(container.dataset.translateY || '0');
-                const newX = translateX - ((centerX / oldScale) * (scaleFactor - 1));
-                const newY = translateY - ((centerY / oldScale) * (scaleFactor - 1));
-
-                updateContainerTransform(container, scale, newX, newY);
+            if (container && parseFloat(container.dataset.scale || '1') > scaleStep) {
+                zoomAtCenter(container, -scaleStep);
             }
         }
         else if (button.classList.contains('mermaid-reset')) {
-            scale = 1;
             if (container) {
-                updateContainerTransform(container, scale, 0, 0);
+                updateContainerTransform(container, 1, 0, 0);
             }
         }
         else if (button.classList.contains('mermaid-toggle-code')) {
@@ -326,17 +306,26 @@ function setupGlobalMermaidEventHandlers() {
         container.dataset.translateY = translateY.toString();
     }
 
-    const handleMouseMove = (e: MouseEvent) => {
+    // 鼠标/触摸共享拖拽状态机
+    const beginDrag = (container: HTMLElement, clientX: number, clientY: number) => {
+        isDragging = true;
+        activeContainer = container;
+        container.classList.add('dragging');
+        startX = clientX;
+        startY = clientY;
+        currentX = parseFloat(container.dataset.translateX || '0');
+        currentY = parseFloat(container.dataset.translateY || '0');
+    };
+
+    const moveDrag = (clientX: number, clientY: number) => {
         if (!isDragging || !activeContainer) return;
-
         const scale = parseFloat(activeContainer.dataset.scale || '1');
-        const dx = (e.clientX - startX) / scale;
-        const dy = (e.clientY - startY) / scale;
-
+        const dx = (clientX - startX) / scale;
+        const dy = (clientY - startY) / scale;
         updateContainerTransform(activeContainer, scale, currentX + dx, currentY + dy);
     };
 
-    const stopMouseDrag = () => {
+    const endDrag = () => {
         if (isDragging && activeContainer) {
             currentX = parseFloat(activeContainer.dataset.translateX || '0');
             currentY = parseFloat(activeContainer.dataset.translateY || '0');
@@ -344,6 +333,18 @@ function setupGlobalMermaidEventHandlers() {
             isDragging = false;
             activeContainer = null;
         }
+    };
+
+    const resolveDragContainer = (target: EventTarget | null): HTMLElement | null => {
+        const el = target as HTMLElement | null;
+        if (!el || el.closest('.mermaid-controls')) return null;
+        return el.closest('.mermaid-diagram-container') as HTMLElement | null;
+    };
+
+    const handleMouseMove = (e: MouseEvent) => moveDrag(e.clientX, e.clientY);
+
+    const stopMouseDrag = () => {
+        endDrag();
         document.removeEventListener('mousemove', handleMouseMove);
         document.removeEventListener('mouseup', stopMouseDrag);
         document.removeEventListener('mouseleave', stopMouseDrag);
@@ -351,29 +352,12 @@ function setupGlobalMermaidEventHandlers() {
 
     // 鼠标按下事件 - 仅命中图表容器时按需挂载拖动监听，结束即卸载
     document.addEventListener('mousedown', (e) => {
-        // 确保不是在控制按钮上点击
-        if ((e.target as HTMLElement).closest('.mermaid-controls')) {
-            return;
-        }
-
-        const container = (e.target as HTMLElement).closest('.mermaid-diagram-container') as HTMLElement;
+        const container = resolveDragContainer(e.target);
         if (!container) return;
 
         // 阻止默认行为，防止文本选择
         e.preventDefault();
-
-        // 设置拖动状态
-        isDragging = true;
-        activeContainer = container;
-        container.classList.add('dragging');
-
-        // 记录起始位置
-        startX = e.clientX;
-        startY = e.clientY;
-
-        // 获取当前平移值
-        currentX = parseFloat(container.dataset.translateX || '0');
-        currentY = parseFloat(container.dataset.translateY || '0');
+        beginDrag(container, e.clientX, e.clientY);
 
         document.addEventListener('mousemove', handleMouseMove);
         document.addEventListener('mouseup', stopMouseDrag);
@@ -382,24 +366,12 @@ function setupGlobalMermaidEventHandlers() {
 
     const handleTouchMove = (e: TouchEvent) => {
         if (!isDragging || !activeContainer || e.touches.length !== 1) return;
-
         e.preventDefault();
-
-        const scale = parseFloat(activeContainer.dataset.scale || '1');
-        const dx = (e.touches[0].clientX - startX) / scale;
-        const dy = (e.touches[0].clientY - startY) / scale;
-
-        updateContainerTransform(activeContainer, scale, currentX + dx, currentY + dy);
+        moveDrag(e.touches[0].clientX, e.touches[0].clientY);
     };
 
     const stopTouchDrag = () => {
-        if (isDragging && activeContainer) {
-            currentX = parseFloat(activeContainer.dataset.translateX || '0');
-            currentY = parseFloat(activeContainer.dataset.translateY || '0');
-            activeContainer.classList.remove('dragging');
-            isDragging = false;
-            activeContainer = null;
-        }
+        endDrag();
         document.removeEventListener('touchmove', handleTouchMove);
         document.removeEventListener('touchend', stopTouchDrag);
         document.removeEventListener('touchcancel', stopTouchDrag);
@@ -408,27 +380,10 @@ function setupGlobalMermaidEventHandlers() {
     // 触摸开始事件 - passive 避免阻塞页面常规滚动；仅命中图表容器时按需挂载 touchmove/touchend
     document.addEventListener('touchstart', (e) => {
         if (e.touches.length !== 1) return; // 只处理单指触摸
-
-        // 确保不是在控制按钮上触摸
-        if ((e.target as HTMLElement).closest('.mermaid-controls')) {
-            return;
-        }
-
-        const container = (e.target as HTMLElement).closest('.mermaid-diagram-container') as HTMLElement;
+        const container = resolveDragContainer(e.target);
         if (!container) return;
 
-        // 设置拖动状态
-        isDragging = true;
-        activeContainer = container;
-        container.classList.add('dragging');
-
-        // 记录起始位置
-        startX = e.touches[0].clientX;
-        startY = e.touches[0].clientY;
-
-        // 获取当前平移值
-        currentX = parseFloat(container.dataset.translateX || '0');
-        currentY = parseFloat(container.dataset.translateY || '0');
+        beginDrag(container, e.touches[0].clientX, e.touches[0].clientY);
 
         document.addEventListener('touchmove', handleTouchMove, { passive: false });
         document.addEventListener('touchend', stopTouchDrag);
@@ -440,6 +395,8 @@ function setupGlobalMermaidEventHandlers() {
 
 // 初始化标志，确保只初始化一次
 let isInitialized = false;
+let themeWatchInstalled = false;
+let globalHandlersInstalled = false;
 
 // 初始化mermaid配置
 export function initializeMermaid() {
@@ -454,32 +411,38 @@ export function initializeMermaid() {
         // 使用初始模式配置mermaid
         mermaid.initialize(getMermaidConfig(currentMode));
 
-        // 监视模式变化并重新初始化mermaid
-        watch(() => store.isDark, (newMode) => {
-            console.log('显示模式改变:', newMode);
-            mermaidState.isDark = newMode;
-            // 重新初始化mermaid配置
-            mermaid.initialize(getMermaidConfig(newMode));
-        }, { immediate: true });
+        // 监视模式变化并重新初始化mermaid（幂等安装，防止部分失败重试重复注册）
+        if (!themeWatchInstalled) {
+            themeWatchInstalled = true;
+            watch(() => store.isDark, (newMode) => {
+                mermaidState.isDark = newMode;
+                mermaid.initialize(getMermaidConfig(newMode));
+            }, { immediate: true });
+        }
 
-        setupGlobalMermaidEventHandlers();
+        if (!globalHandlersInstalled) {
+            globalHandlersInstalled = true;
+            setupGlobalMermaidEventHandlers();
+        }
 
         isInitialized = true;
     } catch (error) {
         console.error('初始化mermaid失败:', error);
-        // 使用默认配置初始化
+        // 使用默认配置初始化，并置位避免后续每次渲染都重复初始化与重复绑监听
         mermaid.initialize(getMermaidConfig(false));
+        if (!globalHandlersInstalled) {
+            globalHandlersInstalled = true;
+            setupGlobalMermaidEventHandlers();
+        }
+        isInitialized = true;
     }
 }
 
-export async function renderMermaidDiagrams(html: string): Promise<string> {
-    if (!html.includes('mermaid-diagram')) return html
-
-    // 添加全局样式，如果不存在
-    if (!document.getElementById('mermaid-interactive-styles')) {
-        const styleEl = document.createElement('style')
-        styleEl.id = 'mermaid-interactive-styles'
-        styleEl.textContent = `
+const ensureMermaidStyles = () => {
+    if (document.getElementById('mermaid-interactive-styles')) return
+    const styleEl = document.createElement('style')
+    styleEl.id = 'mermaid-interactive-styles'
+    styleEl.textContent = `
       .mermaid-diagram-wrapper {
         position: relative;
         margin: 10px 0;
@@ -581,22 +544,10 @@ export async function renderMermaidDiagrams(html: string): Promise<string> {
       }
 
     `
-        document.head.appendChild(styleEl)
-    }
+    document.head.appendChild(styleEl)
+}
 
-    // 创建一个临时DOM元素以解析HTML
-    const tempDiv = document.createElement('div')
-    tempDiv.innerHTML = html
-
-    // 查找所有mermaid图表元素
-    const mermaidElements = tempDiv.querySelectorAll('.mermaid-diagram')
-
-    // 如果没有找到图表，直接返回原始HTML
-    if (mermaidElements.length === 0) {
-        return html
-    }
-
-    // 处理每个图表的渲染，但不绑定事件（事件由全局代理处理）
+async function renderMermaidElements(mermaidElements: Iterable<Element>, isStale?: () => boolean): Promise<void> {
     const renderPromises = Array.from(mermaidElements).map(async (element) => {
         const diagramId = element.id
         const code = decodeURIComponent(element.getAttribute('data-mermaid') || '')
@@ -605,7 +556,9 @@ export async function renderMermaidDiagrams(html: string): Promise<string> {
 
         const cacheKey = `${isMermaidDarkTheme() ? 'dark' : 'light'}:${code}`;
         if (mermaidCache.has(cacheKey)) {
-            element.innerHTML = mermaidCache.get(cacheKey)!;
+            if (!isStale?.()) {
+                element.innerHTML = mermaidCache.get(cacheKey)!;
+            }
             return;
         }
 
@@ -616,8 +569,11 @@ export async function renderMermaidDiagrams(html: string): Promise<string> {
 
             setMermaidCache(cacheKey, svg);
 
-            // 渲染SVG内容
-            element.innerHTML = svg
+            if (!isStale?.() && element.isConnected) {
+                element.innerHTML = svg
+            } else if (!isStale) {
+                element.innerHTML = svg
+            }
         } catch (error) {
             console.error('Mermaid渲染错误:', error)
             const errorMessage = error instanceof Error ? error.message : '未知错误'
@@ -636,13 +592,23 @@ export async function renderMermaidDiagrams(html: string): Promise<string> {
             if (isMermaidSyntaxError(error)) {
                 setMermaidCache(cacheKey, errorHtml)
             }
-            element.innerHTML = errorHtml
+            if (!isStale?.() && element.isConnected) {
+                element.innerHTML = errorHtml
+            } else if (!isStale) {
+                element.innerHTML = errorHtml
+            }
         }
     })
 
-    // 等待所有图表渲染完成
     await Promise.all(renderPromises)
+}
 
-    // 返回处理后的HTML
-    return tempDiv.innerHTML
+/** 已挂载容器原地填充 .mermaid-diagram：避免二次整段 v-html 重写、避免图片/播放器/轮播被整体重建；
+ *  仅处理仍含 .mermaid-loading 的待渲染节点，避免同消息多张 Mermaid 图时对已缓存 SVG 重复写 innerHTML。 */
+export async function renderMermaidInContainer(container: HTMLElement, isStale?: () => boolean): Promise<void> {
+    const pendingElements = Array.from(container.querySelectorAll('.mermaid-diagram'))
+        .filter((element) => element.querySelector('.mermaid-loading') !== null)
+    if (pendingElements.length === 0) return
+    ensureMermaidStyles()
+    await renderMermaidElements(pendingElements, isStale)
 }

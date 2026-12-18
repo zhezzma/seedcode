@@ -1,4 +1,4 @@
-import { isServerSideAbsolutePath, toDiskPathForm } from './tool-file-paths.ts'
+import { isServerSideAbsolutePath } from './tool-file-paths.ts'
 
 // AI 偶发把服务端相对路径 /assets/... 补全成绝对 URL，且补上的 origin 是幻觉：
 //  - https://assets/...           host 连同 /assets 前缀被吞成 assets
@@ -76,7 +76,7 @@ export function resolveMarkdownResourceUrls(html: string, apiBaseUrl: string): s
         if (resourceAttribute === 'src') {
           const decoded = decodeUriLoose(url)
           if (isServerSideAbsolutePath(decoded)) {
-            const diskPath = toDiskPathForm(decoded).replace(/"/g, '&quot;')
+            const diskPath = decoded.replace(/"/g, '&quot;')
             return `${whitespace}src${equals}"${TRANSPARENT_PIXEL}" data-absolute-src="${diskPath}"`
           }
         }

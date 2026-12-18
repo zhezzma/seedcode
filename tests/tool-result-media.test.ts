@@ -51,9 +51,6 @@ test('绝对路径 url 块不进直渲染列表（webview 解析不了，交由 
         { type: 'image', data: '', url: 'D:/pics/img.png', mimeType: 'image/png' },
         // Unix 根路径：直渲染会被当服务端相对路径拼 apiBaseUrl → 404 裂图
         { type: 'image', data: '', url: '/home/user/img.png', mimeType: 'image/png' },
-        // file:// 前缀（防御形态，服务端通常不产）：剥前缀归入绝对路径分支
-        { type: 'image', data: '', url: 'file:///D:/pics/img.png', mimeType: 'image/png' },
-        { type: 'image', data: '', url: 'file:///home/user/img.png', mimeType: 'image/png' },
         // UNC：
         { type: 'image', data: '', url: '\\\\server\\\\share\\\\img.png', mimeType: 'image/png' },
         // /assets 与远程 URL 不受影响（仍可直渲染）；协议相对 URL 同样直渲染
@@ -80,9 +77,6 @@ test('extractAbsoluteToolResultImagePaths：提取 image 块的绝对路径 url�
         { type: 'image', data: '', url: 'D:\\pics\\img.png', mimeType: 'image/png' },
         { type: 'image', data: '', url: '/home/user/img.png' },
         { type: 'image', data: '', url: 'D:\\pics\\img.png' },
-        // file:// 剥前缀后归一为磁盘路径（raw 端点直接可查）
-        { type: 'image', data: '', url: 'file:///D:/pics/img.png' },
-        { type: 'image', data: '', url: 'file:///home/user/img2.png' },
         // UNC 原样
         { type: 'image', data: '', url: '\\\\server\\\\share\\\\img.png' },
         { type: 'image', data: '', url: '/assets/a.png' },
@@ -94,8 +88,6 @@ test('extractAbsoluteToolResultImagePaths：提取 image 块的绝对路径 url�
     assert.deepEqual(extractAbsoluteToolResultImagePaths(result), [
         'D:\\pics\\img.png',
         '/home/user/img.png',
-        'D:/pics/img.png',
-        '/home/user/img2.png',
         '\\\\server\\\\share\\\\img.png',
     ])
     assert.deepEqual(extractAbsoluteToolResultImagePaths(null), [])
@@ -120,11 +112,8 @@ test('仅 image 块 → null（模板不显示文本、也不回退 JSON）', ()
     assert.equal(toolResultText([{ type: 'image', data: 'AAAA', mimeType: 'image/png' }]), null)
 })
 
-test('单个 text 对象 → 其文本', () => {
-    assert.equal(toolResultText({ type: 'text', text: 'ok' }), 'ok')
-})
-
-test('空数组 / 非文本形状 → null（回退 JSON 显示）', () => {
+test('空数组 / 非数组形状（含单个 text 对象）→ null（回退 JSON 显示）', () => {
+    assert.equal(toolResultText({ type: 'text', text: 'ok' }), null)
     assert.equal(toolResultText([]), null)
     assert.equal(toolResultText([{ type: 'json', data: { a: 1 } }]), null)
     assert.equal(toolResultText('plain string'), null)

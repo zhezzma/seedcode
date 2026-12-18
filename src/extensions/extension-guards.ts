@@ -307,42 +307,16 @@ function isSafeSvgAttrValue(nameLower: string, rawValue: string): boolean {
 
 const SVG_SANITIZE_CACHE_MAX = 128
 let cachedDomParserCtor: typeof DOMParser | undefined
-let cachedDomParser: DOMParser | null = null
 let cachedXmlSerializerCtor: typeof XMLSerializer | undefined
-let cachedXmlSerializer: XMLSerializer | null = null
 const svgSanitizeCache = new Map<string, string | undefined>()
-
-/** 构造器感知懒单例：检测 globalThis.DOMParser / XMLSerializer 引用变化（如测试 mock 替换）时重建实例并清空缓存。 */
-function getSvgDomTools(): { parser: DOMParser; serializer: XMLSerializer } | null {
-    const ParserCtor = typeof globalThis.DOMParser === 'function' ? globalThis.DOMParser : undefined
-    const SerializerCtor = typeof globalThis.XMLSerializer === 'function' ? globalThis.XMLSerializer : undefined
-    if (!ParserCtor || !SerializerCtor) {
-        if (cachedDomParser || cachedXmlSerializer || svgSanitizeCache.size > 0) {
-            cachedDomParserCtor = undefined
-            cachedDomParser = null
-            cachedXmlSerializerCtor = undefined
-            cachedXmlSerializer = null
-            svgSanitizeCache.clear()
-        }
-        return null
-    }
-    if (ParserCtor !== cachedDomParserCtor || SerializerCtor !== cachedXmlSerializerCtor) {
-        cachedDomParserCtor = ParserCtor
-        cachedXmlSerializerCtor = SerializerCtor
-        cachedDomParser = new ParserCtor()
-        cachedXmlSerializer = new SerializerCtor()
-        svgSanitizeCache.clear()
-    }
-    return { parser: cachedDomParser!, serializer: cachedXmlSerializer! }
-}
 
 function sanitizeSvgWithDomParser(
     raw: string,
-    parser: DOMParser,
-    serializer: XMLSerializer,
+    ParserCtor: typeof DOMParser,
+    SerializerCtor: typeof XMLSerializer,
 ): string | undefined {
     try {
-        const doc = parser.parseFromString(raw, 'image/svg+xml')
+        const doc = new ParserCtor().parseFromString(raw, 'image/svg+xml')
         if (doc.querySelector('parsererror')) return undefined
         const root = doc.documentElement
         if (!root || root.tagName.toLowerCase() !== 'svg') return undefined
@@ -374,7 +348,7 @@ function sanitizeSvgWithDomParser(
         }
 
         walk(root)
-        return serializer.serializeToString(root)
+        return new SerializerCtor().serializeToString(root)
     } catch {
         return undefined
     }
@@ -389,12 +363,23 @@ export function sanitizeExtensionSvg(raw: unknown): string | undefined {
     if (typeof raw !== 'string') return undefined
     const trimmed = raw.trim()
     if (!trimmed || !/^<svg(?:\s|\/|>)/i.test(trimmed)) return undefined
-    const tools = getSvgDomTools()
-    if (!tools) return undefined
+    const ParserCtor = typeof globalThis.DOMParser === 'function' ? globalThis.DOMParser : undefined
+    const SerializerCtor = typeof globalThis.XMLSerializer === 'function' ? globalThis.XMLSerializer : undefined
+    if (!ParserCtor || !SerializerCtor) {
+        if (svgSanitizeCache.size > 0) svgSanitizeCache.clear()
+        cachedDomParserCtor = undefined
+        cachedXmlSerializerCtor = undefined
+        return undefined
+    }
+    if (ParserCtor !== cachedDomParserCtor || SerializerCtor !== cachedXmlSerializerCtor) {
+        cachedDomParserCtor = ParserCtor
+        cachedXmlSerializerCtor = SerializerCtor
+        svgSanitizeCache.clear()
+    }
     if (svgSanitizeCache.has(trimmed)) {
         return svgSanitizeCache.get(trimmed)
     }
-    const clean = sanitizeSvgWithDomParser(trimmed, tools.parser, tools.serializer)
+    const clean = sanitizeSvgWithDomParser(trimmed, ParserCtor, SerializerCtor)
     if (svgSanitizeCache.size >= SVG_SANITIZE_CACHE_MAX) {
         const oldestKey = svgSanitizeCache.keys().next().value
         if (oldestKey !== undefined) svgSanitizeCache.delete(oldestKey)

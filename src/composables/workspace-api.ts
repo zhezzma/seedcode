@@ -291,15 +291,46 @@ export async function fetchRawFile(
     const response = await fetch(url, { method: 'GET', headers, signal })
     await assertOk(response)
     // content-length 预检：大文件不整段 blob() 进 WebView 内存（移动端 OOM/长白屏）。
-    // 流式响应都带 content-length；缺失时（合成响应/代理剥离）放行，blob() 兑底。
-    rejectIfTooLarge(response, options?.maxBytes)
+    const maxBytes = options?.maxBytes
+    rejectIfTooLarge(response, maxBytes)
+    // 缺或非法 content-length 且设置了 maxBytes 时（代理剥离 / chunked 传输 / 空串或非数字头）：
+    // 流式读取并累计字节，超限即 cancel reader 并抛 413，防止无界缓冲导致 WebView OOM。
+    const rawContentLength = response.headers.get('content-length')?.trim()
+    const hasContentLength = rawContentLength !== undefined && /^\d+$/.test(rawContentLength)
+    if (maxBytes !== undefined && !hasContentLength && response.body?.getReader) {
+        const reader = response.body.getReader()
+        const chunks: BlobPart[] = []
+        let total = 0
+        try {
+            while (true) {
+                const { done, value } = await reader.read()
+                if (done) break
+                if (!value || value.byteLength === 0) continue
+                total += value.byteLength
+                if (total > maxBytes) {
+                    await reader.cancel().catch(() => { /* ignore */ })
+                    throw new WorkspaceApiError(
+                        `文件过大（超过 ${(maxBytes / 1024 / 1024).toFixed(1)} MB），请改用下载`,
+                        413,
+                    )
+                }
+                chunks.push(value)
+            }
+        } finally {
+            reader.releaseLock()
+        }
+        const type = response.headers.get('content-type') || ''
+        return new Blob(chunks, type ? { type } : undefined)
+    }
     return await response.blob()
 }
 
 /** 媒体预览的大小预检：超限抛错引导走下载（下载通道无此限制） */
 function rejectIfTooLarge(response: Response, maxBytes: number | undefined): void {
     if (maxBytes === undefined) return
-    const declared = Number(response.headers.get('content-length') ?? 0)
+    const raw = response.headers.get('content-length')?.trim()
+    if (!raw || !/^\d+$/.test(raw)) return
+    const declared = Number(raw)
     if (declared > maxBytes) {
         throw new WorkspaceApiError(
             `文件过大（${(declared / 1024 / 1024).toFixed(1)} MB），请改用下载`,
@@ -339,82 +370,15 @@ export async function uploadFile(
     return await readResponse<{ path: string; bytes: number }>(response)
 }
 
-/** 可预览媒体的类别（raw 端点支持的三类渲染分支）。 */
-export type MediaKind = 'image' | 'audio' | 'video'
-
-/** 按扩展名判断是否为可预览媒体（图片/音频/视频），返回类别；null 表示非媒体。
- *  需与后端 raw 端点的白名单（seedagent server/workspace/media-whitelist.ts 的
- *  MEDIA_MIME）保持一致。SVG 不在名单：避免含脚本的 SVG 在同源下被执行。
- *  名单内但浏览器解不动的编码（如个别 mkv 轨道）由 <video>/<audio> 原生报错。
- *  入参先剥 query/hash 再取扩展名：签名/带参/时间戳 URL（x.mp3?t=1）才不会被
- *  末段 ?xx 整体当扩展名漏判，也掐掉 evil.html?.mp3 的伪命中；workspace 文件
- *  路径不含 ?/#，剥离无副作用。 */
-export function mediaKindFromPath(path: string): MediaKind | null {
-    const clean = path.split(/[?#]/, 1)[0]
-    const i = clean.lastIndexOf('.')
-    if (i < 0) return null
-    const ext = clean.slice(i + 1).toLowerCase()
-    if (ext === 'png' || ext === 'jpg' || ext === 'jpeg'
-        || ext === 'gif' || ext === 'webp'
-        || ext === 'bmp' || ext === 'ico') return 'image'
-    if (ext === 'mp3' || ext === 'wav' || ext === 'ogg' || ext === 'oga'
-        || ext === 'opus' || ext === 'm4a' || ext === 'aac' || ext === 'flac'
-        || ext === 'weba') return 'audio'
-    if (ext === 'mp4' || ext === 'm4v' || ext === 'webm' || ext === 'ogv'
-        || ext === 'mov' || ext === 'mkv' || ext === '3gp' || ext === '3g2') return 'video'
-    return null
-}
-
-/** 常见二进制文件扩展名（小写，不含点）。与 mediaKindFromPath 的媒体清单
- *  互补（isBinaryExt 先查媒体再查此表），共同构成「按扩展名判二进制」的启发式
- *  ——git 对二进制文件的 diff 只有「binary files differ」占位，无信息量，故
- *  useWorkspaceViewer.openDiff 对命中的文件统一改开文件预览。清单不追求穷举：
- *  未命中的扩展名（含无扩展名）按文本对待，误判时 diff 编辑器自身还有 binary
- *  占位兜底（多段扩展名 libfoo.so.1 尾段是版本号不命中，同样由兜底接住）。
- *  刻意排除文本格式：svg/gltf/pem/crt 等仍是可 diff 的文本；obj（Wavefront）/
- *  out（作业日志）/com 等有常见文本语义的边不列入——误伤文本会丢掉本可有的
- *  diff，漏判二进制只是回到占位，代价不对称。 */
-const BINARY_EXTS = new Set([
-    // 压缩包 / 安装包
-    'zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'xz', 'zst', 'lz4', 'br',
-    'jar', 'war', 'ear', 'aar', 'apk', 'ipa', 'iso', 'dmg', 'cab', 'msi', 'deb', 'rpm',
-    'whl', 'egg', 'gem', 'xpi', 'crx', 'vsix', 'nupkg',
-    // 图片（媒体三类之外的位图 / 相机原始格式 / 工程格式）
-    'tif', 'tiff', 'heic', 'heif', 'avif', 'jxl', 'psd', 'ai', 'icns', 'svgz',
-    'cr2', 'cr3', 'nef', 'arw', 'dng', 'orf', 'rw2',
-    // 音视频容器（媒体清单之外的编码 / 容器）
-    'mid', 'midi', 'aiff', 'aif', 'wma',
-    'avi', 'wmv', 'flv', 'mpg', 'mpeg', 'm2ts', 'asf', 'rm', 'rmvb',
-    // 文档（office 家族与电子书）
-    'pdf', 'doc', 'docx', 'dot', 'dotx', 'xls', 'xlsx', 'xlsm', 'xlt',
-    'ppt', 'pptx', 'pptm', 'odt', 'ods', 'odp', 'odg',
-    'epub', 'mobi', 'azw3', 'pages', 'numbers',
-    // 字体
-    'ttf', 'otf', 'ttc', 'woff', 'woff2', 'eot',
-    // 可执行文件 / 目标文件 / 字节码
-    'exe', 'dll', 'so', 'dylib', 'a', 'lib', 'o', 'bin', 'class',
-    'wasm', 'node', 'pyd', 'pyo', 'pyc', 'sys', 'drv', 'appimage',
-    // 数据库 / 二进制序列化数据
-    'sqlite', 'sqlite3', 'db', 'db3', 'mdb', 'accdb', 'parquet', 'feather', 'arrow',
-    'npy', 'npz', 'pkl', 'pickle', 'msgpack', 'h5', 'hdf5', 'lmdb', 'mo',
-    // 机器学习模型权重（agent 工作区高频产物）
-    'onnx', 'pt', 'pth', 'safetensors', 'ckpt', 'gguf',
-    // 密钥库 / 二进制证书（pem/crt 常为文本，刻意不在列）
-    'keystore', 'jks', 'p12', 'pfx', 'der',
-    // 3D 资源 / 其他二进制
-    'blend', 'fbx', 'glb', 'usdz', 'pak', 'img', 'lnk', 'torrent', 'ds_store',
-])
-
-/** 按扩展名判定是否二进制文件：媒体三类（图/音/视，mediaKindFromPath 同步
- *  清单）+ BINARY_EXTS 常见二进制格式。入参与 mediaKindFromPath 同策略先剥
- *  query/hash 再取扩展名（带参/时间戳 URL 不误判，伪后缀不漏判）。 */
-export function isBinaryExt(path: string): boolean {
-    if (mediaKindFromPath(path) !== null) return true
-    const clean = path.split(/[?#]/, 1)[0]
-    const i = clean.lastIndexOf('.')
-    if (i < 0) return false
-    return BINARY_EXTS.has(clean.slice(i + 1).toLowerCase())
-}
+export {
+    type MediaKind,
+    IMAGE_EXTS,
+    AUDIO_EXTS,
+    VIDEO_EXTS,
+    BINARY_EXTS,
+    mediaKindFromPath,
+    isBinaryExt,
+} from '../utils/media-kind.ts'
 
 /** 按扩展名判断是否为可预览文件。返回类型供调用方区分 html / md / svg 各预览分支；
  *  null 表示不可预览。父子组件共同的唯一权威源，避免两处各写一份正则失同。 */

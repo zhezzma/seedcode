@@ -76,3 +76,43 @@ test('download success toasts mention saving the image with path', () => {
   assert.match(enSource, /downloadImageSuccess:\s*'Image saved: \{path\}'/)
   assert.match(zhSource, /downloadImageSuccess:\s*'图片已保存: \{path\}'/)
 })
+
+test('resolveDirectHttpFileName: preserves extensionless explicitName fallback, sanitizes separators, and whitelists extensions', async () => {
+  const { resolveDirectHttpFileName } = await import('../src/composables/useMediaPreview.ts')
+
+  // 无扩展名 explicitName（如 'my-photo'）不得跳过它改用 URL 末段覆盖 → 返回 null 回退 blob 按 MIME 补全扩展名
+  assert.equal(resolveDirectHttpFileName('https://example.com/a/b.png', 'image', 'my-photo'), null)
+  assert.equal(resolveDirectHttpFileName('https://example.com/a/b.png', 'image', ''), null)
+
+  // explicitName 含路径分隔符时清洗为下划线
+  assert.equal(resolveDirectHttpFileName('https://example.com/a/b.png', 'image', 'dir/sub\\pic.png'), 'dir_sub_pic.png')
+
+  // 仅白名单扩展名才走直下：downloadImage 只放行已知图片扩展名，downloadMedia 放行已知媒体扩展名
+  assert.equal(resolveDirectHttpFileName('https://example.com/assets/pic.png', 'image'), 'pic.png')
+  assert.equal(resolveDirectHttpFileName('https://example.com/assets/sound.mp3', 'image'), null)
+  assert.equal(resolveDirectHttpFileName('https://example.com/assets/sound.mp3', 'media'), 'sound.mp3')
+  assert.equal(resolveDirectHttpFileName('https://example.com/assets/video.mp4', 'media'), 'video.mp4')
+
+  // 伪扩展名（.php / .v2 / .123）不得走直下破坏落盘文件
+  assert.equal(resolveDirectHttpFileName('https://example.com/download.php', 'image'), null)
+  assert.equal(resolveDirectHttpFileName('https://example.com/download.php', 'media'), null)
+  assert.equal(resolveDirectHttpFileName('https://example.com/image.v2', 'image'), null)
+  assert.equal(resolveDirectHttpFileName('https://example.com/file.123', 'media'), null)
+  assert.equal(resolveDirectHttpFileName('https://example.com/a/b.png', 'image', 'bad.php'), null)
+
+    // 无主名隐藏文件（如 '.png'）不得命中白名单走流式直下
+    assert.equal(resolveDirectHttpFileName('https://example.com/.png', 'image'), null)
+    assert.equal(resolveDirectHttpFileName('https://example.com/a/b.png', 'image', '.png'), null)
+    assert.equal(resolveDirectHttpFileName('https://example.com/.mp3', 'media'), null)
+    assert.equal(resolveDirectHttpFileName('https://example.com/assets/ .png', 'image'), null)
+
+    // URL 末段解码后的路径分隔符清洗
+    assert.equal(resolveDirectHttpFileName('https://example.com/a%2F..%2Fpic.webp', 'image'), 'a_.._pic.webp')
+    assert.equal(resolveDirectHttpFileName('blob:http://localhost/abc.png', 'image'), null)
+})
+
+test('useMediaPreview: falls back to fetch + saveBlob when saveUrlToSystemFile throws Streaming response body is unavailable', () => {
+  assert.match(mediaPreviewSource, /Streaming response body is unavailable/)
+  assert.match(mediaPreviewSource, /isStreamingBodyUnavailableError\(error\)/)
+  assert.match(mediaPreviewSource, /if \(!isStreamingBodyUnavailableError\(error\)\) throw error/)
+})

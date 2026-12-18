@@ -69,6 +69,8 @@ export const recordImageDimensions = (src: string, width: number, height: number
     if (!src) return
     if (!Number.isFinite(width) || !Number.isFinite(height)) return
     if (width <= 0 || height <= 0) return
+    // 跳过 1x1 占位像素（如绝对路径图的透明 GIF 占位），避免把 1:1 脏比率写入缓存
+    if (width <= 1 && height <= 1) return
     const key = toCacheKey(src)
     if (dimensionCache.has(key)) {
         dimensionCache.delete(key)
@@ -81,9 +83,20 @@ export const recordImageDimensions = (src: string, width: number, height: number
     }
 }
 
+/** 获取 <img> 的稳定尺寸缓存键：绝对路径图使用 `abs:${diskPath}`（不以临时 blob: URL 污染 LRU），
+ *  普通图使用 currentSrc / src。 */
+export const getImageDimensionKey = (img: HTMLImageElement): string => {
+    const absPath = img.getAttribute('data-absolute-src')
+    if (absPath) return `abs:${absPath}`
+    return img.currentSrc || img.src
+}
+
 /** 从已加载的 <img> 记录尺寸（load 事件回调与渲染后扫描两路复用） */
 export const recordImageElementDimensions = (img: HTMLImageElement): void => {
-    recordImageDimensions(img.currentSrc || img.src, img.naturalWidth, img.naturalHeight)
+    if (img.hasAttribute('data-absolute-src') && img.naturalWidth <= 1 && img.naturalHeight <= 1) {
+        return
+    }
+    recordImageDimensions(getImageDimensionKey(img), img.naturalWidth, img.naturalHeight)
 }
 
 /**

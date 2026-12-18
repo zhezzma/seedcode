@@ -5,7 +5,7 @@ import { useAgentsState } from './useAgentsState'
 import { useChatState } from './useChatState'
 import { useSessionsState } from './useSessionsState'
 import { useModelsState } from './useModelsState'
-import { connectServer } from './notify-server-connection'
+import { connectServer, disconnectNotifyServer } from './notify-server-connection'
 import { ensureLocalServerLoaded, waitForLocalServerReady, isLocalServerBootFailed, effectiveGatewayMode } from './local-server'
 import { useCommandState } from './useCommandState'
 import { isNewSession } from '../utils/route-helpers'
@@ -62,6 +62,7 @@ export function useAppInit() {
         // 防止 bundled 首启进 /setup 时抢跑连本地网关，或未配置时在 getBaseUrl() 抛错；
         // 向导完成后由 SetupView 调 init({ force: true }) 启动初始化
         if (!configStore.isConfigured || (effectiveGatewayMode() === 'local' && !configStore.setupDone)) {
+            void disconnectNotifyServer()
             return
         }
 

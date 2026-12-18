@@ -373,6 +373,22 @@ test('formToPayload: http + oauth 模式 → auth 字段且不写 headers', () =
     assert.deepEqual(payload.transport, { type: 'http', url: 'https://a.b/mcp', auth: { type: 'oauth' } })
 })
 
+test('formToPayload: http + none 模式不泄露残留 apiKey/extraHeaders', () => {
+    const form = {
+        ...emptyForm(),
+        id: 'r',
+        transportKind: 'http' as const,
+        url: 'https://a.b/mcp',
+        authMode: 'none' as const,
+        apiKeyHeader: 'Authorization',
+        apiKeyValue: 'Bearer leftover',
+        extraHeaders: [{ key: 'X-Secret', value: 'top-secret' }],
+    }
+    const payload = formToPayload(form) as any
+    assert.deepEqual(payload.transport, { type: 'http', url: 'https://a.b/mcp' })
+    assert.equal(payload.transport.headers, undefined)
+})
+
 test('formToPayload: oauth 细化字段全量序列化（空值省略、dcr 省略、掩码原样回传）', () => {
     const full = {
         ...emptyForm(),

@@ -5,14 +5,8 @@
 // 类型导出
 export type {
   A2UIComponent,
-  A2UIComponentType,
-  A2UIMessage,
-  A2UISurface,
-  CreateSurfaceMessage,
-  UpdateComponentsMessage,
-  UpdateDataModelMessage,
-  DeleteSurfaceMessage,
   Action,
+  CallRendererFunctionMessage,
   DynamicString,
   DynamicNumber,
   DynamicBoolean,
@@ -22,7 +16,6 @@ export type {
   FunctionCall,
   ChildList,
   CheckRule,
-  AccessibilityAttributes,
   IconName,
 } from './types'
 

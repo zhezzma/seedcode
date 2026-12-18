@@ -1,12 +1,67 @@
+<script lang="ts">
+import { useMediaPreview } from '../../composables/useMediaPreview'
+
+/**
+ * 绝对路径 markdown 图片模块级有界 LRU 缓存（跨虚拟列表行卸载/重挂载复用，不反复重拉）：
+ * - 切 apiBaseUrl 时整体清空并 revoke 全部 objectURL，防旧 origin 污染；
+ * - 超出上限按最久未使用驱逐并 revokeObjectURL 释放内存；
+ * - 当前灯箱正在展示的 lightboxSrc 跳过驱逐并移到末尾保活，避免看图点下载/复制时已被提前 revoke。
+ */
+const MAX_ABSOLUTE_IMAGE_CACHE = 100
+const absoluteImageObjectUrls = new Map<string, string>()
+let absoluteImageCacheBaseUrl = ''
+
+const getCachedAbsoluteImageUrl = (diskPath: string): string | undefined => {
+    const url = absoluteImageObjectUrls.get(diskPath)
+    if (!url) return undefined
+    absoluteImageObjectUrls.delete(diskPath)
+    absoluteImageObjectUrls.set(diskPath, url)
+    return url
+}
+
+const setCachedAbsoluteImageUrl = (diskPath: string, url: string): void => {
+    const activeLightboxSrc = useMediaPreview().lightboxSrc.value
+    const existing = absoluteImageObjectUrls.get(diskPath)
+    if (existing && existing !== url && existing !== activeLightboxSrc) {
+        URL.revokeObjectURL(existing)
+    }
+    absoluteImageObjectUrls.delete(diskPath)
+    absoluteImageObjectUrls.set(diskPath, url)
+    let scanned = 0
+    while (absoluteImageObjectUrls.size > MAX_ABSOLUTE_IMAGE_CACHE && scanned < absoluteImageObjectUrls.size) {
+        const oldest = absoluteImageObjectUrls.entries().next().value
+        if (!oldest) break
+        scanned++
+        if (activeLightboxSrc && oldest[1] === activeLightboxSrc) {
+            // 灯箱正在展示此 blob URL：移到末尾保活，不提前 revoke
+            absoluteImageObjectUrls.delete(oldest[0])
+            absoluteImageObjectUrls.set(oldest[0], oldest[1])
+            continue
+        }
+        absoluteImageObjectUrls.delete(oldest[0])
+        URL.revokeObjectURL(oldest[1])
+    }
+}
+
+const clearAbsoluteImageCache = (): void => {
+    const activeLightboxSrc = useMediaPreview().lightboxSrc.value
+    for (const u of absoluteImageObjectUrls.values()) {
+        if (activeLightboxSrc && u === activeLightboxSrc) continue
+        URL.revokeObjectURL(u)
+    }
+    absoluteImageObjectUrls.clear()
+}
+</script>
+
 <script setup lang="ts">
 import { ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
+import '../../style/code-title.css'
 import md from '../../utils/markdown/markdown'
 import { resolveMarkdownResourceUrls } from '../../utils/media-url'
 import { useUiSettingsStore } from '../../stores/setting'
-import { useMediaPreview } from '../../composables/useMediaPreview'
 import { fetchRawFile, mediaKindFromPath } from '../../composables/workspace-api'
-import { reservedImageStyle, recordImageElementDimensions } from '../../utils/imageDimensions'
+import { getImageDimensionKey, reservedImageStyle, recordImageElementDimensions } from '../../utils/imageDimensions'
 import { pauseOtherChatMedia } from '../../utils/chat-media'
 import {
     applyCarouselLabels,
@@ -91,6 +146,8 @@ const enhanceRenderedImages = () => {
         // 尺寸缓存：v-html 每次重渲染都是全新 <img>，从 0 高度重新异步加载——
         // 不预留空间会让行高在 0 → 全高之间跳变（图片密集会话滚动被拽的根因）。
         // 已加载完的记录尺寸；未加载的挂一次性 load 记录；命中缓存立即预留。
+        // 绝对路径图按 data-absolute-src 建键（getImageDimensionKey），不以 1x1 占位或临时 blob: 污染 LRU。
+        const dimKey = getImageDimensionKey(image)
         if (image.complete && image.naturalWidth > 0) {
             recordImageElementDimensions(image)
         } else {
@@ -98,11 +155,11 @@ const enhanceRenderedImages = () => {
                 recordImageElementDimensions(image)
                 // 同 src 被复用但内容重生成（自然尺寸变化）：用新比率即时修正
                 // inline 预留，避免过期 aspect-ratio 拉伸变形直到下次重渲染
-                const fresh = reservedImageStyle(image.currentSrc || image.src)
+                const fresh = reservedImageStyle(getImageDimensionKey(image))
                 image.style.aspectRatio = fresh ? fresh.aspectRatio : ''
             }, { once: true })
         }
-        const reserved = reservedImageStyle(image.currentSrc || image.src)
+        const reserved = reservedImageStyle(dimKey)
         if (reserved) image.style.aspectRatio = reserved.aspectRatio
 
         if (image.closest('.markdown-image-preview')) return
@@ -319,34 +376,38 @@ const setRenderedHtml = async (html: string, seq: number, force = false) => {
  *  标，src 为透明占位）→ fetchRawFile absolute scope（/api/files/raw?path=…
  *  带 auth，与 ToolInvocation 的 view_image 绝对路径同链路）拉 blob →
  *  objectURL 替换。拉不到（文件不存在/超限）连 hover wrapper 一起静默移除，
- *  不出裂图。objectURL 按 path 缓存：流式重渲染 v-html 重建 DOM，同路径不
- *  重拉；卸载统一 revoke。AbortController 只作废在途拉取（缓存值不受影响）。 */
-const absoluteImageObjectUrls = new Map<string, string>()
+ *  不出裂图。objectURL 存模块级有界 LRU（虚拟列表行卸载重挂载零重拉）；
+ *  切换 apiBaseUrl 时整体清空并 revoke。AbortController 只作废实例在途拉取。 */
 const absoluteImageInflight = new Map<string, Promise<string>>()
 let absoluteImageAbort: AbortController | null = null
 
-const resetAbsoluteImages = () => {
+const abortAbsoluteImageRequests = () => {
     absoluteImageAbort?.abort()
     absoluteImageAbort = null
     absoluteImageInflight.clear()
-    for (const u of absoluteImageObjectUrls.values()) URL.revokeObjectURL(u)
-    absoluteImageObjectUrls.clear()
+}
+
+const resetAbsoluteImages = () => {
+    abortAbsoluteImageRequests()
+    clearAbsoluteImageCache()
+    absoluteImageCacheBaseUrl = settings.apiBaseUrl
 }
 
 const loadAbsoluteImage = (diskPath: string, abort: AbortController): Promise<string> => {
     const existing = absoluteImageInflight.get(diskPath)
     if (existing) return existing
+    const baseAtRequest = settings.apiBaseUrl
     const task = (async () => {
         // 预览大小硬顶与 ToolInvocation / WorkspaceFileView 媒体分支一致；
         // 超限/不存在抛错 → catch → 静默移除
         const blob = await fetchRawFile('', diskPath, 'absolute', abort.signal, {
             maxBytes: 64 * 1024 * 1024,
         })
-        if (abort.signal.aborted) {
+        if (abort.signal.aborted || settings.apiBaseUrl !== baseAtRequest) {
             throw new DOMException('Aborted', 'AbortError')
         }
         const url = URL.createObjectURL(blob)
-        absoluteImageObjectUrls.set(diskPath, url)
+        setCachedAbsoluteImageUrl(diskPath, url)
         return url
     })().finally(() => {
         if (absoluteImageInflight.get(diskPath) === task) {
@@ -362,6 +423,10 @@ const hydrateAbsoluteImages = async () => {
     if (!container) return
     const targets = Array.from(container.querySelectorAll<HTMLImageElement>('img[data-absolute-src]'))
     if (targets.length === 0) return
+    if (absoluteImageCacheBaseUrl !== settings.apiBaseUrl) {
+        clearAbsoluteImageCache()
+        absoluteImageCacheBaseUrl = settings.apiBaseUrl
+    }
     if (!absoluteImageAbort || absoluteImageAbort.signal.aborted) {
         absoluteImageAbort = new AbortController()
     }
@@ -371,7 +436,7 @@ const hydrateAbsoluteImages = async () => {
         // 实体），此处拿到的就是 raw 端点直接可查的磁盘路径
         const diskPath = image.getAttribute('data-absolute-src')
         if (!diskPath) return
-        let url = absoluteImageObjectUrls.get(diskPath)
+        let url = getCachedAbsoluteImageUrl(diskPath)
         if (!url) {
             try {
                 url = await loadAbsoluteImage(diskPath, abort)
@@ -389,11 +454,10 @@ const hydrateAbsoluteImages = async () => {
         }
         if (abort.signal.aborted || !image.isConnected) return
         image.src = url
-        // 占位 1x1 已被 enhance 记过尺寸；真图加载后重记并修正 aspect-ratio
-        // （同 enhanceRenderedImages 的 load 监听逻辑）
+        // 真图加载后按 data-absolute-src 稳定键记录尺寸并修正 aspect-ratio
         image.addEventListener('load', () => {
             recordImageElementDimensions(image)
-            const fresh = reservedImageStyle(image.currentSrc || image.src)
+            const fresh = reservedImageStyle(getImageDimensionKey(image))
             image.style.aspectRatio = fresh ? fresh.aspectRatio : ''
         }, { once: true })
     }))
@@ -464,11 +528,11 @@ const renderContent = async (text: string, force = false) => {
         await setRenderedHtml(syncHtml, seq, force)
         if (seq !== renderSeq || !syncHtml.includes('mermaid-loading')) return
 
-        // 仅含待渲染 mermaid 图表时按需异步渲染，直接消费 syncHtml 并在 await 后丢弃过期结果
-        const rendered = await md.renderMermaidHtml(syncHtml)
-        if (seq !== renderSeq) return
-        if (rendered && rendered !== syncHtml) {
-            await setRenderedHtml(rendered, seq)
+        // 仅含待渲染 mermaid 图表时按需在已挂载 DOM 原地填充 .mermaid-diagram，
+        // 避免二次整段 v-html 重写导致图片/播放器/轮播重建
+        const container = contentElement.value
+        if (container) {
+            await md.renderMermaidInContainer(container, () => seq !== renderSeq)
         }
     } catch (error) {
         if (seq === renderSeq) {
@@ -495,6 +559,12 @@ watch(() => settings.apiBaseUrl, (newBase, oldBase) => {
     }
 })
 
+watch(() => settings.isDark, () => {
+    if (renderedHtml.value.includes('mermaid-diagram')) {
+        void renderContent(props.content)
+    }
+})
+
 watch(locale, () => {
     if (renderedHtml.value.includes('md-carousel')) {
         applyCarouselLabels(contentElement.value, getCarouselLabels())
@@ -513,7 +583,7 @@ onUnmounted(() => {
     disposeDetachedMedia(pendingDetachedMedia)
     pendingDetachedMedia = null
     pendingCarouselState = null
-    resetAbsoluteImages()
+    abortAbsoluteImageRequests()
 })
 </script>
 

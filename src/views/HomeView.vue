@@ -307,6 +307,35 @@ const inspectAttachments = (rawAttachments: ChatAttachment[]) => {
     return { hasUploading, hasImages, readyCount }
 }
 
+/** 将输入框恢复到发送前内容（busy 发送失败回滚共用） */
+const restoreChatInput = (inputText: string, rawAttachments: ChatAttachment[]) => {
+    if (!chatInputRef.value) return
+    chatInputRef.value.inputText = inputText
+    chatInputRef.value.attachments = rawAttachments
+}
+
+/** 校验待发送附件（上传中 / 空内容 / 禁止多模态图片）；返回 false 表示已 toast 提示并拦截 */
+const validateAttachmentsForSend = (
+    text: string,
+    rawAttachments: ChatAttachment[],
+    emptyHint: () => void,
+): boolean => {
+    const { hasUploading, hasImages, readyCount } = inspectAttachments(rawAttachments)
+    if (hasUploading) {
+        useToast().warning(t('chat.attachmentUploading'))
+        return false
+    }
+    if (!text.trim() && readyCount === 0) {
+        emptyHint()
+        return false
+    }
+    if (hasImages && !currentSessionCaps.value.imageAttachments) {
+        useToast().warning(t('chat.imageAttachmentRejected'))
+        return false
+    }
+    return true
+}
+
 /**
  * 解析并执行控制命令：/follow-up | /steer | /abort。
  * 一律走专用 API，不经 POST /chat。
@@ -333,17 +362,9 @@ const trySendDeliveryCommand = async (
         return true
     }
 
-    const { hasUploading, hasImages, readyCount } = inspectAttachments(rawAttachments)
-    if (hasUploading) {
-        useToast().warning(t('chat.attachmentUploading'))
-        return true
-    }
-    if (!rawDeliveryText && readyCount === 0) {
+    if (!validateAttachmentsForSend(rawDeliveryText, rawAttachments, () => {
         useToast().warning(cmd === 'steer' ? '用法: /steer <text>' : '用法: /follow-up <text>')
-        return true
-    }
-    if (hasImages && !currentSessionCaps.value.imageAttachments) {
-        useToast().warning(t('chat.imageAttachmentRejected'))
+    })) {
         return true
     }
 
@@ -357,10 +378,7 @@ const trySendDeliveryCommand = async (
         ? await chatState.steerMessage(rawDeliveryText, undefined, rawAttachments)
         : await chatState.followMessage(rawDeliveryText, undefined, rawAttachments)
     if (!sent) {
-        if (chatInputRef.value) {
-            chatInputRef.value.inputText = inputText
-            chatInputRef.value.attachments = rawAttachments
-        }
+        restoreChatInput(inputText, rawAttachments)
         return true
     }
     revokeAttachmentPreviews(rawAttachments)
@@ -444,19 +462,11 @@ const handleSend = async (mode?: BusySendBehavior) => {
         return
     }
 
-    const { hasUploading, hasImages, readyCount } = inspectAttachments(rawAttachments)
-    if (hasUploading) {
-        useToast().warning(t('chat.attachmentUploading'))
-        return
-    }
-    if (!inputText.trim() && readyCount === 0) {
+    if (!validateAttachmentsForSend(inputText, rawAttachments, () => {
         if (hasAttachments) {
             useToast().warning(t('chat.emptyAttachment'))
         }
-        return
-    }
-    if (hasImages && !currentSessionCaps.value.imageAttachments) {
-        useToast().warning(t('chat.imageAttachmentRejected'))
+    })) {
         return
     }
 
@@ -485,10 +495,7 @@ const handleSend = async (mode?: BusySendBehavior) => {
             ? await chatState.followMessage(inputText, undefined, rawAttachments)
             : await chatState.steerMessage(inputText, undefined, rawAttachments)
         if (!sent) {
-            if (chatInputRef.value) {
-                chatInputRef.value.inputText = inputText
-                chatInputRef.value.attachments = rawAttachments
-            }
+            restoreChatInput(inputText, rawAttachments)
             return
         }
         revokeAttachmentPreviews(rawAttachments)

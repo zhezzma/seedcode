@@ -192,6 +192,27 @@ test('VoiceGatewayTTS streams ArrayBuffer PCM chunks over native WebSocket and c
     assert.equal(chunks[0].buffer, rawBuf, 'binary ArrayBuffer chunk should be wrapped zero-copy')
     assert.deepEqual(Array.from(chunks[0]), [1, 2, 3, 4])
 
+    // ArrayBufferView (Uint8Array subarray with non-zero byteOffset) is also accepted zero-copy
+    const viewBacking = new Uint8Array([9, 5, 6, 7, 8, 9])
+    const viewSlice = viewBacking.subarray(1, 5)
+    ws.emit('message', { data: viewSlice })
+    assert.equal(chunks.length, 2)
+    assert.equal(chunks[1].buffer, viewBacking.buffer, 'ArrayBufferView chunk should be wrapped zero-copy')
+    assert.equal(chunks[1].byteOffset, viewSlice.byteOffset)
+    assert.deepEqual(Array.from(chunks[1]), [5, 6, 7, 8])
+
+    // Unexpected non-string/non-binary payload logs console.warn instead of silently dropping
+    const origWarn = console.warn
+    const warns: unknown[][] = []
+    console.warn = (...args: unknown[]) => { warns.push(args) }
+    try {
+      ws.emit('message', { data: { unexpected: true } })
+    } finally {
+      console.warn = origWarn
+    }
+    assert.equal(warns.length, 1, 'unexpected payload type must emit console.warn')
+    assert.equal(chunks.length, 2)
+
     ws.emit('message', { data: JSON.stringify({ type: 'audio_end' }) })
     assert.equal(ended, true)
     assert.equal(errors.length, 0)
@@ -209,76 +230,6 @@ test('VoiceGatewayTTS streams ArrayBuffer PCM chunks over native WebSocket and c
     controller.abort()
     assert.equal(sockets[1].closeCalls, 1)
     assert.equal(abortErrors, 0)
-
-    // Blob frames serialize unpacking with subsequent Blob/text/audio_end frames to preserve order and avoid tail truncation
-    const blobEvents: string[] = []
-    const blobErrors: unknown[] = []
-    await tts.stream('Blob ordering test', {
-      onChunk: (chunk) => blobEvents.push(`chunk:${Array.from(chunk).join(',')}`),
-      onEnd: () => blobEvents.push('end'),
-      onError: (err) => blobErrors.push(err),
-    })
-    assert.equal(sockets.length, 3)
-    const wsBlob = sockets[2]
-    wsBlob.open()
-    await new Promise((r) => setTimeout(r, 0))
-    wsBlob.emit('message', { data: JSON.stringify({ type: 'audio_start' }) })
-
-    // Create two Blobs where blob1 resolves slower than blob2
-    let resolveBlob1!: (buf: ArrayBuffer) => void
-    const slowBlob1 = new Blob([new Uint8Array([10, 11])])
-    slowBlob1.arrayBuffer = () => new Promise<ArrayBuffer>((resolve) => { resolveBlob1 = resolve })
-    const fastBlob2 = new Blob([new Uint8Array([20, 21])])
-
-    wsBlob.emit('message', { data: slowBlob1 })
-    wsBlob.emit('message', { data: fastBlob2 })
-    wsBlob.emit('message', { data: JSON.stringify({ type: 'audio_end' }) })
-    // Simulate server closing WS right after sending audio_end while Blobs are still unpacking
-    wsBlob.emit('close', { code: 1000, reason: '' })
-
-    // Nothing should have emitted yet while blob1 is pending
-    await new Promise((r) => setTimeout(r, 10))
-    assert.deepEqual(blobEvents, [])
-    assert.equal(blobErrors.length, 0)
-
-    resolveBlob1(new Uint8Array([10, 11]).buffer)
-    await new Promise((r) => setTimeout(r, 20))
-
-    assert.deepEqual(blobEvents, ['chunk:10,11', 'chunk:20,21', 'end'])
-    assert.equal(blobErrors.length, 0)
-
-    // Blob + audio_end immediately followed by WS error event must still finish cleanly without spurious error
-    const errRaceEvents: string[] = []
-    const errRaceErrors: unknown[] = []
-    await tts.stream('Blob error race test', {
-      onChunk: (chunk) => errRaceEvents.push(`chunk:${Array.from(chunk).join(',')}`),
-      onEnd: () => errRaceEvents.push('end'),
-      onError: (err) => errRaceErrors.push(err),
-    })
-    assert.equal(sockets.length, 4)
-    const wsErrRace = sockets[3]
-    wsErrRace.open()
-    await new Promise((r) => setTimeout(r, 0))
-    wsErrRace.emit('message', { data: JSON.stringify({ type: 'audio_start' }) })
-
-    let resolveTailBlob!: (buf: ArrayBuffer) => void
-    const tailBlob = new Blob([new Uint8Array([30, 31])])
-    tailBlob.arrayBuffer = () => new Promise<ArrayBuffer>((resolve) => { resolveTailBlob = resolve })
-
-    wsErrRace.emit('message', { data: tailBlob })
-    wsErrRace.emit('message', { data: JSON.stringify({ type: 'audio_end' }) })
-    // Simulate WS error firing right after audio_end while tailBlob is still unpacking
-    wsErrRace.emit('error', {})
-
-    await new Promise((r) => setTimeout(r, 10))
-    assert.deepEqual(errRaceEvents, [])
-    assert.equal(errRaceErrors.length, 0, 'queued error must not fire before pending Blob and audio_end finish')
-
-    resolveTailBlob(new Uint8Array([30, 31]).buffer)
-    await new Promise((r) => setTimeout(r, 20))
-
-    assert.deepEqual(errRaceEvents, ['chunk:30,31', 'end'])
-    assert.equal(errRaceErrors.length, 0, 'audio_end should complete stream cleanly and suppress trailing WS error')
   } finally {
     Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: origLocalStorage })
     ;(globalThis as Record<string, unknown>).WebSocket = origWebSocket

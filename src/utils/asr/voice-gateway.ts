@@ -1,5 +1,4 @@
 import { useUiSettingsStore } from '../../stores/setting.ts'
-import { useToast } from '../../composables/useToast.ts'
 import type { ASREngine } from './types.ts'
 
 export const DEFAULT_VOICE_GATEWAY_ASR_MODEL = '@cf/openai/whisper-large-v3-turbo'
@@ -33,14 +32,17 @@ export class VoiceGatewayASRService implements ASREngine {
     private ws: WebSocket | null = null
     private state: ConnectionState = 'idle'
     private onResultCallback: ((text: string, isFinal: boolean) => void) | null = null
+    private onErrorCallback: ((error: Error) => void) | null = null
     private stopPromise: Promise<void> | null = null
     private stopResolver: (() => void) | null = null
     private finalTimeoutId: ReturnType<typeof setTimeout> | null = null
     private listenerCleanup: (() => void) | null = null
-    private abortConnect: (() => void) | null = null
+    private abortConnect: ((error?: Error) => void) | null = null
     private configSent: boolean = false
     private sessionConfig: VoiceGatewayConfig | null = null
     private sessionSeq: number = 0
+    private startupCompleted: boolean = false
+    private startupError: Error | null = null
 
     private getConfig(): VoiceGatewayConfig {
         const store = useUiSettingsStore()
@@ -53,7 +55,10 @@ export class VoiceGatewayASRService implements ASREngine {
         }
     }
 
-    async start(onResult: (text: string, isFinal: boolean) => void): Promise<void> {
+    async start(
+        onResult: (text: string, isFinal: boolean) => void,
+        onError?: (error: Error) => void,
+    ): Promise<void> {
         if (this.state === 'connecting' || this.state === 'ready' || this.state === 'streaming') {
             console.warn('Voice Gateway ASR is already running.')
             return
@@ -62,21 +67,22 @@ export class VoiceGatewayASRService implements ASREngine {
         const config = this.getConfig()
 
         if (!config.token) {
-            useToast().error('ASR token is missing. Please configure it in settings.')
-            throw new Error('ASR token is missing')
+            throw new Error('ASR token is missing. Please configure it in settings.')
         }
 
         if (!config.baseUrl) {
-            useToast().error('Voice Gateway URL is missing. Please configure it in settings.')
-            throw new Error('Voice Gateway URL is missing')
+            throw new Error('Voice Gateway URL is missing. Please configure it in settings.')
         }
 
         const seq = ++this.sessionSeq
         const wsUrl = buildVoiceGatewaySttUrl(config.baseUrl, config.token)
         this.onResultCallback = onResult
+        this.onErrorCallback = onError ?? null
         this.state = 'connecting'
         this.configSent = false
         this.sessionConfig = config
+        this.startupCompleted = false
+        this.startupError = null
 
         try {
             console.info('[VoiceGatewayASR] connecting', { model: config.model, language: config.language })
@@ -84,24 +90,42 @@ export class VoiceGatewayASRService implements ASREngine {
             ws.binaryType = 'arraybuffer'
             this.ws = ws
 
+            // 建连前同步挂好消息监听器，彻底消除 open 后微任务空窗期丢首帧 ready/error/close 的竞态
+            // 注意：先同步执行 attachListener() 再 await waitForOpen(ws)，绝不在 waitForOpen 之前插微任务让 stop() 提前切入
+            this.attachListener()
             await this.waitForOpen(ws)
 
-            if (this.sessionSeq !== seq || this.ws !== ws || this.state !== 'connecting') {
+            if (this.startupError) {
+                const err = this.startupError
+                this.startupError = null
+                throw err
+            }
+
+            if (this.sessionSeq !== seq || this.ws !== ws) {
+                throw new Error('Voice Gateway ASR connection closed during startup')
+            }
+
+            const stateAfterOpen = this.state as ConnectionState
+            if (stateAfterOpen === 'closed' || stateAfterOpen === 'stopping') {
                 throw new Error('Voice Gateway ASR connection closed during startup')
             }
 
             console.info('[VoiceGatewayASR] connected')
-            await this.attachListener()
             await this.sendConfig(config.model)
 
-            // 跨 await 后 this.state 可能已被 stop()/cleanup() 改写，而 TS 对 this.state 的窄化不会跨 await 失效；
-            // 用断言取回完整联合类型再比较（直接比较会被判为「无交集」TS2367）
+            if (this.startupError) {
+                const err = this.startupError
+                this.startupError = null
+                throw err
+            }
+
             const stateAfterSetup = this.state as ConnectionState
             if (this.sessionSeq !== seq || this.ws !== ws || stateAfterSetup === 'closed' || stateAfterSetup === 'stopping') {
                 throw new Error('Voice Gateway ASR connection closed during startup')
             }
 
             this.state = 'ready'
+            this.startupCompleted = true
         } catch (error) {
             console.error('Failed to start Voice Gateway ASR:', error)
             const startError = error instanceof Error ? error : new Error(String(error))
@@ -109,6 +133,8 @@ export class VoiceGatewayASRService implements ASREngine {
                 this.cleanup()
             }
             throw startError
+        } finally {
+            this.startupError = null
         }
     }
 
@@ -209,8 +235,8 @@ export class VoiceGatewayASRService implements ASREngine {
             const onClose = (event: CloseEvent) => {
                 settle(() => reject(new Error(`Voice Gateway ASR closed during connect: ${event.code ?? 'unknown'} ${event.reason ?? ''}`.trim())))
             }
-            const abort = () => {
-                settle(() => reject(new Error('Voice Gateway ASR connection aborted')))
+            const abort = (err?: Error) => {
+                settle(() => reject(err ?? new Error('Voice Gateway ASR connection aborted')))
             }
 
             this.abortConnect = abort
@@ -250,7 +276,7 @@ export class VoiceGatewayASRService implements ASREngine {
         this.ws.send(JSON.stringify(payload))
     }
 
-    private async attachListener(): Promise<void> {
+    private attachListener(): void {
         const ws = this.ws
         if (!ws) {
             return
@@ -274,12 +300,19 @@ export class VoiceGatewayASRService implements ASREngine {
                     if (messageType === 'error') {
                         const errorMessage = String(message?.error || message?.message || 'Unknown ASR error')
                         console.error('[VoiceGatewayASR] error:', errorMessage)
-                        useToast().error(`Voice Gateway ASR error: ${errorMessage}`)
+                        const err = new Error(`Voice Gateway ASR error: ${errorMessage}`)
+                        if (!this.startupCompleted) {
+                            this.startupError = err
+                            this.cleanup(err)
+                            return
+                        }
+                        const onError = this.onErrorCallback
                         if (this.state === 'stopping') {
                             this.finishStop()
                         } else {
                             this.cleanup()
                         }
+                        onError?.(err)
                         return
                     }
 
@@ -317,6 +350,10 @@ export class VoiceGatewayASRService implements ASREngine {
             if (this.ws !== ws) {
                 return
             }
+            // 握手期的 close 由 waitForOpen 的 close listener 负责 reject start()，避免提前 cleanup 吞掉准确错误码
+            if (this.abortConnect) {
+                return
+            }
             console.warn('[VoiceGatewayASR] close', { code: event.code, reason: event.reason })
 
             if (this.stopResolver) {
@@ -338,13 +375,13 @@ export class VoiceGatewayASRService implements ASREngine {
         }
     }
 
-    private cleanup(): void {
+    private cleanup(abortError?: Error): void {
         this.sessionSeq++
         this.clearFinalTimeout()
 
         const abortConnect = this.abortConnect
         this.abortConnect = null
-        abortConnect?.()
+        abortConnect?.(abortError)
 
         if (this.listenerCleanup) {
             try {
@@ -368,7 +405,9 @@ export class VoiceGatewayASRService implements ASREngine {
         }
 
         this.state = 'closed'
+        this.startupCompleted = false
         this.onResultCallback = null
+        this.onErrorCallback = null
         this.configSent = false
         this.sessionConfig = null
     }

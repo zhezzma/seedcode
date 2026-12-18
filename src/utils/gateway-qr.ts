@@ -18,7 +18,7 @@ export interface GatewayShareInfo {
     token: string
 }
 
-const TOKEN_HASH_PREFIX = '#token='
+const TOKEN_PARAM_PREFIX = 'token='
 
 /**
  * 令牌合法字符白名单——单一实现，手机侧 utils/gateway-hash.ts 的 parseGatewayHashBootstrap 同样消费。
@@ -46,9 +46,14 @@ export function parseGatewayShareQr(text: string): GatewayShareInfo | null {
     }
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
     let token = ''
-    // 前缀匹配大小写不敏感；值按原串切片，不做大小写改写
-    if (url.hash.toLowerCase().startsWith(TOKEN_HASH_PREFIX)) {
-        const encoded = url.hash.slice(TOKEN_HASH_PREFIX.length)
+    // 按 `&` 拆 hash 参数，支持 `#token=abc&foo=1` 与 `#foo=1&token=abc`；
+    // 键名匹配大小写不敏感（#Token=），值按原串切片不转 `+` 为空格（避免误伤 base64 裸 `+`）
+    const hashBody = url.hash.startsWith('#') ? url.hash.slice(1) : ''
+    const tokenPart = hashBody
+        ? hashBody.split('&').find((part) => part.toLowerCase().startsWith(TOKEN_PARAM_PREFIX))
+        : undefined
+    if (tokenPart !== undefined) {
+        const encoded = tokenPart.slice(TOKEN_PARAM_PREFIX.length)
         try {
             token = decodeURIComponent(encoded)
         } catch {

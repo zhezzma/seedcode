@@ -81,3 +81,27 @@ test('keeps desktop dblclick zoom toggling behavior intact', () => {
     mediaPreview.handleImageDblClick({ stopPropagation() { } } as Event)
     assert.equal(mediaPreview.imgScale.value, 1, 'desktop dblclick should zoom back out on second toggle')
 })
+
+test('ignores two-finger pinch move when initial distance is zero (prevents NaN scale)', () => {
+    mediaPreview.openLightbox('https://example.com/demo.png')
+    const samePoint = { clientX: 100, clientY: 100 }
+    mediaPreview.handleTouchStart({ touches: [samePoint, samePoint] } as unknown as TouchEvent)
+    mediaPreview.handleTouchMove({
+        touches: [
+            { clientX: 100, clientY: 100 },
+            { clientX: 160, clientY: 100 },
+        ],
+    } as unknown as TouchEvent)
+
+    assert.equal(Number.isNaN(mediaPreview.imgScale.value), false, 'scale must never become NaN')
+    assert.equal(mediaPreview.imgScale.value, 1, 'first move after zero distance should only seed lastDistance')
+
+    // Subsequent pinch move from valid distance scales smoothly
+    mediaPreview.handleTouchMove({
+        touches: [
+            { clientX: 100, clientY: 100 },
+            { clientX: 220, clientY: 100 },
+        ],
+    } as unknown as TouchEvent)
+    assert.equal(mediaPreview.imgScale.value, 2)
+})

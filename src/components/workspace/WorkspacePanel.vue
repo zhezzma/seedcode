@@ -130,6 +130,13 @@ const gitBulk = useGitBulkActions({
     repo: () => panel.getRepoForAgent(props.agentId),
 })
 
+// 根目录新建/上传后局部精准刷新（对齐 WorkspaceTabFiles.onMutatedWorkspace）：
+// 只重载受影响的父目录并通知 git，不再触发整树全量 refreshAll。
+async function onMutatedWorkspaceRoot(parent: string) {
+    await tree.loadPath(props.agentId, parent, { force: true })
+    void git.refreshWorktreeState(props.agentId)
+}
+
 function onPanelContextMenu(e: MouseEvent) {
     // Agent tab 是表单内容（原生 input/select）：右键交给浏览器原生菜单（复制/粘贴），
     // 自定义菜单里的刷新动作也与该 tab 无关。
@@ -160,7 +167,7 @@ function onPanelContextMenu(e: MouseEvent) {
                 separator: true,
                 action: () => runNewFileFlow({
                     agentId: props.agentId, scope: 'workspace', parentPath: '',
-                    onMutated: () => refreshAll(props.agentId, () => props.agentId),
+                    onMutated: onMutatedWorkspaceRoot,
                 }),
             },
             {
@@ -168,7 +175,7 @@ function onPanelContextMenu(e: MouseEvent) {
                 icon: FolderPlusIcon,
                 action: () => runNewDirFlow({
                     agentId: props.agentId, scope: 'workspace', parentPath: '',
-                    onMutated: () => refreshAll(props.agentId, () => props.agentId),
+                    onMutated: onMutatedWorkspaceRoot,
                 }),
             },
             {
@@ -176,7 +183,7 @@ function onPanelContextMenu(e: MouseEvent) {
                 icon: ArrowUpOnSquareIcon,
                 action: () => runUploadFlow({
                     agentId: props.agentId, scope: 'workspace', parentPath: '',
-                    onMutated: () => refreshAll(props.agentId, () => props.agentId),
+                    onMutated: onMutatedWorkspaceRoot,
                 }),
             },
         )

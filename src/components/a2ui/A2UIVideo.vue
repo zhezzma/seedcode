@@ -2,12 +2,13 @@
 /**
  * A2UI Video 组件
  */
-import { computed, inject } from 'vue'
-import type { A2UIComponent, DynamicString } from './types'
+import { computed } from 'vue'
+import type { A2UIComponent } from './types'
+import { useA2UIContext } from './context'
 
 const props = defineProps<{ comp: A2UIComponent }>()
 
-const resolveString = inject<(v: DynamicString) => string>('a2ui-resolve-string')!
+const { resolveString } = useA2UIContext()
 
 const url = computed(() => resolveString(props.comp.url))
 </script>

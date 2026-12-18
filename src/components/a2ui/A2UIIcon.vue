@@ -3,12 +3,13 @@
  * A2UI Icon 组件
  * 支持 58 个命名图标（SVG 内联）和自定义 SVG path
  */
-import { computed, inject } from 'vue'
-import type { A2UIComponent, DynamicString, IconName } from './types'
+import { computed } from 'vue'
+import type { A2UIComponent, IconName } from './types'
+import { useA2UIContext } from './context'
 
 const props = defineProps<{ comp: A2UIComponent }>()
 
-const resolveString = inject<(v: DynamicString | undefined) => string>('a2ui-resolve-string')!
+const { resolveString } = useA2UIContext()
 
 /** 命名图标到 SVG path 的映射 */
 const ICON_PATHS: Record<IconName, string> = {

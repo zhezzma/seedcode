@@ -76,16 +76,7 @@ const router = createRouter({
                     path: 'ext/:extId/:viewId',
                     name: 'extension-view',
                     component: () => import('../views/ExtensionRouteHostView.vue')
-                },
-                ...(import.meta.env.DEV
-                    ? [
-                        {
-                            path: 'a2ui-demo',
-                            name: 'a2ui-demo',
-                            component: () => import('../views/A2UIDemoView.vue')
-                        }
-                    ]
-                    : [])
+                }
             ]
         }
     ]

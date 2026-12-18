@@ -25,16 +25,26 @@ test('openDiff 设置 current.type=diff', () => {
     assert.deepEqual(v.current.value, { type: 'diff', repo: 'r', mode: 'unstaged', file: 'a.ts', ref: undefined })
 })
 
-test('openDiff 二进制文件改开文件预览（repo 前缀拼 workspace 相对路径）', () => {
+test('openDiff 工作区（unstaged/untracked）二进制文件改开文件预览（repo 前缀拼 workspace 相对路径）', () => {
     const v = useWorkspaceViewer()
     v.openDiff({ repo: 'sub', mode: 'unstaged', file: 'assets/logo.png' })
     assert.deepEqual(v.current.value, { type: 'file', path: 'sub/assets/logo.png' })
+    v.openDiff({ repo: 'sub', mode: 'untracked', file: 'assets/new.png' })
+    assert.deepEqual(v.current.value, { type: 'file', path: 'sub/assets/new.png' })
 })
 
-test('openDiff 根仓库（"."）二进制：路径不带 "./" 前缀（repoJoin 同语义）', () => {
+test('openDiff 根仓库（"."）工作区二进制：路径不带 "./" 前缀（repoJoin 同语义）', () => {
+    const v = useWorkspaceViewer()
+    v.openDiff({ repo: '.', mode: 'unstaged', file: 'docs/manual.pdf' })
+    assert.deepEqual(v.current.value, { type: 'file', path: 'docs/manual.pdf' })
+})
+
+test('openDiff commit/staged 二进制文件维持 diff（禁止静默打开当前工作区最新版）', () => {
     const v = useWorkspaceViewer()
     v.openDiff({ repo: '.', mode: 'commit', ref: 'abc1234', file: 'docs/manual.pdf' })
-    assert.deepEqual(v.current.value, { type: 'file', path: 'docs/manual.pdf' })
+    assert.deepEqual(v.current.value, { type: 'diff', repo: '.', mode: 'commit', ref: 'abc1234', file: 'docs/manual.pdf' })
+    v.openDiff({ repo: 'r', mode: 'staged', file: 'assets/logo.png' })
+    assert.deepEqual(v.current.value, { type: 'diff', repo: 'r', mode: 'staged', ref: undefined, file: 'assets/logo.png' })
 })
 
 test('openDiff 二进制删除态：维持 diff（文件已不在盘上，预览必 404，diff 可见删除事实）', () => {
@@ -43,11 +53,13 @@ test('openDiff 二进制删除态：维持 diff（文件已不在盘上，预览
     assert.equal(v.current.value?.type, 'diff')
 })
 
-test('openDiff 非媒体二进制（pdf/keystore/sqlite…）同样改开预览，不止图/音/视', () => {
+test('openDiff 非媒体二进制（pdf/keystore/sqlite…）在工作区模式改开预览，staged/commit 维持 diff', () => {
     const v = useWorkspaceViewer()
     for (const file of ['spec.pdf', 'release.keystore', 'cache.sqlite', 'model.glb']) {
-        v.openDiff({ repo: 'r', mode: 'staged', file })
+        v.openDiff({ repo: 'r', mode: 'unstaged', file })
         assert.deepEqual(v.current.value, { type: 'file', path: `r/${file}` })
+        v.openDiff({ repo: 'r', mode: 'staged', file })
+        assert.deepEqual(v.current.value, { type: 'diff', repo: 'r', mode: 'staged', file, ref: undefined })
     }
 })
 

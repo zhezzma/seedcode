@@ -77,7 +77,8 @@ async function toggleExtension(item: ExtensionItem) {
     try {
         await apiPost(`/api/extensions/${encodeURIComponent(item.id)}/${next ? 'enable' : 'disable'}`)
         void useCommandState().forceReload(chatAgentId)
-        await refreshExtensionUiManifest(chatAgentId, { forceGlobal: true })
+        // 统一带 notifyOtherAgents: true，与服务端 WS extensions_ui_changed 触发的刷新走同一 in-flight 键合并去重
+        await refreshExtensionUiManifest(chatAgentId, { forceGlobal: true, notifyOtherAgents: true })
         handledManifestVersion = manifestVersion.value
     } catch {
         // 服务端若仅后台 lifecycleSync 失败（500）可能已落盘配置，重新拉取列表以服务端真相为准

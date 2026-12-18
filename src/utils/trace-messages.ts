@@ -6,6 +6,8 @@ export interface TraceMessageProjectorOptions {
     convertContent: (content: any) => DisplayBlock[]
     /** 展示窗口上限（正整数；缺省或非有限正数表示不裁剪） */
     maxMessages?: number
+    /** 滑窗裁剪头部消息时的回调（供调用方同步清理被裁消息关联的 A2UI surface 等资源） */
+    onDropMessages?: (dropped: readonly DisplayMessage[]) => void
 }
 
 export interface TraceMessageProjectorSnapshot {
@@ -140,11 +142,13 @@ export function createTraceMessageProjector(
         }
 
         if (next === null) return false
+        let dropped: DisplayMessage[] | null = null
         if (next.length > maxMessages) {
             const dropCount = next.length - maxMessages
+            dropped = next.slice(0, dropCount)
             for (let d = 0; d < dropCount; d++) {
                 const droppedAbs = omittedCount + d
-                for (const b of next[d].blocks) {
+                for (const b of dropped[d].blocks) {
                     if (b.type === 'tool' && b.toolCallId && toolIndex.get(b.toolCallId)?.absIndex === droppedAbs) {
                         toolIndex.delete(b.toolCallId)
                     }
@@ -154,6 +158,9 @@ export function createTraceMessageProjector(
             omittedCount += dropCount
         }
         messages = next
+        if (dropped && options.onDropMessages) {
+            options.onDropMessages(dropped)
+        }
         return true
     }
 

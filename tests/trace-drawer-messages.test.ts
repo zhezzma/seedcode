@@ -391,3 +391,24 @@ test('createTraceMessageProjector 同批/跨批 toolResult 回填、滑窗后索
         false,
     )
 })
+
+test('EX-3: createTraceMessageProjector 滑窗裁剪通过 onDropMessages 通知被裁消息且 ExtensionTraceDrawer 清理 trace: surface', () => {
+    const droppedIds: string[] = []
+    const projector = createTraceMessageProjector({
+        convertContent: simpleConvert,
+        maxMessages: 2,
+        onDropMessages(dropped) {
+            droppedIds.push(...dropped.map((m) => m.id))
+        },
+    })
+    projector.append([
+        { id: 'm-1', message: { role: 'user', content: 'one' } },
+        { id: 'm-2', message: { role: 'user', content: 'two' } },
+        { id: 'm-3', message: { role: 'user', content: 'three' } },
+    ])
+    assert.deepEqual(droppedIds, ['m-1'])
+    assert.deepEqual(projector.getSnapshot().messages.map((m) => m.id), ['m-2', 'm-3'])
+
+    const traceDrawerSrc = readFileSync(resolve('src/components/extensions/ExtensionTraceDrawer.vue'), 'utf-8')
+    assert.match(traceDrawerSrc, /onDropMessages\s*\(dropped\)[\s\S]*?deleteSurface\(sid\)/)
+})

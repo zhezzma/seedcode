@@ -420,15 +420,16 @@ export function formToPayload(form: McpServerForm): Record<string, unknown> {
             }
         } else {
             const headers: Record<string, string> = {}
-            if (form.authMode === 'apiKey' && form.apiKeyValue.trim() !== '') {
-                headers[form.apiKeyHeader.trim() || 'Authorization'] = form.apiKeyValue.trim()
-            }
-            for (const header of form.extraHeaders) {
-                if (header.key.trim() !== '' && header.value.trim() !== '') {
-                    // 同名自定义 Header 不允许静默覆盖主鉴权头
-                    if (form.authMode === 'apiKey'
-                        && header.key.trim().toLowerCase() === form.apiKeyHeader.trim().toLowerCase()) continue
-                    headers[header.key.trim()] = header.value.trim()
+            if (form.authMode === 'apiKey') {
+                if (form.apiKeyValue.trim() !== '') {
+                    headers[form.apiKeyHeader.trim() || 'Authorization'] = form.apiKeyValue.trim()
+                }
+                for (const header of form.extraHeaders) {
+                    if (header.key.trim() !== '' && header.value.trim() !== '') {
+                        // 同名自定义 Header 不允许静默覆盖主鉴权头
+                        if (header.key.trim().toLowerCase() === form.apiKeyHeader.trim().toLowerCase()) continue
+                        headers[header.key.trim()] = header.value.trim()
+                    }
                 }
             }
             transport = {
@@ -536,6 +537,12 @@ function isPositiveIntText(value: string): boolean {
     return value === '' || (/^\d+$/.test(value) && Number(value) > 0)
 }
 
+/** 元数据 URL 校验（https 或 loopback http；镜像服务端 validateOAuthSettings）。 */
+function isValidMetadataUrl(raw: string): boolean {
+    const parsed = URL.canParse(raw) ? new URL(raw) : undefined
+    return !!parsed && (parsed.protocol === 'https:' || (parsed.protocol === 'http:' && isLoopbackHostname(parsed.hostname)))
+}
+
 /** 表单校验：返回全部错误 key（空数组 = 通过）。 */
 export function validateForm(form: McpServerForm): McpFormErrorKey[] {
     const errors: McpFormErrorKey[] = []
@@ -588,25 +595,12 @@ export function validateForm(form: McpServerForm): McpFormErrorKey[] {
                 errors.push('cimdConflict')
             }
             const metadataUrl = form.authServerMetadataUrl.trim()
-            if (metadataUrl !== '') {
-                const meta = URL.canParse(metadataUrl) ? new URL(metadataUrl) : undefined
-                if (
-                    !meta ||
-                    !(meta.protocol === 'https:' || (meta.protocol === 'http:' && isLoopbackHostname(meta.hostname)))
-                ) {
-                    errors.push('authMetadataUrlInvalid')
-                }
+            if (metadataUrl !== '' && !isValidMetadataUrl(metadataUrl)) {
+                errors.push('authMetadataUrlInvalid')
             }
-            // 与 authServerMetadataUrl 同规则：https 或 loopback http（镜像服务端 validateOAuthSettings）
             const resourceUrl = form.resourceMetadataUrl.trim()
-            if (resourceUrl !== '') {
-                const res = URL.canParse(resourceUrl) ? new URL(resourceUrl) : undefined
-                if (
-                    !res ||
-                    !(res.protocol === 'https:' || (res.protocol === 'http:' && isLoopbackHostname(res.hostname)))
-                ) {
-                    errors.push('resourceMetadataUrlInvalid')
-                }
+            if (resourceUrl !== '' && !isValidMetadataUrl(resourceUrl)) {
+                errors.push('resourceMetadataUrlInvalid')
             }
         }
         // http 调优：maxMessageBytes 正整数；重连 initialDelayMs/maxDelayMs 正整数、maxRetries >= 0 整数

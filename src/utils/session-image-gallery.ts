@@ -9,6 +9,20 @@ const galleryMarkdown = new MarkdownIt({ linkify: true, breaks: true })
 const MARKDOWN_IMAGE_CACHE_MAX = 500
 const markdownImageCache = new Map<string, string[]>()
 
+/** 定长双 32-bit FNV-1a + length 指纹 Key：避免 500 篇整段长 Markdown 原文挂在模块级 Map key 上长期阻断 GC。 */
+const fingerprintMarkdownText = (text: string): string => {
+    let h1 = 0x811c9dc5
+    let h2 = 0x050c5d1f
+    for (let i = 0; i < text.length; i++) {
+        const c = text.charCodeAt(i)
+        h1 ^= c
+        h1 = Math.imul(h1, 0x01000193)
+        h2 ^= (c + i) & 0xffff
+        h2 = Math.imul(h2, 0x01000193)
+    }
+    return `${text.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`
+}
+
 type MarkdownTokenLike = {
     type: string
     content: string
@@ -20,11 +34,12 @@ const extractMarkdownImageSources = (text: string, writeCache = true): string[] 
     // Markdown 图片语法（含 carousel 块与引用式图片）均包含 '!['，无此标记可安全跳过完整 AST 解析
     if (!text || !text.includes('![')) return []
 
-    const cached = markdownImageCache.get(text)
+    const cacheKey = fingerprintMarkdownText(text)
+    const cached = markdownImageCache.get(cacheKey)
     if (cached) {
         // 刷新 LRU 热度，让当前会话的活跃历史块留在缓存中
-        markdownImageCache.delete(text)
-        markdownImageCache.set(text, cached)
+        markdownImageCache.delete(cacheKey)
+        markdownImageCache.set(cacheKey, cached)
         return cached
     }
 
@@ -48,7 +63,7 @@ const extractMarkdownImageSources = (text: string, writeCache = true): string[] 
             const oldestKey = markdownImageCache.keys().next().value
             if (oldestKey !== undefined) markdownImageCache.delete(oldestKey)
         }
-        markdownImageCache.set(text, sources)
+        markdownImageCache.set(cacheKey, sources)
     }
     return sources
 }

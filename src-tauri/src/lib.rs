@@ -89,6 +89,20 @@ fn sanitize_file_name(file_name: &str) -> Result<String, String> {
 
 #[cfg(desktop)]
 const MAX_CLIPBOARD_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+// 单次 base64 IPC 载荷上限（write_share_cache_file / write_download_chunk 共用）：
+// 对齐 64 MiB 原始字节上限（base64 膨胀 4/3 ≈ 85.3 MiB），下载正常 4 MiB 分块（~5.3 MiB）与
+// 移动端分享图片均有充足余量，同时拦住畸形超大载荷触发解码 OOM。
+const MAX_BASE64_IPC_LEN: usize = 64 * 1024 * 1024 * 4 / 3 + 4;
+
+// 桌面非 macOS 复用进程级持久化 Clipboard（Linux X11/Wayland 剪贴板由写入方托管，
+// 临时 Clipboard drop 后其他应用立即粘贴不到；Windows 同锁串行也避免并发 ClipboardOccupied）。
+// 仅在退出（RunEvent::Exit）或进程结束时清理；CLIPBOARD_EXITED 防止退出竞态期间延迟任务重建实例。
+#[cfg(all(desktop, not(target_os = "macos")))]
+static PERSISTENT_CLIPBOARD: std::sync::Mutex<Option<arboard::Clipboard>> =
+    std::sync::Mutex::new(None);
+#[cfg(all(desktop, not(target_os = "macos")))]
+static CLIPBOARD_EXITED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(desktop)]
 async fn run_clipboard_op<F>(app: tauri::AppHandle, op: F) -> Result<(), String>
@@ -112,9 +126,22 @@ where
     {
         let _ = app;
         tauri::async_runtime::spawn_blocking(move || {
-            arboard::Clipboard::new()
-                .and_then(|mut clipboard| op(&mut clipboard))
-                .map_err(|err| err.to_string())
+            let mut guard = PERSISTENT_CLIPBOARD
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if CLIPBOARD_EXITED.load(std::sync::atomic::Ordering::Acquire) {
+                return Err("application is exiting".to_string());
+            }
+            let clipboard = match guard.as_mut() {
+                Some(cb) => cb,
+                None => guard.insert(arboard::Clipboard::new().map_err(|err| err.to_string())?),
+            };
+            let res = op(clipboard);
+            if res.is_err() {
+                // 底层连接（如 X11/Wayland 会话断连）损坏时丢弃旧实例，下次调用自动重建
+                *guard = None;
+            }
+            res.map_err(|err| err.to_string())
         })
         .await
         .map_err(|err| err.to_string())?
@@ -240,6 +267,13 @@ async fn write_share_cache_file(
 ) -> Result<String, String> {
     // JS 层已消毒，这里再兜底一次防路径穿越（分隔符/盘符前缀/..，见 sanitize_file_name）
     let safe_name = sanitize_file_name(&file_name)?;
+    if base64_data.len() > MAX_BASE64_IPC_LEN {
+        return Err(format!(
+            "share cache payload exceeds max base64 length of {} bytes (got {})",
+            MAX_BASE64_IPC_LEN,
+            base64_data.len()
+        ));
+    }
     tauri::async_runtime::spawn_blocking(move || {
         use base64::Engine as _;
         let bytes = base64::engine::general_purpose::STANDARD
@@ -370,6 +404,13 @@ async fn write_download_chunk(
     base64_data: String,
     append: bool,
 ) -> Result<String, String> {
+    if base64_data.len() > MAX_BASE64_IPC_LEN {
+        return Err(format!(
+            "download chunk exceeds max base64 length of {} bytes (got {})",
+            MAX_BASE64_IPC_LEN,
+            base64_data.len()
+        ));
+    }
     tauri::async_runtime::spawn_blocking(move || {
         use base64::Engine as _;
         use std::io::Write as _;
@@ -534,20 +575,16 @@ fn open_terminal_at(path: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         // open -a Terminal <dir>：Terminal.app 新开窗口并 cd 到该目录。
-        // open 自身是个秒退的 LaunchServices 委托客户端：detach 线程 wait() 回收，
-        // 否则变僵尸进程活到应用退出。
-        match std::process::Command::new("open")
+        // 本函数已在 spawn_blocking 中运行且 open 是秒退的 LaunchServices 客户端，
+        // 直接 .status() 等待并回收，无需额外开线程，且能透传 open 非零退出失败。
+        let status = std::process::Command::new("open")
             .args(["-a", "Terminal", path])
-            .spawn()
-        {
-            Ok(mut child) => {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                Ok(())
-            }
-            Err(err) => Err(err.to_string()),
+            .status()
+            .map_err(|err| err.to_string())?;
+        if !status.success() {
+            return Err(format!("open -a Terminal exited with {status}"));
         }
+        Ok(())
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -628,9 +665,10 @@ pub fn run() {
                                 }
                             }
                         };
-                    let web_dir =
-                        crate::server::resolve_seedagent_dir(resource_dir, "web/index.html")
-                            .map(|d| d.join("web"));
+                    let web_dir = crate::server::resolve_seedagent_dir(resource_dir, |dir| {
+                        dir.join("web").join("index.html").is_file()
+                    })
+                    .map(|d| d.join("web"));
                     let resp = ui::serve_from_web_dir(web_dir.as_deref(), request.uri().path());
                     responder.respond(resp);
                 });
@@ -650,6 +688,8 @@ pub fn run() {
         .plugin(
             tauri_plugin_log::Builder::new()
                 .level(tauri_plugin_log::log::LevelFilter::Info)
+                .max_file_size(5 * 1024 * 1024)
+                .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(2))
                 .build(),
         )
         .plugin(tauri_plugin_websocket::init())
@@ -734,6 +774,7 @@ pub fn run() {
             abort_download,
             open_in_terminal,
             notify::notify_connect,
+            notify::notify_disconnect,
             notify::notify_check,
             server::server_status,
             server::server_restart
@@ -743,6 +784,16 @@ pub fn run() {
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 server::shutdown(app);
+                #[cfg(all(desktop, not(target_os = "macos")))]
+                {
+                    // arboard 文档要求进程退出前显式 drop 持久化 Clipboard 实例；
+                    // 锁内置 CLIPBOARD_EXITED 防止退出竞态期间延迟任务重建实例
+                    let mut guard = PERSISTENT_CLIPBOARD
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    CLIPBOARD_EXITED.store(true, std::sync::atomic::Ordering::Release);
+                    let _ = guard.take();
+                }
             }
         });
 }

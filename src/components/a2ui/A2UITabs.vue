@@ -3,13 +3,14 @@
  * A2UI Tabs 组件
  * 使用 DaisyUI tabs
  */
-import { computed, inject, ref } from 'vue'
-import type { A2UIComponent, DynamicString } from './types'
+import { computed, ref } from 'vue'
+import type { A2UIComponent } from './types'
+import { useA2UIContext } from './context'
 import A2UINode from './A2UINode.vue'
 
 const props = defineProps<{ comp: A2UIComponent }>()
 
-const resolveString = inject<(v: DynamicString) => string>('a2ui-resolve-string')!
+const { resolveString } = useA2UIContext()
 
 const tabs = computed(() => {
   return (props.comp.tabs || []).map((tab: any, index: number) => ({

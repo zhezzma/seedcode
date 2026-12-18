@@ -3,15 +3,15 @@
  * A2UI Button 组件
  * 支持 default/primary/borderless 变体和 Action 触发
  */
-import { computed, inject, type Ref } from 'vue'
-import type { A2UIComponent, Action } from './types'
+import { computed } from 'vue'
+import type { A2UIComponent } from './types'
 import { evaluateChecks } from '../../composables/useA2UIState'
+import { useA2UIContext } from './context'
 import A2UINode from './A2UINode.vue'
 
 const props = defineProps<{ comp: A2UIComponent }>()
 
-const handleAction = inject<(action: Action, sourceComponentId: string) => void>('a2ui-handle-action')!
-const dataModelRef = inject<Ref<Record<string, any>>>('a2ui-data-model')!
+const { handleAction, dataModelRef } = useA2UIContext()
 
 const variant = computed(() => props.comp.variant || 'default')
 

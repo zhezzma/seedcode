@@ -13,8 +13,6 @@ interface TauriWebSocketConnection {
 export class QwenTTS implements PcmTTSEngine {
     readonly streamFormat = 'pcm' as const
 
-    constructor() { }
-
     private getApiKey(): string {
         const store = useUiSettingsStore()
         return store.getTtsConfig('qwen').token
@@ -160,11 +158,11 @@ export class QwenTTS implements PcmTTSEngine {
 
         armSessionTimeout()
 
+        let eventSeq = 0
         const sendEvent = async (event: any) => {
             if (ws && !finished && !signal?.aborted) {
                 try {
-                    // Add event_id as per example
-                    event.event_id = `event_${Date.now()}`
+                    event.event_id = `event_${++eventSeq}`
                     await ws.send(JSON.stringify(event))
                 } catch (e) {
                     if (!finished && !signal?.aborted) {
@@ -197,8 +195,6 @@ export class QwenTTS implements PcmTTSEngine {
                                 const data = base64ToUint8Array(b64)
                                 callbacks.onChunk(data)
                             }
-                        } else if (type === 'response.done') {
-                            // Response finished
                         } else if (type === 'session.finished') {
                             succeed()
                         }

@@ -107,8 +107,11 @@ test('WorkspaceTabGit: 装配 RepoSelector + GitCommitBar + StatusGroup + Histor
     assert.match(src, /onDiscardAllChanges/, 'must expose discard-all for merged Changes group')
     // 反面锁定：合并后不应再出现 untracked 专用的 handler
     assert.doesNotMatch(src, /onDiscardAllUntracked/, 'untracked-only handler removed after merge')
-    // 行右键菜单工厂 & 声明式行内动作（仅点击时按需触发 buildGitInlineActions，不在 v-for 逐行分配闭包）
+    // 行右键菜单工厂 & 声明式行内动作（仅点击时按稳定 key 分发，不在 v-for 逐行分配闭包、不按 i18n 译文反查）
     assert.match(src, /buildGitFileMenuItems/, 'must use buildGitFileMenuItems for per-row menus')
+    assert.match(src, /buildGitInlineActionDescriptors/, 'must build declarative inline actions via single-source factory')
+    assert.doesNotMatch(src, /\.find\(\(a\)\s*=>\s*a\.label\s*===\s*label\)/, 'must NOT look up inline actions by translated label')
+    assert.match(src, /\.find\(\(a\)\s*=>\s*a\.key\s*===\s*key\)/, 'must dispatch inline actions by stable key')
     assert.match(src, /:inline-actions="stagedInlineActions"/, 'staged StatusGroup must use static inlineActions descriptor')
     assert.match(src, /:inline-actions="unstagedInlineActions"/, 'unstaged StatusGroup must use static inlineActions descriptor')
 })
@@ -171,6 +174,9 @@ test('CollapsibleSection: header + body + maxHeight + count + actions slot', () 
         /<button[^>]+@click="onHeaderClick"[\s\S]*?<\/button>\s*<div[^>]+v-if="\$slots\.actions"/,
         'actions slot must be a sibling of the toggle button, not a child',
     )
+    // 触摸/系统中断拖动时必须由 pointercancel 清理监听与全局光标
+    assert.match(src, /addEventListener\('pointercancel', onPointerCancel\)/, 'must listen to pointercancel during resize drag')
+    assert.match(src, /removeEventListener\('pointercancel', onPointerCancel\)/, 'must detach pointercancel listener on end/unmount')
 })
 
 test('FileTreeNode (scope=agent): 合并 AgentFileTreeNode，走 useAgentFiles 且不渲染 git 徽章', () => {
@@ -185,7 +191,9 @@ test('FileTreeNode (scope=agent): 合并 AgentFileTreeNode，走 useAgentFiles �
 
 test('RepoSelector: 显示分支徽章 + ahead/behind + dropdown', () => {
     const src = read('src/components/workspace/git/RepoSelector.vue')
-    assert.match(src, /["' ]relative["' ]/i, 'should use a dropdown anchor (relative position) for repo selection')
+    // sticky 本身即为绝对定位后代提供包含块，不再与 relative 冲突叠写
+    assert.match(src, /["' ]sticky["' ]/i, 'should use sticky positioning (which also establishes containing block for dropdown)')
+    assert.doesNotMatch(src, /class="[^"]*\brelative\b[^"]*\bsticky\b|class="[^"]*\bsticky\b[^"]*\brelative\b/, 'must not combine conflicting relative + sticky classes')
     assert.match(src, /absolute/i, 'dropdown menu must be absolutely positioned')
     assert.match(src, /ahead/, 'should show ahead count')
     assert.match(src, /behind/, 'should show behind count')
@@ -387,6 +395,9 @@ test('WorkspaceFileView: save()/loadText()/getContent()/togglePreview() 竞态�
 test('MarkdownRenderer: cancelScheduledRender 守卫 cancelAnimationFrame 并始终归零句柄', () => {
     const src = read('src/components/chat/MarkdownRenderer.vue')
     assert.match(src, /if \(pendingRenderRafId !== null\) \{\s*if \(typeof cancelAnimationFrame === 'function'\) \{\s*cancelAnimationFrame\(pendingRenderRafId\)\s*\}\s*pendingRenderRafId = null/)
+    // LRU 驱逐前保活当前灯箱正在展示的 lightboxSrc，防止被提前 revoke 导致 Failed to fetch
+    assert.match(src, /const activeLightboxSrc = useMediaPreview\(\)\.lightboxSrc\.value/)
+    assert.match(src, /oldest\[1\] === activeLightboxSrc/)
 })
 
 test('WorkspaceFileView: text 模式接受 language prop 并在 loadText 优先使用', () => {
@@ -399,12 +410,12 @@ test('WorkspaceFileView: text 模式接受 language prop 并在 loadText 优先�
     assert.match(src, /resolveLanguageId/, 'must resolve fence label via shared resolveLanguageId')
 })
 
-test('monaco-languages & monaco-setup: 导出 resolveLanguageId（代码块语言标签 → monaco id，未知回退 plaintext）', async () => {
+test('monaco-languages & monaco-setup: 导出 resolveLanguageId（代码块语言标签 → monaco id，未知回退 plaintext）且 monaco-setup 不再 re-export monaco-languages', async () => {
     const langSrc = read('src/components/workspace/monaco-languages.ts')
     assert.match(langSrc, /export function resolveLanguageId/, 'monaco-languages must export resolveLanguageId')
     assert.match(langSrc, /plaintext/, 'must fall back to plaintext for unknown labels')
     const setupSrc = read('src/components/workspace/monaco-setup.ts')
-    assert.match(setupSrc, /export\s*\{[\s\S]*?resolveLanguageId[\s\S]*?\}\s*from\s*'\.\/monaco-languages'/, 'monaco-setup must re-export resolveLanguageId')
+    assert.doesNotMatch(setupSrc, /from\s*'\.\/monaco-languages'/, 'monaco-setup must NOT re-export monaco-languages (avoid pulling 2MB Monaco into initial bundle)')
     assert.match(setupSrc, /typescriptDefaults\.setDiagnosticsOptions\(\{\s*noSemanticValidation:\s*true\s*\}\)/, 'monaco-setup must disable TS semantic validation')
     assert.match(setupSrc, /javascriptDefaults\.setDiagnosticsOptions\(\{\s*noSemanticValidation:\s*true\s*\}\)/, 'monaco-setup must disable JS semantic validation')
     assert.doesNotMatch(langSrc, /\bimport\b[\s\S]*?monaco-setup/, 'monaco-languages must NEVER import monaco-setup')
@@ -612,23 +623,39 @@ test('useWorkspaceRefresh: refreshAll 快照 agentId + 手动刷新带 refresh=1
     assert.match(src, /const stale = \(\) => !!getLiveAgentId && getLiveAgentId\(\) !== agentId/,
         'refreshAll must detect agent switch via stale()')
     assert.match(src, /refresh: true/, 'manual refresh must ask server to fetch upstream')
-    // 树重展开 Promise.all 之后也必须复查：期间切 agent 时 agentFiles 已被
+    // 树重展开 runWithConcurrency 之后也必须复查：期间切 agent 时 agentFiles 已被
     // ensureAgent(reset) 归属新 agent，新 tab 的 immediate watch 已建好在飞占位；
-    // 继续走 agentFiles.refresh() 会无条件清掉新 agent 的占位，而 loadPath(旧
-    // agent) 被归属守护 no-op，无人重拉 → Agent Files 区卡死空白
+    // 继续走 agentFiles.pruneCollapsed() / loadPath 会误动新 agent 状态
     // 源码为 CRLF 行尾：归一化后再做位置断言
     const norm = src.replace(/\r\n/g, '\n')
-    const iAll = norm.indexOf('await runWithConcurrency(expandedPaths')
+    const iAll = norm.indexOf('await runWithConcurrency(\n                    expandedPaths')
     const iRecheck = norm.indexOf('if (stale()) return', iAll)
-    // 带换行匹配真实调用语句（本测试上方源码注释里也提到了 agentFiles.refresh()）
-    const iAgentRefresh = norm.indexOf('agentFiles.refresh()\n', iAll)
+    const iAgentPrune = norm.indexOf('agentFiles.pruneCollapsed(agentId)\n', iAll)
     assert.ok(iAll !== -1, 'refresh must re-expand tree paths via concurrency pool')
-    assert.ok(iRecheck !== -1 && iAgentRefresh !== -1 && iRecheck < iAgentRefresh,
-        'refresh must re-check agent ownership after tree re-expand await, BEFORE agentFiles.refresh() wipes new agent placeholder')
+    assert.ok(iRecheck !== -1 && iAgentPrune !== -1 && iRecheck < iAgentPrune,
+        'refresh must re-check agent ownership after tree re-expand await, BEFORE agentFiles refresh touches new agent state')
+    assert.match(norm, /tree\.pruneCollapsed\(agentId\)/, 'tree.pruneCollapsed must pass agentId for ownership guard')
+    // 并发两次 refreshAll 时 isRefreshing 由引用计数守护，先结束者不得提前复位
+    assert.match(src, /inFlightCount/, 'isRefreshing must use inFlightCount ref-counting for concurrent refreshAll')
     // 调用方必须接线 live getter（等价于旧实现的 props.agentId !== agentId 实时比较）
     const panelSrc = read('src/components/workspace/WorkspacePanel.vue')
     assert.match(panelSrc, /refreshAll\(props\.agentId, \(\) => props\.agentId\)/,
         'panel must wire live agent getter so refresh bails out on agent switch')
+    // 根目录右键新建/上传复用局部精准刷新，不走整树 refreshAll
+    assert.match(panelSrc, /async function onMutatedWorkspaceRoot\(parent: string\)/,
+        'panel root context menu mutations should use targeted root reload')
+    // 共享工作区改绑清理 helper（供 AgentOverview 等调用方复用）
+    assert.match(src, /export function resetWorkspaceStateForAgent/,
+        'useWorkspaceRefresh must export shared resetWorkspaceStateForAgent helper')
+    // SWR 刷新无闪白：有缓存时仅后台刷新不销毁树节点、子节点也不插入 loading... 引起整树抖动
+    const filesSrc = read('src/components/workspace/WorkspaceTabFiles.vue')
+    assert.match(filesSrc, /v-if="tree\.isLoading\(''\) && !rootResult"/,
+        'WorkspaceTabFiles must only show root loading spinner when no cached rootResult')
+    assert.match(filesSrc, /v-if="agentFiles\.isLoading\(''\) && !agentRootResult"/,
+        'WorkspaceTabFiles must only show agent root loading spinner when no cached agentRootResult')
+    const nodeSrc = read('src/components/workspace/FileTreeNode.vue')
+    assert.match(nodeSrc, /v-if="entry\.type === 'dir' && expanded && isLoadingChildren && !cachedResult"/,
+        'FileTreeNode must only show loading... row when no cached result exists (avoid SWR jitter)')
 })
 
 test('WorkspaceViewer: close 等待保存落地后再走丢弃确认', () => {
@@ -672,17 +699,28 @@ test('HomeView: PC panel 与 drawer panel 双实例互斥', () => {
     assert.match(src, /if \(open && isMobile\.value\) mobilePanelMounted\.value = true/, 'drawer lazy-mount must be gated by isMobile')
 })
 
-test('AgentOverview: 改绑 workspace 后失效三个 workspace store + 清仓库选择 + 关 viewer', () => {
-    const src = read('src/components/agents/tabs/AgentOverview.vue')
-    assert.match(src, /onWorkspaceUpdated[\s\S]*?wsGit\.reset\(\)/, 'must reset git store on rebind')
-    assert.match(src, /wsTree\.reset\(\)/, 'must reset tree store on rebind')
-    assert.match(src, /wsAgentFiles\.reset\(\)/, 'must reset agent-files store on rebind')
-    assert.match(src, /clearRepoForAgent\(id\)/, 'must clear remembered repo selection on rebind')
-    // viewer 是全局单槽：改绑后同相对路径指向新 workspace 的另一个文件，
-    // 不关闭的话保存会写错地方
-    assert.match(src, /onWorkspaceUpdated[\s\S]*?wsViewer\.close\(\)/, 'must close viewer on rebind (same rel-path would hit new workspace)')
-    // PERF-19：清工具卡与扩展共享的 workspace root / repos 路径缓存
-    assert.match(src, /onWorkspaceUpdated[\s\S]*?clearWorkspacePathCaches\(\)/, 'must clear shared workspace path caches on rebind')
+test('AgentOverview & AgentDetail: 改绑 workspace 后通过 resetWorkspaceStateForAgent 完成 6 步清理', () => {
+    const overviewSrc = read('src/components/agents/tabs/AgentOverview.vue')
+    const detailSrc = read('src/components/agents/AgentDetail.vue')
+    const refreshSrc = read('src/composables/useWorkspaceRefresh.ts')
+
+    assert.match(overviewSrc, /onWorkspaceUpdated[\s\S]*?resetWorkspaceStateForAgent\(props\.agent\.id/, 'AgentOverview must delegate rebind cleanup to resetWorkspaceStateForAgent')
+    assert.match(overviewSrc, /onDirtyViewer:\s*\(path\)\s*=>\s*toast\.warning\(t\('workspace\.discardedDirty'/, 'AgentOverview must pass onDirtyViewer warning callback')
+    assert.doesNotMatch(overviewSrc, /useWorkspaceTree|useWorkspaceGit|useAgentFiles|useWorkspaceViewer|useWorkspacePanel|clearWorkspacePathCaches/, 'AgentOverview must not duplicate store/cache cleanup imports')
+
+    assert.match(detailSrc, /resetWorkspaceStateForAgent\(next\.id/, 'AgentDetail must also delegate workspace rebind cleanup to resetWorkspaceStateForAgent')
+
+    const fnMatch = refreshSrc.match(/export function resetWorkspaceStateForAgent[\s\S]*?\n\}/)
+    assert.ok(fnMatch, 'useWorkspaceRefresh must define resetWorkspaceStateForAgent')
+    const fnBody = fnMatch[0]
+    // 6 步清理：1) 关 viewer（含 dirty 提示） 2) git.reset 3) tree.reset 4) agentFiles.reset 5) clearRepoForAgent 6) clearWorkspacePathCaches
+    assert.match(fnBody, /viewer\.close\(\)/, 'resetWorkspaceStateForAgent must close global viewer')
+    assert.match(fnBody, /opts\?\.onDirtyViewer\?\.\(viewer\.dirty\.value\.path\)/, 'resetWorkspaceStateForAgent must notify dirty viewer before closing')
+    assert.match(fnBody, /if \(git\.currentAgentId === agentId\) git\.reset\(\)/, 'resetWorkspaceStateForAgent must reset git store')
+    assert.match(fnBody, /if \(tree\.currentAgentId === agentId\) tree\.reset\(\)/, 'resetWorkspaceStateForAgent must reset tree store')
+    assert.match(fnBody, /if \(agentFiles\.currentAgentId === agentId\) agentFiles\.reset\(\)/, 'resetWorkspaceStateForAgent must reset agent-files store')
+    assert.match(fnBody, /panel\.clearRepoForAgent\(agentId\)/, 'resetWorkspaceStateForAgent must clear remembered repo selection')
+    assert.match(fnBody, /clearWorkspacePathCaches\(\)/, 'resetWorkspaceStateForAgent must clear shared workspace path caches')
 })
 
 // ── 三轮审核回归点（store 守护强化 + useConfirm 单槽语义）──

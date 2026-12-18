@@ -30,7 +30,6 @@ import { i18n } from '../i18n'
 
 // Shared state
 const currentReadingMsgId = ref<string | null>(null)
-const currentAudio = ref<HTMLAudioElement | { pause: () => void, removeAttribute: () => void } | null>(null)
 let playbackSessionId = 0
 let activeAbortController: AbortController | null = null
 let activeCleanup: (() => void) | null = null
@@ -73,29 +72,11 @@ const stopPlayback = () => {
         }
     }
 
-    const audio = currentAudio.value
-    if (audio) {
-        try {
-            audio.pause()
-            if ('removeAttribute' in audio) {
-                audio.removeAttribute('src')
-            }
-        } catch (e) {
-            console.error('[TTS] Error stopping audio:', e)
-        }
-        currentAudio.value = null
-    }
-
     closeAudioContext(activeAudioContext)
 
     currentReadingMsgId.value = null
     releaseAudioControl(stopPlayback)
 }
-
-/**
- * Check if a message is currently being read
- */
-const isReading = (msgId: string) => currentReadingMsgId.value === msgId
 
 /**
  * Read text aloud using the appropriate TTS engine
@@ -131,12 +112,12 @@ const readAloud = async (msgId: string, text: string) => {
 
         // Split text if too long
         const chunks = splitText(cleaned)
+        const tts: TTSEngine = createTTSEngine()
 
         for (const chunk of chunks) {
             // Check if we were stopped/interrupted during previous chunk
             if (currentReadingMsgId.value !== msgId || playbackSessionId !== sessionId || abortController.signal.aborted) break
 
-            const tts: TTSEngine = createTTSEngine()
             if (tts.streamFormat === 'pcm') {
                 if (!sessionAudioContext || sessionAudioContext.state === 'closed') {
                     sessionAudioContext = new AudioContext({ sampleRate: 24000 })
@@ -180,39 +161,18 @@ const readAloud = async (msgId: string, text: string) => {
  * Play audio using MediaSource Extensions (streaming)
  */
 const playWithMSE = (
-    engine: CompressedTTSEngine,
+    tts: CompressedTTSEngine,
     text: string,
     _msgId: string,
     sessionId: number,
     signal: AbortSignal
 ): Promise<void> => {
     let fatalError: unknown = null
-    const tts: CompressedTTSEngine = {
-        streamFormat: engine.streamFormat,
-        ttsPromise: (t, s) => engine.ttsPromise(t, s),
-        stream: (t, callbacks, s) => engine.stream(t, {
-            ...callbacks,
-            onError: (err) => {
-                if (isEdgeTtsTauriOnlyError(err)) {
-                    fatalError = err
-                }
-                callbacks.onError(err)
-            },
-        }, s).catch((err) => {
-            if (isEdgeTtsTauriOnlyError(err)) {
-                fatalError = err
-            }
-            throw err
-        }),
-    }
     return playStreamWithMSE(tts, text, signal, {
         isActive: () => playbackSessionId === sessionId,
-        onAudioReady: (audio) => {
-            currentAudio.value = audio
-        },
-        onAudioDispose: (audio) => {
-            if (currentAudio.value === audio) {
-                currentAudio.value = null
+        onError: (err) => {
+            if (isEdgeTtsTauriOnlyError(err)) {
+                fatalError = err
             }
         },
         onRegisterCleanup: (cleanup) => {
@@ -281,25 +241,13 @@ const playWithPCM = (
             }
             activeSources.clear()
 
-            if (currentAudio.value === pcmAudioHandle) {
-                currentAudio.value = null
-            }
-
             if (activeCleanup === cleanup) {
                 activeCleanup = null
             }
             resolve()
         }
 
-        const pcmAudioHandle = {
-            pause: () => {
-                cleanup()
-            },
-            removeAttribute: () => { },
-        }
-
         activeCleanup = cleanup
-        currentAudio.value = pcmAudioHandle
 
         if (chunkController.signal.aborted || playbackSessionId !== sessionId) {
             cleanup()
@@ -330,6 +278,10 @@ const playWithPCM = (
                 activeSources.add(source)
                 source.onended = () => {
                     activeSources.delete(source)
+                    source.onended = null
+                    try {
+                        source.disconnect()
+                    } catch { }
                 }
 
                 const currentTime = ctx.currentTime
@@ -405,9 +357,6 @@ const playWithBlob = (
                     audio.pause()
                     audio.removeAttribute('src')
                 } catch { }
-                if (currentAudio.value === audio) {
-                    currentAudio.value = null
-                }
                 audio = null
             }
 
@@ -444,8 +393,6 @@ const playWithBlob = (
 
             url = URL.createObjectURL(blob)
             audio = new Audio(url)
-            // Assign to global currentAudio
-            currentAudio.value = audio
 
             audio.onended = cleanup
             audio.onerror = cleanup
@@ -470,8 +417,6 @@ const playWithBlob = (
 export function useTTS() {
     return {
         currentReadingMsgId,
-        currentAudio,
-        isReading,
         readAloud,
         stopPlayback
     }

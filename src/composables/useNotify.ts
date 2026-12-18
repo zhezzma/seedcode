@@ -1,7 +1,6 @@
 import { useToast } from './useToast'
 import router from '../router'
 import { isTauri, onServerMessage, type WsMessage } from './notify-server-connection'
-import { onNotificationClicked } from '@choochmeque/tauri-plugin-notifications-api'
 import { markNotificationNavigation } from './useNotificationReloadGuard'
 
 /**
@@ -60,6 +59,7 @@ const initNotificationClickNavigation = async () => {
 
     try {
         // set_click_listener_active 由插件内部触发：冷启动时补发 pending 点击
+        const { onNotificationClicked } = await import('@choochmeque/tauri-plugin-notifications-api')
         await onNotificationClicked((data) => {
             void restoreMainWindow()
             navigateToSession(String(data?.data?.sessionKey || ''))

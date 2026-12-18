@@ -171,16 +171,6 @@ defineExpose({
                     <ArrowPathIcon class="h-5 w-5" />
                 </button>
 
-                <!-- <button @click="createNewSession" class="btn btn-ghost btn-circle btn-xs lg:hidden"
-                    :title="$t('chat.newChat')">
-                    <PlusIcon class="h-5 w-5" />
-                </button> -->
-
-
-
-                <!-- PC -->
-
-
                 <!-- PC 与移动端共用 -->
 
                 <!-- Session tree（仅移动端：桌面端用左侧 SessionTreeRail；群会话隐藏——

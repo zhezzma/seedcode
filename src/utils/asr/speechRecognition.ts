@@ -7,45 +7,38 @@ import { VoiceGatewayASRService } from './voice-gateway.ts';
 export class SpeechRecognitionService {
     private audioProcessor: AudioProcessor;
     private currentEngine: ASREngine | null = null;
+    private isStarting: boolean = false;
     private isRunning: boolean = false;
     private startSeq: number = 0;
-
-    static resolveEngineType(engineType: string | null | undefined): 'fun-asr' | 'voice-gateway' {
-        if (engineType === 'voice-gateway') {
-            return 'voice-gateway';
-        }
-
-        if (engineType && engineType !== 'fun-asr') {
-            console.warn(`Unknown ASR engine: ${engineType}, defaulting to FunASR`);
-        }
-
-        return 'fun-asr';
-    }
 
     constructor() {
         this.audioProcessor = new AudioProcessor();
     }
 
     private createEngine(engineType: string | null | undefined): ASREngine {
-        switch (SpeechRecognitionService.resolveEngineType(engineType)) {
-            case 'voice-gateway':
-                return new VoiceGatewayASRService();
-            case 'fun-asr':
-            default:
-                return new FunASRService();
+        if (engineType === 'voice-gateway') {
+            return new VoiceGatewayASRService();
         }
+        if (engineType && engineType !== 'fun-asr') {
+            console.warn(`Unknown ASR engine: ${engineType}, defaulting to FunASR`);
+        }
+        return new FunASRService();
     }
 
     /**
      * Start speech recognition (mic + ASR together)
      */
-    async start(onResult: (text: string, isFinal: boolean) => void): Promise<void> {
-        if (this.isRunning) {
-            console.warn('Speech recognition is already running.');
+    async start(
+        onResult: (text: string, isFinal: boolean) => void,
+        onError?: (error: Error) => void,
+    ): Promise<void> {
+        if (this.isRunning || this.isStarting) {
+            console.warn('Speech recognition is already running or starting.');
             return;
         }
 
         const seq = ++this.startSeq;
+        this.isStarting = true;
         const store = useUiSettingsStore();
 
         try {
@@ -65,7 +58,14 @@ export class SpeechRecognitionService {
             this.currentEngine = engine;
 
             // Start Engine after microphone is ready.
-            await engine.start(onResult);
+            const runtimeErrorHandler = (error: Error) => {
+                if (this.startSeq !== seq || this.currentEngine !== engine) {
+                    return;
+                }
+                void this.stop();
+                onError?.(error);
+            };
+            await engine.start(onResult, runtimeErrorHandler);
             if (this.startSeq !== seq || this.currentEngine !== engine) {
                 return;
             }
@@ -76,20 +76,21 @@ export class SpeechRecognitionService {
                 return;
             }
             console.error('Failed to start speech recognition:', error);
-            await this.cleanupPartialStart();
+            this.isRunning = false;
+            await this.cleanupResources();
             throw error;
+        } finally {
+            if (this.startSeq === seq) {
+                this.isStarting = false;
+            }
         }
     }
 
     async stop(): Promise<void> {
         this.startSeq++;
-        if (!this.isRunning && !this.currentEngine) return;
+        if (!this.isRunning && !this.isStarting && !this.currentEngine) return;
 
-        this.isRunning = false;
-        await this.cleanupResources();
-    }
-
-    private async cleanupPartialStart(): Promise<void> {
+        this.isStarting = false;
         this.isRunning = false;
         await this.cleanupResources();
     }

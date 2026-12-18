@@ -59,6 +59,12 @@ function clampHeight(h: number): number {
     return Math.min(parentH, Math.max(props.minHeight, Math.min(parentH - RESERVED_ABOVE, h)))
 }
 
+function detachResizeListeners() {
+    document.removeEventListener('pointermove', onPointerMove)
+    document.removeEventListener('pointerup', onPointerUp)
+    document.removeEventListener('pointercancel', onPointerCancel)
+}
+
 // pointer 事件（鼠标 + 触屏统一）：拖动开始才挂全局监听，结束即卸——不拖动的
 // section（resizable=false / 未展开）零全局监听开销，也不会因错过 pointerup 悬挂
 function onResizePointerDown(e: PointerEvent) {
@@ -68,6 +74,7 @@ function onResizePointerDown(e: PointerEvent) {
     document.body.style.cursor = 'row-resize'
     document.addEventListener('pointermove', onPointerMove)
     document.addEventListener('pointerup', onPointerUp)
+    document.addEventListener('pointercancel', onPointerCancel)
     // 捕获到 handle：拖动中移出窗口/快速甩动时 pointerup 也必达（否则悬挂拖动态）
     try { (e.currentTarget as HTMLElement)?.setPointerCapture?.(e.pointerId) } catch { /* 已释放时忽略 */ }
     e.preventDefault()
@@ -82,9 +89,14 @@ function onPointerUp() {
     const h = dragHeight.value
     dragHeight.value = null
     document.body.style.cursor = ''
-    document.removeEventListener('pointermove', onPointerMove)
-    document.removeEventListener('pointerup', onPointerUp)
+    detachResizeListeners()
     if (h !== dragStartHeight) emit('resize', h)
+}
+function onPointerCancel() {
+    if (dragHeight.value === null) return
+    dragHeight.value = null
+    document.body.style.cursor = ''
+    detachResizeListeners()
 }
 
 function onHeaderClick() {
@@ -93,8 +105,7 @@ function onHeaderClick() {
 
 onUnmounted(() => {
     // mid-drag 时组件被卸载（切 tab / 关面板）：残留监听与全局光标一并清理
-    document.removeEventListener('pointermove', onPointerMove)
-    document.removeEventListener('pointerup', onPointerUp)
+    detachResizeListeners()
     document.body.style.cursor = ''
 })
 </script>

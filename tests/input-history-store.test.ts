@@ -472,3 +472,35 @@ test('legacy unordered storage without order metadata automatically reconciles o
     assert.deepEqual(store.historyOrder, ['legacy-a', 'legacy-b'])
     assert.deepEqual(store.draftOrder, ['legacy-a', 'legacy-b'])
 })
+
+test('truncates oversized history entries and caps total persisted history budget', async () => {
+    const store = await createStore()
+    const {
+        INPUT_HISTORY_ENTRY_MAX_LENGTH,
+        INPUT_HISTORY_TOTAL_MAX_LENGTH,
+        INPUT_DRAFTS_TOTAL_MAX_LENGTH,
+        INPUT_DRAFT_ATTACHMENTS_TOTAL_MAX_LENGTH,
+    } = await import('../src/stores/inputHistory.ts')
+
+    // 三类持久化总预算合计在 5MB 配额内留有余量
+    assert.ok(
+        INPUT_HISTORY_TOTAL_MAX_LENGTH + INPUT_DRAFTS_TOTAL_MAX_LENGTH + INPUT_DRAFT_ATTACHMENTS_TOTAL_MAX_LENGTH <= 4.5 * 1024 * 1024,
+    )
+
+    store.pushHistory('session-long', 'a'.repeat(INPUT_HISTORY_ENTRY_MAX_LENGTH + 500))
+    assert.equal(store.getHistory('session-long')[0].length, INPUT_HISTORY_ENTRY_MAX_LENGTH)
+
+    // 写入多会话长历史超出总预算时，从最早会话开始仅在落盘中淘汰，内存仍保留且当前写入受保护
+    for (let s = 0; s < 10; s++) {
+        for (let i = 0; i < 40; i++) {
+            store.pushHistory(`budget-${s}`, `${s}-${i}-${'x'.repeat(INPUT_HISTORY_ENTRY_MAX_LENGTH)}`)
+        }
+    }
+
+    const persistedRaw = storage.getItem('seedcode_input_history')!
+    assert.ok(persistedRaw.length <= INPUT_HISTORY_TOTAL_MAX_LENGTH)
+    const persisted = JSON.parse(persistedRaw)
+    assert.equal('session-long' in persisted, false, 'oldest session should be evicted from disk')
+    assert.equal('budget-9' in persisted, true, 'latest protected session must remain persisted')
+    assert.equal(store.getHistory('session-long').length, 1, 'evicted session remains in memory')
+})

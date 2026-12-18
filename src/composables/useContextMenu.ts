@@ -47,7 +47,8 @@ const _methods = {
     /** 鼠标右键场景：用 clientX/clientY。triggerEl 设为当前 activeElement，
      *  菜单关闭后焦点返回。 */
     openAt(items: ContextMenuItem[], pos: { x: number; y: number }) {
-        state.items = items
+        // markRaw：ContextMenuItem 含 heroicon 组件与闭包，不需要深层 reactive 代理
+        state.items = markRaw(items)
         state.x = pos.x
         state.y = pos.y
         // 仅当 HTMLElement 全局可用且当前 activeElement 是元素时记录。
@@ -64,7 +65,7 @@ const _methods = {
      *  继续微调到“菜单右下角贴近视口右下”，这是预期行为。 */
     openAtElement(items: ContextMenuItem[], el: HTMLElement) {
         const rect = el.getBoundingClientRect()
-        state.items = items
+        state.items = markRaw(items)
         state.x = rect.right
         state.y = rect.bottom + 4
         // markRaw：避免 DOM 元素被转成响应式 proxy，使调用方能拿到原始引用
@@ -81,6 +82,7 @@ const _methods = {
         if (
             trigger
             && typeof document !== 'undefined'
+            && typeof document.contains === 'function'
             && document.contains(trigger)
             && typeof trigger.focus === 'function'
         ) {

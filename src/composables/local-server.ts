@@ -6,8 +6,10 @@
 import { effectScope, reactive, watch, type EffectScope } from 'vue'
 import { useUiSettingsStore, LOCAL_GATEWAY_ID } from '../stores/setting.ts'
 import { gatewaySwitchTargetUrl } from '../utils/route-helpers'
-import { isTauri } from './notify-server-connection'
+import { isTauri as detectTauri } from '../utils/environment.ts'
 import { clearExtensionEventCache } from './extension-events'
+
+const isTauri = detectTauri()
 
 export interface ServerStatus {
     bundled: boolean
@@ -167,18 +169,20 @@ export function ensureLocalServerLoaded(): Promise<void> {
         return Promise.resolve()
     }
     loadPromise = (async () => {
+        let unlisten: (() => void) | null = null
         try {
             const { invoke } = await import('@tauri-apps/api/core')
             const { listen } = await import('@tauri-apps/api/event')
-            await listen<WireServerStatus>('server://status', (event) => {
+            unlisten = await listen<WireServerStatus>('server://status', (event) => {
                 applyStatus(mapWireStatus(event.payload))
             })
             const initial = await invoke<WireServerStatus>('server_status')
             applyStatus(mapWireStatus(initial))
             loaded = true
         } catch (e) {
+            unlisten?.()
+            loadPromise = null
             console.error('[local-server] failed to load status:', e)
-            loaded = true
         }
     })()
     return loadPromise

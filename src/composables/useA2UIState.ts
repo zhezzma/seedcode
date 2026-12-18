@@ -23,7 +23,16 @@ import type {
 // 必须被所有写入方（含 useA2UISurfaces 的 updateDataModel 活路径）共用，
 // 不得在本文件内另起炉灶（详见代码审核 #2）。
 import { getByPath, setByPath } from '../utils/json-pointer.ts'
+import { openExternalLink } from '../utils/external-link.ts'
 export { getByPath, setByPath }
+
+let cachedPluralRules: Intl.PluralRules | null = null
+function getPluralRules(): Intl.PluralRules {
+  if (!cachedPluralRules) {
+    cachedPluralRules = new Intl.PluralRules()
+  }
+  return cachedPluralRules
+}
 
 // ==================== 动态值解析 ====================
 
@@ -265,32 +274,13 @@ export function executeFunctionCall(fn: FunctionCall, dataModel: Record<string, 
     case 'pluralize': {
       const val = Number(resolveArg(args.value))
       if (isNaN(val)) return ''
-      const category = new Intl.PluralRules().select(val)
+      const category = getPluralRules().select(val)
       return resolveArg(args[category]) || resolveArg(args.other) || ''
     }
     case 'openUrl': {
       const url = String(resolveArg(args.url) || '')
       if (!url) return undefined
-      // A2UI 内容来自模型/服务端：仅放行 http(s)，防 javascript: 等 scheme 在应用内执行
-      let parsed: URL
-      try {
-        parsed = new URL(url)
-      } catch {
-        console.warn('[A2UI] openUrl ignored invalid url:', url)
-        return undefined
-      }
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        console.warn('[A2UI] openUrl blocked non-http(s) url:', url)
-        return undefined
-      }
-      // 用 <a target="_blank"> 同路径（WebView 新窗口机制），window.open 在 Tauri WebView 内不可靠
-      const a = document.createElement('a')
-      a.href = url
-      a.target = '_blank'
-      a.rel = 'noopener noreferrer'
-      document.body.appendChild(a)
-      a.click()
-      a.remove()
+      openExternalLink(url)
       return undefined
     }
     default:

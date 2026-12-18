@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useAgentsState } from '../../composables/useAgentsState'
 import { useI18n } from 'vue-i18n'
+import { useToast } from '../../composables/useToast'
 import { PencilIcon, ArrowLeftIcon, Squares2X2Icon, WrenchIcon, PuzzlePieceIcon, DocumentTextIcon } from '@heroicons/vue/24/outline'
 import ViewHeader from '../ViewHeader.vue'
 
@@ -21,6 +22,7 @@ import { areManifestViewsEqual } from '../../extensions/manifest-cache'
 import { resolveLocalizedLabel, type ExtensionUiManifestEntry } from '../../extensions/types'
 import { useUiSettingsStore } from '../../stores/setting'
 import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
+import { resetWorkspaceStateForAgent } from '../../composables/useWorkspaceRefresh'
 
 const props = withDefaults(defineProps<{
     agentId: string
@@ -39,14 +41,18 @@ const emit = defineEmits<{
 
 const agentsState = useAgentsState()
 const { t } = useI18n()
+const toast = useToast()
 const settingsStore = useUiSettingsStore()
 
-
-
-// Get full agent object from agentsState
-const agent = computed(() => {
+// Get raw agent data for editing
+const rawAgentData = computed(() => {
     const list = agentsState.agentsList || []
-    const rawAgent = list.find((a: any) => a.id === props.agentId)
+    return list.find((a: any) => a.id === props.agentId)
+})
+
+// Get full agent object from agentsState（复用 rawAgentData 避免重复 .find()）
+const agent = computed(() => {
+    const rawAgent = rawAgentData.value
     if (!rawAgent) return null
 
     return {
@@ -54,12 +60,6 @@ const agent = computed(() => {
         name: rawAgent.name || rawAgent.id,
         description: (rawAgent as any).description || '',
     }
-})
-
-// Get raw agent data for editing
-const rawAgentData = computed(() => {
-    const list = agentsState.agentsList || []
-    return list.find((a: any) => a.id === props.agentId)
 })
 
 // Tab navigation state
@@ -140,13 +140,40 @@ watch(tabs, (nextTabs) => {
 
 // Edit modal state
 const showEditModal = ref(false)
+let editBaselineWorkspace: { workspaceDir?: string; workspaceDirRaw?: string | null } | null = null
 
 const openEditModal = () => {
+    editBaselineWorkspace = {
+        workspaceDir: rawAgentData.value?.workspaceDir,
+        workspaceDirRaw: rawAgentData.value?.workspaceDirRaw,
+    }
     showEditModal.value = true
 }
 
+const closeEditModal = () => {
+    showEditModal.value = false
+    editBaselineWorkspace = null
+}
+
+watch(() => props.agentId, () => {
+    closeEditModal()
+})
+
 const handleAgentSaved = () => {
-    // AgentFormModal (mode="edit") 调用 updateAgent 已就地更新 agentsState.agentsList[index]，无需重拉全量列表
+    // AgentFormModal (mode="edit") 调用 updateAgent 已就地更新 agentsState.agentsList[index]，无需重拉全量列表；
+    // 若编辑修改/清空了 workspaceDir，同步执行与 AgentOverview.onWorkspaceUpdated 一致的工作区清理。
+    const next = rawAgentData.value
+    const prev = editBaselineWorkspace
+    editBaselineWorkspace = null
+    if (
+        prev
+        && next
+        && (next.workspaceDir !== prev.workspaceDir || next.workspaceDirRaw !== prev.workspaceDirRaw)
+    ) {
+        resetWorkspaceStateForAgent(next.id, {
+            onDirtyViewer: (path) => toast.warning(t('workspace.discardedDirty', { path })),
+        })
+    }
     showEditModal.value = false
 }
 </script>
@@ -253,7 +280,7 @@ const handleAgentSaved = () => {
         </div>
 
         <!-- Edit Agent Modal -->
-        <AgentFormModal v-if="showEditModal" :show="showEditModal" mode="edit" :agent-data="rawAgentData" @close="showEditModal = false"
+        <AgentFormModal v-if="showEditModal" :show="showEditModal" mode="edit" :agent-data="rawAgentData" @close="closeEditModal"
             @saved="handleAgentSaved" />
     </div>
 </template>

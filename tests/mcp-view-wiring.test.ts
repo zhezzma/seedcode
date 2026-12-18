@@ -153,11 +153,18 @@ test('删除确认走 useConfirm，不用原生 window.confirm', () => {
     assert.doesNotMatch(view, /window\.confirm\(/)
 })
 
-test('轮询定时器在 onUnmounted 全清（无泄漏）', () => {
+test('轮询定时器在 onUnmounted 全清（无泄漏），到达 15 分钟上限时执行最后一次状态拉取再停止', () => {
     assert.match(view, /onUnmounted\(\(\) => \{[\s\S]{0,120}stopAllPolling\(\)/)
     assert.match(view, /const pollTimers = new Map<string, ReturnType<typeof setInterval>>\(\)/)
     // 挂载异步加载期间不得起定时器（alive 守卫）
     assert.match(view, /if \(!alive\) return/)
+    // 到达 15 分钟上限时做最后一次单点拉取（不重启定时器）后再收场；且在飞期间跳过 deadline tick 避免反向复活新 15 分钟轮询
+    assert.match(view, /if \(document\.hidden \|\| pollingInFlight\.has\(serverId\)\) return/)
+    assert.match(view, /if \(deadline !== undefined && Date\.now\(\) >= deadline\) \{[\s\S]*?stopPolling\(serverId\)[\s\S]*?void pollServerOnce\(serverId, \{ restartTimer: false \}\)/)
+    // OAuthModal 同样在到达 15 分钟上限时先做最后一次 pollOAuthStatus 再决定是否判过期
+    const oauthModal = read('src/components/models/OAuthModal.vue')
+    assert.match(oauthModal, /const timedOut = Date\.now\(\) >= deadline[\s\S]*?if \(timedOut\) \{\s*stopPolling\(\)\s*\}[\s\S]*?const res = await pollOAuthStatus\(sessionId\.value\)/)
+    assert.match(oauthModal, /else if \(timedOut\) \{\s*status\.value = 'failed'/)
 })
 
 test('工具抽屉请求有代次保护（后到覆盖先到）', () => {
@@ -192,9 +199,9 @@ test('操作区 = 主行（开关/编辑）+ ⋮ 溢出菜单，工具入口在�
     // 菜单项点选后必须走 withMenuClose 收起 details 型 dropdown
     assert.match(view, /function withMenuClose\(event: Event, action: \(\) => void\)/)
     assert.ok(view.split('withMenuClose($event,').length >= 7, 'all menu items must close the dropdown')
-    // 点击菜单外任意处自动收起（details 原生不响应外部点击，需 document 级监听 + 卸载清理）
+    // 点击菜单外任意处自动收起本视图内打开的菜单（details 原生不响应外部点击，需 document 级监听 + 卸载清理 + 根 ref 收窄查询）
     assert.match(view, /function closeOpenDropdowns\(event: Event\)/)
-    assert.match(view, /document\.querySelectorAll\('details\.dropdown\[open\]'\)/)
+    assert.match(view, /rootRef\.value\?\.querySelectorAll\('details\.dropdown\[open\]'\)/)
     assert.match(view, /document\.addEventListener\('click', closeOpenDropdowns\)/)
     assert.match(view, /document\.removeEventListener\('click', closeOpenDropdowns\)/)
 })
@@ -222,7 +229,7 @@ test('启停切换后单点轮询收敛（不冗余全量拉表；未收敛或�
     assert.doesNotMatch(bodyWithoutComments, /loadServers\(/, 'toggle should not trigger redundant full list loadServers')
     assert.match(bodyWithoutComments, /if \(notConverged\) startPolling\(item\.id\)/, 'toggle must conditionally startPolling when server has not converged or poll was skipped')
     assert.match(bodyWithoutComments, /!next && currentState === 'connected'/, 'disabling while still connected must trigger convergence polling')
-    assert.match(bodyWithoutComments, /next && \(currentState === 'idle' \|\| currentState === 'disconnected' \|\| currentState === 'disabled'\)/, 'enabling while still inactive must trigger convergence polling')
+    assert.match(bodyWithoutComments, /next && currentState === 'disabled'/, 'enabling while still disabled must trigger convergence polling')
 })
 
 test('MCP 四个修复回归：补全键防抖代次 / 切传输清 extraTransport / 订阅按 serverId 隔离 / 4 个弹窗 v-if + open + tabindex 聚焦 + closePrompts', () => {

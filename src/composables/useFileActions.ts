@@ -77,12 +77,20 @@ function tr(key: string, params?: Record<string, unknown>): string {
  *  root 从调用者透入（TreeNode 可以直接拿到），避免跨模块 import composable。 */
 export function buildAbsolutePath(root: string | null, relPath: string): string {
     if (!root) return relPath
+    // 剥离 root 尾斜杠（保留根目录 `/` 与 Windows 盘符根 `C:\`），避免拼接产生双斜杠或空 relPath 尾斜杠
+    const cleanRoot = root.length > 1 && !/^[a-zA-Z]:[\\/]$/.test(root)
+        ? root.replace(/[\\/]+$/, '')
+        : root
+    const cleanRel = relPath.replace(/^[\\/]+/, '')
+    if (!cleanRel) return cleanRoot
     // 服务端返回的 root 使用 Node 的 path.join：Windows 上是反斜杠，POSIX 上是正斜杠。
     // entry.path 服务端统一返回正斜杠；Windows 下走 backslash 路径拼接以避免混合分隔符。
     if (root.includes('\\')) {
-        return root + '\\' + relPath.replace(/\//g, '\\')
+        const sep = cleanRoot.endsWith('\\') ? '' : '\\'
+        return cleanRoot + sep + cleanRel.replace(/\//g, '\\')
     }
-    return root + '/' + relPath
+    const sep = cleanRoot.endsWith('/') ? '' : '/'
+    return cleanRoot + sep + cleanRel
 }
 
 /** 把文件内容包成 fenced code block。

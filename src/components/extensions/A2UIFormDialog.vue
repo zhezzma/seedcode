@@ -15,6 +15,7 @@ import { A2UIRenderer, A2UI_VERSION } from '../a2ui'
 import type { Action } from '../a2ui/types'
 import { setByPath, resolveDynamicRecord, createA2uiRpcScheduler } from '../../composables/useA2UIState'
 import { callA2uiAgentFunction, type A2uiResponseMessage } from '../../composables/a2uiClient'
+import { createRuntimeId } from '../../utils/runtime-id'
 
 const props = defineProps<{
     title: string
@@ -61,7 +62,7 @@ watch(
 )
 
 // 设置表单无 surfaceId：rpc 路由按函数名转发，伪 id 仅透传记录
-const formSurfaceId = `form-${typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : Date.now()}`
+const formSurfaceId = createRuntimeId('form')
 
 // rpc 调度：快操作（级联）串行防乱序；慢操作（安装类，声明 pendingPath/pendingText）
 // 旁路独立执行——分钟级安装若入链，save()（await 链落地防半更新 dataModel）会被

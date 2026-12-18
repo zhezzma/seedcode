@@ -104,7 +104,7 @@ class EdgeTTS implements CompressedTTSEngine {
       throw new EdgeTtsTauriOnlyError()
     }
 
-    const secToken = await generateSecMsGecToken()
+    const secToken = generateSecMsGecToken()
     if (signal?.aborted) {
       return null
     }
@@ -242,7 +242,7 @@ class EdgeTTS implements CompressedTTSEngine {
           }
 
           if (matchIndex !== -1) {
-            callbacks.onChunk(view.slice(matchIndex + AUDIO_PATH_SEPARATOR.length))
+            callbacks.onChunk(view.subarray(matchIndex + AUDIO_PATH_SEPARATOR.length))
           }
           return
         }

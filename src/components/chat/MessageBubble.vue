@@ -1,8 +1,9 @@
 <script lang="ts">
 import { useMediaQuery } from '@vueuse/core'
+import { isMobile } from '../../utils/environment'
 
 const isNarrowViewport = useMediaQuery('(max-width: 1023px)')
-const isMobileUA = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+const isMobileUA = isMobile()
 </script>
 
 <script setup lang="ts">

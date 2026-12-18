@@ -3,15 +3,14 @@
  * A2UI TextField 组件
  * 支持 shortText/longText/number/obscured 变体
  */
-import { computed, inject, ref, watch, type Ref } from 'vue'
-import type { A2UIComponent, DynamicString } from './types'
+import { computed, ref, watch } from 'vue'
+import type { A2UIComponent } from './types'
 import { getWritePath, evaluateChecks } from '../../composables/useA2UIState'
+import { useA2UIContext } from './context'
 
 const props = defineProps<{ comp: A2UIComponent }>()
 
-const resolveString = inject<(v: DynamicString) => string>('a2ui-resolve-string')!
-const dataModelRef = inject<Ref<Record<string, any>>>('a2ui-data-model')!
-const handleDataUpdate = inject<(path: string, value: any) => void>('a2ui-handle-data-update')!
+const { resolveString, dataModelRef, handleDataUpdate } = useA2UIContext()
 
 const label = computed(() => resolveString(props.comp.label))
 const variant = computed(() => props.comp.variant || 'shortText')

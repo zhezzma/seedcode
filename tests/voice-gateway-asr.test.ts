@@ -61,12 +61,16 @@ test('resolveEngineType falls back unknown engines to fun-asr', () => {
   assert.equal(resolveEngineType('other-engine'), 'fun-asr')
 })
 
-test('speech recognition source includes explicit voice-gateway engine resolution', () => {
+test('speech recognition source includes explicit voice-gateway engine resolution and uses typed ASREngine.start without cast', () => {
+  const typesSource = readFileSync(path.join(root, 'src/utils/asr/types.ts'), 'utf8')
   assert.match(speechRecognitionSource, /if \(engineType === 'voice-gateway'\)/)
+  assert.match(typesSource, /onError\?:\s*\(error:\s*Error\)\s*=>\s*void/)
+  assert.doesNotMatch(speechRecognitionSource, /as FunASRService \| VoiceGatewayASRService/)
+  assert.match(speechRecognitionSource, /await engine\.start\(onResult,\s*runtimeErrorHandler\)/)
 })
 
 test('voice gateway asr source aligns with ready being optional and uses session shutdown frame', () => {
-  assert.match(asrSource, /await this\.attachListener\(\)/)
+  assert.match(asrSource, /this\.attachListener\(\)/)
   assert.match(asrSource, /await this\.sendConfig\(config\.model\)/)
   assert.doesNotMatch(asrSource, /readyTimeoutId/)
   assert.doesNotMatch(asrSource, /readyResolver/)
@@ -257,6 +261,35 @@ test('VoiceGatewayASRService streams binary Int16Array zero-copy over native Web
     ws3b.emit('message', { data: JSON.stringify({ type: 'final', text: 'reconnected done', isFinal: true }) })
     await stop3b
     assert.equal(ws3b.closeCalls, 1)
+
+    // 4. First-frame ready/error immediately after open is not lost (no microtask gap), and runtime error fires onError without useToast
+    assert.doesNotMatch(asrSource, /useToast/)
+    const service4 = new VoiceGatewayASRService()
+    const runtimeErrors4: Error[] = []
+    const start4 = service4.start(() => {}, (err) => runtimeErrors4.push(err))
+    assert.equal(sockets.length, 5)
+    const ws4 = sockets[4]
+    ws4.open()
+    // Emit ready synchronously in the same tick right after open (before start() awaits resume)
+    ws4.emit('message', { data: JSON.stringify({ type: 'ready' }) })
+    await start4
+    ws4.emit('message', { data: JSON.stringify({ type: 'error', message: 'rate limited' }) })
+    assert.equal(runtimeErrors4.length, 1)
+    assert.match(runtimeErrors4[0].message, /rate limited/)
+    assert.equal(ws4.closeCalls, 1)
+
+    // 5. Startup error arriving before start() resolves rejects start() with real server error and does NOT fire runtime onError
+    const service5 = new VoiceGatewayASRService()
+    const runtimeErrors5: Error[] = []
+    const start5 = service5.start(() => {}, (err) => runtimeErrors5.push(err))
+    assert.equal(sockets.length, 6)
+    const ws5 = sockets[5]
+    ws5.open()
+    // Server immediately pushes error frame in the same tick right after open (before start() resolves)
+    ws5.emit('message', { data: JSON.stringify({ type: 'error', message: 'invalid api token' }) })
+    await assert.rejects(() => start5, /invalid api token/)
+    assert.equal(runtimeErrors5.length, 0, 'startup error must reject start() directly without invoking runtime onError')
+    assert.equal(ws5.closeCalls, 1)
   } finally {
     Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: origLocalStorage })
     ;(globalThis as Record<string, unknown>).WebSocket = origWebSocket

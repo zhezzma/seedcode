@@ -10,7 +10,6 @@ import { ApiError } from './composables/api-client'
 import { useSessionsState } from './composables/useSessionsState'
 import { isForegroundReloadSuppressed, shouldReloadAfterForeground } from './composables/useNotificationReloadGuard'
 import { isTauri, isMobile } from './utils/environment'
-import { listen } from '@tauri-apps/api/event'
 import { localServer, isLocalServerBooting, isLocalServerBootFailed, restartLocalServer } from './composables/local-server'
 
 // 内置服务端启动门控：local 模式下端口监听前 UI 照常渲染，仅盖淡磨砂 veil（数据加载已在 useAppInit 暂停）；
@@ -18,7 +17,11 @@ import { localServer, isLocalServerBooting, isLocalServerBootFailed, restartLoca
 const bootGateVisible = computed(() => isLocalServerBooting())
 const bootFailedVisible = computed(() => isLocalServerBootFailed())
 const onBootRestart = async () => {
-    await restartLocalServer()
+    try {
+        await restartLocalServer()
+    } catch (e) {
+        console.error('[app] Failed to restart local server:', e)
+    }
     window.location.reload()
 }
 
@@ -133,6 +136,8 @@ onMounted(async () => {
         if (!isTauriApp) return;
 
         // Listen for app focus event (e.g. switching back from background)
+        const { listen } = await import('@tauri-apps/api/event')
+        if (disposed) return
         const unlisten = await listen('tauri://focus', () => {
             if (disposed) return
             handleForeground()

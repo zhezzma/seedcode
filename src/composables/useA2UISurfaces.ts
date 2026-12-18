@@ -24,28 +24,60 @@ export interface SurfaceEntry {
   processedHashes: Set<string>
 }
 
-/** 全局 Surface 注册表 */
+/** 全局 Surface 注册表（按 Map 插入/访问序维护 LRU 上限） */
+export const MAX_SURFACES = 200
 const surfaces = new Map<string, SurfaceEntry>()
+
+function touchSurface(surfaceId: string, entry: SurfaceEntry): SurfaceEntry {
+  surfaces.delete(surfaceId)
+  surfaces.set(surfaceId, entry)
+  return entry
+}
 
 /**
  * 获取或创建 Surface 的数据模型
- * - 如果 surfaceId 已存在，返回已有的 reactive 数据模型（保留用户输入状态）
- * - 如果不存在，创建新的并注册
+ * - 如果 surfaceId 已存在，刷新 LRU 活跃序并返回已有的 reactive 数据模型（保留用户输入状态）
+ * - 如果不存在，创建新的并注册；超过 MAX_SURFACES 时淘汰最久未访问条目
  */
 export function getOrCreateSurface(surfaceId: string): SurfaceEntry {
   let entry = surfaces.get(surfaceId)
-  if (!entry) {
-    entry = {
-      surfaceId,
-      dataModel: reactive<Record<string, any>>({}),
-      processedHashes: new Set(),
-    }
-    surfaces.set(surfaceId, entry)
+  if (entry) {
+    return touchSurface(surfaceId, entry)
+  }
+  entry = {
+    surfaceId,
+    dataModel: reactive<Record<string, any>>({}),
+    processedHashes: new Set(),
+  }
+  surfaces.set(surfaceId, entry)
+  while (surfaces.size > MAX_SURFACES) {
+    const oldestKey = surfaces.keys().next().value
+    if (oldestKey === undefined || oldestKey === surfaceId) break
+    surfaces.delete(oldestKey)
   }
   return entry
 }
 
 const MAX_PROCESSED_HASHES = 256
+/** 不可变原始值快速跳过缓存：同一 (surface, path, primitiveValue) 在非 force 路径下跳过重复 JSON.stringify（对象/数组走 makeHash 防原地 mutate 漏更） */
+const lastProcessedValueBySurface = new WeakMap<SurfaceEntry, Map<string, unknown>>()
+
+/** 清理受本次写入影响的原始值快路径缓存：
+ *  - 写入根路径 '/' 清整表；
+ *  - 写入子路径时清除自身、所有后代路径 `${targetPath}/...` 以及祖先路径（防止父/根路径覆写后子路径快路径脏命中）。 */
+function clearAffectedRefCache(cache: Map<string, unknown> | undefined, targetPath: string): void {
+  if (!cache || cache.size === 0) return
+  if (targetPath === '/') {
+    cache.clear()
+    return
+  }
+  const childPrefix = `${targetPath}/`
+  for (const key of cache.keys()) {
+    if (key === targetPath || key.startsWith(childPrefix) || key === '/' || targetPath.startsWith(`${key}/`)) {
+      cache.delete(key)
+    }
+  }
+}
 
 /** 双 32-bit FNV-1a + 长度定长指纹：避免 processedHashes 存储整段大 JSON 原文 */
 function hashString64(input: string): string {
@@ -92,17 +124,53 @@ export function updateSurfaceDataModel(
   }
   const entry = getOrCreateSurface(surfaceId)
 
-  // 去重：force 路径直接跳过 makeHash 与 processedHashes 读写；非 force 路径使用定长指纹 + 有界上限
+  // 去重：force 路径直接跳过 makeHash 与 processedHashes 读写；非 force 路径仅对不可变原始值走 Object.is 快路径，对象/数组始终走定长指纹防原地 mutate 绕过
+  const normPath = path || '/'
+  const isPrimitive = value === null || typeof value !== 'object'
   if (!opts?.force) {
+    let refCache = lastProcessedValueBySurface.get(entry)
+    if (isPrimitive && refCache && refCache.has(normPath) && Object.is(refCache.get(normPath), value)) {
+      return false
+    }
     const hash = makeHash(surfaceId, path, value)
     if (hash !== null) {
-      if (entry.processedHashes.has(hash)) return false
+      if (entry.processedHashes.has(hash)) {
+        if (isPrimitive) {
+          if (!refCache) {
+            refCache = new Map()
+            lastProcessedValueBySurface.set(entry, refCache)
+          }
+          clearAffectedRefCache(refCache, normPath)
+          refCache.set(normPath, value)
+        } else {
+          clearAffectedRefCache(refCache, normPath)
+        }
+        return false
+      }
       entry.processedHashes.add(hash)
       if (entry.processedHashes.size > MAX_PROCESSED_HASHES) {
         const oldest = entry.processedHashes.values().next().value
         if (oldest !== undefined) entry.processedHashes.delete(oldest)
       }
+      if (isPrimitive) {
+        if (!refCache) {
+          refCache = new Map()
+          lastProcessedValueBySurface.set(entry, refCache)
+        }
+        clearAffectedRefCache(refCache, normPath)
+        refCache.set(normPath, value)
+        if (refCache.size > MAX_PROCESSED_HASHES) {
+          const oldestPath = refCache.keys().next().value
+          if (oldestPath !== undefined) refCache.delete(oldestPath)
+        }
+      } else {
+        clearAffectedRefCache(refCache, normPath)
+      }
+    } else {
+      clearAffectedRefCache(refCache, normPath)
     }
+  } else {
+    clearAffectedRefCache(lastProcessedValueBySurface.get(entry), normPath)
   }
 
   // 写入必须走防护版 setByPath：这里的 path/value 都是 AI 输出，
@@ -129,10 +197,12 @@ export function deleteSurface(surfaceId: string): void {
 }
 
 /**
- * 获取已有 Surface（不创建）
+ * 获取已有 Surface（不创建；命中时刷新 LRU 活跃序，确保渲染中活跃 surface 不被淘汰）
  */
 export function getSurface(surfaceId: string): SurfaceEntry | undefined {
-  return surfaces.get(surfaceId)
+  const entry = surfaces.get(surfaceId)
+  if (!entry) return undefined
+  return touchSurface(surfaceId, entry)
 }
 
 /**

@@ -226,28 +226,121 @@ test('invalidatePrefix: 级联清前缀子树的缓存与展开态，不碰其�
     assert.equal(tree.isExpanded('b'), true)
 })
 
-test('loadPath: 遇 404 自动清理该 path 及其子前缀的 expanded 状态', async () => {
+test('loadPath: 遇 404 自动清理该 path 及其子前缀的 expanded 状态与缓存条目', async () => {
     const { useUiSettingsStore } = await import('../src/stores/setting.ts')
     const settings = useUiSettingsStore()
     settings.apiBaseUrl = 'http://localhost'
     settings.token = 't'
-    globalThis.fetch = (async () => {
-        return new Response(JSON.stringify({ ok: false, error: 'Not found' }), {
-            status: 404,
-            headers: { 'content-type': 'application/json' },
-        })
+    let failGone = false
+    globalThis.fetch = (async (url: string) => {
+        const u = new URL(url)
+        const p = u.searchParams.get('path') ?? ''
+        if (failGone && p === 'gone') {
+            return new Response(JSON.stringify({ ok: false, error: 'Not found' }), {
+                status: 404,
+                headers: { 'content-type': 'application/json' },
+            })
+        }
+        return new Response(JSON.stringify({
+            ok: true,
+            payload: { root: '/ws', path: p, entries: [{ name: `${p}-file`, path: `${p}/f`, type: 'file', size: 0, mtimeMs: 0 }] },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
     }) as any
+    const { useWorkspaceTree, createTreeStore } = await import('../src/composables/useWorkspaceTree.ts')
+    const tree = useWorkspaceTree()
+    tree.reset()
+    tree.ensureAgent('coder')
+    // 先缓存父目录、子目录与同名开头兄弟目录
+    await tree.loadPath('coder', 'gone')
+    await tree.loadPath('coder', 'gone/sub')
+    await tree.loadPath('coder', 'gone/sub/deep')
+    await tree.loadPath('coder', 'gone-sibling')
+    tree.toggleExpand('gone')
+    tree.toggleExpand('gone/sub')
+    tree.toggleExpand('gone-sibling')
+    failGone = true
+    await tree.loadPath('coder', 'gone', { force: true })
+    assert.equal(tree.isExpanded('gone'), false, '404 路径应从 expanded 中移除')
+    assert.equal(tree.isExpanded('gone/sub'), false, '404 路径的子前缀应一并移除')
+    assert.equal(tree.isExpanded('gone-sibling'), true, '非子前缀的同名开头兄弟路径不受影响')
+    assert.equal(tree.errorAt('gone'), null, '404 时应删除 state.cache[path] 避免滞留死错误条目')
+    assert.equal(tree.cache['gone'], undefined, '404 时不得残留 state.cache[path]')
+    assert.equal(tree.cache['gone/sub'], undefined, '404 时子目录缓存 gone/sub 应联动清理')
+    assert.equal(tree.cache['gone/sub/deep'], undefined, '404 时深层子目录缓存 gone/sub/deep 应联动清理')
+    assert.notEqual(tree.entriesAt('gone-sibling'), null, '非子前缀的同名开头兄弟目录缓存不受影响')
+
+    // 兼容 err.status === 404 的错误形态
+    const customStore = createTreeStore(async (_agentId, p) => {
+        if (p === 'vanished/child') {
+            return { root: '/ws', path: p, entries: [] }
+        }
+        const err = Object.assign(new Error('missing'), { status: 404 })
+        throw err
+    })
+    customStore.ensureAgent('coder')
+    await customStore.loadPath('coder', 'vanished/child')
+    customStore.toggleExpand('vanished')
+    customStore.toggleExpand('vanished/child')
+    await customStore.loadPath('coder', 'vanished')
+    assert.equal(customStore.isExpanded('vanished'), false, 'status=404 同样清理 expanded')
+    assert.equal(customStore.isExpanded('vanished/child'), false, 'status=404 同样清理子前缀 expanded')
+    assert.equal(customStore.cache['vanished'], undefined, 'status=404 同样清理死缓存条目')
+    assert.equal(customStore.cache['vanished/child'], undefined, 'status=404 同样清理子前缀缓存条目')
+})
+
+test('loadPath({ force: true }) + pruneCollapsed: SWR 刷新期间保留旧 result 不闪白并清折叠目录缓存', async () => {
+    const { useUiSettingsStore } = await import('../src/stores/setting.ts')
+    const settings = useUiSettingsStore()
+    settings.apiBaseUrl = 'http://localhost'
+    settings.token = 't'
+
+    let resolveReload: ((v: Response) => void) | null = null
+    let calls = 0
+    globalThis.fetch = (async (url: string) => {
+        calls++
+        const u = new URL(url)
+        const p = u.searchParams.get('path') ?? ''
+        if (calls <= 3) {
+            return new Response(JSON.stringify({
+                ok: true,
+                payload: { root: '/ws', path: p, entries: [{ name: `${p || 'root'}-v1`, path: p ? `${p}/v1` : 'v1', type: 'file', size: 0, mtimeMs: 0 }] },
+            }), { status: 200 })
+        }
+        return new Promise(resolve => { resolveReload = resolve })
+    }) as any
+
     const { useWorkspaceTree } = await import('../src/composables/useWorkspaceTree.ts')
     const tree = useWorkspaceTree()
     tree.reset()
     tree.ensureAgent('coder')
-    tree.toggleExpand('gone')
-    tree.toggleExpand('gone/sub')
-    tree.toggleExpand('gone-sibling')
-    await tree.loadPath('coder', 'gone')
-    assert.equal(tree.isExpanded('gone'), false, '404 路径应从 expanded 中移除')
-    assert.equal(tree.isExpanded('gone/sub'), false, '404 路径的子前缀应一并移除')
-    assert.equal(tree.isExpanded('gone-sibling'), true, '非子前缀的同名开头兄弟路径不受影响')
+
+    await tree.loadPath('coder', '')
+    await tree.loadPath('coder', 'open-dir')
+    await tree.loadPath('coder', 'closed-dir')
+    tree.toggleExpand('open-dir')
+
+    // 归属不匹配时 pruneCollapsed(expectedAgentId) 直接跳过，不误清当前 agent 的缓存
+    tree.pruneCollapsed('other-agent')
+    assert.notEqual(tree.entriesAt('closed-dir'), null, '不匹配的 expectedAgentId 不得误清当前 agent 的已折叠缓存')
+
+    // 清理折叠目录缓存：保留根 '' 与已展开 'open-dir'，清除已折叠 'closed-dir'
+    tree.pruneCollapsed('coder')
+    assert.notEqual(tree.entriesAt(''), null)
+    assert.notEqual(tree.entriesAt('open-dir'), null)
+    assert.equal(tree.entriesAt('closed-dir'), null)
+
+    // force=true 重拉在飞期间：旧 result 必须保持可见（不闪白）
+    const reloading = tree.loadPath('coder', '', { force: true })
+    assert.equal(tree.isLoading(''), true)
+    assert.equal(tree.entriesAt('')?.entries[0]?.name, 'root-v1', 'SWR 刷新在飞期间不得清空旧 result')
+
+    resolveReload!(new Response(JSON.stringify({
+        ok: true,
+        payload: { root: '/ws', path: '', entries: [{ name: 'root-v2', path: 'v2', type: 'file', size: 0, mtimeMs: 0 }] },
+    }), { status: 200 }))
+    await reloading
+    assert.equal(tree.isLoading(''), false)
+    assert.equal(tree.entriesAt('')?.entries[0]?.name, 'root-v2')
 })
 
 test('useAgentFiles: agent 切换后旧响应同样被 epoch 防护丢弃', async () => {

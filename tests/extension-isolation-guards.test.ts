@@ -78,7 +78,7 @@ test('extension-runtime, ExtensionViewHost, and bundle-cache enforce async resur
     // E-09 + Decision 1: verifyBundleEtag -> verifyBundleContentHash(fetched.bytes) -> idbPut -> importCodeAsEsm
     const verifyEtagIdx = cacheSrc.indexOf('verifyBundleEtag(fetched.etag,')
     const verifyContentIdx = cacheSrc.indexOf('verifyBundleContentHash(fetched.bytes,')
-    const idbPutIdx = cacheSrc.indexOf('void idbPut(')
+    const idbPutIdx = cacheSrc.indexOf('void idbPut(', verifyContentIdx)
     const importIdx = cacheSrc.indexOf('importCodeAsEsm(code,')
     assert.ok(
         verifyEtagIdx !== -1 &&
@@ -89,6 +89,17 @@ test('extension-runtime, ExtensionViewHost, and bundle-cache enforce async resur
             verifyContentIdx < idbPutIdx &&
             idbPutIdx < importIdx,
     )
+    // EX-1: evictExtensionModuleCache 默认保留内容寻址 memoryModuleCache，仅显式 includeMemory 时清理
+    assert.match(cacheSrc, /evictExtensionModuleCache\(extensionId: string, opts\?: \{ includeMemory\?: boolean \}\)/)
+    assert.match(cacheSrc, /if \(opts\?\.includeMemory\) \{[\s\S]*memoryModuleCache\.delete\(k\)/)
+    assert.match(runtimeSrc, /evictExtensionModuleCache\(extId, \{ includeMemory: true \}\)/)
+    // EX-2: mountVue 托管 unmount disposer；invokeCreateActionView 沿用扩展级 scope.disposers（不提前清瞬时 disposers 误杀非阻塞 mod.open）
+    assert.match(runtimeSrc, /mountVue:[\s\S]*const disposeMount = trackDisposer\(\(\) => handle\.unmount\(\), true\)/)
+    assert.doesNotMatch(runtimeSrc, /transientDisposers/)
+    assert.match(runtimeSrc, /invokeCreateActionView[\s\S]*const ctx = createHostContext\(entry\.extensionId,\s*\{\s*fromGlobalView: GLOBAL_VIEW_SLOTS\.has\(entry\.slot\),\s*\}\)/)
+    // inflightManifestRefresh reset 清理、trailing-edge 补刷保护，及开启新 task 前合入并清空旧 pendingFollowUpRefresh 防跨 agent 回滚
+    assert.match(runtimeSrc, /resetExtensionUiManifestState[\s\S]*inflightManifestRefresh = null\s*pendingFollowUpRefresh = null/)
+    assert.match(runtimeSrc, /pendingFollowUpRefresh = \{[\s\S]*if \(pendingFollowUpRefresh\) \{\s*if \(pendingFollowUpRefresh\.forceGlobal\) pendingForceGlobal = true\s*if \(pendingFollowUpRefresh\.notifyOtherAgents\) pendingNotifyOtherAgents = true\s*pendingFollowUpRefresh = null\s*\}[\s\S]*if \(seq === manifestRequestSeq && pendingFollowUpRefresh\)/)
     // E-06e: clearAllBundleCache uses evictionEpochs.clear() alongside globalCacheEpoch += 1
     assert.match(cacheSrc, /globalCacheEpoch \+= 1\s*evictionEpochs\.clear\(\)/)
     // Bundle cache LRU active-view protection, re-entrancy gate, 24h touch, exact open upper bound
@@ -105,8 +116,10 @@ test('extension-runtime, ExtensionViewHost, and bundle-cache enforce async resur
     assert.match(runtimeSrc, /rollbackActive/)
     assert.match(runtimeSrc, /rollbackGhostKeys/)
     assert.match(runtimeSrc, /rollbackTooltipKeys/)
-    assert.match(runtimeSrc, /state:\s*\{[\s\S]*onChange:[\s\S]*if \(!scope\.disposed\) fn\(readStateSnapshot\(\)\)/)
-    assert.match(runtimeSrc, /env:\s*\{[\s\S]*onChange:[\s\S]*if \(!scope\.disposed\) fn\(readEnvSnapshot\(\)\)/)
+    assert.match(runtimeSrc, /state:\s*\{[\s\S]*onChange:[\s\S]*if \(!scope\.disposed\) fn\(snap\)/)
+    assert.match(runtimeSrc, /env:\s*\{[\s\S]*onChange:[\s\S]*if \(!scope\.disposed\) fn\(snap\)/)
+    assert.match(runtimeSrc, /const snap = readStateSnapshot\(\)/)
+    assert.match(runtimeSrc, /const snap = readEnvSnapshot\(\)/)
     assert.match(runtimeSrc, /openDrawer:[\s\S]*if \(scope\.disposed\) return \(\) => \{\}/)
     assert.match(runtimeSrc, /setConnectionTooltipLines:[\s\S]*if \(scope\.disposed\) return/)
     assert.match(runtimeSrc, /setGhostSuggestion:[\s\S]*if \(scope\.disposed\) return/)
@@ -462,6 +475,14 @@ test('sanitizeExtensionSvg fails closed without DOMParser and strips active/exte
         assert.match(clean, /<use href="#icon-1"\/>/)
         assert.match(clean, /<path d="M0 0" fill="url\(#grad1\)"\/>/)
         assert.match(clean, /<path d="M1 1"\/>/)
+
+        // 仅替换 XMLSerializer 时必须失效 svgSanitizeCache，避免命中旧序列化结果
+        ;(globalThis as any).XMLSerializer = class {
+            serializeToString() {
+                return '<svg data-v="2"/>'
+            }
+        }
+        assert.equal(sanitizeExtensionSvg('<svg viewBox="0 0 24 24"/>'), '<svg data-v="2"/>')
     } finally {
         if (origDomParser === undefined) delete (globalThis as any).DOMParser
         else (globalThis as any).DOMParser = origDomParser

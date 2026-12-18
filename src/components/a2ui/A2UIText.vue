@@ -3,13 +3,14 @@
  * A2UI Text 组件
  * 渲染文本内容，支持 h1-h5/caption/body 变体
  */
-import { computed, inject } from 'vue'
-import type { A2UIComponent, DynamicString } from './types'
+import { computed } from 'vue'
+import type { A2UIComponent } from './types'
+import { useA2UIContext } from './context'
 import MarkdownRenderer from '../chat/MarkdownRenderer.vue'
 
 const props = defineProps<{ comp: A2UIComponent }>()
 
-const resolveString = inject<(v: DynamicString) => string>('a2ui-resolve-string')!
+const { resolveString } = useA2UIContext()
 
 const text = computed(() => resolveString(props.comp.text))
 const variant = computed(() => props.comp.variant || 'body')
@@ -34,9 +35,9 @@ const variantClass = computed(() => {
   return map[variant.value] || 'text-sm'
 })
 
-/** 检测是否包含 markdown 语法（排除日期/UUID/模型名/版本号里的裸连字符） */
+/** 检测是否包含 markdown 语法（排除普通感叹句、日期/UUID/模型名/版本号里的裸连字符、裸下划线及 snake_case 标识符，同时兼容 _斜体_/__粗体__/___粗斜体___、内部含下划线词组与中文/全角标点语境） */
 const hasMarkdown = computed(() =>
-  /[*_`#\[\]!|~>]|(?:^|\n)\s*[-*+]\s|(?:^|\n)---+(?:\r?\n|$)/.test(text.value)
+  /[*`#\[\]|~>]|(?:^|[^A-Za-z0-9_])(_{1,3})(?=[^\s_])(?:[^\n]*?[^\s_])?\1(?=$|[^A-Za-z0-9_])|(?:^|\n)\s*[-*+]\s|(?:^|\n)---+(?:\r?\n|$)/.test(text.value)
 )
 </script>
 

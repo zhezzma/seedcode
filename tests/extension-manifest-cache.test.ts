@@ -21,6 +21,7 @@ import {
     shouldHydrateAgentOnSwitch,
     validateManifestSdkVersion,
     writeCachedManifest,
+    writeCachedManifestPair,
     type StorageLike,
 } from '../src/extensions/manifest-cache.ts'
 import {
@@ -144,12 +145,14 @@ test('readCachedManifest / writeCachedManifest / deleteCachedManifest isolate ga
 
     // readCachedManifestPair 单次反序列化同时返回 global 与 agent
     let getCalls = 0
+    let setCalls = 0
     const countingStorage: StorageLike = {
         getItem(k) {
             getCalls++
             return mem.storage.getItem(k)
         },
         setItem(k, v) {
+            setCalls++
             mem.storage.setItem(k, v)
         },
         removeItem(k) {
@@ -160,6 +163,28 @@ test('readCachedManifest / writeCachedManifest / deleteCachedManifest isolate ga
     assert.equal(getCalls, 1)
     assert.deepEqual(pair.global?.views, globalViews)
     assert.deepEqual(pair.agent?.views, agentViews)
+
+    // writeCachedManifestPair 单次读写合并持久化 agent + global
+    getCalls = 0
+    setCalls = 0
+    const pairWriteViews = [withoutIcon(makeView({ hash: 'pair-hash-1' }))]
+    const pairGlobalViews = [withoutIcon(makeView({ hash: 'pair-global-1' }))]
+    assert.equal(
+        writeCachedManifestPair(
+            'https://gw-pair',
+            {
+                agent: { agentId: 'agent-p', sdkVersion: 1, views: pairWriteViews },
+                global: { sdkVersion: 1, views: pairGlobalViews },
+            },
+            { storage: countingStorage, now },
+        ),
+        true,
+    )
+    assert.equal(getCalls, 1)
+    assert.equal(setCalls, 1)
+    const pairBack = readCachedManifestPair('https://gw-pair', 'agent-p', 1, { storage: countingStorage, now })
+    assert.deepEqual(pairBack.agent?.views, pairWriteViews)
+    assert.deepEqual(pairBack.global?.views, pairGlobalViews)
 
     assert.equal(readCachedManifest('https://gw-b', undefined, 1, { storage: mem.storage, now }), null)
     assert.equal(readCachedManifest('https://gw-a', 'agent-2', 1, { storage: mem.storage, now }), null)
@@ -438,7 +463,7 @@ test('SWR wiring guards in useAppInit, ExtensionRouteHostView, bundle-cache, and
     assert.match(runtimeSrc, /areManifestViewsEqual\(manifestViews\.value, nextViews\)/)
     assert.match(runtimeSrc, /areManifestViewsEqual\(globalManifestViews\.value, nextGlobalViews\)/)
     assert.match(runtimeSrc, /writeCachedManifest\(currentGatewayKey, agentId, agentCheck\.sdkVersion, nextViews\)/)
-    assert.match(runtimeSrc, /writeCachedManifest\(currentGatewayKey, undefined, globalCheck\.sdkVersion, nextGlobalViews\)/)
+    assert.match(runtimeSrc, /writeCachedManifestPair\(currentGatewayKey,\s*\{[\s\S]*agent:\s*\{ agentId, sdkVersion: agentCheck\.sdkVersion, views: nextViews \}[\s\S]*global:\s*\{ sdkVersion: globalCheck\.sdkVersion, views: nextGlobalViews \}/)
     assert.match(runtimeSrc, /writeCachedManifest\(gatewayKey, agentId \|\| undefined, check\.sdkVersion, views\)/)
     assert.doesNotMatch(runtimeSrc, /writeCachedManifest\([^)]*HOST_EXTENSION_UI_SDK_VERSION/)
     assert.equal((runtimeSrc.match(/validateManifestSdkVersion\(/g) ?? []).length, 3)
@@ -473,6 +498,9 @@ test('SWR wiring guards in useAppInit, ExtensionRouteHostView, bundle-cache, and
     assert.doesNotMatch(agentDetailSrc, /agentsSelectedId/)
     assert.match(agentDetailSrc, /\[\(\) => props\.agentId, manifestVersion\]/)
     assert.match(agentDetailSrc, /:isolated="true"/)
+    assert.match(agentDetailSrc, /const closeEditModal = \(\) => \{\s*showEditModal\.value = false\s*editBaselineWorkspace = null\s*\}/)
+    assert.match(agentDetailSrc, /watch\(\(\) => props\.agentId, \(\) => \{\s*closeEditModal\(\)\s*\}\)/)
+    assert.match(agentDetailSrc, /@close="closeEditModal"/)
 
     assert.match(bundleCacheSrc, /isLocalServerBootFailed\(\)/)
 })

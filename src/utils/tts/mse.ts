@@ -2,8 +2,7 @@ import type { CompressedTTSEngine } from './types.ts'
 
 export interface MsePlaybackHooks {
     isActive: () => boolean
-    onAudioReady?: (audio: HTMLAudioElement) => void
-    onAudioDispose?: (audio: HTMLAudioElement) => void
+    onError?: (err: unknown) => void
     onRegisterCleanup?: (cleanup: () => void) => void
     onUnregisterCleanup?: (cleanup: () => void) => void
 }
@@ -27,11 +26,11 @@ export function playStreamWithMSE(
             return
         }
         let cleaned = false
+        let sourceBuffer: SourceBuffer | null = null
         const chunkController = new AbortController()
         const mediaSource = new MediaSource()
         const url = URL.createObjectURL(mediaSource)
         const audio = new Audio()
-        hooks.onAudioReady?.(audio)
 
         const cleanup = () => {
             if (cleaned) return
@@ -40,14 +39,21 @@ export function playStreamWithMSE(
             signal.removeEventListener('abort', onParentAbort)
             chunkController.abort()
 
+            if (sourceBuffer && mediaSource.readyState === 'open' && sourceBuffer.updating) {
+                try {
+                    sourceBuffer.abort()
+                } catch { }
+            }
+            sourceBuffer = null
+
             audio.onended = null
             audio.onerror = null
             try {
                 audio.pause()
                 audio.removeAttribute('src')
+                audio.load()
             } catch { }
 
-            hooks.onAudioDispose?.(audio)
             URL.revokeObjectURL(url)
             hooks.onUnregisterCleanup?.(cleanup)
             resolve()
@@ -76,6 +82,7 @@ export function playStreamWithMSE(
 
             try {
                 const sb = mediaSource.addSourceBuffer('audio/mpeg')
+                sourceBuffer = sb
                 const queue: Uint8Array[] = []
                 let updating = false
                 let streamEnded = false
@@ -138,13 +145,11 @@ export function playStreamWithMSE(
                     updating = true
                     try {
                         sb.appendBuffer(queue.shift()! as unknown as BufferSource)
-                    } catch {
+                    } catch (err) {
                         updating = false
-                        if (queue.length > 0) {
-                            processQueue()
-                        } else {
-                            maybeEndStream()
-                        }
+                        console.error('MSE appendBuffer failed:', err)
+                        hooks.onError?.(err)
+                        cleanup()
                     }
                 }
 
@@ -175,6 +180,7 @@ export function playStreamWithMSE(
                     onError: (e) => {
                         if (!cleaned && !signal.aborted) {
                             console.error('TTS Stream Config Error', e)
+                            hooks.onError?.(e)
                         }
                         if (mediaSource.readyState === 'open' && !sb.updating) {
                             try {
@@ -186,6 +192,7 @@ export function playStreamWithMSE(
                 }, chunkController.signal).catch((err) => {
                     if (!cleaned && !signal.aborted) {
                         console.error('TTS Stream Error', err)
+                        hooks.onError?.(err)
                     }
                     cleanup()
                 })

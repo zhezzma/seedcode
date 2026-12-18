@@ -488,15 +488,32 @@ const handleMicClick = async () => {
 
     try {
         const currentBaseText = inputText.value
-        await speechService.start((text: string, isFinal: boolean) => {
-            resetSilenceTimer()
-            const separator = (currentBaseText && !currentBaseText.endsWith('\n') && !currentBaseText.endsWith(' ')) ? ' ' : ''
-            inputText.value = currentBaseText + separator + text
-        })
+        await speechService.start(
+            (text: string, _isFinal: boolean) => {
+                resetSilenceTimer()
+                const separator = (currentBaseText && !currentBaseText.endsWith('\n') && !currentBaseText.endsWith(' ')) ? ' ' : ''
+                inputText.value = currentBaseText + separator + text
+            },
+            (runtimeError: Error) => {
+                console.error('ASR runtime error:', runtimeError)
+                if (isRecording.value) {
+                    isRecording.value = false
+                    if (silenceTimer) {
+                        clearTimeout(silenceTimer)
+                        silenceTimer = null
+                    }
+                    releaseAudioControl(stopRecording)
+                }
+                useToast().error(getMicrophoneErrorMessage(runtimeError))
+            },
+        )
     } catch (error: any) {
         console.error('Failed to start recording:', error)
         isRecording.value = false
-        if (silenceTimer) clearTimeout(silenceTimer)
+        if (silenceTimer) {
+            clearTimeout(silenceTimer)
+            silenceTimer = null
+        }
 
         releaseAudioControl(stopRecording)
 

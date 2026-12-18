@@ -2,13 +2,14 @@
 /**
  * A2UI Column 组件 - 垂直布局
  */
-import { computed, inject } from 'vue'
-import type { A2UIComponent, ChildList } from './types'
+import { computed } from 'vue'
+import type { A2UIComponent } from './types'
+import { useA2UIContext } from './context'
 import A2UINode from './A2UINode.vue'
 
 const props = defineProps<{ comp: A2UIComponent }>()
 
-const resolveChildren = inject<(v: ChildList) => string[]>('a2ui-resolve-children')!
+const { resolveChildren } = useA2UIContext()
 
 const childIds = computed(() => resolveChildren(props.comp.children))
 

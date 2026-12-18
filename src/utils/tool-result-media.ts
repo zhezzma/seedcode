@@ -12,7 +12,7 @@
 // 整体 JSON 序列化渲染（read 读图曾把整 MB base64 塞进 <pre> 巨块）。
 
 import { resolveMediaUrl } from './media-url.ts'
-import { isServerSideAbsolutePath, toDiskPathForm } from './tool-file-paths.ts'
+import { isServerSideAbsolutePath } from './tool-file-paths.ts'
 
 /**
  * image 块 → 可直接渲染 src 列表。
@@ -54,9 +54,7 @@ export function extractAbsoluteToolResultImagePaths(result: unknown): string[] {
         if (!item || typeof item !== 'object' || item.type !== 'image') continue
         const url = typeof item.url === 'string' ? item.url : undefined
         if (url && isServerSideAbsolutePath(url)) {
-            // 推入磁盘路径形态（file:// 剥前缀后的绝对路径，raw 端点直接可查）
-            const p = toDiskPathForm(url)
-            if (!out.includes(p)) out.push(p)
+            if (!out.includes(url)) out.push(url)
         }
     }
     return out
@@ -67,17 +65,10 @@ export function extractAbsoluteToolResultImagePaths(result: unknown): string[] {
  * - 全文本数组 → 拼接直出；
  * - 含 image 块的结果 → 取文本部分（图片另行走缩略图渲染；无文本返回 null，
  *   模板按「有图片」决定不回退 JSON）；
- * - 单个 text 对象 → 其文本；
- * - 其余形状（含空数组）→ null（模板回退原始 JSON 显示）。
+ * - 其余形状（含空数组/非数组）→ null（模板回退原始 JSON 显示）。
  */
 export function toolResultText(result: unknown): string | null {
-    if (!Array.isArray(result)) {
-        if (result && typeof result === 'object' && (result as Record<string, unknown>).type === 'text'
-            && typeof (result as Record<string, unknown>).text === 'string') {
-            return (result as Record<string, unknown>).text as string
-        }
-        return null
-    }
+    if (!Array.isArray(result)) return null
     const items = result as Array<Record<string, unknown> | null | undefined>
     const isTextBlock = (item: unknown): item is Record<string, unknown> =>
         !!item && typeof item === 'object' && (item as Record<string, unknown>).type === 'text'

@@ -3,17 +3,14 @@
  * A2UI ChoicePicker 组件
  * 支持 mutuallyExclusive/multipleSelection，displayStyle: checkbox/chips
  */
-import { computed, inject, ref, watch, type Ref } from 'vue'
-import type { A2UIComponent, DynamicString, DynamicStringList, Action } from './types'
+import { computed, ref, watch } from 'vue'
+import type { A2UIComponent } from './types'
 import { getWritePath, getByPath, evaluateChecks } from '../../composables/useA2UIState'
+import { useA2UIContext } from './context'
 
 const props = defineProps<{ comp: A2UIComponent }>()
 
-const resolveString = inject<(v: DynamicString) => string>('a2ui-resolve-string')!
-const resolveStringList = inject<(v: DynamicStringList) => string[]>('a2ui-resolve-string-list')!
-const handleDataUpdate = inject<(path: string, value: any) => void>('a2ui-handle-data-update')!
-const handleAction = inject<(action: Action, sourceComponentId: string) => void>('a2ui-handle-action')!
-const dataModelRef = inject<Ref<Record<string, any>>>('a2ui-data-model')!
+const { resolveString, resolveStringList, handleDataUpdate, handleAction, dataModelRef } = useA2UIContext()
 
 const label = computed(() => resolveString(props.comp.label))
 const variant = computed(() => props.comp.variant || 'mutuallyExclusive')
@@ -61,8 +58,15 @@ function onSelectChange(e: Event) {
   toggleOption(value)
 }
 
-// 级联刷新选项后旧搜索词会空滤新列表（看起来像无模型）：选项集变化时清空过滤
-watch(options, (_next, _prev) => {
+// 级联刷新选项后旧搜索词会空滤新列表（看起来像无模型）：仅当选项集合内容真正变化时清空过滤
+watch(options, (next, prev) => {
+  if (
+    prev &&
+    next.length === prev.length &&
+    next.every((o, i) => o.value === prev[i].value && o.label === prev[i].label)
+  ) {
+    return
+  }
   filterText.value = ''
 })
 

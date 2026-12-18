@@ -146,7 +146,7 @@ function generateUUID(): string {
 interface QueuedDelta {
     type: 'text' | 'thinking'
     delta: string
-    contentIndex?: number
+    contentIndex: number
 }
 
 interface SessionDeltaBuffer {
@@ -158,15 +158,10 @@ const deltaBuffers = new Map<string, SessionDeltaBuffer>()
 
 function applySingleDelta(stream: any[], item: QueuedDelta): void {
     const contentKey = item.type
-    const hasCi = typeof item.contentIndex === 'number'
-    let targetBlock = hasCi
-        ? stream.find((b: any) => b._ci === item.contentIndex && b.type === item.type)
-        : (stream.length > 0 && stream[stream.length - 1]?.type === item.type
-            ? stream[stream.length - 1]
-            : undefined)
+    let targetBlock = stream.find((b: any) => b._ci === item.contentIndex && b.type === item.type)
     if (!targetBlock) {
         targetBlock = { type: item.type, [contentKey]: item.delta }
-        if (hasCi) markContentIndex(targetBlock, item.contentIndex!)
+        markContentIndex(targetBlock, item.contentIndex)
         stream.push(targetBlock)
     } else {
         targetBlock[contentKey] = (targetBlock[contentKey] || '') + item.delta
@@ -920,11 +915,11 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
     // 高频增量事件走单帧 rAF 合帧缓冲（无 rAF 环境直接同步落盘）；
     // 任意非增量事件到达前同步 flush，严格保持事件间顺序（含 message_end 固化与 tool_execution_start 活跃权转移）
     if (eventType === 'text_delta' || eventType === 'thinking_delta') {
-        if (data?.delta) {
+        if (data?.delta && typeof data.contentIndex === 'number') {
             enqueueDelta(targetKey, {
                 type: eventType === 'text_delta' ? 'text' : 'thinking',
                 delta: data.delta,
-                contentIndex: typeof data.contentIndex === 'number' ? data.contentIndex : undefined,
+                contentIndex: data.contentIndex,
             })
         }
         return
@@ -1369,7 +1364,7 @@ const loadChatHistory = async (sessionKey?: string) => {
     sd.chatLoading = true
     try {
         const sessionId = targetKey
-        const result = await apiGet<{ messages: ChatMessage[], isStreaming?: boolean, partialText?: string }>(`/api/chat/${sessionId}/messages`)
+        const result = await apiGet<{ messages: ChatMessage[], isStreaming?: boolean }>(`/api/chat/${sessionId}/messages`)
         if (epoch !== (sessionCacheEpoch.get(targetKey) ?? 0)) return
         sd.chatMessages = result?.messages || []
         sd.liveToolPatches = {}

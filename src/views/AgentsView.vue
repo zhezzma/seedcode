@@ -2,8 +2,6 @@
 import { computed, ref, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useAgentsState } from '../composables/useAgentsState'
-import { useUiSettingsStore } from '@/stores/setting'
-import { useI18n } from 'vue-i18n'
 
 // Components
 import AgentSidebar from '../components/agents/AgentSidebar.vue'
@@ -13,8 +11,6 @@ import AgentFormModal from '../components/agents/AgentFormModal.vue'
 const router = useRouter()
 const route = useRoute()
 const agentsState = useAgentsState()
-const settingsStore = useUiSettingsStore()
-const { t } = useI18n()
 
 const showAddModal = ref(false)
 

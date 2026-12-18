@@ -2,16 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { CheckIcon, MagnifyingGlassIcon } from '@heroicons/vue/24/outline'
-
-interface ModelOption {
-    id: string
-    name: string
-}
-
-interface ModelGroup {
-    provider: string
-    models: ModelOption[]
-}
+import { isModelAvailable, resolveModelLabel, type ModelGroup } from './model-label'
 
 const props = withDefaults(defineProps<{
     availableModels: ModelGroup[]
@@ -36,14 +27,9 @@ const resolvedTitle = computed(() => props.title || t('provider.selectModel'))
 const resolvedSearchPlaceholder = computed(() => props.searchPlaceholder || t('provider.searchModels'))
 const resolvedUnknownCurrentLabel = computed(() => props.unknownCurrentLabel || t('agent.unknownModel'))
 
-const currentModelLabel = computed(() => {
-    if (!props.currentModel) return ''
-    for (const group of props.availableModels) {
-        const matched = group.models.find((m) => `${group.provider}/${m.id}` === props.currentModel)
-        if (matched) return `${group.provider} / ${matched.name}`
-    }
-    return props.currentModel
-})
+const currentModelLabel = computed(() =>
+    resolveModelLabel(props.availableModels, props.currentModel, { includeProvider: true }),
+)
 
 const normalizedQuery = computed(() => searchText.value.trim().toLowerCase())
 const filteredGroups = computed(() => {
@@ -64,9 +50,7 @@ const filteredGroups = computed(() => {
         .filter((group) => group.models.length > 0)
 })
 
-const isCurrentModelAvailable = computed(() => props.availableModels.some((group) =>
-    group.models.some((m) => `${group.provider}/${m.id}` === props.currentModel)
-))
+const isCurrentModelAvailable = computed(() => isModelAvailable(props.availableModels, props.currentModel))
 
 const unknownCurrent = computed(() => {
     if (!props.showUnknownCurrent || !props.currentModel || isCurrentModelAvailable.value) {

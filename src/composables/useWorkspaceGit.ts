@@ -28,7 +28,7 @@
  *   - 浏览器实测教训：曾经因为同名导致 `state.reposLoading` 被 getter 对象覆盖，
  *     onMounted 的 `!git.reposLoading.value` 永远 false，loadRepos 第一次永远不触发。
  */
-import { reactive } from 'vue'
+import { reactive, markRaw } from 'vue'
 import {
     fetchRepos, fetchStatus, fetchLog, fetchCommitFiles,
     stageFiles as apiStage, unstageFiles as apiUnstage,
@@ -355,7 +355,8 @@ const _methods = {
             if (myEpoch !== agentEpoch || mySeq !== statusSeq) return false
             // 同 agent 内仓库切换的过期保护
             if (state.statusRepo === repo) {
-                state.statusData = r
+                // 只读快照整块替换，跳过 Vue 深层 Proxy 包装（reposData 由 syncRepoSummary 原地更新，严禁 markRaw）
+                state.statusData = markRaw(r)
                 // 回填 /repos 摘要：下拉徽章即时跟上最新事实（含 mutation 后的不带 refresh 重载）
                 this.syncRepoSummary(repo, r)
                 return true
@@ -388,7 +389,7 @@ const _methods = {
             const r = await fetchLog(agentId, repo, { limit: LOG_PAGE_SIZE, skip: 0 })
             if (myEpoch !== agentEpoch || mySeq !== logSeq) return
             if (state.commitsRepo === repo) {
-                state.commitsData = r.commits
+                state.commitsData = markRaw(r.commits)
                 state._commitsHasMore = r.commits.length === LOG_PAGE_SIZE
             }
         } catch (err: any) {
@@ -413,7 +414,7 @@ const _methods = {
             const r = await fetchLog(agentId, repo, { limit: LOG_PAGE_SIZE, skip: state.commitsData.length })
             if (myEpoch !== agentEpoch || mySeq !== logSeq) return
             if (state.commitsRepo === repo) {
-                state.commitsData = [...state.commitsData, ...r.commits]
+                state.commitsData = markRaw([...state.commitsData, ...r.commits])
                 state._commitsHasMore = r.commits.length === LOG_PAGE_SIZE
             }
         } catch (err: any) {
@@ -435,7 +436,7 @@ const _methods = {
         try {
             const r = await fetchCommitFiles(agentId, repo, ref)
             if (myEpoch !== agentEpoch) return []
-            state.commitFilesData[ref] = r.files
+            state.commitFilesData[ref] = markRaw(r.files)
             return r.files
         } catch {
             return []

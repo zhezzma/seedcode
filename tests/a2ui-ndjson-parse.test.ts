@@ -1,10 +1,11 @@
 /**
- * A10 回归测试：<a2ui> 优先严格 NDJSON 逐行解析，仅失败时回退数组启发式解析。
+ * A10 回归测试：<a2ui> 严格 NDJSON 逐行解析 + 单条合法多行 JSON 对象解析（移除 `}\s*{` 正则启发式）。
  *
  * 验证：
- * 1. 合法 NDJSON 中字符串字面量包含 `} {`（如 `"a } { b"`）完整保留，不被数组启发式正则篡改为 `},{`；
- * 2. 多行格式化 JSON（单对象/多对象）仍可通过数组启发式回退正常解析；
- * 3. 非法/截断内容仍按原契约上报 A2UI 解析错误。
+ * 1. 合法 NDJSON 中字符串字面量包含 `} {`（如 `"a } { b"`）完整保留；
+ * 2. 单个合法多行格式化 JSON 对象（含内联 components）可正常解析；
+ * 3. 非 NDJSON 的连续多行多对象不再走脆弱 `}\s*{` 正则拼接，上报 A2UI 解析故障并保留原文；
+ * 4. 非法/截断内容仍按原契约上报 A2UI 解析错误。
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -117,7 +118,30 @@ test('A10: 合法 NDJSON 中字符串值含 "a } { b" 完整保留，不被正�
     assert.deepEqual(updateEffect?.value, { expr: 'a } { b', compact: 'x}{y' }, 'dataModel 字符串值中的 "} {" 与 "}{" 均应完整保留')
 })
 
-test('A10: 多行格式化 JSON（单对象与连续多对象）通过回退路径仍可正常解析', async () => {
+test('A10: 单个合法多行格式化 JSON 对象可正常解析，连续多行多对象不再走脆弱 }\\s*{ 正则回退', async () => {
+    const prettySingleObj = `<a2ui>
+{
+  "version": "v1.0",
+  "createSurface": {
+    "surfaceId": "s-pretty-single",
+    "catalogId": "dev.seedcode/basic",
+    "components": [
+      {
+        "id": "root",
+        "component": "Text",
+        "text": "pretty single"
+      }
+    ]
+  }
+}
+</a2ui>`
+
+    const { blocks: singleBlocks } = await parseA2uiContent(prettySingleObj)
+    const a2uiBlock = singleBlocks.find((b: any) => b.type === 'a2ui')
+    assert.ok(a2uiBlock, '单个多行格式化 JSON 对象应成功生成 a2ui block')
+    assert.equal(a2uiBlock.a2uiSurfaceId, 's-pretty-single')
+    assert.equal(a2uiBlock.a2uiComponents[0].text, 'pretty single')
+
     const prettyMultiObj = `<a2ui>
 {
   "version": "v1.0",
@@ -141,11 +165,10 @@ test('A10: 多行格式化 JSON（单对象与连续多对象）通过回退路�
 }
 </a2ui>`
 
-    const { blocks } = await parseA2uiContent(prettyMultiObj)
-    const a2uiBlock = blocks.find((b: any) => b.type === 'a2ui')
-    assert.ok(a2uiBlock, '多行格式化 JSON 应通过回退解析成功生成 a2ui block')
-    assert.equal(a2uiBlock.a2uiSurfaceId, 's-pretty')
-    assert.equal(a2uiBlock.a2uiComponents[0].text, 'pretty printed')
+    const { blocks: multiBlocks } = await parseA2uiContent(prettyMultiObj)
+    assert.equal(multiBlocks.some((b: any) => b.type === 'a2ui'), false, '非 NDJSON 连续多行多对象不应再走脆弱正则回退')
+    assert.ok(multiBlocks.some((b: any) => b.type === 'error' && /A2UI 解析故障/.test(b.error)), '非 NDJSON 连续多行多对象应报 A2UI 解析故障')
+    assert.ok(multiBlocks.some((b: any) => b.type === 'text' && b.text.includes('<a2ui>')), '应保留原始文本兜底')
 })
 
 test('A10: 截断/非法 JSON 仍返回错误块与原文', async () => {

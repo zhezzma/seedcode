@@ -13,6 +13,7 @@ interface Harness {
         isTauri: boolean
         isConnected: { value: boolean }
         connectServer: () => void
+        disconnectNotifyServer: () => Promise<void>
         checkConnection: () => void
         onServerMessage: (h: (msg: any) => void) => void
     }
@@ -23,6 +24,7 @@ interface Harness {
         invokes: Array<{ cmd: string; args: any }>
         listeners: Map<string, (event: { payload: any }) => void>
         onInvoke?: (cmd: string, args: any) => Promise<any> | any
+        onListen?: (name: string) => Promise<void> | void
     }
     advanceTime: (ms: number) => void
     flush: () => Promise<void>
@@ -87,6 +89,9 @@ async function createTauriHarness(): Promise<Harness> {
                                 contents: `
                                     export async function listen(name, handler) {
                                         const st = globalThis.__notifyTestState;
+                                        if (typeof st.onListen === 'function') {
+                                            await st.onListen(name);
+                                        }
                                         st.listeners.set(name, handler);
                                         return () => {
                                             if (st.listeners.get(name) === handler) st.listeners.delete(name);
@@ -110,6 +115,7 @@ async function createTauriHarness(): Promise<Harness> {
                             return {
                                 contents: `
                                     export function connectBrowserWs() {}
+                                    export function disconnectBrowserWs() {}
                                     export function getWsUrl() {
                                         const base = globalThis.__notifyTestState.apiBaseUrl.trim();
                                         if (!base) return '';
@@ -351,33 +357,92 @@ test('A1: stale connId auth_failed is accurately ignored, connected clears authF
     }
 })
 
-test('F6: dead notify_disconnect chain is removed across TS, lib.rs, and notify.rs while keeping notify-client disconnectBrowserWs', () => {
+test('RS-7 / SH-6: notify_disconnect is wired across TS, lib.rs, notify.rs, SettingsView, and useAppInit', () => {
     const tsSrc = readFileSync(join(repoRoot, 'src/composables/notify-server-connection.ts'), 'utf8')
     const clientSrc = readFileSync(join(repoRoot, 'src/composables/notify-client.ts'), 'utf8')
+    const appInitSrc = readFileSync(join(repoRoot, 'src/composables/useAppInit.ts'), 'utf8')
+    const settingsSrc = readFileSync(join(repoRoot, 'src/views/SettingsView.vue'), 'utf8')
     const libRs = readFileSync(join(repoRoot, 'src-tauri/src/lib.rs'), 'utf8')
     const notifyRs = readFileSync(join(repoRoot, 'src-tauri/src/notify.rs'), 'utf8')
 
-    // TS 层死导出/死函数与旧 connectArmed 竞态标记已清除
-    assert.doesNotMatch(tsSrc, /\bnotify_disconnect\b/)
+    // TS 层保留真实消费的 disconnectNotifyServer，同时无旧死导出/竞态标记
+    assert.match(tsSrc, /export async function disconnectNotifyServer\(\)/)
+    assert.match(tsSrc, /invoke\('notify_disconnect'\)/)
     assert.doesNotMatch(tsSrc, /\bdisconnectServer\b/)
     assert.doesNotMatch(tsSrc, /\bdisconnectTauriConnection\b/)
     assert.doesNotMatch(tsSrc, /\boffServerMessage\b/)
     assert.doesNotMatch(tsSrc, /\bclientId\b/)
     assert.doesNotMatch(tsSrc, /\bconnectArmed\b/)
 
-    // notify-client.ts 内部仍保留 disconnectBrowserWs（connectBrowserWs 内部清理用）
+    // 登出 / 删光网关 / 未配置早退处调用 disconnectNotifyServer；删光网关后新增首个网关点保存走 switchGateway 整页重绑
+    assert.match(appInitSrc, /disconnectNotifyServer\(\)/)
+    assert.match(settingsSrc, /await disconnectNotifyServer\(\)/)
+    assert.match(settingsSrc, /if \(!configStore\.activeGateway\)\s*\{[\s\S]*?switchGateway\(entry\.id\)/)
+    assert.doesNotMatch(settingsSrc, /\bconnectServer\b/)
+
+    // notify-client.ts 导出 disconnectBrowserWs（connectBrowserWs 与 disconnectNotifyServer 共用）
     assert.match(clientSrc, /export function disconnectBrowserWs\(\)/)
 
-    // Rust IPC & notify.rs 死命令已清除，conn_id 结构化 payload 已接线
-    assert.doesNotMatch(libRs, /notify::notify_disconnect/)
-    assert.doesNotMatch(notifyRs, /\bnotify_disconnect\b/)
-    assert.doesNotMatch(notifyRs, /NotifyCommand::Disconnect/)
-    assert.doesNotMatch(notifyRs, /^\s*Disconnect,\s*$/m)
-    assert.doesNotMatch(notifyRs, /\back:\s*oneshot::Sender/)
+    // Rust IPC & notify.rs 已恢复 notify_disconnect 且保持 conn_id 结构化 payload
+    assert.match(libRs, /notify::notify_disconnect,/)
+    assert.match(notifyRs, /\bnotify_disconnect\b/)
     assert.match(notifyRs, /struct NotifyConnectionStatePayload/)
     assert.match(notifyRs, /#\[serde\(rename = "connId"\)\][\s\S]*conn_id:\s*u64/)
     assert.match(libRs, /notify::notify_connect,/)
     assert.match(libRs, /notify::notify_check,/)
+})
+
+test('SH-6: initTauriConnection cleans up already-registered listeners when state listen or notify_connect fails', async () => {
+    const h = await createTauriHarness()
+    try {
+        // 1. 第二个 listen('notify://connection-state') 抛错 → 第一个 notify://message 监听必须被清理
+        h.state.onListen = (name) => {
+            if (name === 'notify://connection-state') {
+                throw new Error('state listen failed')
+            }
+        }
+        h.mod.connectServer()
+        await h.flush()
+        assert.equal(h.state.listeners.size, 0, 'notify://message listener must be cleaned up if connection-state listen throws')
+
+        // 2. invoke('notify_connect') 抛错 → 两个已注册监听都必须被清理
+        h.state.onListen = undefined
+        h.state.onInvoke = (cmd) => {
+            if (cmd === 'notify_connect') {
+                return Promise.reject(new Error('connect failed'))
+            }
+            return undefined
+        }
+        h.mod.connectServer()
+        await h.flush()
+        assert.equal(h.state.listeners.size, 0, 'registered listeners must be cleaned up if notify_connect rejects')
+    } finally {
+        h.cleanup()
+    }
+})
+
+test('RS-7: disconnectNotifyServer cleans Tauri listeners, resets isConnected, and invokes notify_disconnect', async () => {
+    const h = await createTauriHarness()
+    try {
+        h.mod.connectServer()
+        await h.flush()
+        assert.equal(h.state.listeners.size, 2)
+        h.state.listeners.get('notify://message')?.({
+            payload: JSON.stringify({ type: 'event', event: 'hello_ok', payload: {} }),
+        })
+        assert.equal(h.mod.isConnected.value, true)
+
+        await h.mod.disconnectNotifyServer()
+        assert.equal(h.mod.isConnected.value, false)
+        assert.equal(h.state.listeners.size, 0, 'disconnectNotifyServer must clean up Tauri listeners')
+        assert.equal(
+            h.state.invokes.filter((x) => x.cmd === 'notify_disconnect').length,
+            1,
+            'disconnectNotifyServer must invoke notify_disconnect',
+        )
+    } finally {
+        h.cleanup()
+    }
 })
 
 test('3A: browser mode 4401 suppresses checkConnection reconnect until credentials change', async () => {
@@ -466,5 +531,160 @@ test('3A: browser mode 4401 suppresses checkConnection reconnect until credentia
         ;(globalThis as any).document = origDocument
         ;(globalThis as any).WebSocket = origWebSocket
         delete (globalThis as any).__notifyBrowserTestState
+    }
+})
+
+test('P1: disconnectNotifyServer suppresses checkConnection reconnect in Tauri mode until explicit connectServer', async () => {
+    const h = await createTauriHarness()
+    try {
+        h.mod.connectServer()
+        await h.flush()
+        const connectCalls = () => h.state.invokes.filter((x) => x.cmd === 'notify_connect')
+        const checkCalls = () => h.state.invokes.filter((x) => x.cmd === 'notify_check')
+        assert.equal(connectCalls().length, 1)
+
+        await h.mod.disconnectNotifyServer()
+        assert.equal(h.mod.isConnected.value, false)
+
+        // 切回前台触发 checkConnection：不得发起 notify_check 也不得重新 notify_connect
+        h.advanceTime(6_000)
+        h.mod.checkConnection()
+        await h.flush()
+        assert.equal(checkCalls().length, 0, 'checkConnection must not invoke notify_check after manual disconnect')
+        assert.equal(connectCalls().length, 1, 'checkConnection must not invoke notify_connect after manual disconnect')
+
+        // 显式再调 connectServer() 恢复正常连接
+        h.mod.connectServer()
+        await h.flush()
+        assert.equal(connectCalls().length, 2, 'explicit connectServer must restore connection after manual disconnect')
+
+        // 恢复连接后，checkConnection 亦恢复正常工作
+        h.advanceTime(6_000)
+        h.state.notifyCheckActive = true
+        h.mod.checkConnection()
+        await h.flush()
+        assert.equal(checkCalls().length, 1, 'checkConnection should work normally after explicit connectServer')
+    } finally {
+        h.cleanup()
+    }
+})
+
+test('P1: disconnectNotifyServer suppresses checkConnection reconnect in browser mode until explicit connectServer', async () => {
+    const state = { apiBaseUrl: 'http://127.0.0.1:18789', token: 'browser-token' }
+    ;(globalThis as any).__notifyBrowserManualState = state
+
+    const sockets: Array<{ url: string; onopen: any; onmessage: any; onclose: any; onerror: any; closeCalls: number; close: () => void }> = []
+    class FakeWebSocket {
+        url: string
+        onopen: any = null
+        onmessage: any = null
+        onclose: any = null
+        onerror: any = null
+        closeCalls = 0
+        constructor(url: string) {
+            this.url = url
+            sockets.push(this)
+        }
+        close() {
+            this.closeCalls++
+        }
+    }
+
+    const origWindow = (globalThis as any).window
+    const origDocument = (globalThis as any).document
+    const origWebSocket = (globalThis as any).WebSocket
+    const origDateNow = Date.now
+    let now = 300_000
+    Date.now = () => now
+    ;(globalThis as any).window = {
+        location: { origin: 'http://localhost' },
+        addEventListener() {},
+        removeEventListener() {},
+    }
+    ;(globalThis as any).document = {
+        visibilityState: 'visible',
+        addEventListener() {},
+        removeEventListener() {},
+    }
+    ;(globalThis as any).WebSocket = FakeWebSocket
+
+    try {
+        const bundle = await build({
+            entryPoints: [join(repoRoot, 'src/composables/notify-server-connection.ts')],
+            bundle: true,
+            write: false,
+            format: 'esm',
+            platform: 'neutral',
+            mainFields: ['module', 'main'],
+            plugins: [
+                {
+                    name: 'notify-browser-manual-stubs',
+                    setup(b) {
+                        b.onResolve({ filter: /^vue$/ }, () => ({ path: 'vue', namespace: 'stub' }))
+                        b.onResolve({ filter: /stores\/setting$/ }, () => ({ path: 'setting', namespace: 'stub' }))
+                        b.onLoad({ filter: /.*/, namespace: 'stub' }, (args) => {
+                            if (args.path === 'vue') return { contents: 'export const ref = (value) => ({ value });', loader: 'js' }
+                            return { contents: 'export const useUiSettingsStore = () => globalThis.__notifyBrowserManualState;', loader: 'js' }
+                        })
+                    },
+                },
+            ],
+        })
+        const code = `${bundle.outputFiles[0].text}\n// browser-manual-test-${Date.now()}-${Math.random()}\n`
+        const mod = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)
+
+        assert.equal(mod.isTauri, false)
+        mod.connectServer()
+        assert.equal(sockets.length, 1)
+
+        await mod.disconnectNotifyServer()
+        assert.equal(mod.isConnected.value, false)
+
+        // 切回前台触发 checkConnection：不得重建浏览器 WebSocket
+        now += 6_000
+        mod.checkConnection()
+        assert.equal(sockets.length, 1, 'checkConnection must not reconnect browser WS after manual disconnect')
+
+        // 显式再调 connectServer() 恢复正常连接
+        mod.connectServer()
+        assert.equal(sockets.length, 2, 'explicit connectServer must restore browser WS connection')
+    } finally {
+        Date.now = origDateNow
+        ;(globalThis as any).window = origWindow
+        ;(globalThis as any).document = origDocument
+        ;(globalThis as any).WebSocket = origWebSocket
+        delete (globalThis as any).__notifyBrowserManualState
+    }
+})
+
+test('P1: stale disconnectNotifyServer resolving after newer connectServer must not invoke notify_disconnect', async () => {
+    const h = await createTauriHarness()
+    try {
+        h.mod.connectServer()
+        await h.flush()
+        assert.equal(h.state.invokes.filter((x) => x.cmd === 'notify_connect').length, 1)
+
+        // 先发起 disconnectNotifyServer（不立即 await，停留在 await import('@tauri-apps/api/core') 微任务点），
+        // 紧接着同步调用 connectServer() 递增 tauriConnSeq
+        const staleDisconnect = h.mod.disconnectNotifyServer()
+        h.mod.connectServer()
+
+        await staleDisconnect
+        await h.flush()
+
+        const disconnectCalls = h.state.invokes.filter((x) => x.cmd === 'notify_disconnect')
+        const connectCalls = h.state.invokes.filter((x) => x.cmd === 'notify_connect')
+        assert.equal(
+            disconnectCalls.length,
+            0,
+            'stale disconnectNotifyServer must bail out before invoking notify_disconnect when superseded by connectServer',
+        )
+        assert.equal(
+            connectCalls.length,
+            2,
+            'newer connectServer must complete notify_connect undisturbed',
+        )
+    } finally {
+        h.cleanup()
     }
 })

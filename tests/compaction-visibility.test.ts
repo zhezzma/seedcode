@@ -263,9 +263,9 @@ attachEmit('message_state', { isStreaming: false, compacting: true })
     const list = msgs.processedMessages.value
     console.log('ATTACH isCompacting=' + chat.compacting + ' busy=' + chat.chatSending + ' pseudoVisible=' + list.some((m: any) => m.id === 'context-compacting'))
 }
-// 旧服务端兼容：无 compacting 字段的 message_state 不动本地压缩态
+// 严格契约：message_state 中未带 compacting=true 即视为非压缩态（不再兼容旧服务端缺字段）
 attachEmit('message_state', { isStreaming: true })
-console.log('ATTACH_LEGACY isCompacting=' + chat.compacting)
+console.log('ATTACH_NO_COMPACTING isCompacting=' + chat.compacting)
 attachEmit('compaction_start', { type: 'compaction_start', reason: 'manual' })
 console.log('ATTACH_START isCompacting=' + chat.compacting + ' pseudoVisible=' + msgs.processedMessages.value.some((m: any) => m.id === 'context-compacting'))
 attachEmit('compaction_end', { type: 'compaction_end', reason: 'manual' })
@@ -446,10 +446,10 @@ test('compaction UX: 瞬态压缩行 + abort/display:false 中性渲染全生命
     // 断连兜底
     assert.match(need('DISCONNECT_BEFORE'), /isCompacting=true pseudoVisible=true/)
     assert.match(need('DISCONNECT_AFTER'), /isCompacting=false pseudoVisible=false/)
-    // attach 路径：压缩窗口快照恢复指示器与 busy；旧服务端字段缺失不动本地态；
+    // attach 路径：压缩窗口快照恢复指示器与 busy；缺 compacting 字段按严格契约重置为 false；
     // compaction 事件流继续驱动
     assert.equal(need('ATTACH'), 'ATTACH isCompacting=true busy=true pseudoVisible=true')
-    assert.equal(need('ATTACH_LEGACY'), 'ATTACH_LEGACY isCompacting=true')
+    assert.equal(need('ATTACH_NO_COMPACTING'), 'ATTACH_NO_COMPACTING isCompacting=false')
     assert.match(need('ATTACH_START'), /isCompacting=true pseudoVisible=true/)
     assert.match(need('ATTACH_END'), /isCompacting=false pseudoVisible=false/)
     // 手动 /compact：chat 命令路径（streamCommandDeferred），与其它命令回执同形

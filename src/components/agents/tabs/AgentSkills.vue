@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 
-import { useSkillsState } from '../../../composables/useSkillsState'
+import { apiGet, apiPost, apiDelete } from '../../../composables/api-client'
 import { useToast } from '../../../composables/useToast'
 import { useConfirm } from '../../../composables/useConfirm'
 import { useI18n } from 'vue-i18n'
@@ -14,7 +14,6 @@ const props = defineProps<{
     compact?: boolean
 }>()
 
-const skillsState = useSkillsState()
 const toast = useToast()
 const { confirm } = useConfirm()
 const { t } = useI18n()
@@ -66,10 +65,15 @@ const groupSkills = (skills: any[]) => {
 }
 
 const fetchSkills = async () => {
-    if (!props.agent?.id) return
+    const agentId = props.agent?.id
+    if (!agentId) return
     loading.value = true
     try {
-        groupSkills(await skillsState.loadAgentSkills(props.agent.id))
+        const result = await apiGet<{ skills: any[] }>(`/api/skills/${encodeURIComponent(agentId)}`)
+        groupSkills(result?.skills || [])
+    } catch (err: any) {
+        console.error(`Failed to load skills for agent ${agentId}:`, err)
+        groupSkills([])
     } finally {
         loading.value = false
     }
@@ -82,7 +86,7 @@ const handleUninstall = async (skillId: string) => {
 
     processing.value[skillId] = true
     try {
-        await skillsState.uninstallAgentSkill(props.agent.id, skillId)
+        await apiDelete(`/api/skills/${encodeURIComponent(props.agent.id)}/${encodeURIComponent(skillId)}`)
         agentSkills.value = agentSkills.value.filter(s => s.id !== skillId)
         toast.success(t('skills.uninstallSuccess', { name: skillId }))
     } catch (e: any) {
@@ -104,7 +108,7 @@ const toggleSkill = async (skill: any, event?: Event) => {
     processing.value[skillId] = true
     try {
         const newEnabled = !skill.enabled
-        await skillsState.toggleAgentSkill(props.agent.id, skillId, newEnabled)
+        await apiPost(`/api/skills/${encodeURIComponent(props.agent.id)}/${encodeURIComponent(skillId)}`, { enabled: newEnabled })
         skill.enabled = newEnabled
     } catch (e: any) {
         revertToggle(skill, event)
@@ -119,7 +123,7 @@ const handleUninstallGlobal = async (skillId: string) => {
 
     processing.value[skillId] = true
     try {
-        await skillsState.uninstallGlobalSkill(props.agent.id, skillId)
+        await apiDelete(`/api/skills/global/${encodeURIComponent(skillId)}?agentId=${encodeURIComponent(props.agent.id)}`)
         globalSkills.value = globalSkills.value.filter(s => s.id !== skillId)
         toast.success(t('skills.uninstallSuccess', { name: skillId }))
     } catch (e: any) {
@@ -145,7 +149,7 @@ const toggleExtension = async (ext: any, event?: Event) => {
     processing.value[ext.extensionId] = true
     try {
         const newEnabled = !ext.enabled
-        await skillsState.toggleAgentSkill(props.agent.id, ext.rootSkillName, newEnabled)
+        await apiPost(`/api/skills/${encodeURIComponent(props.agent.id)}/${encodeURIComponent(ext.rootSkillName)}`, { enabled: newEnabled })
         ext.enabled = newEnabled
     } catch (e: any) {
         revertToggle(ext, event)
@@ -173,13 +177,11 @@ const openSkillDoc = async (skill: any, type: 'agent' | 'global') => {
     skillDocModal.value?.showModal()
 
     try {
-        let content = null
-        if (type === 'agent') {
-            content = await skillsState.getAgentSkillContent(props.agent.id, skill.id)
-        } else if (type === 'global') {
-            content = await skillsState.getGlobalSkillContent(props.agent.id, skill.id)
-        }
-        currentSkillDocContent.value = content || t('skills.noContent', 'No documentation available.')
+        const url = type === 'agent'
+            ? `/api/skills/${encodeURIComponent(props.agent.id)}/${encodeURIComponent(skill.id)}`
+            : `/api/skills/global/${encodeURIComponent(skill.id)}?agentId=${encodeURIComponent(props.agent.id)}`
+        const res = await apiGet<{ content: string }>(url)
+        currentSkillDocContent.value = res?.content || t('skills.noContent', 'No documentation available.')
     } catch (e: any) {
         currentSkillDocContent.value = t('skills.loadError', 'Failed to load documentation.')
         console.error(e)

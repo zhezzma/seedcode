@@ -66,8 +66,14 @@ const toast = useToast()
 const { confirm } = useConfirm()
 const agentsState = useAgentsState()
 
+const rootRef = ref<HTMLElement | null>(null)
 const servers = ref<McpServerItem[]>([])
 const agents = computed(() => agentsState.agentsList)
+const agentNameById = computed(() => {
+    const map = new Map<string, string>()
+    for (const a of agents.value) map.set(a.id, a.name || a.id)
+    return map
+})
 const loading = ref(false)
 const loadError = ref('')
 
@@ -173,12 +179,18 @@ interface McpServerLogWire {
     timestamp: string
 }
 
-const serverLogs = ref<Record<string, McpServerLogWire[]>>({})
+interface McpServerLogEntry extends McpServerLogWire {
+    formattedData: string
+}
+
+const serverLogs = ref<Record<string, McpServerLogEntry[]>>({})
 const pinging = ref<string | null>(null)
 const invalidating = ref<string | null>(null)
 
-// 按服务器 id 的轮询定时器（OAuth 授权中 / 连接收敛中）
+// 按服务器 id 的轮询定时器（OAuth 授权中 / 连接收敛中）与最大时长上限（15 分钟）
+const POLL_MAX_DURATION_MS = 15 * 60 * 1000
 const pollTimers = new Map<string, ReturnType<typeof setInterval>>()
+const pollDeadlines = new Map<string, number>()
 // 正在飞的单点轮询集合（防慢网下 setInterval 重叠发包）
 const pollingInFlight = new Set<string>()
 
@@ -310,13 +322,13 @@ async function toggleEnabled(item: McpServerItem) {
         // 再启动轮询跟进直至收敛。
         const refreshed = await pollServerOnce(item.id)
         const latest = servers.value.find((s) => s.id === item.id)
-        const currentState: string | undefined = latest?.state
+        const currentState: McpServerState | undefined = latest?.state
         const notConverged = !refreshed
             || (latest !== undefined && (
                 needsAuthPolling(latest)
                 || needsConvergePolling(latest)
                 || (!next && currentState === 'connected')
-                || (next && (currentState === 'idle' || currentState === 'disconnected' || currentState === 'disabled'))
+                || (next && currentState === 'disabled')
             ))
         if (notConverged) startPolling(item.id)
     } catch {
@@ -356,6 +368,7 @@ function stopPolling(serverId: string) {
         clearInterval(timer)
         pollTimers.delete(serverId)
     }
+    pollDeadlines.delete(serverId)
 }
 
 function stopAllPolling() {
@@ -397,7 +410,19 @@ async function pollServerOnce(serverId: string, opts?: { restartTimer?: boolean 
 
 function startPolling(serverId: string) {
     if (!alive || pollTimers.has(serverId)) return
-    const timer = setInterval(() => void pollServerOnce(serverId), POLL_INTERVAL_MS)
+    pollDeadlines.set(serverId, Date.now() + POLL_MAX_DURATION_MS)
+    const timer = setInterval(() => {
+        if (document.hidden || pollingInFlight.has(serverId)) return
+        const deadline = pollDeadlines.get(serverId)
+        if (deadline !== undefined && Date.now() >= deadline) {
+            stopPolling(serverId)
+            // 超时前做最后一次状态拉取（例如用户切后台超 15 分钟完成 OAuth 后切回前台首个 tick），
+            // restartTimer: false 确保拉取后不再重启轮询；若已 connected 则自然收敛展示最新状态。
+            void pollServerOnce(serverId, { restartTimer: false })
+            return
+        }
+        void pollServerOnce(serverId)
+    }, POLL_INTERVAL_MS)
     pollTimers.set(serverId, timer)
 }
 
@@ -694,7 +719,11 @@ async function loadServerLogs(item: McpServerItem) {
             `/api/mcp/servers/${encodeURIComponent(item.id)}/logs`,
             true,
         )
-        serverLogs.value = { ...serverLogs.value, [item.id]: res?.messages ?? [] }
+        const formatted = (res?.messages ?? []).map((message): McpServerLogEntry => ({
+            ...message,
+            formattedData: typeof message.data === 'string' ? message.data : JSON.stringify(message.data),
+        }))
+        serverLogs.value = { ...serverLogs.value, [item.id]: formatted }
     } catch {
         serverLogs.value = { ...serverLogs.value, [item.id]: [] }
     }
@@ -753,10 +782,10 @@ function withMenuClose(event: Event, action: () => void) {
     action()
 }
 
-/** 点击菜单外任意处自动收起所有打开的 ⋮ 溢出菜单（details 原生不响应外部点击）。 */
+/** 点击菜单外任意处自动收起本视图内打开的 ⋮ 溢出菜单（details 原生不响应外部点击）。 */
 function closeOpenDropdowns(event: Event) {
     const target = event.target as Node | null
-    document.querySelectorAll('details.dropdown[open]').forEach((details) => {
+    rootRef.value?.querySelectorAll('details.dropdown[open]').forEach((details) => {
         if (!details.contains(target)) (details as HTMLDetailsElement).open = false
     })
 }
@@ -774,16 +803,32 @@ function capabilityChips(caps?: McpServerCapabilitiesWire): string[] {
     return chips
 }
 
+// 按 (serverId, stderrTail) 缓存解析结果，单台服务器更新时不重跑其余服务器的日志正则
+const stderrParseCache = new Map<string, { raw: string; lines: ReturnType<typeof parseLogLines> }>()
+
 const parsedStderrByServer = computed(() => {
     const map = new Map<string, ReturnType<typeof parseLogLines>>()
+    const activeIds = new Set<string>()
     for (const item of servers.value) {
-        if (item.stderrTail) map.set(item.id, parseLogLines(item.stderrTail))
+        if (!item.stderrTail) continue
+        activeIds.add(item.id)
+        const cached = stderrParseCache.get(item.id)
+        if (cached && cached.raw === item.stderrTail) {
+            map.set(item.id, cached.lines)
+        } else {
+            const lines = parseLogLines(item.stderrTail)
+            stderrParseCache.set(item.id, { raw: item.stderrTail, lines })
+            map.set(item.id, lines)
+        }
+    }
+    for (const id of stderrParseCache.keys()) {
+        if (!activeIds.has(id)) stderrParseCache.delete(id)
     }
     return map
 })
 
 function agentLabel(id: string): string {
-    return agents.value.find((a) => a.id === id)?.name || id
+    return agentNameById.value.get(id) ?? id
 }
 
 function transportSummary(item: McpServerItem): string {
@@ -811,12 +856,13 @@ onUnmounted(() => {
     clearCompletionTimers()
     completionSeqs.clear()
     completionCache.clear()
+    stderrParseCache.clear()
     document.removeEventListener('click', closeOpenDropdowns)
 })
 </script>
 
 <template>
-    <div class="flex flex-col h-full">
+    <div ref="rootRef" class="flex flex-col h-full">
         <ViewHeader :title="t('mcp.title')" is-main-page wc-pad>
             <template #actions>
                 <button class="btn btn-ghost btn-circle btn-xs" data-testid="mcp-add" :title="t('mcp.add')"
@@ -1049,7 +1095,7 @@ onUnmounted(() => {
                                     <div v-for="(message, i) in serverLogs[item.id]" :key="i"
                                         :class="serverLogTone(message.level)">
                                         <span class="opacity-50">[{{ message.timestamp }}] {{ message.level }}{{ message.logger ? `(${message.logger})` : '' }}</span>
-                                        {{ typeof message.data === 'string' ? message.data : JSON.stringify(message.data) }}
+                                        {{ message.formattedData }}
                                     </div>
                                 </div>
                                 <div v-else class="opacity-50">{{ t('mcp.noServerLogs') }}</div>

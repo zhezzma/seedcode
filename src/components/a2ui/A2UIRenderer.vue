@@ -6,6 +6,7 @@
  */
 import { computed, provide, type Component as VueComponent } from 'vue'
 import type { A2UIComponent, Action } from './types'
+import { A2UI_CONTEXT_KEY } from './context'
 import {
   resolveDynamicString,
   resolveDynamicNumber,
@@ -124,17 +125,19 @@ function handleAction(action: Action, sourceComponentId: string = '') {
   emit('action', action, dataModelRef.value, sourceComponentId)
 }
 
-// provide/inject 上下文
-provide('a2ui-data-model', dataModelRef)
-provide('a2ui-get-component', getComponentById)
-provide('a2ui-get-vue-component', getVueComponent)
-provide('a2ui-handle-action', handleAction)
-provide('a2ui-handle-data-update', updateData)
-provide('a2ui-resolve-string', (v: any) => resolveDynamicString(v, dataModelRef.value))
-provide('a2ui-resolve-number', (v: any) => resolveDynamicNumber(v, dataModelRef.value))
-provide('a2ui-resolve-boolean', (v: any) => resolveDynamicBoolean(v, dataModelRef.value))
-provide('a2ui-resolve-string-list', (v: any) => resolveDynamicStringList(v, dataModelRef.value))
-provide('a2ui-resolve-children', (v: any) => resolveChildList(v, dataModelRef.value, componentMap.value))
+// provide/inject 统一强类型上下文
+provide(A2UI_CONTEXT_KEY, {
+  dataModelRef,
+  getComponentById,
+  getVueComponent,
+  handleAction,
+  handleDataUpdate: updateData,
+  resolveString: (v) => resolveDynamicString(v, dataModelRef.value),
+  resolveNumber: (v) => resolveDynamicNumber(v, dataModelRef.value),
+  resolveBoolean: (v) => resolveDynamicBoolean(v, dataModelRef.value),
+  resolveStringList: (v) => resolveDynamicStringList(v, dataModelRef.value),
+  resolveChildren: (v) => resolveChildList(v, dataModelRef.value, componentMap.value),
+})
 </script>
 
 <template>

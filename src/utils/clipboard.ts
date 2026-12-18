@@ -23,7 +23,7 @@ export const writeClipboard = async (text: string) => {
 }
 
 /** 桌面端富文本写入（text + html 双格式，粘贴到支持 HTML 的目标不失格式）。 */
-export const writeClipboardRich = async (text: string, html: string) => {
+const writeClipboardRich = async (text: string, html: string) => {
     if (isDesktopTauri()) {
         try {
             await invoke('write_clipboard_html', { text, html })

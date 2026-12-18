@@ -35,7 +35,8 @@ const scope = computed<'workspace' | 'agent'>(() => props.scope ?? 'workspace')
 const isAgent = computed(() => scope.value === 'agent')
 const scopeCtx = computed(() => treeCtx[scope.value])
 const expanded = computed(() => scopeCtx.value.isExpanded(props.entry.path))
-const children = computed(() => scopeCtx.value.entriesAt(props.entry.path)?.entries || [])
+const cachedResult = computed(() => scopeCtx.value.entriesAt(props.entry.path))
+const children = computed(() => cachedResult.value?.entries || [])
 const isLoadingChildren = computed(() => scopeCtx.value.isLoading(props.entry.path))
 
 const padding = computed(() => `${(props.depth ?? 0) * 12 + 8}px`)
@@ -85,7 +86,7 @@ function onKebabClick(e: MouseEvent) {
             </button>
         </div>
 
-        <div v-if="entry.type === 'dir' && expanded && isLoadingChildren"
+        <div v-if="entry.type === 'dir' && expanded && isLoadingChildren && !cachedResult"
             class="text-xs text-base-content/40" :style="{ paddingLeft: childPadding }">
             loading...
         </div>

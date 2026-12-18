@@ -111,3 +111,100 @@ test('server.rs / lib.rs: 桌面门控收紧与边界加固（BOM、纯空白、
     assert.match(serverProd, /fn terminate_spawned_child\(/)
     assert.match(serverProd, /fn open_log_stdio\([\s\S]*?Stdio::null\(\)/)
 })
+
+test('lib.rs & server.rs: 剪贴板退出防竞态重建、register_active_child 立即处理 INTENT_RESTART、监控线程 spawn 失败回滚 monitor_running', () => {
+    // 1. lib.rs: CLIPBOARD_EXITED 仅在 #[cfg(all(desktop, not(target_os = "macos")))] 声明，
+    //    RunEvent::Exit 锁内置位再 take()，run_clipboard_op 锁内检查 Acquire 拒绝重建
+    assert.match(libProd, /#\[cfg\(all\(desktop,\s*not\(target_os = "macos"\)\)\)\]\s*static CLIPBOARD_EXITED:/)
+    const runClipOp = extractBracedBlock(libProd, /async fn run_clipboard_op<F>\([\s\S]*?-> Result<\(\), String>[\s\S]*?\{/)
+    assert.ok(runClipOp, 'run_clipboard_op 函数体应可提取')
+    assert.match(runClipOp, /CLIPBOARD_EXITED\.load\(std::sync::atomic::Ordering::Acquire\)/)
+    const exitBlock = extractBracedBlock(libProd, /if let tauri::RunEvent::Exit = event\s*\{/)
+    assert.ok(exitBlock, 'RunEvent::Exit 代码块应可提取')
+    const storeIdx = exitBlock.indexOf('CLIPBOARD_EXITED.store(true, std::sync::atomic::Ordering::Release)')
+    const takeIdx = exitBlock.indexOf('guard.take()')
+    assert.ok(storeIdx !== -1 && takeIdx !== -1 && storeIdx < takeIdx, 'Exit 应在 PERSISTENT_CLIPBOARD 锁内先置 CLIPBOARD_EXITED 再 take()')
+
+    // 2. server.rs: register_active_child 同时处理 INTENT_STOP 与 INTENT_RESTART（在 emit Starting 之前）
+    const runLoop = extractBracedBlock(serverProd, /fn run_loop\(app: AppHandle\)\s*\{/)
+    assert.ok(runLoop, 'run_loop 函数体应可提取')
+    assert.match(runLoop, /match mgr\.register_active_child\(active_handle\)\s*\{[\s\S]*?INTENT_STOP =>[\s\S]*?INTENT_RESTART =>[\s\S]*?continue 'supervise;/)
+
+    // 3. server.rs: start_background 与 request_restart 使用 Builder::new().spawn 并在 Err 分支回滚 monitor_running = false
+    const startBg = extractBracedBlock(serverProd, /pub fn start_background\(app: &AppHandle\)\s*\{/)
+    assert.ok(startBg, 'start_background 函数体应可提取')
+    assert.match(startBg, /std::thread::Builder::new\(\)/)
+    assert.match(startBg, /inner\.monitor_running = false;/)
+    assert.doesNotMatch(startBg, /std::thread::spawn\(/)
+
+    const reqRestart = extractBracedBlock(serverProd, /pub fn request_restart\(&self, app: &AppHandle\)\s*\{/)
+    assert.ok(reqRestart, 'request_restart 函数体应可提取')
+    assert.match(reqRestart, /std::thread::Builder::new\(\)/)
+    assert.match(reqRestart, /inner\.monitor_running = false;/)
+    assert.doesNotMatch(reqRestart, /std::thread::spawn\(/)
+
+    // 4. server.rs: 不再存在已移除函数名 resolve_default_data_dir_with_home 的过时注释
+    assert.doesNotMatch(serverRs, /resolve_default_data_dir_with_home/)
+
+    // 5. server.rs: 30s 启动超时分支在 terminate_spawned_child 后、finish_failed 前复查 load_intent 处理 STOP/RESTART
+    assert.match(
+        runLoop,
+        /if !listening && child\.try_wait\(\)\.map\(\|s\| s\.is_none\(\)\)\.unwrap_or\(false\)\s*\{[\s\S]*?terminate_spawned_child\(&mgr,\s*&mut child\);\s*match mgr\.load_intent\(\)\s*\{[\s\S]*?INTENT_STOP => return,[\s\S]*?INTENT_RESTART => \{[\s\S]*?mgr\.clear_restart_intent\(\);[\s\S]*?consecutive_failures = 0;[\s\S]*?backoff = Duration::from_secs\(1\);[\s\S]*?continue 'supervise;[\s\S]*?\}[\s\S]*?finish_failed\(/,
+    )
+
+    // 6. server.rs: 仅测试调用的 set_intent_restart / set_intent_stop 挂 #[cfg(test)] 且去掉多余 pub
+    assert.match(serverProd, /#\[cfg\(test\)\]\s*fn set_intent_restart\(&self\)/)
+    assert.match(serverProd, /#\[cfg\(test\)\]\s*fn set_intent_stop\(&self\)/)
+    assert.doesNotMatch(serverProd, /pub fn set_intent_(?:restart|stop)\(/)
+})
+
+test('lib.rs & server.rs: 日志轮转 KeepSome(2)、home_dir 去兜底、seedagent_dir 唯一真实布局 + 探针解耦、Windows 强制 Job Object 去 taskkill 兜底', () => {
+    // #2: tauri-plugin-log 保留 2 份 × 5 MiB 日志防跨阈值丢现场
+    assert.match(libProd, /tauri_plugin_log::RotationStrategy::KeepSome\(2\)/)
+    assert.doesNotMatch(libProd, /RotationStrategy::KeepOne/)
+
+    // 7a-1: resolve_base_home_dir 仅通过 app.path().home_dir() 解析，无环境变量/app_data_dir 兜底
+    const resolveHome = extractBracedBlock(serverProd, /fn resolve_base_home_dir\(app: &AppHandle\) -> Result<PathBuf, String>\s*\{/)
+    assert.ok(resolveHome, 'resolve_base_home_dir 函数体应可提取')
+    assert.match(resolveHome, /app\.path\(\)\.home_dir\(\)/)
+    assert.doesNotMatch(resolveHome, /USERPROFILE|var_os\("HOME"\)|app_data_dir/)
+
+    // 7a-2: resolve_seedagent_dir 收口唯一真实布局，并保留 probe 闭包解耦（node 与 web/index.html）
+    const resolveSaIn = extractBracedBlock(
+        serverProd,
+        /fn resolve_seedagent_dir_in\([\s\S]*?probe:\s*impl Fn\(&Path\) -> bool,?\s*\) -> Option<PathBuf>\s*\{/,
+    )
+    assert.ok(resolveSaIn, 'resolve_seedagent_dir_in 辅助函数体应可提取')
+    assert.match(resolveSaIn, /base_dir\?\.join\("resources"\)\.join\("seedagent"\)/)
+    const resolveSa = extractBracedBlock(
+        serverProd,
+        /pub\(crate\) fn resolve_seedagent_dir\([\s\S]*?probe:\s*impl Fn\(&Path\) -> bool,?\s*\) -> Option<PathBuf>\s*\{/,
+    )
+    assert.ok(resolveSa, 'resolve_seedagent_dir 函数体应可提取且接受 probe: impl Fn(&Path) -> bool')
+    assert.match(
+        resolveSa,
+        /#\[cfg\(debug_assertions\)\]\s*\{[\s\S]*?PathBuf::from\(env!\("CARGO_MANIFEST_DIR"\)\)[\s\S]*?resolve_seedagent_dir_in\(Some\(&manifest_dir\),\s*probe\)/,
+    )
+    assert.match(
+        resolveSa,
+        /#\[cfg\(not\(debug_assertions\)\)\]\s*\{\s*resolve_seedagent_dir_in\(resource_dir,\s*probe\)\s*\}/,
+    )
+    assert.doesNotMatch(resolveSa, /resource_dir\.join\("seedagent"\)/, '不应扫描不存在的 resource_dir/seedagent')
+    assert.doesNotMatch(resolveSaIn, /\.join\("seedagent"\)\s*\)/, '不应扫描不存在的 <base>/seedagent')
+    assert.doesNotMatch(resolveSa, /current_dir\(\)/, 'debug 下应走 CARGO_MANIFEST_DIR 而非 current_dir()')
+    assert.match(libProd, /crate::server::resolve_seedagent_dir\(resource_dir,\s*\|dir\|\s*\{\s*dir\.join\("web"\)\.join\("index\.html"\)\.is_file\(\)\s*\}\)/)
+    assert.match(serverProd, /resolve_seedagent_dir\(resource_dir,\s*\|dir\|\s*dir\.join\(node_binary_name\(\)\)\.is_file\(\)\)/)
+
+    // 7a-3: Windows 强制绑定 Job Object，删除 ActiveChild::Pid(Windows) 与 taskkill 兜底
+    const activeChildEnum = extractBracedBlock(serverProd, /enum ActiveChild\s*\{/)
+    assert.ok(activeChildEnum, 'ActiveChild 枚举应可提取')
+    assert.match(activeChildEnum, /#\[cfg\(target_os = "windows"\)\]\s*Job\(win32job::Job\)/)
+    assert.match(activeChildEnum, /#\[cfg\(unix\)\]\s*Pid\(u32\)/)
+    assert.doesNotMatch(serverProd, /Command::new\("taskkill"\)/, 'Windows 不得残留 taskkill 命令兜底')
+    const runLoop = extractBracedBlock(serverProd, /fn run_loop\(app: AppHandle\)\s*\{/)
+    assert.ok(runLoop, 'run_loop 函数体应可提取')
+    assert.match(
+        runLoop,
+        /match attach_job\(&child\)\s*\{\s*Ok\(job\)\s*=>\s*ActiveChild::Job\(job\),\s*Err\(e\)\s*=>\s*\{[\s\S]*?let _ = child\.kill\(\);\s*let _ = child\.wait\(\);\s*finish_failed\(/,
+    )
+})

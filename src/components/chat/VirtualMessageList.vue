@@ -72,12 +72,6 @@ const ESTIMATED_HEIGHT = 120 + ROW_GAP
 // ──────────────────────────────────────────────────────────────────────────
 // 状态
 // ──────────────────────────────────────────────────────────────────────────
-/**
- * 每个消息的测量高度（内容 + ROW_GAP 内边距），按 item key 索引。
- * 包装模块级缓存 globalHeights，提供 Vue 响应式能力。
- */
-const heights = ref(globalHeights)
-
 /** 当前已挂载的 item key 集合（在缓冲区窗口内的行） */
 const visibleKeys = ref<Set<string>>(new Set())
 
@@ -107,22 +101,22 @@ const areSetsEqual = (a: Set<string>, b: Set<string>): boolean => {
 }
 
 const getHeight = (key: string): number =>
-    heights.value[key] ?? ESTIMATED_HEIGHT
+    globalHeights[key] ?? ESTIMATED_HEIGHT
 
 const setHeight = (key: string, height: number): void => {
-    heights.value[key] = height
+    globalHeights[key] = height
     globalHeightOrder.delete(key)
     globalHeightOrder.add(key)
     while (globalHeightOrder.size > MAX_GLOBAL_HEIGHTS) {
         const oldestKey = globalHeightOrder.keys().next().value
         if (oldestKey === undefined) break
         globalHeightOrder.delete(oldestKey)
-        delete heights.value[oldestKey]
+        delete globalHeights[oldestKey]
     }
 }
 
 const deleteHeight = (key: string): void => {
-    delete heights.value[key]
+    delete globalHeights[key]
     globalHeightOrder.delete(key)
 }
 
@@ -364,7 +358,7 @@ const setupRO = () => {
             const newH =
                 entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height
 
-            const cachedH = heights.value[key]
+            const cachedH = globalHeights[key]
             if (newH > 0 && cachedH !== newH) {
                 // 行内图片未加载完时禁止把缓存高度改小：此刻真实高度是「加载中」
                 // 的临时值，写回会让该行卸载后的 spacer 塌缩，scrollHeight 骤降
@@ -404,12 +398,14 @@ const scheduleRowRemeasure = (rowEl: HTMLElement) => {
     if ((rowEl as any).__vl_remeasure) return
     ;(rowEl as any).__vl_remeasure = true
     const settle = () => {
+        if (!rowEl.isConnected || !ro) {
+            ;(rowEl as any).__vl_remeasure = false
+            return
+        }
         if (Array.from(rowEl.querySelectorAll('img')).some(img => !(img as HTMLImageElement).complete)) return
         ;(rowEl as any).__vl_remeasure = false
-        if (ro) {
-            ro.unobserve(rowEl)
-            ro.observe(rowEl)
-        }
+        ro.unobserve(rowEl)
+        ro.observe(rowEl)
     }
     rowEl.querySelectorAll('img').forEach(node => {
         const img = node as HTMLImageElement
@@ -528,7 +524,7 @@ watch(
             }
             if (changedIndexes.length > 0 && changedIndexes.length <= 2) {
                 for (const i of changedIndexes) {
-                    const oldH = heights.value[prevKeys[i]]
+                    const oldH = globalHeights[prevKeys[i]]
                     if (oldH !== undefined) {
                         setHeight(newKeys[i], oldH)
                         deleteHeight(prevKeys[i])
@@ -588,8 +584,8 @@ const scrollToEntry = async (entryId: string): Promise<boolean> => {
     updateVisibleRange()
     await nextTick()
 
-    const mountedRows = Array.from(container.querySelectorAll<HTMLElement>('[data-key]'))
-    const row = rowEls.get(item.key) ?? mountedRows.find(el => el.dataset.key === item.key)
+    const row = rowEls.get(item.key)
+        ?? Array.from(container.querySelectorAll<HTMLElement>('[data-key]')).find(el => el.dataset.key === item.key)
     if (!row) return true
 
     row.scrollIntoView({ block: 'center', inline: 'nearest' })
