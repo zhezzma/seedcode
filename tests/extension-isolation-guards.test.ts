@@ -99,7 +99,13 @@ test('extension-runtime, ExtensionViewHost, and bundle-cache enforce async resur
     assert.match(runtimeSrc, /invokeCreateActionView[\s\S]*const ctx = createHostContext\(entry\.extensionId,\s*\{\s*fromGlobalView: GLOBAL_VIEW_SLOTS\.has\(entry\.slot\),\s*\}\)/)
     // inflightManifestRefresh reset 清理、trailing-edge 补刷保护，及开启新 task 前合入并清空旧 pendingFollowUpRefresh 防跨 agent 回滚
     assert.match(runtimeSrc, /resetExtensionUiManifestState[\s\S]*inflightManifestRefresh = null\s*pendingFollowUpRefresh = null/)
-    assert.match(runtimeSrc, /pendingFollowUpRefresh = \{[\s\S]*if \(pendingFollowUpRefresh\) \{\s*if \(pendingFollowUpRefresh\.forceGlobal\) pendingForceGlobal = true\s*if \(pendingFollowUpRefresh\.notifyOtherAgents\) pendingNotifyOtherAgents = true\s*pendingFollowUpRefresh = null\s*\}[\s\S]*if \(seq === manifestRequestSeq && pendingFollowUpRefresh\)/)
+    assert.match(runtimeSrc, /function takePendingFollowUpRefresh\(\): PendingManifestFollowUp \| null \{[\s\S]*pendingFollowUpRefresh = null\s*return pending\s*\}/)
+    assert.match(runtimeSrc, /pendingFollowUpRefresh = \{[\s\S]*const stale = takePendingFollowUpRefresh\(\)\s*if \(stale\?\.forceGlobal\) pendingForceGlobal = true\s*if \(stale\?\.notifyOtherAgents\) pendingNotifyOtherAgents = true/)
+    // 先占槽再启动 + 按槽位对象身份清槽（不在初始化器内引用 task，规避 TS2454/TDZ），补刷仅在仍为最新任务时消费
+    assert.match(runtimeSrc, /const slot: InflightManifestRefresh = \{ key: taskRefreshKey, promise: Promise\.resolve\(\) \}\s*inflightManifestRefresh = slot\s*slot\.promise = \(async \(\) => \{/)
+    assert.doesNotMatch(runtimeSrc, /=== task\)/)
+    assert.match(runtimeSrc, /if \(inflightManifestRefresh === slot\) \{\s*inflightManifestRefresh = null\s*\}\s*\/\/[^\n]*\n\s*if \(seq === manifestRequestSeq\) \{\s*const followUp = takePendingFollowUpRefresh\(\)\s*if \(followUp\) \{/)
+    assert.match(runtimeSrc, /\}\)\(\)\s*return slot\.promise\s*\}/)
     // E-06e: clearAllBundleCache uses evictionEpochs.clear() alongside globalCacheEpoch += 1
     assert.match(cacheSrc, /globalCacheEpoch \+= 1\s*evictionEpochs\.clear\(\)/)
     // Bundle cache LRU active-view protection, re-entrancy gate, 24h touch, exact open upper bound

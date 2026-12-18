@@ -143,15 +143,25 @@ interface ExtensionDisposableScope {
 }
 
 let manifestRequestSeq = 0
-let inflightManifestRefresh: {
+type InflightManifestRefresh = {
     key: string
     promise: Promise<void>
-} | null = null
-let pendingFollowUpRefresh: {
+}
+let inflightManifestRefresh: InflightManifestRefresh | null = null
+type PendingManifestFollowUp = {
     agentId: string | undefined
     forceGlobal: boolean
     notifyOtherAgents: boolean
-} | null = null
+}
+let pendingFollowUpRefresh: PendingManifestFollowUp | null = null
+
+/** 原子取出并清空 trailing-edge 补刷请求。读写统一经本函数：外层函数直接置 null 会被 TS 的流敏感
+ *  收窄带进闭包（闭包内被收窄为 null → 对象类型变 never），经函数返回类型读取则始终保持完整联合类型。 */
+function takePendingFollowUpRefresh(): PendingManifestFollowUp | null {
+    const pending = pendingFollowUpRefresh
+    pendingFollowUpRefresh = null
+    return pending
+}
 let lastRequestedAgentId: string | undefined
 let lastNetworkVerifiedAgentId: string | undefined
 let lastHydratedAgentId: string | undefined
@@ -1298,26 +1308,30 @@ export async function refreshExtensionUiManifest(
         if (opts?.forceGlobal || opts?.notifyOtherAgents) {
             // 有在途同键刷新时若新到达热更新/强刷请求（如扩展 A 启停未完紧接扩展 B 启停触发 extensions_ui_changed），
             // 记录 trailing-edge 补刷一次而不是静默丢弃，确保 B 的 UI 清单绝不漏刷。
+            const prev = takePendingFollowUpRefresh()
             pendingFollowUpRefresh = {
                 agentId,
-                forceGlobal: Boolean(pendingFollowUpRefresh?.forceGlobal || opts?.forceGlobal),
-                notifyOtherAgents: Boolean(pendingFollowUpRefresh?.notifyOtherAgents || opts?.notifyOtherAgents),
+                forceGlobal: Boolean(prev?.forceGlobal || opts?.forceGlobal),
+                notifyOtherAgents: Boolean(prev?.notifyOtherAgents || opts?.notifyOtherAgents),
             }
         }
         return inflightManifestRefresh.promise
     }
     // 未命中同键合并、即将开启新 task：若存在旧 agent 残留的 pendingFollowUpRefresh，
     // 将其 forceGlobal/notifyOtherAgents 标记合入本次新请求后清空，防止后续 task 结束时把界面回滚到旧 agent。
-    if (pendingFollowUpRefresh) {
-        if (pendingFollowUpRefresh.forceGlobal) pendingForceGlobal = true
-        if (pendingFollowUpRefresh.notifyOtherAgents) pendingNotifyOtherAgents = true
-        pendingFollowUpRefresh = null
-    }
+    const stale = takePendingFollowUpRefresh()
+    if (stale?.forceGlobal) pendingForceGlobal = true
+    if (stale?.notifyOtherAgents) pendingNotifyOtherAgents = true
     const taskRefreshKey = `${currentGatewayKey}\0${agentId ?? ''}\0${pendingForceGlobal ? 1 : 0}\0${pendingNotifyOtherAgents ? 1 : 0}`
     const seq = ++manifestRequestSeq
     manifestRefreshing.value = true
     lastRequestedAgentId = agentId
-    const task = (async () => {
+    // 先占槽再启动任务：finally 按槽位对象身份清槽——不在初始化器内引用 task（TS2454 / TDZ），
+    // 且任务在首个 await 前同步抛错完成时槽位也能被正确释放，不会残留已落定的 Promise。
+    // 占位 Promise 仅在 IIFE 同步段（首 await 之前，期间不会重入本函数）可见，随后即被真实任务 Promise 替换。
+    const slot: InflightManifestRefresh = { key: taskRefreshKey, promise: Promise.resolve() }
+    inflightManifestRefresh = slot
+    slot.promise = (async () => {
     try {
         const gatewayChanged = lastGatewayKey !== null && lastGatewayKey !== currentGatewayKey
         if (gatewayChanged) {
@@ -1547,21 +1561,22 @@ export async function refreshExtensionUiManifest(
                 manifestLoaded.value = true
             }
         }
-        if (inflightManifestRefresh?.promise === task) {
+        if (inflightManifestRefresh === slot) {
             inflightManifestRefresh = null
         }
-        if (seq === manifestRequestSeq && pendingFollowUpRefresh) {
-            const followUp = pendingFollowUpRefresh
-            pendingFollowUpRefresh = null
-            await refreshExtensionUiManifest(followUp.agentId, {
-                forceGlobal: followUp.forceGlobal,
-                notifyOtherAgents: followUp.notifyOtherAgents,
-            })
+        // 仅当本任务仍是最新任务时才消费补刷请求；若已有更新任务在途，补刷归属其 finally 消费，不得被旧任务抢走。
+        if (seq === manifestRequestSeq) {
+            const followUp = takePendingFollowUpRefresh()
+            if (followUp) {
+                await refreshExtensionUiManifest(followUp.agentId, {
+                    forceGlobal: followUp.forceGlobal,
+                    notifyOtherAgents: followUp.notifyOtherAgents,
+                })
+            }
         }
     }
     })()
-    inflightManifestRefresh = { key: taskRefreshKey, promise: task }
-    return task
+    return slot.promise
 }
 
 /** 扩展 UI 清单变更计数：每次刷新或收到 extensions_ui_changed 时递增，供按 agent 独立拉取清单的页面联动刷新。 */
