@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import { createPinia, setActivePinia } from 'pinia'
 
 const root = path.resolve(import.meta.dirname, '..')
 const source = readFileSync(path.join(root, 'src/utils/asr/speechRecognition.ts'), 'utf8')
@@ -10,7 +11,10 @@ const microphoneErrorsSource = readFileSync(path.join(root, 'src/utils/microphon
 
 test('legacy speech recognition startup initializes microphone before connecting ASR engine', () => {
   assert.match(source, /await this\.audioProcessor\.start\(/)
-  assert.match(source, /await this\.audioProcessor\.start\([\s\S]*this\.currentEngine = this\.createEngine\(store\.asrEngine\)[\s\S]*await this\.currentEngine\.start\(onResult\)/)
+  assert.match(
+    source,
+    /await this\.audioProcessor\.start\([\s\S]*const engine = this\.createEngine\(store\.asrEngine\)[\s\S]*this\.currentEngine = engine[\s\S]*await engine\.start\(onResult\)/,
+  )
 })
 
 test('chat input delegates microphone errors to the shared error helper', () => {
@@ -18,4 +22,128 @@ test('chat input delegates microphone errors to the shared error helper', () => 
   assert.match(microphoneErrorsSource, /NotFoundError/)
   assert.match(microphoneErrorsSource, /Requested device not found/)
   assert.match(microphoneErrorsSource, /未找到可用的麦克风设备/)
+})
+
+test('SpeechRecognitionService guards stop+restart races during startup and swallows aborted start errors', async () => {
+  const origLocalStorage = globalThis.localStorage
+  const storeMap = new Map<string, string>()
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v) },
+      removeItem: (k: string) => { storeMap.delete(k) },
+      clear: () => { storeMap.clear() },
+      key: () => null,
+      get length() { return storeMap.size },
+    },
+  })
+
+  try {
+    setActivePinia(createPinia())
+    const { SpeechRecognitionService } = await import('../src/utils/asr/speechRecognition.ts')
+
+    // Case 1: stop() called while audioProcessor.start() is pending -> stops mic on late resolve, never creates engine
+    {
+      const svc = new SpeechRecognitionService()
+      let resolveAudio!: () => void
+      let audioStopCalls = 0
+      let engineCreated = 0
+      ;(svc as any).audioProcessor = {
+        start: () => new Promise<void>((resolve) => { resolveAudio = resolve }),
+        stop: () => { audioStopCalls++ },
+      }
+      ;(svc as any).createEngine = () => {
+        engineCreated++
+        return { start: async () => {}, sendAudio: async () => {}, stop: async () => {} }
+      }
+
+      const startP = svc.start(() => {})
+      await svc.stop()
+      resolveAudio()
+      await startP
+
+      assert.equal(audioStopCalls, 1, 'late-resolved audioProcessor must be stopped immediately after stop()')
+      assert.equal(engineCreated, 0, 'cancelled startup must not create an ASR engine')
+    }
+
+    // Case 2: stop() during engine1.start() followed immediately by start() #2 ->
+    // engine1 abort error is swallowed (no toast) and must NOT kill engine2
+    {
+      const svc = new SpeechRecognitionService()
+      let audioStopCalls = 0
+      let audioCallback: ((pcm: Int16Array) => void) | null = null
+      ;(svc as any).audioProcessor = {
+        start: async (cb: (pcm: Int16Array) => void) => { audioCallback = cb },
+        stop: () => { audioStopCalls++ },
+      }
+
+      let rejectEngine1!: (err: Error) => void
+      let engine1Stops = 0
+      let engine2Stops = 0
+      const engine2Audio: Int16Array[] = []
+      let engineIndex = 0
+      ;(svc as any).createEngine = () => {
+        engineIndex++
+        if (engineIndex === 1) {
+          return {
+            start: () => new Promise<void>((_resolve, reject) => { rejectEngine1 = reject }),
+            sendAudio: async () => {},
+            stop: async () => {
+              engine1Stops++
+              rejectEngine1(new Error('Voice Gateway ASR connection aborted'))
+            },
+          }
+        }
+        return {
+          start: async () => {},
+          sendAudio: async (pcm: Int16Array) => { engine2Audio.push(pcm) },
+          stop: async () => { engine2Stops++ },
+        }
+      }
+
+      const start1 = svc.start(() => {})
+      await new Promise((r) => setTimeout(r, 0))
+
+      // User stops session 1 during connect and immediately starts session 2
+      await svc.stop()
+      const start2 = svc.start(() => {})
+      await Promise.all([start1, start2])
+
+      assert.equal(engine1Stops, 1)
+      assert.equal(engine2Stops, 0, 'stale session 1 catch must not stop session 2')
+      assert.equal(audioStopCalls, 1, 'only explicit stop() should stop audioProcessor, not stale catch')
+
+      // Session 2 is active and receives audio
+      const sample = new Int16Array([123, -456])
+      audioCallback?.(sample)
+      assert.equal(engine2Audio.length, 1)
+      assert.equal(engine2Audio[0], sample)
+
+      await svc.stop()
+      assert.equal(engine2Stops, 1)
+    }
+
+    // Case 3: Genuine engine startup failure without stop() cleans up and rethrows
+    {
+      const svc = new SpeechRecognitionService()
+      let audioStopCalls = 0
+      let engineStops = 0
+      ;(svc as any).audioProcessor = {
+        start: async () => {},
+        stop: () => { audioStopCalls++ },
+      }
+      ;(svc as any).createEngine = () => ({
+        start: async () => { throw new Error('connect timeout') },
+        sendAudio: async () => {},
+        stop: async () => { engineStops++ },
+      })
+
+      await assert.rejects(() => svc.start(() => {}), /connect timeout/)
+      assert.equal(audioStopCalls, 1)
+      assert.equal(engineStops, 1)
+    }
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: origLocalStorage })
+  }
 })

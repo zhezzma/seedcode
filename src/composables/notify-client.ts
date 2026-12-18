@@ -13,6 +13,7 @@ import type { WsMessage } from './notify-server-connection'
 
 type MessageCallback = (msg: WsMessage) => void
 type StatusCallback = (connected: boolean) => void
+type AuthFailedCallback = () => void
 
 // ==================== State ====================
 
@@ -22,6 +23,7 @@ let reconnectAttempt = 0
 let isManualClose = false
 let onMessageFn: MessageCallback | null = null
 let onStatusFn: StatusCallback | null = null
+let onAuthFailedFn: AuthFailedCallback | null = null
 let lifecycleListenersBound = false
 
 const RECONNECT_BASE_DELAY_MS = 2_000
@@ -194,6 +196,7 @@ function openBrowserWs() {
             console.error('[notify-client] Authentication failed. Stopping reconnect.')
             isManualClose = true
             unbindLifecycleListeners()
+            if (onAuthFailedFn) onAuthFailedFn()
             return
         }
 
@@ -209,13 +212,18 @@ function openBrowserWs() {
     }
 }
 
-export function connectBrowserWs(onMessage: MessageCallback, onStatus?: StatusCallback) {
+export function connectBrowserWs(
+    onMessage: MessageCallback,
+    onStatus?: StatusCallback,
+    onAuthFailed?: AuthFailedCallback,
+) {
     // Clean up previous connection
     disconnectBrowserWs()
     isManualClose = false
     reconnectAttempt = 0
     onMessageFn = onMessage
     onStatusFn = onStatus ?? null
+    onAuthFailedFn = onAuthFailed ?? null
 
     if (!getWsUrl()) {
         console.warn('[notify-client] No API base URL configured, skipping WS connection.')
@@ -231,6 +239,7 @@ export function disconnectBrowserWs() {
     reconnectAttempt = 0
     onMessageFn = null
     onStatusFn = null
+    onAuthFailedFn = null
     clearReconnectTimer()
     unbindLifecycleListeners()
     if (ws) {

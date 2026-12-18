@@ -383,7 +383,7 @@ const extBlockViewMap = computed(() => {
                     <div v-if="userAttachments.length > 0" class="flex flex-wrap gap-2 mt-1">
                         <template v-for="(att, bIndex) in userAttachments" :key="'att-' + bIndex">
                             <div @click="openUploadedAttachment(att)"
-                                class="attachment-card group/att flex items-center gap-2 px-3 py-2 rounded-lg border border-base-content/30 bg-white/10 cursor-pointer hover:border-base-content/50 hover:bg-white/20 transition-all duration-200">
+                                class="group/att flex items-center gap-2 px-3 py-2 rounded-lg border border-base-content/30 bg-white/10 cursor-pointer hover:border-base-content/50 hover:bg-white/20 transition-all duration-200">
                                 <div class="w-8 h-8 rounded bg-white/20 flex items-center justify-center flex-shrink-0">
                                     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"
                                         stroke-width="1.5" stroke="currentColor" class="w-5 h-5 opacity-80">
@@ -416,7 +416,7 @@ const extBlockViewMap = computed(() => {
                     }">
                         <div v-for="(imgBlock, bIndex) in userImages" :key="'img-' + bIndex"
                             @click="openLightbox(imgBlock.src)"
-                            class="attachment-card group/att relative rounded-lg overflow-hidden border border-white/20 bg-black/20 cursor-pointer hover:border-white/40 transition-all duration-200"
+                            class="group/att relative rounded-lg overflow-hidden border border-white/20 bg-black/20 cursor-pointer hover:border-white/40 transition-all duration-200"
                             :class="userImages.length > 1 ? 'aspect-square' : ''">
                             <img :src="imgBlock.src" class="w-full h-full"
                                 :class="userImages.length === 1 ? 'max-w-full max-h-[300px] object-contain bg-white/10 flex-none' : 'object-cover'"

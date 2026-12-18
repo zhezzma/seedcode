@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import { createPinia, setActivePinia } from 'pinia'
 
 import { decodePcm16LeChunk } from '../src/utils/tts/pcm.ts'
 import { playStreamWithMSE } from '../src/utils/tts/mse.ts'
@@ -289,7 +290,7 @@ test('playStreamWithMSE wires sourceopen before src/load, survives rejected unlo
     let emitEnd!: () => void
     let emitChunk!: (d: Uint8Array) => void
     const tts: CompressedTTSEngine = {
-      streamFormat: 'mpeg',
+      streamFormat: 'compressed',
       ttsPromise: async () => new Blob(),
       stream: (_text, callbacks) => {
         emitChunk = callbacks.onChunk
@@ -345,7 +346,7 @@ test('playStreamWithMSE updateend state machine ignores AbortError and retries p
     const controller = new AbortController()
     let callbacksRef!: { onChunk: (d: Uint8Array) => void; onEnd: () => void }
     const tts: CompressedTTSEngine = {
-      streamFormat: 'mpeg',
+      streamFormat: 'compressed',
       ttsPromise: async () => new Blob(),
       stream: (_text, callbacks) => {
         callbacksRef = callbacks
@@ -404,7 +405,7 @@ test('playStreamWithMSE cleans up on non-AbortError play failure and guards remo
     const controller = new AbortController()
     let onChunk!: (d: Uint8Array) => void
     const tts: CompressedTTSEngine = {
-      streamFormat: 'mpeg',
+      streamFormat: 'compressed',
       ttsPromise: async () => new Blob(),
       stream: (_text, callbacks) => {
         onChunk = callbacks.onChunk
@@ -434,7 +435,7 @@ test('playStreamWithMSE cleans up on non-AbortError play failure and guards remo
     const controller = new AbortController()
     let callbacksRef!: { onChunk: (d: Uint8Array) => void; onEnd: () => void }
     const tts: CompressedTTSEngine = {
-      streamFormat: 'mpeg',
+      streamFormat: 'compressed',
       ttsPromise: async () => new Blob(),
       stream: (_text, callbacks) => {
         callbacksRef = callbacks
@@ -551,4 +552,308 @@ test('FunASR respects Int16Array byteOffset/byteLength and drops dead result-par
   const funAsrSource = readFileSync(path.join(root, 'src/utils/asr/fun-asr.ts'), 'utf8')
   assert.match(funAsrSource, /new Uint8Array\(pcmData\.buffer,\s*pcmData\.byteOffset,\s*pcmData\.byteLength\)/)
   assert.doesNotMatch(funAsrSource, /result-partially-generated/)
+  assert.doesNotMatch(funAsrSource, /^import\s+.*from\s+['"]@tauri-apps\/plugin-websocket['"]/m)
+})
+
+test('EdgeTTS escapes XML special characters at SSML boundary and removes legacy browser WebSocket adapter', async () => {
+  const { EdgeTTS, escapeXml } = await import('../src/utils/tts/edge-tts.ts')
+  const edgeSource = readFileSync(path.join(root, 'src/utils/tts/edge-tts.ts'), 'utf8')
+
+  assert.doesNotMatch(edgeSource, /messageQueue/)
+  assert.doesNotMatch(edgeSource, /const adapter\b/)
+  assert.equal(escapeXml(`a < b & "c" > 'd'`), 'a &lt; b &amp; &quot;c&quot; &gt; &apos;d&apos;')
+
+  const tts = new EdgeTTS({
+    voice: `zh-CN"bad`,
+    lang: `zh&CN`,
+    rate: `+10%<`,
+    pitch: `0'>`,
+    volume: `default"`,
+  })
+  const ssml = tts.buildSsml(`1 < 2 & "hello" > 'world'`)
+  assert.match(ssml, /xml:lang="zh&amp;CN"/)
+  assert.match(ssml, /name="zh-CN&quot;bad"/)
+  assert.match(ssml, /rate="\+10%&lt;"/)
+  assert.match(ssml, /pitch="0&apos;&gt;"/)
+  assert.match(ssml, /volume="default&quot;"/)
+  assert.match(ssml, /1 &lt; 2 &amp; &quot;hello&quot; &gt; &apos;world&apos;/)
+})
+
+test('EdgeTTS stream attaches Tauri listener before sending config/SSML and renews inactivity timeout on frames', async () => {
+  const { EdgeTTS } = await import('../src/utils/tts/edge-tts.ts')
+
+  const events: string[] = []
+  const sent: Array<string | number[]> = []
+  let listener: ((msg: any) => void) | null = null
+  let disconnectCalls = 0
+  let unlistenCalls = 0
+
+  const mockWs = {
+    addListener: (cb: (msg: any) => void) => {
+      events.push('addListener')
+      listener = cb
+      return () => {
+        unlistenCalls++
+        listener = null
+      }
+    },
+    send: async (msg: string | number[]) => {
+      events.push(`send:${sent.length}`)
+      sent.push(msg)
+    },
+    disconnect: async () => {
+      disconnectCalls++
+    },
+  }
+
+  // Part A: chunks arriving every 25ms keep a 55ms inactivity timeout alive beyond 110ms
+  const tts = new EdgeTTS({ timeout: 55 })
+  ;(tts as any)._connectWebSocket = async () => mockWs
+
+  const chunks: Uint8Array[] = []
+  let ended = false
+  let streamError: unknown = null
+
+  await tts.stream(`A & B < C`, {
+    onChunk: (c) => chunks.push(c),
+    onEnd: () => { ended = true },
+    onError: (e) => { streamError = e },
+  })
+
+  // Listener must be attached BEFORE sending configMessage and SSML
+  assert.deepEqual(events.slice(0, 3), ['addListener', 'send:0', 'send:1'])
+  assert.match(String(sent[0]), /Path:speech\.config/)
+  assert.match(String(sent[1]), /Path:ssml/)
+  assert.match(String(sent[1]), /A &amp; B &lt; C/)
+
+  const headerBytes = Array.from(new TextEncoder().encode('X-RequestId:1\r\nPath:audio\r\n'))
+  for (let i = 0; i < 4; i++) {
+    await new Promise((r) => setTimeout(r, 25))
+    listener?.({ type: 'Binary', data: [...headerBytes, i + 10] })
+  }
+
+  assert.equal(streamError, null, 'periodic chunks must renew inactivity timeout')
+  assert.equal(chunks.length, 4)
+  assert.deepEqual(chunks.map((c) => Array.from(c)), [[10], [11], [12], [13]])
+
+  listener?.({ type: 'Text', data: 'Path:turn.end\r\n' })
+  assert.equal(ended, true)
+  assert.equal(unlistenCalls, 1)
+  assert.equal(disconnectCalls, 1)
+
+  // Part B: prolonged silence triggers inactivity timeout
+  const ttsTimeout = new EdgeTTS({ timeout: 40 })
+  let timedOutErr: unknown = null
+  let timeoutDisconnects = 0
+  ;(ttsTimeout as any)._connectWebSocket = async () => ({
+    addListener: () => () => {},
+    send: async () => {},
+    disconnect: async () => { timeoutDisconnects++ },
+  })
+
+  await ttsTimeout.stream('silent', {
+    onChunk: () => {},
+    onEnd: () => {},
+    onError: (e) => { timedOutErr = e },
+  })
+  await new Promise((r) => setTimeout(r, 70))
+  assert.equal(timedOutErr, 'Timed out')
+  assert.equal(timeoutDisconnects, 1)
+})
+
+test('QwenTTS lazy-loads Tauri WebSocket and fails fast outside Tauri', async () => {
+  const qwenSource = readFileSync(path.join(root, 'src/utils/tts/qwen-tts.ts'), 'utf8')
+  assert.doesNotMatch(qwenSource, /^import\s+.*from\s+['"]@tauri-apps\/plugin-websocket['"]/m)
+  assert.match(qwenSource, /await import\('@tauri-apps\/plugin-websocket'\)/)
+
+  const origLocalStorage = globalThis.localStorage
+  const storeMap = new Map<string, string>()
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v) },
+      removeItem: (k: string) => { storeMap.delete(k) },
+      clear: () => { storeMap.clear() },
+      key: () => null,
+      get length() { return storeMap.size },
+    },
+  })
+
+  try {
+    setActivePinia(createPinia())
+    const { useUiSettingsStore } = await import('../src/stores/setting.ts')
+    const { QwenTTS } = await import('../src/utils/tts/qwen-tts.ts')
+    useUiSettingsStore().saveTtsEngineConfig('qwen', { token: 'qwen-key', model: 'qwen3-tts' })
+
+    let err: unknown = null
+    await new QwenTTS().stream('hello', {
+      onChunk: () => {},
+      onEnd: () => {},
+      onError: (e) => { err = e },
+    })
+    assert.ok(err instanceof Error && /Tauri/i.test(err.message))
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: origLocalStorage })
+  }
+})
+
+test('FunASR aborts in-flight connection when stop() is called during start() and enforces bounded audio backpressure', async () => {
+  const origLocalStorage = globalThis.localStorage
+  const storeMap = new Map<string, string>()
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v) },
+      removeItem: (k: string) => { storeMap.delete(k) },
+      clear: () => { storeMap.clear() },
+      key: () => null,
+      get length() { return storeMap.size },
+    },
+  })
+
+  try {
+    setActivePinia(createPinia())
+    const { useUiSettingsStore } = await import('../src/stores/setting.ts')
+    const { FunASRService, FUN_ASR_MAX_PENDING_AUDIO_CHUNKS } = await import('../src/utils/asr/fun-asr.ts')
+
+    useUiSettingsStore().saveAsrEngineConfig('fun-asr', { token: 'fun-key', model: 'fun-asr-realtime' })
+
+    // 1. Fails fast outside Tauri
+    await assert.rejects(
+      () => new FunASRService()._connectWebSocket('fun-key'),
+      /Tauri/i,
+    )
+
+    // 2. stop() called while _connectWebSocket is still pending immediately disconnects on resolution
+    const service1 = new FunASRService()
+    let resolveConnect!: (ws: any) => void
+    ;(service1 as any)._connectWebSocket = () => new Promise((resolve) => { resolveConnect = resolve })
+
+    const startPromise = service1.start(() => {})
+    await service1.stop()
+
+    let lateDisconnected = 0
+    let lateSent = 0
+    resolveConnect({
+      addListener: () => () => {},
+      send: async () => { lateSent++ },
+      disconnect: async () => { lateDisconnected++ },
+    })
+    await startPromise
+
+    assert.equal(lateDisconnected, 1, 'late-resolving FunASR socket must disconnect immediately after stop()')
+    assert.equal(lateSent, 0, 'aborted FunASR start must not send run-task')
+
+    // 3. Bounded backpressure queue: max 1 in-flight send, drops oldest chunks beyond cap
+    const service2 = new FunASRService()
+    const sentPayloads: Array<string | number[]> = []
+    let activeSends = 0
+    let maxConcurrentSends = 0
+    const pendingSendResolvers: Array<() => void> = []
+    let service2Listener: ((msg: any) => void) | null = null
+
+    ;(service2 as any)._connectWebSocket = async () => ({
+      addListener: (cb: (msg: any) => void) => {
+        service2Listener = cb
+        return () => { service2Listener = null }
+      },
+      send: (msg: string | number[]) => {
+        if (typeof msg === 'string') {
+          sentPayloads.push(msg)
+          return Promise.resolve()
+        }
+        activeSends++
+        maxConcurrentSends = Math.max(maxConcurrentSends, activeSends)
+        sentPayloads.push(msg)
+        return new Promise<void>((resolve) => {
+          pendingSendResolvers.push(() => {
+            activeSends--
+            resolve()
+          })
+        })
+      },
+      disconnect: async () => {},
+    })
+
+    await service2.start(() => {})
+    assert.equal(sentPayloads.length, 1, 'run-task sent on start')
+
+    const totalChunks = FUN_ASR_MAX_PENDING_AUDIO_CHUNKS + 6
+    const sendPromises: Promise<void>[] = []
+    for (let i = 1; i <= totalChunks; i++) {
+      sendPromises.push(service2.sendAudio(new Int16Array([i])))
+    }
+
+    // Drain all queued sends one by one
+    while (pendingSendResolvers.length > 0) {
+      const next = pendingSendResolvers.shift()!
+      next()
+      await new Promise((r) => setTimeout(r, 0))
+    }
+    await Promise.all(sendPromises)
+
+    assert.equal(maxConcurrentSends, 1, 'FunASR must serialize audio ws.send calls (in-flight <= 1)')
+    const audioFrames = sentPayloads.slice(1) as number[][]
+    // First frame started immediately + at most FUN_ASR_MAX_PENDING_AUDIO_CHUNKS retained in queue
+    assert.equal(audioFrames.length, 1 + FUN_ASR_MAX_PENDING_AUDIO_CHUNKS)
+    const sentIds = audioFrames.map((bytes) => bytes[0])
+    assert.equal(sentIds[0], 1, 'first frame was already in-flight')
+    assert.equal(sentIds[sentIds.length - 1], totalChunks, 'newest frame must be preserved under backpressure')
+
+    await service2.stop()
+    service2Listener?.({ type: 'Text', data: JSON.stringify({ header: { event: 'task-finished' } }) })
+
+    // 4. stop() is re-entrancy safe and waits for in-flight audio frame before sending finish-task
+    const service3 = new FunASRService()
+    const sendLog: string[] = []
+    let resolveInFlightAudio!: () => void
+    let service3Listener: ((msg: any) => void) | null = null
+
+    ;(service3 as any)._connectWebSocket = async () => ({
+      addListener: (cb: (msg: any) => void) => {
+        service3Listener = cb
+        return () => { service3Listener = null }
+      },
+      send: (msg: string | number[]) => {
+        if (typeof msg === 'string') {
+          const parsed = JSON.parse(msg)
+          sendLog.push(parsed.header.action)
+          return Promise.resolve()
+        }
+        sendLog.push(`audio:${msg[0]}`)
+        return new Promise<void>((resolve) => {
+          resolveInFlightAudio = () => {
+            sendLog.push(`audio:${msg[0]}:done`)
+            resolve()
+          }
+        })
+      },
+      disconnect: async () => {},
+    })
+
+    await service3.start(() => {})
+    const p1 = service3.sendAudio(new Int16Array([7]))
+    const p2 = service3.sendAudio(new Int16Array([8]))
+
+    // Call stop() twice concurrently while audio:7 is in-flight
+    const stopA = service3.stop()
+    const stopB = service3.stop()
+
+    await new Promise((r) => setTimeout(r, 10))
+    assert.deepEqual(sendLog, ['run-task', 'audio:7'], 'finish-task must wait for in-flight audio frame')
+
+    resolveInFlightAudio()
+    await Promise.all([p1, p2, stopA, stopB])
+
+    assert.deepEqual(
+      sendLog,
+      ['run-task', 'audio:7', 'audio:7:done', 'finish-task'],
+      'stop() must drop queued audio:8, send finish-task after audio:7 settles, and ignore re-entrant stop()',
+    )
+    service3Listener?.({ type: 'Text', data: JSON.stringify({ header: { event: 'task-finished' } }) })
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: origLocalStorage })
+  }
 })

@@ -233,7 +233,9 @@ test('MCP 四个修复回归：补全键防抖代次 / 切传输清 extraTranspo
     for (const tid of ['mcp-editor', 'mcp-tools-modal', 'mcp-resources-modal', 'mcp-prompts-modal']) {
         assert.match(view, new RegExp(`<dialog v-if="[^"]+" class="modal modal-open" open data-testid="${tid}"[\\s\\S]{0,120}tabindex="-1"`), `${tid} must be v-if mounted with native open attr and tabindex="-1"`)
     }
-    assert.match(view, /function closePrompts\(\) \{\s*promptsTarget\.value = null\s*clearCompletionTimers\(\)\s*\}/)
+    assert.match(view, /function closePrompts\(\) \{\s*promptsTarget\.value = null\s*clearCompletionTimers\(\)\s*completionSeqs\.clear\(\)\s*completionCache\.clear\(\)\s*\}/)
+    assert.match(view, /const COMPLETION_CACHE_MAX = \d+/)
+    assert.doesNotMatch(view, /\bArrowPathIcon\b/, 'unused ArrowPathIcon import should stay removed')
     assert.ok(view.split('closePrompts').length >= 6, 'closePrompts should be defined once and reused across all 4 close entry points')
     assert.match(view, /function focusDialog\(/)
 })

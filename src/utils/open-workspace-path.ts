@@ -1,4 +1,6 @@
-import { fetchRepos, fetchStatus, fetchTree, type DiffMode } from '../composables/workspace-api'
+import { fetchRepos, fetchStatus, fetchTree, type DiffMode } from '../composables/workspace-api.ts'
+import { useConfirm } from '../composables/useConfirm.ts'
+import { i18n } from '../i18n/index.ts'
 import {
     findRepoFor,
     isAbsolutePath,
@@ -8,9 +10,10 @@ import {
     toRepoRelative,
     toSlash,
     toWorkspaceRelative,
-} from './tool-file-paths'
+} from './tool-file-paths.ts'
 
 export interface WorkspacePathViewer {
+    dirty?: { readonly value: { path: string } | null }
     openAbsolute(path: string): void
     openFile(path: string): void
     openDiff(opts: { repo: string; mode: DiffMode; file: string; deleted?: boolean }): void
@@ -19,10 +22,35 @@ export interface WorkspacePathViewer {
 // 模块级缓存：跨工具卡与扩展调用共享并做并发去重
 const wsRootCache = new Map<string, Promise<string>>()
 const reposCache = new Map<string, Promise<{ path: string }[]>>()
+// 并发点击单调序列号（后发起者胜）：避免慢请求晚到覆写新打开的 viewer.current
+let openSeq = 0
 
 export function clearWorkspacePathCaches(): void {
     wsRootCache.clear()
     reposCache.clear()
+}
+
+function tr(key: string): string {
+    return (i18n.global as any).t(key)
+}
+
+/** 切目标前统一拦截未保存改动（对齐 WorkspaceTabFiles / WorkspaceTabGit 的 useConfirm 契约）。 */
+async function confirmIfDirty(viewer: WorkspacePathViewer): Promise<boolean> {
+    if (!viewer.dirty?.value) return true
+    return await useConfirm().confirm(tr('workspace.unsavedChanges'), tr('common.confirm'))
+}
+
+/** 入口路径归一：trim + 统一 / + 剥离相对路径前导 ./（如扩展传入 ./src/a.ts）。 */
+export function normalizeWorkspaceInputPath(rawPath: string): string {
+    const trimmed = rawPath.trim()
+    if (!trimmed) return ''
+    const slashed = toSlash(trimmed)
+    if (isAbsolutePath(slashed) || isAssetUrl(slashed)) return slashed
+    return slashed.replace(/^(?:\.\/)+/, '')
+}
+
+function hasParentTraversal(rel: string): boolean {
+    return rel.split('/').includes('..')
 }
 
 function ensureWorkspaceRoot(agentId: string): Promise<string> {
@@ -54,48 +82,76 @@ function ensureRepos(agentId: string): Promise<{ path: string }[]> {
 }
 
 /**
- * 优先打开工作区文件的 git diff（工作区外 / 非 git 仓库 / 文件干净 / /assets URL 时回退直接打开）。
- * `getActiveAgentId` 用于跨 await 校验用户是否已切换 agent，避免旧 agent 解析结果张冠李戴。
+ * 优先打开工作区文件的 git diff（工作区外 / /assets URL 走 openAbsolute；工作区内非 git 仓或文件干净走 openFile）。
+ * `getActiveAgentId` 用于跨 await 校验用户是否已切换 agent，`openSeq` 防止并发点击乱序覆写。
  */
 export async function openWorkspacePathWithDiff(
     rawPath: string,
     getActiveAgentId: () => string,
     viewer: WorkspacePathViewer,
 ): Promise<void> {
+    const normalized = normalizeWorkspaceInputPath(rawPath)
+    if (!normalized) return
+
     const agentId = getActiveAgentId()
-    if (isAssetUrl(rawPath) || !agentId) {
-        viewer.openAbsolute(toSlash(rawPath))
+    const isAsset = isAssetUrl(normalized)
+    const isAbs = isAbsolutePath(normalized)
+    // 无活跃 agent 时无法解析工作区相对路径，绝不把相对路径错喂给 openAbsolute
+    if (!isAsset && !agentId && !isAbs) return
+
+    const confirmedDirtyAtStart = Boolean(viewer.dirty?.value)
+    if (!await confirmIfDirty(viewer)) return
+    if (!isAsset && agentId && getActiveAgentId() !== agentId) return
+
+    const seq = ++openSeq
+
+    if (isAsset || !agentId) {
+        viewer.openAbsolute(normalized)
         return
     }
+
+    const canCommit = async (): Promise<boolean> => {
+        if (seq !== openSeq || getActiveAgentId() !== agentId) return false
+        if (!confirmedDirtyAtStart && viewer.dirty?.value) {
+            if (!await confirmIfDirty(viewer)) return false
+            if (seq !== openSeq || getActiveAgentId() !== agentId) return false
+        }
+        return true
+    }
+
     try {
         const [root, repos] = await Promise.all([ensureWorkspaceRoot(agentId), ensureRepos(agentId)])
-        if (getActiveAgentId() !== agentId) return
-        const abs = isAbsolutePath(rawPath) ? toSlash(rawPath) : joinPath(root, rawPath)
+        if (seq !== openSeq || getActiveAgentId() !== agentId) return
+        const abs = isAbs ? normalized : joinPath(root, normalized)
         const wsRel = toWorkspaceRelative(root, abs)
-        if (!wsRel) {
+        if (!wsRel || hasParentTraversal(wsRel)) {
+            if (!await canCommit()) return
             viewer.openAbsolute(abs)
             return
         }
         const repo = findRepoFor(wsRel, repos)
         if (!repo) {
-            viewer.openAbsolute(abs)
+            if (!await canCommit()) return
+            viewer.openFile(wsRel)
             return
         }
         const repoRel = toRepoRelative(repo, wsRel)
         const status = await fetchStatus(agentId, repo)
-        if (getActiveAgentId() !== agentId) return
+        if (seq !== openSeq || getActiveAgentId() !== agentId) return
         const mode = pickDiffMode(status, repoRel)
         if (!mode) {
-            viewer.openAbsolute(abs)
+            if (!await canCommit()) return
+            viewer.openFile(wsRel)
             return
         }
         const deleted =
             mode !== 'untracked' &&
             status[mode].some((c) => c.path === repoRel && c.status === 'D')
+        if (!await canCommit()) return
         viewer.openDiff({ repo, mode, file: repoRel, deleted })
     } catch {
-        if (getActiveAgentId() !== agentId) return
-        if (isAbsolutePath(rawPath)) viewer.openAbsolute(toSlash(rawPath))
-        else viewer.openFile(toSlash(rawPath))
+        if (!await canCommit()) return
+        if (isAbs) viewer.openAbsolute(normalized)
+        else viewer.openFile(normalized)
     }
 }

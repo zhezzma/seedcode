@@ -46,8 +46,12 @@ test('Models/Prompts/WorkspaceBindDialog 弹窗按需挂载 v-if + open 属性 +
     const showWatchIdx = providerFormSource.indexOf('watch(() => props.show')
     assert.ok(hasAttemptedIdx !== -1 && showWatchIdx !== -1 && hasAttemptedIdx < showWatchIdx,
         'ProviderFormModal must declare hasAttemptedSubmit before immediate watch on props.show to avoid TDZ ReferenceError')
-    assert.match(oauthModalSource, /<button type="button" :disabled="status === 'pending'" @click="handleClose">/,
-        'OAuthModal backdrop button must be type="button" and disabled while status === pending')
+    assert.match(oauthModalSource, /<button type="button" @click="handleClose">/,
+        'OAuthModal backdrop button must be type="button" and allow closing during pending OAuth flow')
+    assert.doesNotMatch(oauthModalSource, /if \(status\.value === 'pending'\) return/,
+        'OAuthModal handleClose must not block closing while waiting for browser OAuth authorization')
+    assert.doesNotMatch(oauthModalSource, /:disabled="status === 'pending'"/,
+        'OAuthModal close/backdrop buttons must not be disabled during pending OAuth authorization')
     assert.equal(detailSource.split("t('common.confirm'), { danger: true }").length - 1, 3,
         'ModelDetail destructive confirms must pass title and { danger: true }')
     assert.doesNotMatch(detailSource, /\balert\(/, 'ModelDetail must use toast instead of alert')

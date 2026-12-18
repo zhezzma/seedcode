@@ -26,6 +26,25 @@ export function isEdgeTtsTauriOnlyError(err: unknown): err is EdgeTtsTauriOnlyEr
   )
 }
 
+export function escapeXml(value: string): string {
+  return value.replace(/[&<>"']/g, (ch) => {
+    switch (ch) {
+      case '&': return '&amp;'
+      case '<': return '&lt;'
+      case '>': return '&gt;'
+      case '"': return '&quot;'
+      case "'": return '&apos;'
+      default: return ch
+    }
+  })
+}
+
+interface TauriWebSocketConnection {
+  send(message: string | number[]): Promise<void>
+  addListener(cb: (msg: any) => void): () => void
+  disconnect(): Promise<void>
+}
+
 type configure = {
   voice?: string
   lang?: string
@@ -35,6 +54,8 @@ type configure = {
   volume?: string
   timeout?: number
 }
+
+const AUDIO_PATH_SEPARATOR = [80, 97, 116, 104, 58, 97, 117, 100, 105, 111, 13, 10] // "Path:audio\r\n"
 
 class EdgeTTS implements CompressedTTSEngine {
   readonly streamFormat = 'compressed' as const
@@ -64,7 +85,17 @@ class EdgeTTS implements CompressedTTSEngine {
     this.timeout = timeout
   }
 
-  async _connectWebSocket(signal?: AbortSignal): Promise<WebSocket | any> {
+  buildSsml(text: string): string {
+    return `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xmlns:mstts="https://www.w3.org/2001/mstts" xml:lang="${escapeXml(this.lang)}">
+          <voice name="${escapeXml(this.voice)}">
+              <prosody rate="${escapeXml(this.rate)}" pitch="${escapeXml(this.pitch)}" volume="${escapeXml(this.volume)}">
+                  ${escapeXml(text)}
+              </prosody>
+          </voice>
+      </speak>`
+  }
+
+  async _connectWebSocket(signal?: AbortSignal): Promise<TauriWebSocketConnection | null> {
     if (signal?.aborted) {
       return null
     }
@@ -80,25 +111,11 @@ class EdgeTTS implements CompressedTTSEngine {
 
     const url = `wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=${TRUSTED_CLIENT_TOKEN}&Sec-MS-GEC=${secToken}&Sec-MS-GEC-Version=1-${CHROMIUM_FULL_VERSION}`
 
-    const configMessage = `Content-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n
-            {
-              "context": {
-                "synthesis": {
-                  "audio": {
-                    "metadataoptions": {
-                      "sentenceBoundaryEnabled": "false",
-                      "wordBoundaryEnabled": "true"
-                    },
-                    "outputFormat": "${this.outputFormat}"
-                  }
-                }
-              }
-            }
-          `
-
     // Tauri WebSocket Plugin - allows setting custom headers including User-Agent & Origin
-    const module = await import('@tauri-apps/plugin-websocket')
-    const TauriWebSocket = module.default
+    const { default: TauriWebSocket } = await import('@tauri-apps/plugin-websocket')
+    if (signal?.aborted) {
+      return null
+    }
 
     const ws = await TauriWebSocket.connect(url, {
       headers: {
@@ -118,96 +135,7 @@ class EdgeTTS implements CompressedTTSEngine {
       return null
     }
 
-    // Message queue for early messages before handler is set
-    let messageQueue: any[] = []
-    let messageHandler: ((ev: MessageEvent) => void) | null = null
-    let closeHandler: ((ev: CloseEvent) => void) | null = null
-    let pendingClose: CloseEvent | null = null
-    let listenerCleanup: (() => void) | null = null
-
-    const adapter: any = {
-      readyState: 1,
-      send: async (data: string | ArrayBuffer | Uint8Array) => {
-        if (typeof data === 'string') {
-          await ws.send(data)
-        } else if (data instanceof ArrayBuffer) {
-          await ws.send(Array.from(new Uint8Array(data)))
-        } else if ((data as any) instanceof Uint8Array) {
-          await ws.send(Array.from(data))
-        }
-      },
-      close: () => {
-        messageHandler = null
-        messageQueue = []
-        closeHandler = null
-        pendingClose = null
-        adapter.readyState = 3
-        adapter.onerror = null
-        adapter.onclose = null
-        if (listenerCleanup) {
-          try {
-            listenerCleanup()
-          } catch { }
-          listenerCleanup = null
-        }
-        try {
-          Promise.resolve(ws.disconnect()).catch(() => { })
-        } catch { }
-      },
-      set onmessage(handler: ((ev: MessageEvent) => void) | null) {
-        messageHandler = handler
-        if (handler) {
-          while (messageQueue.length > 0) {
-            handler(messageQueue.shift())
-          }
-        }
-      },
-      onerror: null as any,
-      get onclose() {
-        return closeHandler
-      },
-      set onclose(handler: ((ev: CloseEvent) => void) | null) {
-        closeHandler = handler
-        if (handler && pendingClose) {
-          const ev = pendingClose
-          pendingClose = null
-          handler(ev)
-        }
-      }
-    }
-
-    try {
-      listenerCleanup = ws.addListener((msg: any) => {
-        if (msg.type === 'Text') {
-          const event = { data: msg.data } as MessageEvent
-          if (messageHandler) messageHandler(event)
-          else messageQueue.push(event)
-        } else if (msg.type === 'Binary') {
-          const event = { data: new Uint8Array(msg.data).buffer } as MessageEvent
-          if (messageHandler) messageHandler(event)
-          else messageQueue.push(event)
-        } else if (msg.type === 'Close') {
-          adapter.readyState = 3
-          const event = { code: msg.data?.code, reason: msg.data?.reason, wasClean: true } as CloseEvent
-          if (closeHandler) {
-            closeHandler(event)
-          } else {
-            pendingClose = event
-          }
-        }
-      })
-
-      if (signal?.aborted) {
-        adapter.close()
-        return null
-      }
-
-      await ws.send(configMessage)
-      return adapter
-    } catch (err) {
-      adapter.close()
-      throw err
-    }
+    return ws
   }
 
   async stream(text: string, callbacks: {
@@ -219,7 +147,8 @@ class EdgeTTS implements CompressedTTSEngine {
       return
     }
 
-    let wsConnect: WebSocket | any = null
+    let ws: TauriWebSocketConnection | null = null
+    let listenerCleanup: (() => void) | null = null
     let finished = false
     let timeout: ReturnType<typeof setTimeout> | null = null
 
@@ -228,6 +157,13 @@ class EdgeTTS implements CompressedTTSEngine {
         clearTimeout(timeout)
         timeout = null
       }
+    }
+
+    const armTimeout = () => {
+      clearTimer()
+      timeout = setTimeout(() => {
+        fail('Timed out')
+      }, this.timeout)
     }
 
     const onAbort = () => {
@@ -239,14 +175,17 @@ class EdgeTTS implements CompressedTTSEngine {
     const cleanup = () => {
       clearTimer()
       signal?.removeEventListener('abort', onAbort)
-      if (wsConnect) {
-        const conn = wsConnect
-        wsConnect = null
+      if (listenerCleanup) {
         try {
-          conn.onmessage = null
-          conn.onerror = null
-          conn.onclose = null
-          conn.close()
+          listenerCleanup()
+        } catch { }
+        listenerCleanup = null
+      }
+      if (ws) {
+        const conn = ws
+        ws = null
+        try {
+          Promise.resolve(conn.disconnect()).catch(() => { })
         } catch { }
       }
     }
@@ -268,7 +207,7 @@ class EdgeTTS implements CompressedTTSEngine {
     signal?.addEventListener('abort', onAbort, { once: true })
 
     try {
-      wsConnect = await this._connectWebSocket(signal)
+      ws = await this._connectWebSocket(signal)
     } catch (e) {
       if (finished || signal?.aborted) {
         cleanup()
@@ -278,82 +217,104 @@ class EdgeTTS implements CompressedTTSEngine {
       return
     }
 
-    if (!wsConnect || finished || signal?.aborted) {
+    if (!ws || finished || signal?.aborted) {
       cleanup()
       return
     }
 
-    timeout = setTimeout(() => {
-      fail('Timed out')
-    }, this.timeout)
+    try {
+      // 先挂监听器再发 speech.config / SSML，避免早期响应丢失且无需适配器缓冲队列
+      listenerCleanup = ws.addListener((msg: any) => {
+        if (finished) return
 
-    wsConnect.onmessage = (event: MessageEvent) => {
-      if (finished) return
-      const data = event.data
-      if (data instanceof ArrayBuffer) {
-        const view = new Uint8Array(data)
-        // Find "Path:audio\r\n" separator
-        const separator = [80, 97, 116, 104, 58, 97, 117, 100, 105, 111, 13, 10]
-        let matchIndex = -1
-        const searchLimit = Math.min(view.length, 256)
+        if (msg.type === 'Binary') {
+          armTimeout()
+          const view = new Uint8Array(msg.data)
+          let matchIndex = -1
+          const searchLimit = Math.min(view.length, 256)
 
-        for (let i = 0; i < searchLimit - separator.length; i++) {
-          let match = true
-          for (let j = 0; j < separator.length; j++) {
-            if (view[i + j] !== separator[j]) { match = false; break }
+          for (let i = 0; i <= searchLimit - AUDIO_PATH_SEPARATOR.length; i++) {
+            let match = true
+            for (let j = 0; j < AUDIO_PATH_SEPARATOR.length; j++) {
+              if (view[i + j] !== AUDIO_PATH_SEPARATOR[j]) { match = false; break }
+            }
+            if (match) { matchIndex = i; break }
           }
-          if (match) { matchIndex = i; break }
+
+          if (matchIndex !== -1) {
+            callbacks.onChunk(view.slice(matchIndex + AUDIO_PATH_SEPARATOR.length))
+          }
+          return
         }
 
-        if (matchIndex !== -1) {
-          callbacks.onChunk(view.slice(matchIndex + separator.length))
+        if (msg.type === 'Text') {
+          const data = typeof msg.data === 'string' ? msg.data : ''
+          if (data.includes('Path:turn.end')) {
+            succeed()
+          } else {
+            armTimeout()
+          }
+          return
         }
-      } else if (typeof data === 'string' && data.includes('Path:turn.end')) {
-        succeed()
-      }
-    }
 
-    wsConnect.onerror = (error: any) => {
+        if (msg.type === 'Close') {
+          if (signal?.aborted) {
+            cleanup()
+            return
+          }
+          const code = msg.data?.code
+          const reason = msg.data?.reason
+          if (code === 1000) {
+            succeed()
+          } else {
+            fail(new Error(`WebSocket closed: code=${code ?? 'unknown'}, reason=${reason || 'none'}`))
+          }
+        }
+      })
+    } catch (e) {
       if (finished || signal?.aborted) {
         cleanup()
         return
       }
-      fail(error)
-    }
-
-    wsConnect.onclose = (event: CloseEvent) => {
-      if (finished || signal?.aborted) {
-        cleanup()
-        return
-      }
-      if (event?.code === 1000) {
-        succeed()
-      } else {
-        fail(new Error(`WebSocket closed: code=${event?.code ?? 'unknown'}, reason=${event?.reason || 'none'}`))
-      }
-    }
-
-    if (finished || !wsConnect) {
+      fail(e)
       return
     }
 
-    if ('readyState' in wsConnect && wsConnect.readyState >= WebSocket.CLOSING) {
-      fail(new Error('WebSocket closed before sending SSML'))
+    if (finished || !ws || signal?.aborted) {
+      cleanup()
       return
     }
 
-    const requestId = Array.from(window.crypto.getRandomValues(new Uint8Array(16)))
+    armTimeout()
+
+    const configMessage = `Content-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n
+            {
+              "context": {
+                "synthesis": {
+                  "audio": {
+                    "metadataoptions": {
+                      "sentenceBoundaryEnabled": "false",
+                      "wordBoundaryEnabled": "true"
+                    },
+                    "outputFormat": "${this.outputFormat}"
+                  }
+                }
+              }
+            }
+          `
+
+    const requestId = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)))
       .map(b => b.toString(16).padStart(2, '0')).join('')
 
     try {
-      await wsConnect.send(`X-RequestId:${requestId}\r\nContent-Type:application/ssml+xml\r\nPath:ssml\r\n\r\n` +
-        `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xmlns:mstts="https://www.w3.org/2001/mstts" xml:lang="${this.lang}">
-          <voice name="${this.voice}">
-              <prosody rate="${this.rate}" pitch="${this.pitch}" volume="${this.volume}">
-                  ${text}
-              </prosody>
-          </voice>
-      </speak>`)
+      await ws.send(configMessage)
+      if (finished || !ws || signal?.aborted) {
+        return
+      }
+      await ws.send(
+        `X-RequestId:${requestId}\r\nContent-Type:application/ssml+xml\r\nPath:ssml\r\n\r\n` +
+        this.buildSsml(text)
+      )
     } catch (e) {
       if (finished || signal?.aborted) {
         cleanup()

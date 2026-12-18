@@ -6,8 +6,9 @@
  * - variant="input"：表单输入框样式（向上弹出，支持清空按钮）
  * - variant="pill"：概览页紧凑胶囊按钮（移动端 fixed 向上弹出，桌面端 absolute 向下弹出）
  */
-import { computed, onBeforeUnmount, onDeactivated, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { ChevronUpIcon, CpuChipIcon, XMarkIcon } from '@heroicons/vue/24/outline'
+import { useFloatingMenuDismiss } from '../../composables/useFloatingMenuDismiss'
 import ModelSelectMenuContent from './ModelSelectMenuContent.vue'
 import { resolveModelLabel, type ModelGroup } from './model-label'
 
@@ -71,44 +72,15 @@ const updateDropdownPosition = () => {
     }
 }
 
-let listenersBound = false
-
-const handleDocumentClick = (event: MouseEvent) => {
-    const target = event.target as Node | null
-    if (!dropdownOpen.value || !target) return
-    if (!dropdownRef.value?.contains(target)) {
-        closeDropdown()
-    }
-}
-
-const handleViewportChange = () => {
-    if (dropdownOpen.value) {
-        updateDropdownPosition()
-    }
-}
-
-const bindListeners = () => {
-    if (listenersBound) return
-    listenersBound = true
-    document.addEventListener('click', handleDocumentClick)
-    if (props.variant === 'pill') {
-        window.addEventListener('resize', handleViewportChange)
-        window.addEventListener('scroll', handleViewportChange, true)
-    }
-}
-
-const unbindListeners = () => {
-    if (!listenersBound) return
-    listenersBound = false
-    document.removeEventListener('click', handleDocumentClick)
-    window.removeEventListener('resize', handleViewportChange)
-    window.removeEventListener('scroll', handleViewportChange, true)
-}
-
 const closeDropdown = () => {
     dropdownOpen.value = false
-    unbindListeners()
 }
+
+useFloatingMenuDismiss(dropdownOpen, closeDropdown, {
+    escape: false,
+    isInside: (target) => Boolean(dropdownRef.value?.contains(target)),
+    onViewportChange: updateDropdownPosition,
+})
 
 const toggleDropdown = () => {
     if (dropdownOpen.value) {
@@ -116,7 +88,6 @@ const toggleDropdown = () => {
     } else {
         dropdownOpen.value = true
         updateDropdownPosition()
-        bindListeners()
     }
 }
 
@@ -131,9 +102,6 @@ const clearSelection = () => {
     emit('update:modelValue', '')
     emit('select', '')
 }
-
-onDeactivated(closeDropdown)
-onBeforeUnmount(closeDropdown)
 </script>
 
 <template>

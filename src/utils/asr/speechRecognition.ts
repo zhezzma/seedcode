@@ -1,13 +1,14 @@
-import { AudioProcessor } from './audioProcessor';
-import { useUiSettingsStore } from '../../stores/setting';
-import { ASREngine } from './types';
-import { FunASRService } from './fun-asr';
-import { VoiceGatewayASRService } from './voice-gateway';
+import { AudioProcessor } from './audioProcessor.ts';
+import { useUiSettingsStore } from '../../stores/setting.ts';
+import type { ASREngine } from './types.ts';
+import { FunASRService } from './fun-asr.ts';
+import { VoiceGatewayASRService } from './voice-gateway.ts';
 
 export class SpeechRecognitionService {
     private audioProcessor: AudioProcessor;
     private currentEngine: ASREngine | null = null;
     private isRunning: boolean = false;
+    private startSeq: number = 0;
 
     static resolveEngineType(engineType: string | null | undefined): 'fun-asr' | 'voice-gateway' {
         if (engineType === 'voice-gateway') {
@@ -44,6 +45,7 @@ export class SpeechRecognitionService {
             return;
         }
 
+        const seq = ++this.startSeq;
         const store = useUiSettingsStore();
 
         try {
@@ -54,13 +56,25 @@ export class SpeechRecognitionService {
                 }
             });
 
-            this.currentEngine = this.createEngine(store.asrEngine);
+            if (this.startSeq !== seq) {
+                this.audioProcessor.stop();
+                return;
+            }
+
+            const engine = this.createEngine(store.asrEngine);
+            this.currentEngine = engine;
 
             // Start Engine after microphone is ready.
-            await this.currentEngine.start(onResult);
+            await engine.start(onResult);
+            if (this.startSeq !== seq || this.currentEngine !== engine) {
+                return;
+            }
             this.isRunning = true;
 
         } catch (error) {
+            if (this.startSeq !== seq) {
+                return;
+            }
             console.error('Failed to start speech recognition:', error);
             await this.cleanupPartialStart();
             throw error;
@@ -68,6 +82,7 @@ export class SpeechRecognitionService {
     }
 
     async stop(): Promise<void> {
+        this.startSeq++;
         if (!this.isRunning && !this.currentEngine) return;
 
         this.isRunning = false;
@@ -82,13 +97,14 @@ export class SpeechRecognitionService {
     private async cleanupResources(): Promise<void> {
         this.audioProcessor.stop();
 
-        if (this.currentEngine) {
+        const engine = this.currentEngine;
+        this.currentEngine = null;
+        if (engine) {
             try {
-                await this.currentEngine.stop();
+                await engine.stop();
             } catch (error) {
                 console.error('Error stopping ASR engine:', error);
             }
-            this.currentEngine = null;
         }
     }
 }

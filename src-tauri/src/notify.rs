@@ -1,4 +1,5 @@
 use futures_util::{SinkExt, StreamExt};
+use serde::Serialize;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::time::Duration;
@@ -21,9 +22,16 @@ pub enum NotifyCommand {
         url: String,
         token: Option<String>,
         origin: String,
+        conn_id: u64,
     },
-    Disconnect,
     Check(oneshot::Sender<bool>),
+}
+
+#[derive(Clone, Serialize)]
+struct NotifyConnectionStatePayload {
+    state: &'static str,
+    #[serde(rename = "connId")]
+    conn_id: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -130,10 +138,16 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> NotifyState {
 
         while let Some(cmd) = rx.recv().await {
             match cmd {
-                NotifyCommand::Connect { url, token, origin } => {
-                    // Abort previous connection
+                NotifyCommand::Connect {
+                    url,
+                    token,
+                    origin,
+                    conn_id,
+                } => {
+                    // Abort previous connection and wait for cancellation so old task resources are reclaimed cleanly
                     if let Some(h) = connection_task.take() {
                         h.abort();
+                        let _ = h.await;
                     }
 
                     let (check_tx, mut check_rx) = mpsc::channel::<()>(1);
@@ -211,8 +225,13 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> NotifyState {
                                     last_failure_kind = None;
                                     consecutive_failures = 0;
                                     while check_rx.try_recv().is_ok() {}
-                                    let _ =
-                                        app_clone.emit("notify://connection-state", "connected");
+                                    let _ = app_clone.emit(
+                                        "notify://connection-state",
+                                        NotifyConnectionStatePayload {
+                                            state: "connected",
+                                            conn_id,
+                                        },
+                                    );
 
                                     let (mut write, mut read) = ws_stream.split();
                                     let mut heartbeat_interval = tokio::time::interval_at(
@@ -332,7 +351,13 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> NotifyState {
                                                         if let Some(ref f) = frame {
                                                             if f.code == tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::from(4401u16) {
                                                                 log::error!("[Rust Notify] Authentication failed (4401). Stopping.");
-                                                                let _ = app_clone.emit("notify://connection-state", "auth_failed");
+                                                                let _ = app_clone.emit(
+                                                                    "notify://connection-state",
+                                                                    NotifyConnectionStatePayload {
+                                                                        state: "auth_failed",
+                                                                        conn_id,
+                                                                    },
+                                                                );
                                                                 return; // Don't reconnect
                                                             }
                                                         }
@@ -352,8 +377,13 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> NotifyState {
                                             }
                                         }
                                     }
-                                    let _ =
-                                        app_clone.emit("notify://connection-state", "disconnected");
+                                    let _ = app_clone.emit(
+                                        "notify://connection-state",
+                                        NotifyConnectionStatePayload {
+                                            state: "disconnected",
+                                            conn_id,
+                                        },
+                                    );
                                 }
                                 Ok(Err(e)) => {
                                     consecutive_failures = consecutive_failures.saturating_add(1);
@@ -402,13 +432,6 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> NotifyState {
                         }
                     }));
                 }
-                NotifyCommand::Disconnect => {
-                    if let Some(h) = connection_task.take() {
-                        h.abort();
-                    }
-                    check_tx_channel = None;
-                    let _ = app_handle.emit("notify://connection-state", "disconnected");
-                }
                 NotifyCommand::Check(reply) => {
                     let active = match check_tx_channel.as_ref().map(|tx| tx.try_send(())) {
                         Some(Ok(()) | Err(mpsc::error::TrySendError::Full(()))) => true,
@@ -435,20 +458,17 @@ pub async fn notify_connect(
     url: String,
     token: Option<String>,
     origin: Option<String>,
+    conn_id: u64,
 ) -> Result<(), String> {
     let origin = origin.unwrap_or_else(|| "http://localhost".to_string());
     state
         .tx
-        .send(NotifyCommand::Connect { url, token, origin })
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn notify_disconnect(state: tauri::State<'_, NotifyState>) -> Result<(), String> {
-    state
-        .tx
-        .send(NotifyCommand::Disconnect)
+        .send(NotifyCommand::Connect {
+            url,
+            token,
+            origin,
+            conn_id,
+        })
         .await
         .map_err(|e| e.to_string())
 }

@@ -3,6 +3,7 @@ import { ref, onUnmounted, watch } from 'vue'
 import { useModelsState } from '../../composables/useModelsState'
 import { useI18n } from 'vue-i18n'
 import { ArrowTopRightOnSquareIcon, InformationCircleIcon } from '@heroicons/vue/24/outline'
+import { openExternalLink } from '../../utils/external-link'
 
 const props = defineProps<{
     show: boolean
@@ -129,13 +130,24 @@ const handleSubmit = async () => {
     }
 }
 
+const openAuthUrl = () => {
+    if (!url.value) return
+    openExternalLink(url.value)
+}
+
+const abortActiveSession = () => {
+    const sid = sessionId.value
+    sessionId.value = ''
+    if (sid && status.value !== 'completed') {
+        abortOAuthSession(sid).catch(err => console.error('Failed to abort session:', err))
+    }
+}
+
 const handleClose = () => {
     flowSeq++
     stopPolling()
     clearAutoCloseTimer()
-    if (sessionId.value && status.value !== 'completed') {
-        abortOAuthSession(sessionId.value).catch(err => console.error('Failed to abort session:', err))
-    }
+    abortActiveSession()
     emit('close')
 }
 
@@ -162,6 +174,7 @@ onUnmounted(() => {
     flowSeq++
     stopPolling()
     clearAutoCloseTimer()
+    abortActiveSession()
 })
 </script>
 
@@ -190,10 +203,10 @@ onUnmounted(() => {
                         <div class="text-sm flex-1">
                             <p class="font-semibold mb-1">{{ $t('provider.authStep1', 'Step 1: Authorize in Browser') }}</p>
                             <p class="opacity-70 mb-3">{{ $t('provider.authInstructions', 'Please complete the authorization in the opened browser window.') }}</p>
-                            <a :href="url" target="_blank" class="btn btn-primary btn-sm gap-2">
+                            <button type="button" class="btn btn-primary btn-sm gap-2" @click="openAuthUrl">
                                 {{ $t('provider.openBrowser', 'Open Browser') }}
                                 <ArrowTopRightOnSquareIcon class="w-4 h-4" />
-                            </a>
+                            </button>
                         </div>
                     </div>
                 </div>
@@ -237,11 +250,11 @@ onUnmounted(() => {
             </div>
 
             <div class="modal-action">
-                <button @click="handleClose" class="btn" :disabled="status === 'pending'">{{ $t('common.close') }}</button>
+                <button type="button" @click="handleClose" class="btn">{{ $t('common.close') }}</button>
             </div>
         </div>
         <form method="dialog" class="modal-backdrop">
-            <button type="button" :disabled="status === 'pending'" @click="handleClose">{{ $t('common.close') }}</button>
+            <button type="button" @click="handleClose">{{ $t('common.close') }}</button>
         </form>
     </dialog>
 </template>

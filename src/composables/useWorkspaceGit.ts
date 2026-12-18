@@ -182,6 +182,55 @@ function ownedBy(agentId: string): boolean {
     return state.currentAgentId === null || state.currentAgentId === agentId
 }
 
+/** 互斥锁 + epoch 护栏样板：所有 mutation（stage / unstage / discard / commit / sync）共用。
+ *  _mutating 冲突一律 throw（不静默 return），由调用方 toast 并阻断后续副作用钩子。 */
+async function withMutationLock<T>(fn: (myEpoch: number) => Promise<T>): Promise<T> {
+    if (state._mutating) throw new Error('mutation in progress')
+    const myEpoch = agentEpoch
+    state._mutating = true
+    try {
+        return await fn(myEpoch)
+    } finally {
+        if (myEpoch === agentEpoch) state._mutating = false
+    }
+}
+
+/** mutation 成功后的统一重拉：
+ *  - status：受仓库门控（null 或仍为原 repo），避免在飞切仓时回写 statusRepo 造成错位。
+ *  - repos（syncRepos=true）：无在飞 loadRepos、statusRepo === repo 且仓已在 reposData 时
+ *    由 loadStatus -> syncRepoSummary 原地回填摘要，跳过全仓 loadRepos；若期间切仓或
+ *    loadStatus 失败，兜底补调 loadRepos。有在飞 loadRepos 时直接重拉借 reposSeq++ 作废旧慢响应。
+ *  - log（reloadLog=true）：受 commitsRepo 仓库门控。 */
+async function refreshAfterMutation(
+    agentId: string,
+    repo: string,
+    myEpoch: number,
+    opts?: { syncRepos?: boolean; reloadLog?: boolean },
+): Promise<void> {
+    const syncRepos = opts?.syncRepos ?? false
+    const reloadLog = opts?.reloadLog ?? false
+    const jobs: Promise<unknown>[] = []
+    const canSyncSummary = syncRepos
+        && !state._reposLoading
+        && state.statusRepo === repo
+        && state.reposData.some((e) => e.path === repo)
+    if (syncRepos && !canSyncSummary) {
+        jobs.push(_gitState.loadRepos(agentId))
+    }
+    let statusSucceeded = false
+    if (state.statusRepo === null || state.statusRepo === repo) {
+        jobs.push(_gitState.loadStatus(agentId, repo).then((ok) => { statusSucceeded = ok }))
+    }
+    if (reloadLog && (state.commitsRepo === null || state.commitsRepo === repo)) {
+        jobs.push(_gitState.loadLog(agentId, repo))
+    }
+    if (jobs.length > 0) await Promise.all(jobs)
+    // 兜底：若原计划靠 loadStatus 回填摘要，但期间用户切仓或 loadStatus 失败，补调 loadRepos 避免旧仓摘要陈旧
+    if (canSyncSummary && myEpoch === agentEpoch && (state.statusRepo !== repo || !statusSucceeded)) {
+        await _gitState.loadRepos(agentId)
+    }
+}
+
 const _methods = {
     repos: { get value() { return state.reposData } },
     reposLoading: { get value() { return state._reposLoading } },
@@ -438,99 +487,42 @@ const _methods = {
     // （null = 从未看过 status，重拉无妨）；切回旧仓库时 onPickRepo → loadAll
     // 自然拉到最新。
     async stage(agentId: string, repo: string, files?: string[]): Promise<void> {
-        if (state._mutating) throw new Error('mutation in progress')
-        const myEpoch = agentEpoch
-        state._mutating = true
-        try {
+        return withMutationLock(async (myEpoch) => {
             await apiStage(agentId, repo, files)
             if (myEpoch !== agentEpoch) return
-            if (state.statusRepo === null || state.statusRepo === repo) {
-                await _gitState.loadStatus(agentId, repo)
-            }
-        } finally {
-            if (myEpoch === agentEpoch) state._mutating = false
-        }
+            await refreshAfterMutation(agentId, repo, myEpoch)
+        })
     },
     async unstage(agentId: string, repo: string, files?: string[]): Promise<void> {
-        if (state._mutating) throw new Error('mutation in progress')
-        const myEpoch = agentEpoch
-        state._mutating = true
-        try {
+        return withMutationLock(async (myEpoch) => {
             await apiUnstage(agentId, repo, files)
             if (myEpoch !== agentEpoch) return
-            if (state.statusRepo === null || state.statusRepo === repo) {
-                await _gitState.loadStatus(agentId, repo)
-            }
-        } finally {
-            if (myEpoch === agentEpoch) state._mutating = false
-        }
+            await refreshAfterMutation(agentId, repo, myEpoch)
+        })
     },
     async discard(agentId: string, repo: string, files?: string[]): Promise<{ stale?: boolean }> {
-        if (state._mutating) throw new Error('mutation in progress')
-        const myEpoch = agentEpoch
-        state._mutating = true
-        try {
+        return withMutationLock(async (myEpoch) => {
             await apiDiscard(agentId, repo, files)
             // 与 commit / sync 同契约：epoch 失配说明中途发生了 reset（切 agent 或同
             // agent 改绑 workspace——reset 不动 currentAgentId，组件层的归属复查拦不住
             // 改绑场景）。此时树缓存 / viewer 已指向新世界，caller 的 afterDiscard
             //（失效目录 / 关 viewer）必须凭 stale 跳过，不能按旧 workspace 的路径表执行。
             if (myEpoch !== agentEpoch) return { stale: true }
-            // discard 真改 worktree（tracked 还原 / untracked 删除）→ dirty 总数变化：
-            // 当无在飞 loadRepos、statusRepo === repo 且仓已在 reposData 时，由 loadStatus 内的
-            // syncRepoSummary 即时回填摘要；有在飞 loadRepos 时不跳过（reposSeq++ 作废旧慢响应）。
-            const jobs: Promise<unknown>[] = []
-            const canSyncSummary = !state._reposLoading && state.statusRepo === repo && state.reposData.some((e) => e.path === repo)
-            if (!canSyncSummary) {
-                jobs.push(_gitState.loadRepos(agentId))
-            }
-            let statusSucceeded = false
-            if (state.statusRepo === null || state.statusRepo === repo) {
-                jobs.push(_gitState.loadStatus(agentId, repo).then((ok) => { statusSucceeded = ok }))
-            }
-            await Promise.all(jobs)
-            // 兜底：若原计划靠 loadStatus 回填摘要，但期间用户切仓或 loadStatus 失败，补调 loadRepos 避免旧仓摘要陈旧
-            if (canSyncSummary && myEpoch === agentEpoch && (state.statusRepo !== repo || !statusSucceeded)) {
-                await _gitState.loadRepos(agentId)
-            }
+            await refreshAfterMutation(agentId, repo, myEpoch, { syncRepos: true })
             return {}
-        } finally {
-            if (myEpoch === agentEpoch) state._mutating = false
-        }
+        })
     },
     async commit(agentId: string, repo: string, message: string): Promise<{ head: string | null; stale?: boolean }> {
-        if (state._mutating) throw new Error('mutation in progress')
-        const myEpoch = agentEpoch
-        state._mutating = true
-        try {
+        return withMutationLock(async (myEpoch) => {
             const r = await apiCommit(agentId, repo, message)
             // commit 在服务端已成功，返回 head 让 caller toast。但 agent 变了不要写 reactive state，
             // stale=true 让 caller 跳过 toast（在别的 agent 界面弹旧 agent 的提交成功会误导归属）。
             if (myEpoch !== agentEpoch) return { head: r.head, stale: true }
-            // 提交成功：清 message + 重拉 status + log（无在飞 loadRepos、statusRepo === repo 且
-            // 仓已在 reposData 时由 loadStatus -> syncRepoSummary 回填下拉摘要，跳过全仓 loadRepos；
-            // 否则回退 loadRepos，有在飞请求时借 reposSeq++ 作废旧慢响应）。
+            // 提交成功：清 message + 重拉 status + log + 同步 repos 摘要
             delete state.commitMessages[repo]
-            const jobs: Promise<unknown>[] = []
-            const canSyncSummary = !state._reposLoading && state.statusRepo === repo && state.reposData.some((e) => e.path === repo)
-            if (!canSyncSummary) {
-                jobs.push(_gitState.loadRepos(agentId))
-            }
-            let statusSucceeded = false
-            if (state.statusRepo === null || state.statusRepo === repo) {
-                jobs.push(_gitState.loadStatus(agentId, repo).then((ok) => { statusSucceeded = ok }))
-            }
-            if (state.commitsRepo === null || state.commitsRepo === repo) {
-                jobs.push(_gitState.loadLog(agentId, repo))
-            }
-            await Promise.all(jobs)
-            if (canSyncSummary && myEpoch === agentEpoch && (state.statusRepo !== repo || !statusSucceeded)) {
-                await _gitState.loadRepos(agentId)
-            }
+            await refreshAfterMutation(agentId, repo, myEpoch, { syncRepos: true, reloadLog: true })
             return { head: r.head }
-        } finally {
-            if (myEpoch === agentEpoch) state._mutating = false
-        }
+        })
     },
     /** workspace 磁盘被 Git tab 之外的方式改动后（Files tab 新建/删除/改名/上传、
      *  编辑器保存）的通知入口：按「Git tab 是否打开过」决定重拉范围——
@@ -545,35 +537,12 @@ const _methods = {
     },
 
     async sync(agentId: string, repo: string): Promise<{ head: string | null; pushed: boolean; stale?: boolean }> {
-        if (state._mutating) throw new Error('mutation in progress')
-        const myEpoch = agentEpoch
-        state._mutating = true
-        try {
+        return withMutationLock(async (myEpoch) => {
             const r = await apiSync(agentId, repo)
             if (myEpoch !== agentEpoch) return { head: r.head, pushed: r.pushed, stale: true }
-            // 同步可能改变 HEAD（pull 合并远程）、历史与 ahead/behind：
-            // 无在飞 loadRepos、statusRepo === repo 且仓已在 reposData 时由 loadStatus -> syncRepoSummary
-            // 回填下拉摘要，跳过全仓 loadRepos；否则回退/兜底 loadRepos。
-            const jobs: Promise<unknown>[] = []
-            const canSyncSummary = !state._reposLoading && state.statusRepo === repo && state.reposData.some((e) => e.path === repo)
-            if (!canSyncSummary) {
-                jobs.push(_gitState.loadRepos(agentId))
-            }
-            let statusSucceeded = false
-            if (state.statusRepo === null || state.statusRepo === repo) {
-                jobs.push(_gitState.loadStatus(agentId, repo).then((ok) => { statusSucceeded = ok }))
-            }
-            if (state.commitsRepo === null || state.commitsRepo === repo) {
-                jobs.push(_gitState.loadLog(agentId, repo))
-            }
-            await Promise.all(jobs)
-            if (canSyncSummary && myEpoch === agentEpoch && (state.statusRepo !== repo || !statusSucceeded)) {
-                await _gitState.loadRepos(agentId)
-            }
+            await refreshAfterMutation(agentId, repo, myEpoch, { syncRepos: true, reloadLog: true })
             return { head: r.head, pushed: r.pushed }
-        } finally {
-            if (myEpoch === agentEpoch) state._mutating = false
-        }
+        })
     },
 }
 

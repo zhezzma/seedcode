@@ -3,7 +3,8 @@
  * VSCode 风格的状态分组：Changes / Staged / Untracked。
  *
  * - 行点击 → 调用父级传入的 onClick（最终走到 viewer.openDiff）。
- * - 行内 actions（VSCode 风格 hover 按钮）：父级用 buildInlineActions 工厂返回每行的按钮配置。
+ * - 行内 actions（VSCode 风格 hover 按钮）：父级传入静态声明式 `inlineActions` 描述列表，
+ *   不在 v-for 渲染期逐行构造闭包 / 调 useToast / useConfirm；仅在点击时按需执行。
  *   PC：默认隐藏，鼠标移上行才显示（group + lg:group-hover）。
  *   移动端：按钮始终可见（lg: 断点以下）。
  * - 行右键 → 弹 ContextMenu（由 buildItems 构造，含 Open File / Open Changes / Stage / Discard 等）。
@@ -15,7 +16,19 @@ import { ref, computed } from 'vue'
 import { ChevronDownIcon, ChevronRightIcon } from '@heroicons/vue/24/outline'
 import type { FileChange } from '../../../composables/workspace-api'
 import { useContextMenu, type ContextMenuItem } from '../../../composables/useContextMenu'
-import type { InlineAction } from '../../../composables/useGitFileActions'
+
+export interface StatusInlineAction {
+    key: string
+    label: string
+    icon: any
+    /** 未跟踪文件（status === '?'）的图标覆写（如 TrashIcon 替代 ArrowUturnLeftIcon）。 */
+    untrackedIcon?: any
+    danger?: boolean
+    /** 行级禁用判断（如 status === 'D' 时禁用 Open File）。 */
+    isDisabled?: (change: FileChange) => boolean
+    /** 点击行内按钮时按需执行。 */
+    onClick: (change: FileChange) => void | Promise<void>
+}
 
 const props = defineProps<{
     title: string
@@ -26,7 +39,7 @@ const props = defineProps<{
     alwaysShow?: boolean
     onClick: (change: FileChange) => void
     buildItems?: (change: FileChange) => ContextMenuItem[]
-    buildInlineActions?: (change: FileChange) => InlineAction[]
+    inlineActions?: StatusInlineAction[]
 }>()
 
 const emit = defineEmits<{ toggle: [open: boolean] }>()
@@ -72,10 +85,10 @@ function onRowContextMenu(e: MouseEvent, change: FileChange) {
 }
 
 /** 行内按钮点击 → 阻止冒泡到 row click（行 click 是 openDiff，按钮自己有动作）。 */
-function onInlineClick(e: MouseEvent, action: InlineAction) {
+function onInlineClick(e: MouseEvent, action: StatusInlineAction, change: FileChange) {
     e.stopPropagation()
-    if (action.disabled) return
-    void action.action()
+    if (action.isDisabled?.(change)) return
+    void action.onClick(change)
 }
 </script>
 
@@ -111,13 +124,13 @@ function onInlineClick(e: MouseEvent, action: InlineAction) {
                 <!-- 行内按钮：mobile 始终可见；PC 默认 invisible、行 hover 才可见。
                      用 invisible/visible 而不是 hidden：保留布局空间 → 纯 hover 只变透明度，不会
                      畑使行高在 hover 进 / 出时变化产生抖动。 -->
-                <div v-if="buildInlineActions"
+                <div v-if="inlineActions?.length"
                     class="flex items-center gap-0 shrink-0 lg:invisible lg:group-hover:visible">
-                    <button v-for="(act, j) in buildInlineActions(change)" :key="j"
+                    <button v-for="act in inlineActions" :key="act.key"
                         type="button" class="btn btn-ghost btn-xs btn-square"
-                        :class="{ 'text-error': act.danger }" :disabled="act.disabled"
-                        :aria-label="act.label" :title="act.label" @click="onInlineClick($event, act)">
-                        <component :is="act.icon" class="h-3.5 w-3.5" />
+                        :class="{ 'text-error': act.danger }" :disabled="act.isDisabled?.(change)"
+                        :aria-label="act.label" :title="act.label" @click="onInlineClick($event, act, change)">
+                        <component :is="change.status === '?' && act.untrackedIcon ? act.untrackedIcon : act.icon" class="h-3.5 w-3.5" />
                     </button>
                 </div>
             </div>

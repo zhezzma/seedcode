@@ -138,7 +138,66 @@ const estimateTopForKey = (targetKey: string): number => {
 // ──────────────────────────────────────────────────────────────────────────
 // 增强后的消息列表
 // ──────────────────────────────────────────────────────────────────────────
-const enrichedItems = computed(() => {
+interface EnrichedItem {
+    msg: DisplayMessage
+    key: string
+    index: number
+    isLast: boolean
+    isBranchTail: boolean
+}
+
+interface TopologySnapshot {
+    key: string
+    role: DisplayMessage['role']
+    pending: boolean
+}
+
+let prevEnrichedItems: EnrichedItem[] = []
+let prevTopology: TopologySnapshot[] = []
+
+const enrichedItems = computed<EnrichedItem[]>(() => {
+    const messages = props.messages
+    // 流式末尾追加 token 时 messages 长度与各条 key/role/pending 拓扑未变：
+    // 跳过 O(N) computeBranchTailFlags / computeDisplayTailIndex，并复用前序未变项引用
+    if (messages.length === prevEnrichedItems.length && messages.length > 0) {
+        let topologyUnchanged = true
+        let anyMsgChanged = false
+        for (let i = 0; i < messages.length; i++) {
+            const msg = messages[i]
+            const snap = prevTopology[i]
+            if (
+                itemKey(msg, i) !== snap.key ||
+                msg.role !== snap.role ||
+                Boolean(msg.pending) !== snap.pending
+            ) {
+                topologyUnchanged = false
+                break
+            }
+            if (msg !== prevEnrichedItems[i].msg) {
+                anyMsgChanged = true
+            }
+        }
+        if (topologyUnchanged) {
+            if (!anyMsgChanged) return prevEnrichedItems
+            const next = prevEnrichedItems.slice()
+            for (let i = 0; i < messages.length; i++) {
+                const msg = messages[i]
+                const prev = prevEnrichedItems[i]
+                if (msg !== prev.msg) {
+                    next[i] = {
+                        msg,
+                        key: prev.key,
+                        index: i,
+                        isLast: prev.isLast,
+                        isBranchTail: prev.isBranchTail,
+                    }
+                }
+            }
+            prevEnrichedItems = next
+            return next
+        }
+    }
+
     // 分支尾锚判定抽到 utils/chatBranchTail.ts 的纯函数：公式虽一行，但正确性是
     // 拓扑相关的（死胡同末项 / 续写分支 / 正常回合 / 排队尾 / 瞬态行各有期望值），
     // 独立导出后可逐拓扑表驱动断言，而不是在 SFC 里只能做源码字符串钉子。
@@ -146,13 +205,25 @@ const enrichedItems = computed(() => {
     // 尾锚跳过排队态气泡（见 chatDisplayTail 头注：拿排队气泡当尾锚会让待作答的
     // A2UI 面板被交互遮罩锁死——排队消息要等 run 边界，而 run 正卡在那张表单上）
     const tailIndex = computeDisplayTailIndex(props.messages)
-    return props.messages.map((msg, i) => ({
-        msg,
-        key: itemKey(msg, i),
-        index: i,
-        isLast: i === tailIndex,
-        isBranchTail: branchTailFlags[i],
-    }))
+    const nextTopology: TopologySnapshot[] = new Array(messages.length)
+    const next = messages.map((msg, i) => {
+        const key = itemKey(msg, i)
+        nextTopology[i] = {
+            key,
+            role: msg.role,
+            pending: Boolean(msg.pending),
+        }
+        return {
+            msg,
+            key,
+            index: i,
+            isLast: i === tailIndex,
+            isBranchTail: branchTailFlags[i],
+        }
+    })
+    prevTopology = nextTopology
+    prevEnrichedItems = next
+    return next
 })
 
 // 按 entryId 缓存 branchInfo：优先依赖 settledMessages（流式 token 期间引用不变 → 零重算），
@@ -293,13 +364,23 @@ const setupRO = () => {
             const newH =
                 entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height
 
-            if (newH > 0 && heights.value[key] !== newH) {
+            const cachedH = heights.value[key]
+            if (newH > 0 && cachedH !== newH) {
                 // 行内图片未加载完时禁止把缓存高度改小：此刻真实高度是「加载中」
                 // 的临时值，写回会让该行卸载后的 spacer 塌缩，scrollHeight 骤降
                 // 触发浏览器钳制（用户视口被甩向底部）
                 const rowEl = entry.target as HTMLElement
-                const hasIncompleteImages = Array.from(rowEl.querySelectorAll('img')).some(img => !img.complete)
-                if (shouldKeepCachedRowHeight(heights.value[key], newH, hasIncompleteImages)) {
+                let hasIncompleteImages = false
+                if (cachedH !== undefined && newH < cachedH - 50) {
+                    const imgs = rowEl.getElementsByTagName('img')
+                    for (let i = 0; i < imgs.length; i++) {
+                        if (!imgs[i].complete) {
+                            hasIncompleteImages = true
+                            break
+                        }
+                    }
+                }
+                if (shouldKeepCachedRowHeight(cachedH, newH, hasIncompleteImages)) {
                     // 拦截期间可能发生真实收缩（折叠思考块/工具卡）：图片全部
                     // 加载完成后强制重测一次，防止缓存冻结在偏大值（spacer 持续
                     // 偏高、下方行偏移漂移）
@@ -310,7 +391,7 @@ const setupRO = () => {
                 }
             }
         }
-        if (changed) updateVisibleRange()
+        if (changed) handleScrollUpdate()
     })
 }
 
@@ -421,19 +502,20 @@ watch(
 // 同时将旧 key 的测量高度迁移到新 key，保持位置准确。
 let prevKeys: string[] = []
 watch(
-    () => enrichedItems.value.map(i => i.key),
-    (newKeys) => {
-        // 流式 token 期间长度与所有 key 均未变化，零分配早退
-        if (prevKeys.length === newKeys.length) {
+    enrichedItems,
+    (items) => {
+        // 流式 token 期间长度与所有 key 均未变化，零分配早退（不再每次构造临时 key 数组）
+        if (prevKeys.length === items.length) {
             let same = true
-            for (let i = 0; i < newKeys.length; i++) {
-                if (prevKeys[i] !== newKeys[i]) {
+            for (let i = 0; i < items.length; i++) {
+                if (prevKeys[i] !== items[i].key) {
                     same = false
                     break
                 }
             }
             if (same) return
         }
+        const newKeys = items.map(i => i.key)
         // 仅当长度相同且变化的 key 数量很少时才做高度迁移（流式重命名场景）。
         // 如果大量 key 变化（会话切换），跳过迁移以避免破坏已有的高度数据。
         if (prevKeys.length === newKeys.length) {
@@ -522,6 +604,8 @@ onBeforeUnmount(() => {
     detachScroll(props.scrollContainer)
     rowRefCallbacks.clear()
     rowEls.clear()
+    prevEnrichedItems = []
+    prevTopology = []
 })
 </script>
 

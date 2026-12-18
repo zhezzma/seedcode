@@ -121,17 +121,15 @@ export const triggerNotify = (title: string, body: string, sessionKey: string) =
 }
 
 function handleServerMessage(msg: WsMessage) {
-    if (isTauri) {
-        return
-    }
-
     if (msg.event === 'notification') {
         const { title, sessionId, message } = msg.payload
         triggerNotify(title ?? '', message, sessionId)
     }
 }
 
-onServerMessage(handleServerMessage)
+if (!isTauri) {
+    onServerMessage(handleServerMessage)
+}
 
 // 点击监听随 useNotify() 注册（useAppInit 启动时调用）：冷启动 pending 点击
 // 的补发依赖此监听，不能只靠模块导入副作用，避免被误当作无用调用清理。

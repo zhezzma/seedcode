@@ -82,6 +82,31 @@ function flushReadyWaiters() {
     }
 }
 
+interface WireServerStatus {
+    bundled: boolean
+    state: ServerStatus['state']
+    port?: number | null
+    url?: string | null
+    token?: string | null
+    pid?: number | null
+    last_error?: string | null
+    data_dir?: string | null
+}
+
+/** Rust 侧字段是 snake_case（last_error/data_dir），统一映射为前端 ServerStatus。 */
+function mapWireStatus(p: WireServerStatus): ServerStatus {
+    return {
+        bundled: p.bundled,
+        state: p.state,
+        port: p.port ?? null,
+        url: p.url ?? null,
+        token: p.token ?? null,
+        pid: p.pid ?? null,
+        lastError: p.last_error ?? null,
+        dataDir: p.data_dir ?? null,
+    }
+}
+
 function applyStatus(s: Partial<ServerStatus>) {
     Object.assign(localServer, s)
     if (localServer.state === 'running') everRunning = true
@@ -145,31 +170,11 @@ export function ensureLocalServerLoaded(): Promise<void> {
         try {
             const { invoke } = await import('@tauri-apps/api/core')
             const { listen } = await import('@tauri-apps/api/event')
-            await listen<Partial<ServerStatus>>('server://status', (event) => {
-                // Rust 侧字段是 snake_case（last_error/data_dir）
-                const p = event.payload as any
-                applyStatus({
-                    bundled: p.bundled,
-                    state: p.state,
-                    port: p.port ?? null,
-                    url: p.url ?? null,
-                    token: p.token ?? null,
-                    pid: p.pid ?? null,
-                    lastError: p.last_error ?? null,
-                    dataDir: p.data_dir ?? null,
-                })
+            await listen<WireServerStatus>('server://status', (event) => {
+                applyStatus(mapWireStatus(event.payload))
             })
-            const initial = await invoke<any>('server_status')
-            applyStatus({
-                bundled: initial.bundled,
-                state: initial.state,
-                port: initial.port ?? null,
-                url: initial.url ?? null,
-                token: initial.token ?? null,
-                pid: initial.pid ?? null,
-                lastError: initial.last_error ?? null,
-                dataDir: initial.data_dir ?? null,
-            })
+            const initial = await invoke<WireServerStatus>('server_status')
+            applyStatus(mapWireStatus(initial))
             loaded = true
         } catch (e) {
             console.error('[local-server] failed to load status:', e)

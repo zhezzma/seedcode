@@ -16,6 +16,8 @@ export interface GitSaveRefreshStore {
     statusRepo: string | null
     /** 已加载的 repo 列表（RepoSelector 下拉的 dirty 徽标数据源）。 */
     repos: { value: { path: string }[] }
+    /** 可选：是否有在飞 loadRepos（若在飞，不跳过 loadRepos，借 reposSeq++ 作废旧慢响应）。 */
+    reposLoading?: { value: boolean }
     loadStatus(agentId: string, repo: string): Promise<unknown>
     loadRepos(agentId: string): Promise<unknown>
 }
@@ -30,7 +32,10 @@ export function pathBelongsToRepo(path: string, repo: string): boolean {
 /** 保存工作区文件后按归属门控刷新 git status / repos。
  *  - status：仅当 path 归属 git.statusRepo 时重拉；statusRepo 为 null 时不主动拉
  *    —— 用户没看 Git tab 就不付出代价。
- *  - repos：仅当 path 归属任一已加载 repo 时重拉。
+ *  - repos：当 path 仅命中单一 `statusRepo` 且无在飞 `loadRepos` 时，
+ *    `loadStatus` 落地会自动调用 `syncRepoSummary` 原地回填该仓摘要，跳过全仓 `loadRepos`
+ *    （若 `loadStatus` 异步返回 `false` 如失败或期间切仓，则兜底补调 `loadRepos`）；
+ *    否则只要 path 归属任一已加载 repo 就重拉 `loadRepos`。
  *  均 fire-and-forget：save 的语义是"保存成功"，不被刷新阻塞。 */
 export function notifyGitFileSaved(args: {
     git: GitSaveRefreshStore
@@ -39,10 +44,22 @@ export function notifyGitFileSaved(args: {
 }): void {
     const { git, agentId, path } = args
     const repo = git.statusRepo
-    if (repo !== null && pathBelongsToRepo(path, repo)) {
-        void git.loadStatus(agentId, repo)
+    const matchedStatus = repo !== null && pathBelongsToRepo(path, repo)
+    const matchedRepos = git.repos.value.filter(r => pathBelongsToRepo(path, r.path))
+    const statusCoversRepos = matchedStatus
+        && matchedRepos.length > 0
+        && matchedRepos.every(r => r.path === repo)
+        && !git.reposLoading?.value
+
+    if (matchedStatus) {
+        const res = git.loadStatus(agentId, repo)
+        if (statusCoversRepos && res && typeof (res as PromiseLike<unknown>).then === 'function') {
+            void res.then((ok) => {
+                if (ok === false) void git.loadRepos(agentId)
+            })
+        }
     }
-    if (git.repos.value.some(r => pathBelongsToRepo(path, r.path))) {
+    if (matchedRepos.length > 0 && !statusCoversRepos) {
         void git.loadRepos(agentId)
     }
 }

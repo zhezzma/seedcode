@@ -12,10 +12,16 @@ export interface Toast {
 
 // Module-level singleton state
 const toasts = reactive<Toast[]>([])
+const timers = new Map<string, ReturnType<typeof setTimeout>>()
 let idCounter = 0
 
 // Actions
 const remove = (id: string) => {
+    const timer = timers.get(id)
+    if (timer !== undefined) {
+        clearTimeout(timer)
+        timers.delete(id)
+    }
     const index = toasts.findIndex(t => t.id === id)
     if (index > -1) {
         toasts.splice(index, 1)
@@ -38,14 +44,22 @@ const add = (message: string, type: ToastType = 'info', optionsOrDuration: numbe
     toasts.push({ id, type, message, duration, onClick })
 
     if (duration > 0) {
-        setTimeout(() => {
+        const timer = setTimeout(() => {
+            timers.delete(id)
             remove(id)
         }, duration)
+        timers.set(id, timer)
     }
     return id
 }
 
-const clear = () => (toasts.length = 0)
+const clear = () => {
+    for (const timer of timers.values()) {
+        clearTimeout(timer)
+    }
+    timers.clear()
+    toasts.length = 0
+}
 
 export interface ToastOptions {
     duration?: number

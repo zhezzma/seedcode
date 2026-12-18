@@ -21,7 +21,8 @@ const IDB_TIMEOUT_MS = 1500
 interface CachedRecord {
     slotKey: string
     hash: string
-    code: string
+    /** 仅兼容旧库仅存 code 的历史记录；新写入只存 bytes，避免双倍持久化体积与序列化开销。 */
+    code?: string
     bytes?: Uint8Array
     updatedAt: number
 }
@@ -35,18 +36,28 @@ let globalCacheEpoch = 0
 
 let dbPromise: Promise<IDBDatabase | null> | null = null
 
-function withTimeout<T>(p: Promise<T>, fallback: T): Promise<T> {
+function withTimeout<T>(p: Promise<T>, fallback: T, onTimeout?: () => void): Promise<T> {
     return new Promise((resolve) => {
-        const timer = window.setTimeout(() => resolve(fallback), IDB_TIMEOUT_MS)
+        let settled = false
+        const finish = (val: T) => {
+            if (settled) return
+            settled = true
+            window.clearTimeout(timer)
+            resolve(val)
+        }
+        const timer = window.setTimeout(() => {
+            if (settled) return
+            settled = true
+            try {
+                onTimeout?.()
+            } catch {
+                // ignore
+            }
+            resolve(fallback)
+        }, IDB_TIMEOUT_MS)
         p.then(
-            (val) => {
-                window.clearTimeout(timer)
-                resolve(val)
-            },
-            () => {
-                window.clearTimeout(timer)
-                resolve(fallback)
-            },
+            (val) => finish(val),
+            () => finish(fallback),
         )
     })
 }
@@ -113,40 +124,70 @@ function openDb(): Promise<IDBDatabase | null> {
 async function idbGet(slotKey: string): Promise<CachedRecord | null> {
     const db = await openDb()
     if (!db) return null
+    let tx: IDBTransaction | null = null
     return withTimeout(
         new Promise<CachedRecord | null>((resolve) => {
             try {
-                const tx = db.transaction(STORE_NAME, 'readonly')
+                tx = db.transaction(STORE_NAME, 'readonly')
                 const req = tx.objectStore(STORE_NAME).get(slotKey)
                 req.onsuccess = () => resolve((req.result as CachedRecord) ?? null)
                 req.onerror = () => resolve(null)
+                tx.onabort = () => resolve(null)
             } catch {
                 resolve(null)
             }
         }),
         null,
+        () => {
+            try {
+                tx?.abort()
+            } catch {
+                // ignore
+            }
+        },
     )
 }
 
 async function idbPut(record: CachedRecord): Promise<void> {
     const db = await openDb()
     if (!db) return
+    let tx: IDBTransaction | null = null
     await withTimeout(
         new Promise<void>((resolve) => {
             try {
-                const tx = db.transaction(STORE_NAME, 'readwrite')
+                tx = db.transaction(STORE_NAME, 'readwrite')
                 tx.objectStore(STORE_NAME).put(record)
                 tx.oncomplete = () => resolve()
                 tx.onerror = () => resolve()
+                tx.onabort = () => resolve()
             } catch {
                 resolve()
             }
         }),
         undefined,
+        () => {
+            try {
+                tx?.abort()
+            } catch {
+                // ignore
+            }
+        },
     )
 }
 
+async function touchIdbRecord(record: CachedRecord): Promise<void> {
+    await idbPut(record)
+}
+
 const STALE_OTHER_GATEWAY_TTL_MS = 30 * 24 * 60 * 60 * 1000
+/** 跨网关 30 天 TTL 与全库 LRU 上限扫描的最小间隔（启动首次 + 之后每 6 小时最多一次）。 */
+const FULL_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000
+/** IDB 命中回写刷新 updatedAt 的最小间隔（真 LRU：避免每次热读都写库）。 */
+const LRU_TOUCH_INTERVAL_MS = 24 * 60 * 60 * 1000
+/** IndexedDB bundle 缓存全局条目上限（超出按 updatedAt 淘汰非活跃最旧条目）。 */
+const MAX_IDB_BUNDLE_ENTRIES = 80
+let lastFullPruneAt = 0
+let fullPruneInFlight = false
 
 /** 清空全部内存与 IndexedDB bundle 缓存（登出/清数据时调用）。 */
 export async function clearAllBundleCache(): Promise<void> {
@@ -154,70 +195,172 @@ export async function clearAllBundleCache(): Promise<void> {
     evictionEpochs.clear()
     memoryModuleCache.clear()
     inflightLoads.clear()
+    lastFullPruneAt = 0
     const db = await openDb()
     if (!db) return
+    let tx: IDBTransaction | null = null
     await withTimeout(
         new Promise<void>((resolve) => {
             try {
-                const tx = db.transaction(STORE_NAME, 'readwrite')
+                tx = db.transaction(STORE_NAME, 'readwrite')
                 tx.objectStore(STORE_NAME).clear()
                 tx.oncomplete = () => resolve()
                 tx.onerror = () => resolve()
+                tx.onabort = () => resolve()
             } catch {
                 resolve()
             }
         }),
         undefined,
+        () => {
+            try {
+                tx?.abort()
+            } catch {
+                // ignore
+            }
+        },
     )
 }
 
-/** 清理 IndexedDB 中当前网关已删除视图/扩展的陈旧缓存，以及超过 30 天未访问的其他网关条目。
+/** 清理 IndexedDB 中当前网关已删除视图/扩展的陈旧缓存，以及低频清理超过 30 天未访问的其他网关条目与超出上限的 LRU 旧项。
  *  注意：仅当传入全量全局清单（pruneMissingSlots=true）时才删缺失槽位；按 (gateway, extensionId, id, hash)
  *  精确匹配，避免跨 Agent 覆盖同一扩展时误删另一 Agent 的版本缓存。 */
 export async function pruneStaleGatewayBundles(
     activeEntries: readonly ExtensionUiManifestEntry[],
     opts?: { pruneMissingSlots?: boolean },
 ): Promise<void> {
-    const db = await openDb()
-    if (!db) return
     const pruneMissingSlots = opts?.pruneMissingSlots ?? true
-    const gatewayPrefix = `${resolveGatewayCacheKey()}\0`
-    const activeVersionKeys = new Set(
-        activeEntries
-            .filter((e) => e.mode === 'bundle' && e.hash)
-            .map((e) => `${gatewayPrefix}${e.extensionId}\0${e.id}\0${e.hash}`),
-    )
     const now = Date.now()
-    await withTimeout(
-        new Promise<void>((resolve) => {
-            try {
-                const tx = db.transaction(STORE_NAME, 'readwrite')
-                const store = tx.objectStore(STORE_NAME)
-                const req = store.openCursor()
-                req.onsuccess = () => {
-                    const cursor = req.result
-                    if (!cursor) return
-                    const rec = cursor.value as CachedRecord | undefined
-                    const slotKey = typeof rec?.slotKey === 'string' ? rec.slotKey : String(cursor.key)
-                    const isCurrentGateway = slotKey.startsWith(gatewayPrefix)
-                    const expiredOtherGateway =
-                        !isCurrentGateway &&
-                        typeof rec?.updatedAt === 'number' &&
-                        now - rec.updatedAt > STALE_OTHER_GATEWAY_TTL_MS
-                    const isActiveVersion = activeVersionKeys.has(slotKey)
-                    if ((pruneMissingSlots && isCurrentGateway && !isActiveVersion) || expiredOtherGateway) {
-                        cursor.delete()
+    const shouldRunFullPrune =
+        !fullPruneInFlight &&
+        (lastFullPruneAt === 0 || now - lastFullPruneAt >= FULL_PRUNE_INTERVAL_MS)
+    if (!pruneMissingSlots && !shouldRunFullPrune) return
+
+    if (shouldRunFullPrune) {
+        fullPruneInFlight = true
+    }
+    try {
+        const db = await openDb()
+        if (!db) return
+        const gatewayKey = resolveGatewayCacheKey()
+        const gatewayPrefix = `${gatewayKey}\0`
+        const activeVersionKeys = new Set(
+            activeEntries
+                .filter((e) => e.mode === 'bundle' && e.hash)
+                .map((e) => `${gatewayPrefix}${e.extensionId}\0${e.id}\0${e.hash}`),
+        )
+
+        // 热路径：仅扫描当前网关键区间，openKeyCursor() 零反序列化删除失效槽位
+        if (pruneMissingSlots) {
+            let tx: IDBTransaction | null = null
+            await withTimeout(
+                new Promise<void>((resolve) => {
+                    try {
+                        tx = db.transaction(STORE_NAME, 'readwrite')
+                        const store = tx.objectStore(STORE_NAME)
+                        const range =
+                            typeof IDBKeyRange !== 'undefined'
+                                ? IDBKeyRange.bound(gatewayPrefix, `${gatewayKey}\u0001`, false, true)
+                                : undefined
+                        const req = store.openKeyCursor(range)
+                        req.onsuccess = () => {
+                            const cursor = req.result
+                            if (!cursor) return
+                            const slotKey = String(cursor.primaryKey)
+                            if (slotKey.startsWith(gatewayPrefix) && !activeVersionKeys.has(slotKey)) {
+                                store.delete(cursor.primaryKey)
+                            }
+                            cursor.continue()
+                        }
+                        tx.oncomplete = () => resolve()
+                        tx.onerror = () => resolve()
+                        tx.onabort = () => resolve()
+                    } catch {
+                        resolve()
                     }
-                    cursor.continue()
-                }
-                tx.oncomplete = () => resolve()
-                tx.onerror = () => resolve()
-            } catch {
-                resolve()
+                }),
+                undefined,
+                () => {
+                    try {
+                        tx?.abort()
+                    } catch {
+                        // ignore
+                    }
+                },
+            )
+        }
+
+        // 低频维护路径（启动首次 / 每 6 小时一次）：跨网关 30 天 TTL 清理 + 全局 LRU 条目上限裁剪
+        if (shouldRunFullPrune) {
+            let tx: IDBTransaction | null = null
+            let completed = false
+            await withTimeout(
+                new Promise<void>((resolve) => {
+                    try {
+                        tx = db.transaction(STORE_NAME, 'readwrite')
+                        const store = tx.objectStore(STORE_NAME)
+                        const survivors: Array<{ key: IDBValidKey; slotKey: string; updatedAt: number }> = []
+                        const req = store.openCursor()
+                        req.onsuccess = () => {
+                            const cursor = req.result
+                            if (!cursor) {
+                                if (survivors.length > MAX_IDB_BUNDLE_ENTRIES) {
+                                    let excess = survivors.length - MAX_IDB_BUNDLE_ENTRIES
+                                    const evictable = survivors
+                                        .filter((item) => !activeVersionKeys.has(item.slotKey))
+                                        .sort((a, b) => a.updatedAt - b.updatedAt)
+                                    for (const item of evictable) {
+                                        if (excess <= 0) break
+                                        store.delete(item.key)
+                                        excess -= 1
+                                    }
+                                }
+                                return
+                            }
+                            const rec = cursor.value as CachedRecord | undefined
+                            const slotKey = typeof rec?.slotKey === 'string' ? rec.slotKey : String(cursor.key)
+                            const isCurrentGateway = slotKey.startsWith(gatewayPrefix)
+                            const updatedAt =
+                                typeof rec?.updatedAt === 'number' && Number.isFinite(rec.updatedAt) ? rec.updatedAt : 0
+                            const expiredOtherGateway =
+                                !isCurrentGateway &&
+                                updatedAt > 0 &&
+                                now - updatedAt > STALE_OTHER_GATEWAY_TTL_MS
+                            if (expiredOtherGateway) {
+                                cursor.delete()
+                            } else {
+                                survivors.push({ key: cursor.primaryKey, slotKey, updatedAt })
+                            }
+                            cursor.continue()
+                        }
+                        tx.oncomplete = () => {
+                            completed = true
+                            resolve()
+                        }
+                        tx.onerror = () => resolve()
+                        tx.onabort = () => resolve()
+                    } catch {
+                        resolve()
+                    }
+                }),
+                undefined,
+                () => {
+                    try {
+                        tx?.abort()
+                    } catch {
+                        // ignore
+                    }
+                },
+            )
+            if (completed) {
+                lastFullPruneAt = now
             }
-        }),
-        undefined,
-    )
+        }
+    } finally {
+        if (shouldRunFullPrune) {
+            fullPruneInFlight = false
+        }
+    }
 }
 
 export function resolveGatewayCacheKey(): string {
@@ -335,12 +478,26 @@ export async function loadExtensionViewModule(entry: ExtensionUiManifestEntry): 
         const stored = await idbGet(slotKey)
         if (stored && stored.hash === wantHash) {
             try {
+                let verifiedBytes: Uint8Array | null = null
                 if (stored.bytes instanceof Uint8Array) {
                     verifyBundleContentHash(stored.bytes, wantHash, bundleLabel)
+                    verifiedBytes = stored.bytes
                     code = new TextDecoder().decode(stored.bytes)
                 } else if (typeof stored.code === 'string') {
-                    verifyBundleContentHash(new TextEncoder().encode(stored.code), wantHash, bundleLabel)
+                    const encoded = new TextEncoder().encode(stored.code)
+                    verifyBundleContentHash(encoded, wantHash, bundleLabel)
+                    verifiedBytes = encoded
                     code = stored.code
+                }
+                if (code !== null && verifiedBytes && isStillCurrent()) {
+                    const now = Date.now()
+                    const lastTouch =
+                        typeof stored.updatedAt === 'number' && Number.isFinite(stored.updatedAt)
+                            ? stored.updatedAt
+                            : 0
+                    if (now - lastTouch >= LRU_TOUCH_INTERVAL_MS) {
+                        void touchIdbRecord({ slotKey, hash: wantHash, bytes: verifiedBytes, updatedAt: now })
+                    }
                 }
             } catch {
                 code = null
@@ -354,7 +511,7 @@ export async function loadExtensionViewModule(entry: ExtensionUiManifestEntry): 
             verifyBundleContentHash(fetched.bytes, wantHash, bundleLabel)
             code = fetched.code
             if (isStillCurrent()) {
-                void idbPut({ slotKey, hash: wantHash, code, bytes: fetched.bytes, updatedAt: Date.now() })
+                void idbPut({ slotKey, hash: wantHash, bytes: fetched.bytes, updatedAt: Date.now() })
             }
         }
 

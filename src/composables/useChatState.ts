@@ -1,4 +1,4 @@
-import { reactive, computed, type ComputedRef } from 'vue'
+import { reactive, shallowRef, computed, type ComputedRef } from 'vue'
 
 import { SessionRow, getSessionCapabilities, useSessionsState, registerSessionCacheEvictor } from './useSessionsState'
 import { apiGet, apiPost, apiDelete } from './api-client'
@@ -102,6 +102,8 @@ export interface ChatSessionData {
     localReceipts?: LocalReceipt[]
     // Branch navigation uses a flat entry list, not a nested tree payload.
     sessionTree: SessionTreeEntry[] | null
+    /** 已确认不支持 branching 或显式拉取过仍无树（防止空闲缓存切回对 sessionTree === null 反复重打 /entries） */
+    sessionTreeUnavailable?: boolean
     sessionLeafId: string | null
     chatStream: any[] | null
     chatSending: boolean
@@ -315,16 +317,33 @@ export function attachToSessionIfNeeded(targetKey: string) {
     const afterEntryId = getLastMessageEntryId(sessionData.chatMessages)
     // 是否见过流中信号：见过则后续 done 是真实流结束，必须全量刷新，不可跳过
     let attachSawStreaming = false
+    // 是否已收到服务端权威 message_state（含全量 messages 或增量 deltaMessages，含空数组）：
+    // 空闲缓存会话切回时据此确认消息列表已权威对齐，done 不再重复拉取 /messages 瀑布
+    let attachHasAuthoritativeMessages = false
+    // 权威 message_state 是否带来了消息变更（全量替换非空或增量非空）：用于决定跳过 /messages 时是否按需刷新 /entries
+    let attachMessagesChanged = false
     const sse = attachSessionSSE(
         targetKey,
         (event) => {
             if (event.event === 'message_state') {
                 clearDeltaBuffer(targetKey)
                 const currentSessionData = getSessionData(targetKey)
-                applyAttachMessageState(currentSessionData, event.data || {})
+                const msgState = event.data || {}
+                const hasFullMessages = Array.isArray(msgState.messages)
+                const hasDeltaMessages = Array.isArray(msgState.deltaMessages)
+                if (hasFullMessages || hasDeltaMessages) {
+                    attachHasAuthoritativeMessages = true
+                    if (
+                        (hasFullMessages && (msgState.messages.length > 0 || currentSessionData.chatMessages.length > 0))
+                        || (hasDeltaMessages && msgState.deltaMessages.length > 0)
+                    ) {
+                        attachMessagesChanged = true
+                    }
+                }
+                applyAttachMessageState(currentSessionData, msgState)
                 // attach 快照携带服务端权威排队队列：刷新/切会话后与消息同帧恢复
 
-                if (event.data?.isStreaming || event.data?.compacting) {
+                if (msgState.isStreaming || msgState.compacting) {
                     attachSawStreaming = true
                     currentSessionData.chatRunId = currentSessionData.chatRunId || generateUUID()
                 }
@@ -346,12 +365,23 @@ export function attachToSessionIfNeeded(targetKey: string) {
                 attachSawStreaming = true
             }
 
-            // 空闲 attach 的 done：紧随 loadChatHistory 的全量加载，重拉纯重复，跳过。
-            // 真实流 done（见过 streaming）与历史非新鲜的空闲 done（缓存会话切回，
-            // 靠它追平离开期间的变化）都不跳过。
+            // 空闲 attach 的 done：
+            // 1) 刚完成 loadChatHistory / abortChat（historyFresh）：/messages + /entries 刚刚落地，整体跳过；
+            // 2) 缓存会话切回且已收到服务端权威 message_state（含全量或 deltaMessages）：消息已权威对齐，
+            //    跳过冗余 /messages，仅在收到消息变更或缺失 sessionTree 时按需补拉 /entries。
+            // 真实流 done（见过 streaming）与未收到权威 message_state 的降级路径不跳过，走完整 refreshSettledMessages。
+            const historyFresh = isHistoryLoadFresh(targetKey)
             const skipSettledRefresh = event.event === 'done' && !attachSawStreaming
-                && isHistoryLoadFresh(targetKey)
+                && (historyFresh || attachHasAuthoritativeMessages)
             handleSSEEvent(event.event, event.data, targetKey, { skipSettledRefresh })
+            if (skipSettledRefresh && !historyFresh) {
+                const sd = state.sessionsMap.get(targetKey)
+                const sessionRow = useSessionsState().findSessionLocal(targetKey)
+                const supportsBranching = !sessionRow || getSessionCapabilities(sessionRow).branching
+                if (sd && supportsBranching && (attachMessagesChanged || (sd.sessionTree === null && !sd.sessionTreeUnavailable))) {
+                    fetchSessionTree(targetKey)
+                }
+            }
         },
         () => {
             clearDeltaBuffer(targetKey)
@@ -482,10 +512,30 @@ export function evictSessionCache(key: string): void {
 
 registerSessionCacheEvictor(evictSessionCache)
 
+function createReactiveSessionData(): ChatSessionData {
+    // 历史消息 / 会话树 / 排队队列 / 本地回执 / 在途文本均以整体不可变替换写入：
+    // 用 shallowRef 挂在 reactive 容器内（Vue 自动解包读写），避免 sessionsMap 中多会话与
+    // 长历史被深层 Proxy 递归包裹与追踪；仅 chatStream / liveToolPatches 保留深层响应式。
+    return reactive({
+        chatMessages: shallowRef<ChatMessage[]>([]),
+        liveToolPatches: {} as Record<string, LiveToolPatch>,
+        pendingQueue: shallowRef<PendingItem[]>([]),
+        localReceipts: shallowRef<LocalReceipt[]>([]),
+        inFlightSendTexts: shallowRef<string[]>([]),
+        sessionTree: shallowRef<SessionTreeEntry[] | null>(null),
+        sessionLeafId: null as string | null,
+        chatStream: null as any[] | null,
+        chatSending: false,
+        chatRunId: null as string | null,
+        chatLoading: false,
+        compacting: false,
+    }) as ChatSessionData
+}
+
 function getSessionData(key: string): ChatSessionData {
     let data = state.sessionsMap.get(key)
     if (!data) {
-        data = reactive<ChatSessionData>(createEmptySessionData())
+        data = createReactiveSessionData()
         state.sessionsMap.set(key, data)
         touchSessionAccess(key)
         evictInactiveSessionsIfNeeded()
@@ -757,8 +807,8 @@ const handleCommandDelta = (data: any, targetKey: string) => {
                 const sessionsState = useSessionsState()
                 // 刷新会话列表（让新会话出现在侧边栏）
                 sessionsState.loadSessions()
-                // 切换到新会话并导航
-                setSessionKey(newSessionId)
+                // 仅通过路由跳转：由 HomeView 路由 watcher 统一执行 setSessionKey + 草稿/agent/命令刷新
+                // （前置 setSessionKey 会触发 watcher `chatState.sessionKey === sessionkey` 早退而跳过它们）
                 router.push({ name: 'chat', params: { sessionkey: newSessionId } })
             }
             break
@@ -841,6 +891,24 @@ const refreshSettledMessages = (targetKey: string): void => {
             evictInactiveSessionsIfNeeded()
         }
     }).catch(() => { /* 补拉自身静默 */ })
+}
+
+/** 不可变替换历史消息中命中的 toolCall block（配合 chatMessages shallowRef 触发浅响应重算） */
+function replaceHistoryToolBlock(sd: ChatSessionData, origBlock: any, nextBlock: any): void {
+    const msgs = sd.chatMessages
+    for (let i = msgs.length - 1; i >= 0; i--) {
+        const content = msgs[i]?.content
+        if (!Array.isArray(content)) continue
+        const blockIdx = content.lastIndexOf(origBlock)
+        if (blockIdx >= 0) {
+            const nextContent = content.slice()
+            nextContent[blockIdx] = nextBlock
+            const nextMsgs = msgs.slice()
+            nextMsgs[i] = { ...msgs[i], content: nextContent }
+            sd.chatMessages = nextMsgs
+            return
+        }
+    }
 }
 
 // 处理 SSE 事件，更新会话状态
@@ -1008,11 +1076,12 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
                 }
             }
             break
-        case 'tool_execution_end':
+        case 'tool_execution_end': {
             // 1. Find the tool call item
             let toolCallItem = data.toolCallId
                 ? stream.find(item => item.type === 'toolCall' && item.id === data.toolCallId)
                 : null
+            const inStream = Boolean(toolCallItem)
 
             // 刷新重连场景的历史 block 二级查找（同 tool_execution_update 的回退逻辑）
             if (!toolCallItem) {
@@ -1020,6 +1089,10 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
             }
 
             if (toolCallItem) {
+                const origHistoryBlock = inStream ? null : toolCallItem
+                if (!inStream) {
+                    toolCallItem = { ...toolCallItem }
+                }
                 const patchId = toolCallItem.id || data.toolCallId
                 if (patchId && sessionData.liveToolPatches && patchId in sessionData.liveToolPatches) {
                     const prevPatch = sessionData.liveToolPatches[patchId]
@@ -1042,9 +1115,13 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
                 if (data.result?.details) {
                     toolCallItem.toolDetails = data.result.details
                 }
+                if (origHistoryBlock) {
+                    replaceHistoryToolBlock(sessionData, origHistoryBlock, toolCallItem)
+                }
             }
 
             break
+        }
         case 'message_end': {
             // 【关键逻辑】仅当 stream 有实际内容（或服务端权威全文/错误信息在位）时，
             // 才将其固化为正式消息并重置 chatStream
@@ -1522,8 +1599,8 @@ const removePendingItem = async (id: string, sessionKey?: string) => {
 /**
  * retry / edit 共用的「乐观改写分支 + 接线重写流」骨架（两路径唯一的状态机入口）。
  * 除两处差异外逐行一致，差异由调用方注入：
- *  - snapshot + beginOptimistic：retry 仅整体重赋值数组（引用快照即可），
- *    edit 会就地改写用户消息 content（必须浅拷贝快照，否则回滚停留新文本）；
+ *  - snapshot + beginOptimistic：两者均采用不可变数组更新（retry 截断、edit 仅浅克隆
+ *    命中的单条消息后截断），均无需 O(N) 拷贝，直接保存原数组引用快照即可安全回滚；
  *  - startSSE：SSE 端点与请求体。
  * 错误回滚语义由 sawStreamEvent 门闩决定：流未建立（HTTP 级失败 400/409/5xx）
  * 恢复快照并 toast；流已建立说明服务端已改写树，不回滚，交由 done 重拉/attach 收敛。
@@ -1656,11 +1733,11 @@ const editMessage = async (entryId: string, newText: string, sessionKey?: string
         return
     }
 
-    // 乐观删除前快照：流未建立的 HTTP 级失败（400/409/5xx）时恢复——
-    // 否则回复气泡被乐观删除后不回滚。必须浅拷贝：下方就地改写 content，
-    // 引用快照会让回滚后的文本停留为新文本而服务端仍是旧文本
+    // 乐观截断+替换前快照：流未建立的 HTTP 级失败（400/409/5xx）时恢复。
+    // beginOptimistic 仅不可变替换命中的单条消息对象与数组引用（不就地改写旧对象），
+    // 直接保存原数组引用即可（O(1)，无需 O(N) 浅拷贝全量消息）。
     const sessionData = getSessionData(targetKey)
-    const snapshot = { messages: sessionData.chatMessages.map(m => ({ ...m })) }
+    const snapshot = { messages: sessionData.chatMessages }
 
     const editTarget = sessionData.chatMessages.find(m => m.entryId === entryId)
     const editImageCount = extractUserImageCount(editTarget?.content)
@@ -1677,14 +1754,17 @@ const editMessage = async (entryId: string, newText: string, sessionKey?: string
         beginOptimistic: (sd) => {
             const entryIndex = sd.chatMessages.findIndex(m => m.entryId === entryId)
             if (entryIndex >= 0) {
-                const prevContent = sd.chatMessages[entryIndex].content
+                const targetMsg = sd.chatMessages[entryIndex]
+                const prevContent = targetMsg.content
                 const preservedImages = Array.isArray(prevContent)
                     ? prevContent.filter((b: any) => b && typeof b === 'object' && b.type === 'image')
                     : []
-                sd.chatMessages[entryIndex].content = preservedImages.length > 0
+                const nextContent = preservedImages.length > 0
                     ? [{ type: 'text', text: optimisticEditedText }, ...preservedImages]
                     : optimisticEditedText
-                sd.chatMessages = sd.chatMessages.slice(0, entryIndex + 1)
+                const nextMessages = sd.chatMessages.slice(0, entryIndex + 1)
+                nextMessages[entryIndex] = { ...targetMsg, content: nextContent }
+                sd.chatMessages = nextMessages
             }
         },
         startSSE: (onEvent, onError, onOpen) => startEditSSE(targetKey, { entryId, newText }, onEvent, onError, onOpen),
@@ -1719,7 +1799,7 @@ const forkFromEntry = async (entryId: string, sessionKey?: string) => {
 
         const sessionsState = useSessionsState()
         sessionsState.loadSessions()
-        setSessionKey(newSessionId)
+        // 仅通过路由跳转：由 HomeView 路由 watcher 统一执行 setSessionKey + 草稿/agent/命令刷新
         router.push({ name: 'chat', params: { sessionkey: newSessionId } })
     } catch (err: any) {
         console.error('[useChatState] forkFromEntry failed:', err)
@@ -1969,6 +2049,7 @@ const fetchSessionTree = async (sessionKey?: string): Promise<SessionTreeEntry[]
         const sd = getSessionData(targetKey)
         sd.sessionTree = null
         sd.sessionLeafId = null
+        sd.sessionTreeUnavailable = true
         return null
     }
 
@@ -1983,9 +2064,18 @@ const fetchSessionTree = async (sessionKey?: string): Promise<SessionTreeEntry[]
         const sd = getSessionData(targetKey)
         sd.sessionTree = entries
         sd.sessionLeafId = result?.leafId ?? null
+        sd.sessionTreeUnavailable = entries === null
 
         return entries
     } catch (err: any) {
+        if (err?.code === 403 && epoch === (sessionCacheEpoch.get(targetKey) ?? 0)) {
+            const sd = state.sessionsMap.get(targetKey)
+            if (sd) {
+                sd.sessionTree = null
+                sd.sessionLeafId = null
+                sd.sessionTreeUnavailable = true
+            }
+        }
         console.error('[useChatState] fetchSessionTree failed:', err)
         return null
     }

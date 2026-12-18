@@ -1,8 +1,6 @@
-import WebSocket from '@tauri-apps/plugin-websocket'
-
-import { useUiSettingsStore } from '../../stores/setting'
-import { createRuntimeId } from '../runtime-id'
-import type { PcmTTSEngine } from './types'
+import { useUiSettingsStore } from '../../stores/setting.ts'
+import { createRuntimeId } from '../runtime-id.ts'
+import type { PcmTTSEngine } from './types.ts'
 
 export const DEFAULT_VOICE_GATEWAY_TTS_MODEL = 'gemini-3.1-flash-tts-preview'
 export const DEFAULT_VOICE_GATEWAY_TTS_VOICE = 'Aoede'
@@ -131,17 +129,17 @@ export class VoiceGatewayTTS implements PcmTTSEngine {
                 const conn = ws
                 ws = null
                 try {
-                    Promise.resolve(conn.disconnect()).catch((error) => {
-                        console.warn('Error disconnecting Voice Gateway TTS websocket:', error)
-                    })
+                    if (conn.readyState === WebSocket.CONNECTING || conn.readyState === WebSocket.OPEN) {
+                        conn.close()
+                    }
                 } catch (error) {
-                    console.warn('Error disconnecting Voice Gateway TTS websocket:', error)
+                    console.warn('Error closing Voice Gateway TTS websocket:', error)
                 }
             }
         }
 
         const sendSynthesize = async () => {
-            if (!ws || synthesizeSent || finished || signal?.aborted) {
+            if (!ws || ws.readyState !== WebSocket.OPEN || synthesizeSent || finished || signal?.aborted) {
                 return
             }
 
@@ -149,7 +147,7 @@ export class VoiceGatewayTTS implements PcmTTSEngine {
             clearConnectTimeout()
             armSessionTimeout()
 
-            await ws.send(JSON.stringify({
+            ws.send(JSON.stringify({
                 type: 'synthesize',
                 id: requestId,
                 text: trimmedText,
@@ -177,6 +175,19 @@ export class VoiceGatewayTTS implements PcmTTSEngine {
             callbacks.onEnd()
         }
 
+        const handleBinaryChunk = (chunk: Uint8Array) => {
+            if (finished) {
+                return
+            }
+            if (!audioStarted) {
+                fail(new Error('Received audio before audio_start'))
+                return
+            }
+
+            armSessionTimeout()
+            callbacks.onChunk(chunk)
+        }
+
         signal?.addEventListener('abort', onAbort, { once: true })
 
         connectTimeoutId = setTimeout(() => {
@@ -184,7 +195,8 @@ export class VoiceGatewayTTS implements PcmTTSEngine {
         }, CONNECT_TIMEOUT_MS)
 
         try {
-            ws = await WebSocket.connect(wsUrl)
+            ws = new WebSocket(wsUrl)
+            ws.binaryType = 'arraybuffer'
         } catch (error) {
             if (finished || signal?.aborted) {
                 disconnect()
@@ -199,83 +211,164 @@ export class VoiceGatewayTTS implements PcmTTSEngine {
             return
         }
 
-        try {
-            listenerCleanup = ws.addListener(async (msg: any) => {
+        const conn = ws
+
+        const onOpen = async () => {
+            if (finished || signal?.aborted) {
+                disconnect()
+                return
+            }
+
+            try {
+                await sendSynthesize()
+            } catch (error) {
+                if (!finished && !signal?.aborted) {
+                    fail(error)
+                }
+            }
+        }
+
+        let pendingQueue: Promise<void> | null = null
+
+        const enqueue = (task: () => void | Promise<void>) => {
+            const run = async () => {
                 if (finished) {
                     return
                 }
-
-                if (msg.type === 'Binary') {
-                    if (!audioStarted) {
-                        fail(new Error('Received audio before audio_start'))
-                        return
-                    }
-
-                    armSessionTimeout()
-                    callbacks.onChunk(new Uint8Array(msg.data))
-                    return
+                try {
+                    await task()
+                } catch (error) {
+                    fail(error)
                 }
-
-                if (msg.type === 'Text') {
-                    try {
-                        const message = JSON.parse(msg.data as string)
-                        const type = String(message?.type || '').toLowerCase()
-
-                        if (type === 'ready') {
-                            await sendSynthesize()
-                            return
-                        }
-
-                        if (type === 'audio_start') {
-                            audioStarted = true
-                            armSessionTimeout()
-                            return
-                        }
-
-                        if (type === 'audio_end') {
-                            clearSessionTimeout()
-                            succeed()
-                            return
-                        }
-
-                        if (type === 'error') {
-                            const errorMessage = String(message?.error || message?.message || 'Unknown Voice Gateway TTS error')
-                            fail(new Error(errorMessage))
-                        }
-                    } catch (error) {
-                        fail(error)
-                    }
-                    return
-                }
-
-                if (msg.type === 'Close') {
-                    if (!finished) {
-                        const code = msg.data?.code
-                        const reason = msg.data?.reason
-                        fail(new Error(`Voice Gateway TTS connection closed: ${code ?? 'unknown'} ${reason ?? ''}`.trim()))
-                    }
+            }
+            const next = pendingQueue ? pendingQueue.then(run) : run()
+            const tracked = next.finally(() => {
+                if (pendingQueue === tracked) {
+                    pendingQueue = null
                 }
             })
-        } catch (err) {
-            if (!finished && !signal?.aborted) {
-                fail(err)
-            } else {
-                disconnect()
+            pendingQueue = tracked
+        }
+
+        const processTextMessage = async (data: string) => {
+            if (finished) {
+                return
             }
-            return
-        }
+            try {
+                const message = JSON.parse(data)
+                const type = String(message?.type || '').toLowerCase()
 
-        if (finished || signal?.aborted) {
-            disconnect()
-            return
-        }
+                if (type === 'ready') {
+                    await sendSynthesize()
+                    return
+                }
 
-        try {
-            await sendSynthesize()
-        } catch (error) {
-            if (!finished && !signal?.aborted) {
+                if (type === 'audio_start') {
+                    audioStarted = true
+                    armSessionTimeout()
+                    return
+                }
+
+                if (type === 'audio_end') {
+                    clearSessionTimeout()
+                    succeed()
+                    return
+                }
+
+                if (type === 'error') {
+                    const errorMessage = String(message?.error || message?.message || 'Unknown Voice Gateway TTS error')
+                    fail(new Error(errorMessage))
+                }
+            } catch (error) {
                 fail(error)
             }
+        }
+
+        const onMessage = (event: MessageEvent) => {
+            if (finished) {
+                return
+            }
+
+            const data = event.data
+
+            if (data instanceof ArrayBuffer) {
+                if (pendingQueue) {
+                    enqueue(() => handleBinaryChunk(new Uint8Array(data)))
+                } else {
+                    handleBinaryChunk(new Uint8Array(data))
+                }
+                return
+            }
+
+            if (ArrayBuffer.isView(data)) {
+                const chunk = new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+                if (pendingQueue) {
+                    enqueue(() => handleBinaryChunk(chunk))
+                } else {
+                    handleBinaryChunk(chunk)
+                }
+                return
+            }
+
+            if (typeof Blob !== 'undefined' && data instanceof Blob) {
+                enqueue(async () => {
+                    const buf = await data.arrayBuffer()
+                    handleBinaryChunk(new Uint8Array(buf))
+                })
+                return
+            }
+
+            if (typeof data === 'string') {
+                if (pendingQueue) {
+                    enqueue(() => processTextMessage(data))
+                } else {
+                    void processTextMessage(data)
+                }
+            }
+        }
+
+        const onError = () => {
+            const handleError = () => {
+                if (!finished && !signal?.aborted) {
+                    fail(new Error('Voice Gateway TTS WebSocket error'))
+                }
+            }
+            if (pendingQueue) {
+                enqueue(handleError)
+            } else {
+                handleError()
+            }
+        }
+
+        const onClose = (event: CloseEvent) => {
+            const handleClose = () => {
+                if (!finished && !signal?.aborted) {
+                    const code = event?.code
+                    const reason = event?.reason
+                    fail(new Error(`Voice Gateway TTS connection closed: ${code ?? 'unknown'} ${reason ?? ''}`.trim()))
+                }
+            }
+            if (pendingQueue) {
+                enqueue(handleClose)
+            } else {
+                handleClose()
+            }
+        }
+
+        conn.addEventListener('open', onOpen)
+        conn.addEventListener('message', onMessage)
+        conn.addEventListener('error', onError)
+        conn.addEventListener('close', onClose)
+
+        listenerCleanup = () => {
+            conn.removeEventListener('open', onOpen)
+            conn.removeEventListener('message', onMessage)
+            conn.removeEventListener('error', onError)
+            conn.removeEventListener('close', onClose)
+        }
+
+        if (conn.readyState === WebSocket.OPEN) {
+            await onOpen()
         }
     }
 }

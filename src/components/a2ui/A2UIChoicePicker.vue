@@ -55,10 +55,10 @@ watch(resolvedValue, (v) => {
 
 const filterText = ref('')
 
-// select 下拉：变更事件提取选中值走 toggleOption（mutuallyExclusive 语义：单选重设）
+// select 下拉：变更事件提取选中值走 toggleOption（mutuallyExclusive 语义：单选重设，允许空串选项值）
 function onSelectChange(e: Event) {
   const value = (e.target as HTMLSelectElement).value
-  if (value) toggleOption(value)
+  toggleOption(value)
 }
 
 // 级联刷新选项后旧搜索词会空滤新列表（看起来像无模型）：选项集变化时清空过滤

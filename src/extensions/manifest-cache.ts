@@ -10,7 +10,7 @@
 import type { ExtensionUiManifestEntry, ExtensionUiManifestResponse } from './types.ts'
 import { isSafeApiEndpoint, sanitizeExtensionSvg } from './extension-guards.ts'
 
-export const MANIFEST_CACHE_SCHEMA_VERSION = 1
+const MANIFEST_CACHE_SCHEMA_VERSION = 1
 export const MANIFEST_CACHE_STORAGE_KEY = 'seed-ext-ui-manifest-cache:v1'
 export const MANIFEST_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000
 export const MANIFEST_CACHE_MAX_ENTRIES = 24
@@ -172,7 +172,7 @@ export function isValidManifestEntry(v: unknown): v is ExtensionUiManifestEntry 
 }
 
 /** 规范化并净化单条 manifest 视图（对 iconSvg 执行严格 SVG 白名单净化）。 */
-export function sanitizeManifestEntry(entry: ExtensionUiManifestEntry): ExtensionUiManifestEntry {
+function sanitizeManifestEntry(entry: ExtensionUiManifestEntry): ExtensionUiManifestEntry {
     if (entry.iconSvg === undefined) return entry
     const cleanSvg = sanitizeExtensionSvg(entry.iconSvg)
     if (cleanSvg === entry.iconSvg) return entry
@@ -337,6 +337,26 @@ export function readCachedManifestPair(
     return { global, agent }
 }
 
+function isQuotaExceededError(err: unknown): boolean {
+    if (!err || typeof err !== 'object') return false
+    const e = err as { name?: unknown; code?: unknown; message?: unknown }
+    if (
+        e.name === 'QuotaExceededError' ||
+        e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+        e.code === 22 ||
+        e.code === 1014
+    ) {
+        return true
+    }
+    if (
+        typeof e.message === 'string' &&
+        /QuotaExceededError|NS_ERROR_DOM_QUOTA_REACHED|exceeded the quota/i.test(e.message)
+    ) {
+        return true
+    }
+    return false
+}
+
 /** 写入本地持久化清单缓存；内容一致且未回拨时钟且距上次落盘不足 1 小时时跳过重复写入；配额满时自动淘汰最旧条目。 */
 export function writeCachedManifest(
     gatewayKey: string,
@@ -382,7 +402,10 @@ export function writeCachedManifest(
         try {
             storage.setItem(MANIFEST_CACHE_STORAGE_KEY, JSON.stringify(env))
             return true
-        } catch {
+        } catch (err) {
+            if (!isQuotaExceededError(err)) {
+                return false
+            }
             const victim = findOldestEvictableKey(env.entries, key)
             if (!victim) {
                 return false

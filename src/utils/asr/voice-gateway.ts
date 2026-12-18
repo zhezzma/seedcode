@@ -1,11 +1,10 @@
-import WebSocket from '@tauri-apps/plugin-websocket'
-
-import { useUiSettingsStore } from '../../stores/setting'
-import { useToast } from '../../composables/useToast'
-import { ASREngine } from './types'
+import { useUiSettingsStore } from '../../stores/setting.ts'
+import { useToast } from '../../composables/useToast.ts'
+import type { ASREngine } from './types.ts'
 
 export const DEFAULT_VOICE_GATEWAY_ASR_MODEL = '@cf/openai/whisper-large-v3-turbo'
 
+const CONNECT_TIMEOUT_MS = 10000
 const FINAL_TIMEOUT_MS = 5000
 
 export function resolveVoiceGatewayAsrToken(token: string): string {
@@ -38,8 +37,10 @@ export class VoiceGatewayASRService implements ASREngine {
     private stopResolver: (() => void) | null = null
     private finalTimeoutId: ReturnType<typeof setTimeout> | null = null
     private listenerCleanup: (() => void) | null = null
+    private abortConnect: (() => void) | null = null
     private configSent: boolean = false
     private sessionConfig: VoiceGatewayConfig | null = null
+    private sessionSeq: number = 0
 
     private getConfig(): VoiceGatewayConfig {
         const store = useUiSettingsStore()
@@ -70,6 +71,7 @@ export class VoiceGatewayASRService implements ASREngine {
             throw new Error('Voice Gateway URL is missing')
         }
 
+        const seq = ++this.sessionSeq
         const wsUrl = buildVoiceGatewaySttUrl(config.baseUrl, config.token)
         this.onResultCallback = onResult
         this.state = 'connecting'
@@ -78,12 +80,21 @@ export class VoiceGatewayASRService implements ASREngine {
 
         try {
             console.info('[VoiceGatewayASR] connecting', { model: config.model, language: config.language })
-            this.ws = await WebSocket.connect(wsUrl)
+            const ws = new WebSocket(wsUrl)
+            ws.binaryType = 'arraybuffer'
+            this.ws = ws
+
+            await this.waitForOpen(ws)
+
+            if (this.sessionSeq !== seq || this.ws !== ws || this.state !== 'connecting') {
+                throw new Error('Voice Gateway ASR connection closed during startup')
+            }
+
             console.info('[VoiceGatewayASR] connected')
             await this.attachListener()
             await this.sendConfig(config.model)
 
-            if (!this.ws) {
+            if (this.sessionSeq !== seq || this.ws !== ws || this.state === 'closed' || this.state === 'stopping') {
                 throw new Error('Voice Gateway ASR connection closed during startup')
             }
 
@@ -91,20 +102,27 @@ export class VoiceGatewayASRService implements ASREngine {
         } catch (error) {
             console.error('Failed to start Voice Gateway ASR:', error)
             const startError = error instanceof Error ? error : new Error(String(error))
-            this.cleanup()
+            if (this.sessionSeq === seq) {
+                this.cleanup()
+            }
             throw startError
         }
     }
 
     async sendAudio(pcmData: Int16Array): Promise<void> {
-        if (!this.ws || !this.configSent || (this.state !== 'connecting' && this.state !== 'ready' && this.state !== 'streaming')) {
+        if (
+            !this.ws
+            || this.ws.readyState !== WebSocket.OPEN
+            || !this.configSent
+            || (this.state !== 'connecting' && this.state !== 'ready' && this.state !== 'streaming')
+        ) {
             return
         }
 
-        const data = Array.from(new Uint8Array(pcmData.buffer, pcmData.byteOffset, pcmData.byteLength))
+        const view = new Uint8Array(pcmData.buffer, pcmData.byteOffset, pcmData.byteLength)
 
         try {
-            await this.ws.send(data)
+            this.ws.send(view)
             if (this.state === 'connecting' || this.state === 'ready') {
                 this.state = 'streaming'
             }
@@ -114,13 +132,19 @@ export class VoiceGatewayASRService implements ASREngine {
     }
 
     async stop(): Promise<void> {
-        if (!this.ws || this.state === 'idle' || this.state === 'closed') {
-            this.cleanup()
-            return
-        }
-
         if (this.stopPromise) {
             return this.stopPromise
+        }
+
+        if (
+            !this.ws
+            || this.state === 'idle'
+            || this.state === 'closed'
+            || this.state === 'connecting'
+            || this.ws.readyState !== WebSocket.OPEN
+        ) {
+            this.cleanup()
+            return
         }
 
         const sessionConfig = this.sessionConfig
@@ -136,7 +160,7 @@ export class VoiceGatewayASRService implements ASREngine {
         }, FINAL_TIMEOUT_MS)
 
         try {
-            await this.ws.send(JSON.stringify({
+            this.ws.send(JSON.stringify({
                 type: 'audio_end',
                 language,
             }))
@@ -146,6 +170,51 @@ export class VoiceGatewayASRService implements ASREngine {
         }
 
         return this.stopPromise
+    }
+
+    private waitForOpen(ws: WebSocket): Promise<void> {
+        if (ws.readyState === WebSocket.OPEN) {
+            return Promise.resolve()
+        }
+
+        return new Promise<void>((resolve, reject) => {
+            let settled = false
+            let connectTimeoutId: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+                settle(() => reject(new Error('Voice Gateway ASR connect timeout')))
+            }, CONNECT_TIMEOUT_MS)
+
+            const settle = (fn: () => void) => {
+                if (settled) {
+                    return
+                }
+                settled = true
+                if (connectTimeoutId) {
+                    clearTimeout(connectTimeoutId)
+                    connectTimeoutId = null
+                }
+                ws.removeEventListener('open', onOpen)
+                ws.removeEventListener('error', onError)
+                ws.removeEventListener('close', onClose)
+                if (this.abortConnect === abort) {
+                    this.abortConnect = null
+                }
+                fn()
+            }
+
+            const onOpen = () => settle(() => resolve())
+            const onError = () => settle(() => reject(new Error('Voice Gateway ASR WebSocket connection error')))
+            const onClose = (event: CloseEvent) => {
+                settle(() => reject(new Error(`Voice Gateway ASR closed during connect: ${event.code ?? 'unknown'} ${event.reason ?? ''}`.trim())))
+            }
+            const abort = () => {
+                settle(() => reject(new Error('Voice Gateway ASR connection aborted')))
+            }
+
+            this.abortConnect = abort
+            ws.addEventListener('open', onOpen)
+            ws.addEventListener('error', onError)
+            ws.addEventListener('close', onClose)
+        })
     }
 
     private finishStop(): void {
@@ -166,7 +235,7 @@ export class VoiceGatewayASRService implements ASREngine {
     }
 
     private async sendConfig(model: string): Promise<void> {
-        if (!this.ws || this.configSent) {
+        if (!this.ws || this.ws.readyState !== WebSocket.OPEN || this.configSent) {
             return
         }
 
@@ -175,18 +244,23 @@ export class VoiceGatewayASRService implements ASREngine {
             type: 'config',
             model,
         }
-        await this.ws.send(JSON.stringify(payload))
+        this.ws.send(JSON.stringify(payload))
     }
 
     private async attachListener(): Promise<void> {
-        if (!this.ws) {
+        const ws = this.ws
+        if (!ws) {
             return
         }
 
-        this.listenerCleanup = this.ws.addListener((msg: any) => {
-            if (msg.type === 'Text') {
+        const onMessage = (event: MessageEvent) => {
+            if (this.ws !== ws) {
+                return
+            }
+
+            if (typeof event.data === 'string') {
                 try {
-                    const message = JSON.parse(msg.data as string)
+                    const message = JSON.parse(event.data)
                     const messageType = String(message?.type || '').toLowerCase()
 
                     if (messageType === 'ready') {
@@ -225,27 +299,49 @@ export class VoiceGatewayASRService implements ASREngine {
                 } catch (error) {
                     console.error('Failed to parse Voice Gateway message:', error)
                 }
-            } else if (msg.type === 'Binary') {
-                // Voice Gateway STT does not currently require binary server messages.
-            } else if (msg.type === 'Close') {
-                console.warn('[VoiceGatewayASR] close', msg.data)
-
-                if (this.stopResolver) {
-                    const resolve = this.stopResolver
-                    this.stopResolver = null
-                    this.stopPromise = null
-                    this.cleanup()
-                    resolve()
-                    return
-                }
-
-                this.cleanup()
             }
-        })
+            // Voice Gateway STT does not currently require binary server messages.
+        }
+
+        const onError = () => {
+            if (this.ws !== ws) {
+                return
+            }
+            console.error('[VoiceGatewayASR] websocket error')
+        }
+
+        const onClose = (event: CloseEvent) => {
+            if (this.ws !== ws) {
+                return
+            }
+            console.warn('[VoiceGatewayASR] close', { code: event.code, reason: event.reason })
+
+            if (this.stopResolver) {
+                this.finishStop()
+                return
+            }
+
+            this.cleanup()
+        }
+
+        ws.addEventListener('message', onMessage)
+        ws.addEventListener('error', onError)
+        ws.addEventListener('close', onClose)
+
+        this.listenerCleanup = () => {
+            ws.removeEventListener('message', onMessage)
+            ws.removeEventListener('error', onError)
+            ws.removeEventListener('close', onClose)
+        }
     }
 
     private cleanup(): void {
+        this.sessionSeq++
         this.clearFinalTimeout()
+
+        const abortConnect = this.abortConnect
+        this.abortConnect = null
+        abortConnect?.()
 
         if (this.listenerCleanup) {
             try {
@@ -256,15 +352,18 @@ export class VoiceGatewayASRService implements ASREngine {
             this.listenerCleanup = null
         }
 
-        if (this.ws) {
+        const ws = this.ws
+        this.ws = null
+        if (ws) {
             try {
-                this.ws.disconnect()
+                if (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN) {
+                    ws.close()
+                }
             } catch (error) {
-                console.warn('Error disconnecting Voice Gateway websocket:', error)
+                console.warn('Error closing Voice Gateway websocket:', error)
             }
         }
 
-        this.ws = null
         this.state = 'closed'
         this.onResultCallback = null
         this.configSent = false

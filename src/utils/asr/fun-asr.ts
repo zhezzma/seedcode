@@ -1,17 +1,32 @@
-import { ASREngine } from './types';
+import type { ASREngine } from './types.ts';
 import { createRuntimeId } from '../runtime-id.ts';
 // UUID generation — replaced ~openclaw import with runtime-safe helper
 const generateUUID = () => createRuntimeId('asr');
-import { useUiSettingsStore } from '../../stores/setting';
-import { useToast } from '../../composables/useToast';
-import WebSocket from '@tauri-apps/plugin-websocket';
+import { useUiSettingsStore } from '../../stores/setting.ts';
+import { useToast } from '../../composables/useToast.ts';
+import { isTauri } from '../environment.ts';
+
+export const FUN_ASR_MAX_PENDING_AUDIO_CHUNKS = 8;
+const FINISH_FLUSH_TIMEOUT_MS = 500;
+
+interface TauriWebSocketConnection {
+    send(message: string | number[]): Promise<void>;
+    addListener(cb: (msg: any) => void): () => void;
+    disconnect(): Promise<void>;
+}
 
 export class FunASRService implements ASREngine {
-    private ws: WebSocket | null = null;
+    private ws: TauriWebSocketConnection | null = null;
+    private isConnecting: boolean = false;
     private isConnected: boolean = false;
+    private isStopping: boolean = false;
+    private sessionSeq: number = 0;
     private taskId: string = '';
     private unlisten: (() => void) | null = null;
     private stopTimer: ReturnType<typeof setTimeout> | null = null;
+    private audioQueue: Uint8Array[] = [];
+    private isFlushingAudio: boolean = false;
+    private flushPromise: Promise<void> | null = null;
 
     // 简单的结果状态管理
     private sessionTranscript: string = '';
@@ -37,12 +52,25 @@ export class FunASRService implements ASREngine {
         return store.getAsrConfig('fun-asr').model || 'fun-asr-realtime';
     }
 
+    async _connectWebSocket(apiKey: string): Promise<TauriWebSocketConnection> {
+        if (!isTauri()) {
+            throw new Error('FunASR is only supported in the Tauri desktop/mobile app because browsers block custom WebSocket headers.');
+        }
+
+        const { default: TauriWebSocket } = await import('@tauri-apps/plugin-websocket');
+        return TauriWebSocket.connect(FunASRService.URL, {
+            headers: {
+                Authorization: `bearer ${apiKey}`
+            }
+        });
+    }
+
     async start(onResult: (text: string, isFinal: boolean) => void): Promise<void> {
         if (this.stopTimer) {
             this.cleanup();
         }
 
-        if (this.isConnected) {
+        if (this.isConnecting || this.isConnected) {
             console.warn('FunASR is already running.');
             return;
         }
@@ -54,6 +82,12 @@ export class FunASRService implements ASREngine {
             throw new Error('API Key is missing');
         }
 
+        const seq = ++this.sessionSeq;
+        this.isConnecting = true;
+        this.isStopping = false;
+        this.audioQueue = [];
+        this.isFlushingAudio = false;
+        this.flushPromise = null;
         this.onResultCallback = onResult;
         this.taskId = generateUUID().replace(/-/g, '').slice(0, 32);
 
@@ -66,13 +100,22 @@ export class FunASRService implements ASREngine {
             console.log('Connecting to Aliyun ASR via Tauri WebSocket...');
 
             // 使用 Tauri WebSocket 插件连接，支持自定义 Headers
-            this.ws = await WebSocket.connect(FunASRService.URL, {
-                headers: {
-                    Authorization: `bearer ${apiKey}`
-                }
-            });
+            const ws = await this._connectWebSocket(apiKey);
 
-            this.unlisten = this.ws.addListener((msg: any) => {
+            // 建连期间若已调用 stop() 或被新会话取代，落地即断开，防止僵尸连接泄漏
+            if (this.sessionSeq !== seq || !this.isConnecting) {
+                try {
+                    await ws.disconnect();
+                } catch (e) {
+                    console.warn('Error disconnecting aborted FunASR websocket:', e);
+                }
+                return;
+            }
+
+            this.ws = ws;
+            this.unlisten = ws.addListener((msg: any) => {
+                if (this.sessionSeq !== seq) return;
+
                 if (msg.type === 'Text') {
                     try {
                         const message = JSON.parse(msg.data as string);
@@ -86,11 +129,15 @@ export class FunASRService implements ASREngine {
                 }
             });
 
+            this.isConnecting = false;
             this.isConnected = true;
             console.log('Connected to Aliyun ASR');
             await this.sendRunTask();
 
         } catch (error) {
+            if (this.sessionSeq !== seq) {
+                return;
+            }
             console.error('Failed to connect to WebSocket:', error);
             useToast().error('ASR connection failed. Please check your API Key and Network.');
             this.cleanup();
@@ -99,25 +146,99 @@ export class FunASRService implements ASREngine {
     }
 
     async sendAudio(pcmData: Int16Array): Promise<void> {
-        if (this.ws && this.isConnected) {
-            // Tauri WebSocket send accepts string or number[] (for binary)
-            // Need to convert Int16Array to number[] or Uint8Array (as standard WS usually takes ArrayBuffer/Blob)
-            // The plugin document says: send(message: string | number[] | { [key: string]: any })
-            // For binary, we usually send number[] of bytes.
-            const buffer = new Uint8Array(pcmData.buffer, pcmData.byteOffset, pcmData.byteLength); // View as bytes
-            const data = Array.from(buffer); // Convert to number array for plugin
-            try {
-                await this.ws.send(data);
-            } catch (e) {
-                console.error('Failed to send audio data:', e);
-            }
+        if (!this.ws || !this.isConnected || this.isStopping) {
+            return;
         }
+
+        // 拷贝紧凑字节快照入有界队列，延迟到真正发送时再转换 number[]，避免慢网下并发 IPC 无限堆积
+        const bytes = new Uint8Array(pcmData.buffer, pcmData.byteOffset, pcmData.byteLength).slice();
+
+        if (this.audioQueue.length >= FUN_ASR_MAX_PENDING_AUDIO_CHUNKS) {
+            this.audioQueue.shift();
+        }
+        this.audioQueue.push(bytes);
+
+        await this.flushAudioQueue();
+    }
+
+    private flushAudioQueue(): Promise<void> {
+        if (this.isFlushingAudio) {
+            return this.flushPromise ?? Promise.resolve();
+        }
+
+        const seq = this.sessionSeq;
+        this.isFlushingAudio = true;
+
+        const promise = (async () => {
+            try {
+                while (
+                    this.audioQueue.length > 0
+                    && this.ws
+                    && this.isConnected
+                    && !this.isStopping
+                    && this.sessionSeq === seq
+                ) {
+                    const chunk = this.audioQueue.shift()!;
+                    const ws = this.ws;
+                    try {
+                        await ws.send(Array.from(chunk));
+                    } catch (e) {
+                        console.error('Failed to send audio data:', e);
+                    }
+                }
+            } finally {
+                if (this.sessionSeq === seq) {
+                    this.isFlushingAudio = false;
+                }
+                if (this.flushPromise === promise) {
+                    this.flushPromise = null;
+                }
+            }
+        })();
+
+        this.flushPromise = promise;
+        return promise;
     }
 
     async stop(): Promise<void> {
-        if (!this.isConnected) return;
+        if (this.isStopping) {
+            return;
+        }
 
+        if (this.isConnecting) {
+            this.cleanup();
+            return;
+        }
+
+        if (!this.isConnected) {
+            this.cleanup();
+            return;
+        }
+
+        const seq = this.sessionSeq;
         const ws = this.ws;
+        this.isStopping = true;
+        this.audioQueue = [];
+
+        const inFlightFlush = this.flushPromise;
+        if (inFlightFlush) {
+            let flushTimeoutId: ReturnType<typeof setTimeout> | null = null;
+            try {
+                await Promise.race([
+                    inFlightFlush,
+                    new Promise<void>((resolve) => {
+                        flushTimeoutId = setTimeout(resolve, FINISH_FLUSH_TIMEOUT_MS);
+                    }),
+                ]);
+            } finally {
+                if (flushTimeoutId) {
+                    clearTimeout(flushTimeoutId);
+                }
+            }
+        }
+
+        if (this.sessionSeq !== seq || !this.isConnected || this.ws !== ws) return;
+
         if (ws) {
             const finishTaskMessage = {
                 header: {
@@ -137,13 +258,15 @@ export class FunASRService implements ASREngine {
         }
 
         // 跨 await 保护：等待期间若已 cleanup 或已被新 start() 建立新连接，绝不误杀
-        if (!this.isConnected || this.ws !== ws) return;
+        if (this.sessionSeq !== seq || !this.isConnected || this.ws !== ws) return;
 
         // 短暂延迟后完全断开
         this.clearStopTimer();
         this.stopTimer = setTimeout(() => {
             this.stopTimer = null;
-            this.cleanup();
+            if (this.sessionSeq === seq) {
+                this.cleanup();
+            }
         }, 1000);
     }
 
@@ -155,7 +278,15 @@ export class FunASRService implements ASREngine {
     }
 
     private cleanup() {
+        this.sessionSeq++;
         this.clearStopTimer();
+        this.audioQueue = [];
+        this.isFlushingAudio = false;
+        this.flushPromise = null;
+        this.isStopping = false;
+        this.isConnecting = false;
+        this.isConnected = false;
+
         if (this.unlisten) {
             try {
                 this.unlisten();
@@ -165,14 +296,16 @@ export class FunASRService implements ASREngine {
             this.unlisten = null;
         }
         if (this.ws) {
+            const conn = this.ws;
+            this.ws = null;
             try {
-                this.ws.disconnect(); // Tauri plugin uses disconnect()
+                Promise.resolve(conn.disconnect()).catch((e) => {
+                    console.warn('Error disconnecting websocket:', e);
+                });
             } catch (e) {
                 console.warn('Error disconnecting websocket:', e);
             }
-            this.ws = null;
         }
-        this.isConnected = false;
         this.onResultCallback = null;
     }
 

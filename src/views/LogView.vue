@@ -20,7 +20,7 @@ import { useI18n } from 'vue-i18n'
 type LogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal'
 
 const logsState = useLogsState()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 // Filters
 const searchQuery = ref('') // Client-side search for current page only (or could be server-side if supported)
@@ -115,7 +115,7 @@ const formatTime = (time: string | null | undefined): string => {
     if (!time) return ''
     try {
         const date = new Date(time)
-        return date.toLocaleTimeString('zh-CN', {
+        return date.toLocaleTimeString(locale.value || undefined, {
             hour: '2-digit',
             minute: '2-digit',
             second: '2-digit',

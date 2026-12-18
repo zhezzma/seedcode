@@ -155,7 +155,7 @@ export const manifestError = ref<string | null>(null)
 /** ui-manifest 是否正在后台/切网关刷新中（用于路由宿主避免在刷新窗口内误跳转首页）。 */
 export const manifestRefreshing = ref(false)
 /** 按扩展隔离的作用域回收代数：仅递增被回收的 extensionId，避免单扩展热启停引发全应用无关扩展卸载重建。 */
-export const scopeEpochs = reactive<Record<string, number>>({})
+const scopeEpochs = reactive<Record<string, number>>({})
 /** 切网关全局代数：仅在网关切换时递增。 */
 export const gatewayEpoch = ref(0)
 
@@ -194,7 +194,7 @@ function resolveGatewayBaseUrl(): string {
     const base = (useUiSettingsStore().apiBaseUrl?.trim() ?? '').replace(/\/+$/, '')
     if (/^https?:\/\//i.test(base)) return base
     const fallbackOrigin =
-        typeof window !== 'undefined' && window.location?.origin
+        typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null'
             ? window.location.origin
             : 'http://localhost'
     if (!base) return fallbackOrigin
@@ -1452,9 +1452,10 @@ export async function refreshExtensionUiManifest(
             if (seq !== manifestRequestSeq) return
         }
 
-        // 异步清理 IndexedDB：仅在刷新全量全局清单成功时裁剪已移除槽位，切 Agent 不误逐出其他 Agent 的缓存
+        // 异步清理 IndexedDB：仅在刷新全量全局清单成功时裁剪已移除槽位，切 Agent 不误逐出其他 Agent 的缓存；
+        // unionForPrune 始终包含全局与当前 Agent 活跃视图，保护活跃全局视图不被全库 LRU 误淘汰
         const pruneMissingSlots = Boolean(shouldFetchGlobal && !globalFetchError)
-        const unionForPrune = pruneMissingSlots ? [...nextGlobalViews, ...nextViews] : nextViews
+        const unionForPrune = [...nextGlobalViews, ...nextViews]
         void pruneStaleGatewayBundles(unionForPrune, { pruneMissingSlots })
 
         // 清单提交后在后台并行预加载高频插槽（含全局 PRELOAD_SLOTS 如 gateway-menu）+ headless 扩展，不阻塞调用方建立 WS 对账连接

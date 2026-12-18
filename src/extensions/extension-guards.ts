@@ -1,6 +1,6 @@
 import { sha256BytesHex } from '../utils/sha256.ts'
 
-export const FORBIDDEN_HOST_LAYER_RE =
+const FORBIDDEN_HOST_LAYER_RE =
     /@layer\b[^{;]*?(?:[\s,])(?:theme|base|components|utilities)(?=$|[\s,;{])/i
 
 const ABSOLUTE_URL_RE = /^(?:https?:)?\/\//i
@@ -10,7 +10,7 @@ const FAST_SAFE_WHITESPACE_OR_CTRL_RE = /[\s\u0000-\u001f\u007f]/
  * 纯安全相对路径快判定（零 new URL()）：
  * 以 `/` 开头，不含 `//`、`\`、`%`、空白或控制字符，且路径部分不含 `.` 或 `..` 段。
  */
-export function isFastSafeRelativePath(trimmed: string): boolean {
+function isFastSafeRelativePath(trimmed: string): boolean {
     if (!trimmed.startsWith('/')) return false
     if (
         trimmed.includes('//') ||
@@ -118,7 +118,7 @@ export function resolveExtensionApiPath(
     }
 
     const fallbackOrigin =
-        typeof window !== 'undefined' && window.location?.origin
+        typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null'
             ? window.location.origin
             : 'http://localhost'
     let baseUrlObj: URL
@@ -126,7 +126,7 @@ export function resolveExtensionApiPath(
         const baseInput = (apiBaseUrl || fallbackOrigin).trim() || fallbackOrigin
         baseUrlObj = new URL(baseInput, fallbackOrigin)
     } catch {
-        baseUrlObj = new URL('http://localhost')
+        throw new Error(`Invalid gateway apiBaseUrl: "${String(apiBaseUrl)}"`)
     }
     const baseOrigin = baseUrlObj.origin
     const basePath = baseUrlObj.pathname.replace(/\/+$/, '')
@@ -404,12 +404,13 @@ export function sanitizeExtensionSvg(raw: unknown): string | undefined {
 }
 
 /**
- * 校验扩展 bundle 响应的 ETag 与 manifest 声明的 wantHash：
- * - 无 ETag 响应头（null/undefined/纯空白）：返回 false，禁止写入 IndexedDB 持久化缓存；
+ * 校验扩展 bundle 响应的 ETag 与 manifest 声明的 wantHash（前置快检）：
+ * - 无 ETag 响应头（null/undefined/纯空白）：返回 false（不阻断，实际字节完整性与持久化准入由
+ *   `verifyBundleContentHash` 逐字节 SHA-256 fail-closed 兜底）；
  * - 已返回但畸形/空引号 ETag（如 `""`、`W/""`、`W/`、单边引号等）或与 wantHash 不一致：
- *   立即抛错阻断 importCodeAsEsm（绝不执行未通过校验的畸形或篡改响应）；
+ *   立即抛错阻断后续执行与缓存写入；
  * - 合法 ETag（`^(?:W\/)?"([^"]+)"$` 或不含引号且非 `W/` 前缀的裸 token）且与 wantHash 严格一致：
- *   返回 true，允许持久化写入 IndexedDB。
+ *   返回 true。
  */
 export function verifyBundleEtag(
     etag: string | null | undefined,

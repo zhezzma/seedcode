@@ -209,6 +209,7 @@ function setupGlobalMermaidEventHandlers() {
     }, true) // 使用捕获阶段以确保事件被处理
 
     let activeWheelContainer: HTMLElement | null = null;
+    let isCtrlPressed = false;
 
     const handleContainerWheel = (e: WheelEvent) => {
         if (!e.ctrlKey) return;
@@ -263,6 +264,7 @@ function setupGlobalMermaidEventHandlers() {
 
     const detachContainerWheel = () => {
         if (!activeWheelContainer) return;
+        activeWheelContainer.classList.remove('ctrl-pressed');
         activeWheelContainer.removeEventListener('wheel', handleContainerWheel);
         activeWheelContainer = null;
     };
@@ -271,6 +273,9 @@ function setupGlobalMermaidEventHandlers() {
         if (activeWheelContainer === container) return;
         detachContainerWheel();
         activeWheelContainer = container;
+        if (isCtrlPressed) {
+            container.classList.add('ctrl-pressed');
+        }
         container.addEventListener('wheel', handleContainerWheel, { passive: false });
     };
 
@@ -291,22 +296,24 @@ function setupGlobalMermaidEventHandlers() {
         }
     }, true);
 
-    // 监听Ctrl键按下/释放，仅维护 zoom-in 光标样式
+    // 监听Ctrl键按下/释放，仅在当前命中图表容器上维护 zoom-in 光标样式（避免在 body 上切换类触发全页样式重算）
     document.addEventListener('keydown', (e) => {
         if (e.key === 'Control') {
-            document.body.classList.add('ctrl-pressed');
+            isCtrlPressed = true;
+            activeWheelContainer?.classList.add('ctrl-pressed');
         }
     });
 
     document.addEventListener('keyup', (e) => {
         if (e.key === 'Control') {
-            document.body.classList.remove('ctrl-pressed');
+            isCtrlPressed = false;
+            activeWheelContainer?.classList.remove('ctrl-pressed');
         }
     });
 
-    // 当窗口失去焦点时，移除ctrl-pressed类并卸载当前容器 wheel 监听
+    // 当窗口失去焦点时，重置 Ctrl 状态并卸载当前容器 wheel 监听（同时清理 ctrl-pressed 类）
     window.addEventListener('blur', () => {
-        document.body.classList.remove('ctrl-pressed');
+        isCtrlPressed = false;
         detachContainerWheel();
     });
 
@@ -526,8 +533,8 @@ export async function renderMermaidDiagrams(html: string): Promise<string> {
         transition: none; /* 拖动时禁用过渡效果，使移动更流畅 */
         user-select: none; /* 防止文本选择 */
       }
-      /* 当按下Ctrl键时显示缩放光标 */
-      .ctrl-pressed .mermaid-diagram-container {
+      /* 当按下Ctrl键且指针位于图表容器内时显示缩放光标 */
+      .mermaid-diagram-container.ctrl-pressed {
         cursor: zoom-in;
       }
       .mermaid-loading {

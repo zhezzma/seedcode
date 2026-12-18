@@ -1,8 +1,14 @@
-import { useUiSettingsStore } from '../../stores/setting'
-import type { PcmTTSEngine } from './types'
-import WebSocket from '@tauri-apps/plugin-websocket';
+import { useUiSettingsStore } from '../../stores/setting.ts'
+import { isTauri } from '../environment.ts'
+import type { PcmTTSEngine } from './types.ts'
 
 const SESSION_TIMEOUT_MS = 15000
+
+interface TauriWebSocketConnection {
+    send(message: string | number[]): Promise<void>
+    addListener(cb: (msg: any) => void): () => void
+    disconnect(): Promise<void>
+}
 
 export class QwenTTS implements PcmTTSEngine {
     readonly streamFormat = 'pcm' as const
@@ -38,7 +44,12 @@ export class QwenTTS implements PcmTTSEngine {
             return
         }
 
-        let ws: WebSocket | null = null
+        if (!isTauri()) {
+            callbacks.onError(new Error('Qwen TTS is only supported in the Tauri desktop/mobile app because browsers block custom WebSocket headers.'))
+            return
+        }
+
+        let ws: TauriWebSocketConnection | null = null
         let finished = false
         let listenerCleanup: (() => void) | null = null
         let sessionTimeout: ReturnType<typeof setTimeout> | null = null
@@ -108,7 +119,7 @@ export class QwenTTS implements PcmTTSEngine {
 
         // Helper to Base64 decode
         const base64ToUint8Array = (base64: string) => {
-            const binaryString = window.atob(base64)
+            const binaryString = atob(base64)
             const len = binaryString.length
             const bytes = new Uint8Array(len)
             for (let i = 0; i < len; i++) {
@@ -121,9 +132,14 @@ export class QwenTTS implements PcmTTSEngine {
 
         try {
             console.log('Connecting to Qwen TTS via Tauri WebSocket...');
+            const { default: TauriWebSocket } = await import('@tauri-apps/plugin-websocket')
+            if (finished || signal?.aborted) {
+                disconnect()
+                return
+            }
             // Use Tauri WebSocket with Header Auth
             const url = `${this.getWebSocketUrl()}?model=${this.getModel()}`
-            ws = await WebSocket.connect(url, {
+            ws = await TauriWebSocket.connect(url, {
                 headers: {
                     Authorization: `bearer ${apiKey}`
                 }

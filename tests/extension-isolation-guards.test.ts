@@ -91,6 +91,15 @@ test('extension-runtime, ExtensionViewHost, and bundle-cache enforce async resur
     )
     // E-06e: clearAllBundleCache uses evictionEpochs.clear() alongside globalCacheEpoch += 1
     assert.match(cacheSrc, /globalCacheEpoch \+= 1\s*evictionEpochs\.clear\(\)/)
+    // Bundle cache LRU active-view protection, re-entrancy gate, 24h touch, exact open upper bound
+    assert.match(runtimeSrc, /const unionForPrune = \[\.\.\.nextGlobalViews, \.\.\.nextViews\]/)
+    assert.match(runtimeSrc, /window\.location\?\.origin && window\.location\.origin !== 'null'/)
+    assert.match(cacheSrc, /let fullPruneInFlight = false/)
+    assert.match(cacheSrc, /!fullPruneInFlight &&/)
+    assert.match(cacheSrc, /finally\s*\{\s*if \(shouldRunFullPrune\)\s*\{\s*fullPruneInFlight = false/)
+    assert.match(cacheSrc, /IDBKeyRange\.bound\(gatewayPrefix, `\$\{gatewayKey\}\\u0001`, false, true\)/)
+    assert.match(cacheSrc, /LRU_TOUCH_INTERVAL_MS = 24 \* 60 \* 60 \* 1000/)
+    assert.match(cacheSrc, /if \(now - lastTouch >= LRU_TOUCH_INTERVAL_MS\)/)
     // E-06b: rollbackRecorder/rollbackDisposers removed; rollbackActive/rollbackGhostKeys/rollbackTooltipKeys preserved
     assert.doesNotMatch(runtimeSrc, /rollbackRecorder|rollbackDisposers/)
     assert.match(runtimeSrc, /rollbackActive/)
@@ -327,6 +336,22 @@ test('resolveExtensionApiPath distinguishes fast relative path, slow normalized 
     assert.throws(() => resolveExtensionApiPath('tunnel', '/api/extensions/goal/clear', gw), /not allowed/)
     assert.throws(() => resolveExtensionApiPath('tunnel', '/api/extensions/tunnel/../goal/clear', gw), /not allowed/)
     assert.throws(() => resolveExtensionApiPath('tunnel', '//gw.example.com:8443/api/extensions/goal/clear', gw), /not allowed/)
+
+    // opaque origin ("null") fallback 不得抛 Invalid gateway apiBaseUrl: "null"
+    const origWin = Object.getOwnPropertyDescriptor(globalThis, 'window')
+    Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: { location: { origin: 'null' } },
+    })
+    try {
+        assert.deepEqual(
+            resolveExtensionApiPath('tunnel', '/api/extensions/tunnel/items/%61', ''),
+            { target: 'http://localhost/api/extensions/tunnel/items/%61', isRelative: false, sameOrigin: true },
+        )
+    } finally {
+        if (origWin) Object.defineProperty(globalThis, 'window', origWin)
+        else Reflect.deleteProperty(globalThis, 'window')
+    }
 })
 
 test('isSafeApiEndpoint validates strict /api/ prefix without traversal, repeated slashes, or schemes', () => {

@@ -6,6 +6,7 @@ import path from 'node:path'
 
 const testDir = path.dirname(fileURLToPath(import.meta.url))
 const chatInputSource = readFileSync(path.resolve(testDir, '../src/composables/useChatInput.ts'), 'utf8')
+const chatStateSource = readFileSync(path.resolve(testDir, '../src/composables/useChatState.ts'), 'utf8')
 const homeViewSource = readFileSync(path.resolve(testDir, '../src/views/HomeView.vue'), 'utf8')
 
 test('input box content is recorded as per-session draft in the existing inputText watch', () => {
@@ -56,5 +57,39 @@ test('attachment restore skips redundant persistence by comparing toRaw(list) wi
         chatInputSource,
         /if\s*\(toRaw\(list\)\s*===\s*lastRestoredAttachments\)/,
         'watch(attachments) must unwrap Vue reactive Proxy via toRaw(list) when matching lastRestoredAttachments',
+    )
+})
+
+test('A8: /new, /fork command echo and forkFromEntry navigate via router.push without pre-calling setSessionKey', () => {
+    // HomeView 路由 watcher 对 chatState.sessionKey === sessionkey 直接早退；
+    // 若导航前同步调用 setSessionKey(newSessionId)，watcher 会跳过 restoreSessionDraft / setCurrentAgent / loadCommands
+    const cmdStart = chatStateSource.indexOf("case 'new':")
+    assert.notEqual(cmdStart, -1, 'useChatState 应存在 case new/fork 命令分支')
+    const cmdEnd = chatStateSource.indexOf('default:', cmdStart)
+    const cmdSection = chatStateSource.slice(cmdStart, cmdEnd)
+    assert.match(
+        cmdSection,
+        /router\.push\(\{\s*name:\s*'chat',\s*params:\s*\{\s*sessionkey:\s*newSessionId\s*\}\s*\}\)/,
+        '/new 与 /fork 命令应通过 router.push 跳转到新会话',
+    )
+    assert.doesNotMatch(
+        cmdSection,
+        /\bsetSessionKey\s*\(/,
+        '/new 与 /fork 命令不得在 router.push 前调用 setSessionKey，以免触发 HomeView 路由 watcher 早退跳过草稿/agent/命令刷新',
+    )
+
+    const forkStart = chatStateSource.indexOf('const forkFromEntry = async')
+    assert.notEqual(forkStart, -1, 'useChatState 应存在 forkFromEntry')
+    const forkEnd = chatStateSource.indexOf('const isForkingEntry =', forkStart)
+    const forkSection = chatStateSource.slice(forkStart, forkEnd)
+    assert.match(
+        forkSection,
+        /router\.push\(\{\s*name:\s*'chat',\s*params:\s*\{\s*sessionkey:\s*newSessionId\s*\}\s*\}\)/,
+        'forkFromEntry 应通过 router.push 跳转到新会话',
+    )
+    assert.doesNotMatch(
+        forkSection,
+        /\bsetSessionKey\s*\(/,
+        'forkFromEntry 不得在 router.push 前调用 setSessionKey，以免触发 HomeView 路由 watcher 早退跳过草稿/agent/命令刷新',
     )
 })

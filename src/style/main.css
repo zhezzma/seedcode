@@ -79,15 +79,6 @@
     overflow-wrap: anywhere;
 }
 
-/* Utility: hide scrollbar but keep scroll behavior */
-.scrollbar-hidden {
-    scrollbar-width: none;
-    -ms-overflow-style: none;
-}
-.scrollbar-hidden::-webkit-scrollbar {
-    display: none;
-}
-
 /* Vue transition: fade-up (for scroll-to-bottom button) */
 .fade-up-enter-active,
 .fade-up-leave-active {
@@ -293,7 +284,6 @@ html, body {
 }
 
 [data-theme="light"] .markdown-body {
-    /*@import 'highlight.js/styles/github.css';*/
     pre code.hljs {
         display: block;
         overflow-x: auto;
@@ -418,19 +408,9 @@ html, body {
         color: #b31d28;
         background-color: #ffeef0;
     }
-
-    .hljs-char.escape_,
-    .hljs-link,
-    .hljs-params,
-    .hljs-property,
-    .hljs-punctuation,
-    .hljs-tag {
-        /* purposely ignored */
-    }
 }
 
 [data-theme="dark"] .markdown-body {
-    /*@import 'highlight.js/styles/github-dark.css';*/
     pre code.hljs {
         display: block;
         overflow-x: auto;
@@ -554,14 +534,5 @@ html, body {
         /* prettylights-syntax-markup-deleted */
         color: #ffdcd7;
         background-color: #67060c;
-    }
-
-    .hljs-char.escape_,
-    .hljs-link,
-    .hljs-params,
-    .hljs-property,
-    .hljs-punctuation,
-    .hljs-tag {
-        /* purposely ignored */
     }
 }

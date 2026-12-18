@@ -21,14 +21,23 @@ interface LoadCall { agentId: string; repo?: string }
 function makeGit(opts: {
     statusRepo?: string | null
     repos?: { path: string }[]
+    reposLoading?: boolean
+    loadStatusResult?: boolean
 } = {}) {
     const statusCalls: LoadCall[] = []
     const reposCalls: LoadCall[] = []
     const git = {
         statusRepo: opts.statusRepo ?? null,
         repos: { value: opts.repos ?? [] },
-        loadStatus(agentId: string, repo: string) { statusCalls.push({ agentId, repo }) },
-        loadRepos(agentId: string) { reposCalls.push({ agentId }) },
+        reposLoading: opts.reposLoading !== undefined ? { value: opts.reposLoading } : undefined,
+        loadStatus(agentId: string, repo: string) {
+            statusCalls.push({ agentId, repo })
+            return opts.loadStatusResult !== undefined ? Promise.resolve(opts.loadStatusResult) : Promise.resolve(true)
+        },
+        loadRepos(agentId: string) {
+            reposCalls.push({ agentId })
+            return Promise.resolve()
+        },
     }
     return { git, statusCalls, reposCalls }
 }
@@ -80,14 +89,36 @@ test('path 不属于任何已加载 repo → 不拉 repos（scratch 文件零成
     assert.equal(statusCalls.length, 0)
 })
 
-test('status 与 repos 判定独立：可同时触发，也可各自单独触发', () => {
-    const both = makeGit({ statusRepo: 'pkg/app', repos: [{ path: 'pkg/app' }] })
-    notifyGitFileSaved({ git: both.git, agentId: 'a1', path: 'pkg/app/a.ts' })
-    assert.equal(both.statusCalls.length, 1)
-    assert.equal(both.reposCalls.length, 1)
+test('命中单一 statusRepo 时由 loadStatus 回填摘要跳过冗余 loadRepos；多仓/非当前仓/在飞/失败仍拉 repos', async () => {
+    // 命中单一 statusRepo（且无在飞 loadRepos）：loadStatus -> syncRepoSummary 已原地回填摘要，跳过冗余 loadRepos
+    const single = makeGit({ statusRepo: 'pkg/app', repos: [{ path: 'pkg/app' }, { path: 'other' }] })
+    notifyGitFileSaved({ git: single.git, agentId: 'a1', path: 'pkg/app/a.ts' })
+    await Promise.resolve()
+    assert.equal(single.statusCalls.length, 1)
+    assert.equal(single.reposCalls.length, 0)
 
+    // 保存的不是当前 statusRepo，但命中其他已加载 repo → 仅拉 repos
     const onlyRepos = makeGit({ statusRepo: 'other', repos: [{ path: 'pkg/app' }] })
     notifyGitFileSaved({ git: onlyRepos.git, agentId: 'a1', path: 'pkg/app/a.ts' })
     assert.equal(onlyRepos.statusCalls.length, 0)
     assert.equal(onlyRepos.reposCalls.length, 1)
+
+    // 嵌套仓同时命中 root "." 与子仓 → loadStatus 只覆盖子仓，仍需 loadRepos
+    const nested = makeGit({ statusRepo: 'pkg/app', repos: [{ path: '.' }, { path: 'pkg/app' }] })
+    notifyGitFileSaved({ git: nested.git, agentId: 'a1', path: 'pkg/app/a.ts' })
+    assert.equal(nested.statusCalls.length, 1)
+    assert.equal(nested.reposCalls.length, 1)
+
+    // 有在飞 loadRepos 时不跳过（借 reposSeq++ 作废旧慢响应）
+    const inFlight = makeGit({ statusRepo: 'pkg/app', repos: [{ path: 'pkg/app' }], reposLoading: true })
+    notifyGitFileSaved({ git: inFlight.git, agentId: 'a1', path: 'pkg/app/a.ts' })
+    assert.equal(inFlight.statusCalls.length, 1)
+    assert.equal(inFlight.reposCalls.length, 1)
+
+    // loadStatus 失败或期间切仓返回 false → 兜底补调 loadRepos
+    const fallback = makeGit({ statusRepo: 'pkg/app', repos: [{ path: 'pkg/app' }], loadStatusResult: false })
+    notifyGitFileSaved({ git: fallback.git, agentId: 'a1', path: 'pkg/app/a.ts' })
+    await Promise.resolve()
+    assert.equal(fallback.statusCalls.length, 1)
+    assert.equal(fallback.reposCalls.length, 1)
 })

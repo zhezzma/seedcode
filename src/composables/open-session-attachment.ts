@@ -5,7 +5,7 @@
  * - 图片（白名单扩展名且体积 ≤32MB）：直连 /assets 开灯箱；超 32MB 或 0B 走认证下载（避开 /assets 413）；
  * - 音视频（白名单扩展名）：经 WorkspaceViewer.openAbsolute(att.url) 直连 /assets 播放；
  * - 已知二进制扩展名（isBinaryExt）：跳过 POST /api/files/open 5MB 嗅探，直接认证流式下载；
- * - 文本/代码等其他文件：POST /api/files/open 预览，若服务端判 binary 则回退下载；401/403/404 直接报错不二次请求。
+ * - 文本/代码等其他文件：POST /api/files/open 预览，仅服务端判 binary 时回退下载；请求异常直接报错不二次请求。
  */
 
 import { useMediaPreview } from './useMediaPreview'
@@ -65,17 +65,16 @@ export async function openSessionAttachment(att: UploadedAttachmentActionTarget)
         return
     }
 
+    let opened
     try {
-        const opened = await fetchAbsoluteFile(att.absPath)
-        if (!opened.binary) {
-            openFileViewer(att.name, opened.content)
-            return
-        }
+        opened = await fetchAbsoluteFile(att.absPath)
     } catch (e: any) {
-        if ([401, 403, 404].includes(e?.code)) {
-            toast.error(e?.message || i18n.global.t('chat.attachmentDownloadFailed'))
-            return
-        }
+        toast.error(e?.message || i18n.global.t('chat.attachmentDownloadFailed'))
+        return
+    }
+    if (!opened.binary) {
+        openFileViewer(att.name, opened.content)
+        return
     }
     await downloadSessionAttachment(att)
 }

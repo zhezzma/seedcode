@@ -12,7 +12,7 @@
  * fallthrough class 到子节点，外部传入的 `class="hidden lg:flex"` 会静默丢失。
  * `display:contents` 让 wrapper 不参与布局，splitter 与 aside 仍是父 flex 的 item。
  */
-import { ref, watch, onMounted, onUnmounted, computed } from 'vue'
+import { ref, watch, onUnmounted, computed } from 'vue'
 import { XMarkIcon, ArrowPathIcon, DocumentPlusIcon, FolderPlusIcon, ArrowUpOnSquareIcon, FolderIcon, CodeBracketIcon, PlusIcon, MinusIcon, ArrowUturnLeftIcon, CommandLineIcon, UserCircleIcon } from '@heroicons/vue/24/outline'
 import { useI18n } from 'vue-i18n'
 import { useContextMenu, type ContextMenuItem } from '../../composables/useContextMenu'
@@ -68,12 +68,19 @@ function clamp(w: number): number {
     return Math.max(PANEL_MIN_WIDTH, Math.min(PANEL_MAX_WIDTH, Math.round(w)))
 }
 
+function detachDragListeners() {
+    document.removeEventListener('mousemove', onMouseMove)
+    document.removeEventListener('mouseup', onMouseUp)
+}
+
 function onSplitterMouseDown(e: MouseEvent) {
     isDragging.value = true
     dragStartX = e.clientX
     dragStartWidth = panel.width.value
     dragWidth.value = dragStartWidth
     document.body.style.cursor = 'col-resize'
+    document.addEventListener('mousemove', onMouseMove)
+    document.addEventListener('mouseup', onMouseUp)
     e.preventDefault()
 }
 function onMouseMove(e: MouseEvent) {
@@ -85,6 +92,7 @@ function onMouseMove(e: MouseEvent) {
 function onMouseUp() {
     if (!isDragging.value) return
     isDragging.value = false
+    detachDragListeners()
     document.body.style.cursor = ''
     if (dragWidth.value !== null) {
         // 仅在拖动结束时 persist 一次
@@ -97,13 +105,8 @@ function onSplitterDblClick() {
     dragWidth.value = null
 }
 
-onMounted(() => {
-    document.addEventListener('mousemove', onMouseMove)
-    document.addEventListener('mouseup', onMouseUp)
-})
 onUnmounted(() => {
-    document.removeEventListener('mousemove', onMouseMove)
-    document.removeEventListener('mouseup', onMouseUp)
+    detachDragListeners()
     // 防 mid-drag 时面板被退出（Ctrl+B / agent 删除）造成全局鼠标塑形残留
     document.body.style.cursor = ''
 })

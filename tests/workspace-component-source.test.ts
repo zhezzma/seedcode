@@ -21,6 +21,11 @@ test('WorkspacePanel: 包含 tab 切换、splitter、close 与 width 应用', ()
     // 移动端：接受 mobile prop，在移动模式下隐藏 splitter / 不用像素宽度
     assert.match(src, /mobile\??:\s*boolean/, 'must accept mobile prop')
     assert.match(src, /v-if="!mobile"/, 'splitter must be hidden in mobile drawer mode')
+    // splitter 的 document mousemove/mouseup 仅在拖动期间按需挂载、mouseup/unmounted 卸载
+    assert.doesNotMatch(src, /onMounted\s*\(/, 'must NOT permanently attach mousemove/mouseup on mount')
+    assert.match(src, /function onSplitterMouseDown[\s\S]*?addEventListener\('mousemove'/, 'must attach mousemove on drag start')
+    assert.match(src, /function onMouseUp[\s\S]*?detachDragListeners\(\)/, 'must detach drag listeners on mouseup')
+    assert.match(src, /onUnmounted\([\s\S]*?detachDragListeners\(\)/, 'must detach drag listeners on unmount')
 })
 
 test('WorkspaceTabFiles: 调用 tree composable + viewer.openFile', () => {
@@ -69,9 +74,11 @@ test('WorkspaceTabFiles: toggleExpand 与 openFile 在父定义', () => {
     assert.match(src, /openFile/, 'parent owns viewer dispatch')
 })
 
-test('WorkspaceTabGit: 装配 RepoSelector + StatusGroup + HistoryList + Commit Bar', () => {
+test('WorkspaceTabGit: 装配 RepoSelector + GitCommitBar + StatusGroup + HistoryList', () => {
     const src = read('src/components/workspace/WorkspaceTabGit.vue')
+    const commitBar = read('src/components/workspace/git/GitCommitBar.vue')
     assert.match(src, /RepoSelector/)
+    assert.match(src, /GitCommitBar/, 'must extract Commit Bar into GitCommitBar to isolate commitMessage reactivity')
     assert.match(src, /StatusGroup/)
     assert.match(src, /HistoryList/)
     assert.match(src, /useWorkspaceGit/)
@@ -82,25 +89,28 @@ test('WorkspaceTabGit: 装配 RepoSelector + StatusGroup + HistoryList + Commit 
     // 底部 history 被 CollapsibleSection 包裹
     assert.match(src, /CollapsibleSection/, 'must wrap HistoryList in CollapsibleSection')
     assert.match(src, /panel\.bottomSections/, 'must read history open state from panel composable')
-    // 新增：Commit Bar + 4 个 mutation
-    assert.match(src, /commitMessage/, 'must bind a commit message via getCommitMessage/setCommitMessage')
-    assert.match(src, /git\.commit\(/, 'must call git.commit')
+    // Commit Bar（独立子组件隔离 commitMessage 响应式读，避免打字触发 StatusGroup 重渲）
+    assert.doesNotMatch(src, /v-model="commitMessage"/, 'commitMessage input must live in GitCommitBar, not WorkspaceTabGit')
+    assert.match(commitBar, /commitMessage/, 'GitCommitBar must bind a commit message via getCommitMessage/setCommitMessage')
+    assert.match(commitBar, /git\.commit\(/, 'GitCommitBar must call git.commit')
     assert.match(src, /git\.stage\(/, 'must call git.stage for stage / stage all')
     assert.match(src, /git\.unstage\(/, 'must call git.unstage')
     assert.match(src, /git\.discard\(/, 'must call git.discard')
     // Ctrl/Cmd+Enter 提交
-    assert.match(src, /ctrlKey \|\| e\.metaKey/, 'must support Ctrl/Cmd+Enter to commit')
+    assert.match(commitBar, /ctrlKey \|\| e\.metaKey/, 'must support Ctrl/Cmd+Enter to commit')
     // canCommit 门：需要 message + staged > 0 + 不在 mutation 中
-    assert.match(src, /canCommit/, 'must compute canCommit gating')
-    assert.match(src, /stagedCount/, 'must reflect staged count in UI')
+    assert.match(commitBar, /canCommit/, 'must compute canCommit gating')
+    assert.match(commitBar, /stagedCount/, 'must reflect staged count in UI')
     // 各组顶部 actions
     assert.match(src, /onStageAllChanges/, 'must expose stage-all for merged Changes group')
     assert.match(src, /onUnstageAll/, 'must expose unstage-all for staged group')
     assert.match(src, /onDiscardAllChanges/, 'must expose discard-all for merged Changes group')
     // 反面锁定：合并后不应再出现 untracked 专用的 handler
     assert.doesNotMatch(src, /onDiscardAllUntracked/, 'untracked-only handler removed after merge')
-    // 行右键菜单工厂
+    // 行右键菜单工厂 & 声明式行内动作（仅点击时按需触发 buildGitInlineActions，不在 v-for 逐行分配闭包）
     assert.match(src, /buildGitFileMenuItems/, 'must use buildGitFileMenuItems for per-row menus')
+    assert.match(src, /:inline-actions="stagedInlineActions"/, 'staged StatusGroup must use static inlineActions descriptor')
+    assert.match(src, /:inline-actions="unstagedInlineActions"/, 'unstaged StatusGroup must use static inlineActions descriptor')
 })
 
 test('WorkspaceTabGit: 加载 workspaceRoot + 菜单传绝对路径 + HistoryList onOpenFile', () => {
@@ -192,8 +202,11 @@ test('StatusGroup: 三组渲染 + 状态字符 colorMap', () => {
     assert.match(src, /name="actions"/, 'must expose actions slot for group-level buttons')
     assert.match(src, /buildItems/, 'must accept buildItems factory for per-row context menu')
     assert.match(src, /useContextMenu/, 'must wire contextmenu through useContextMenu')
-    // 行内按钮：PC hover / mobile 始终可见（代替之前的 kebab）
-    assert.match(src, /buildInlineActions/, 'must accept buildInlineActions factory for hover buttons')
+    // 行内按钮：PC hover / mobile 始终可见（代替之前的 kebab），声明式描述避免 v-for 逐行分配闭包
+    assert.match(src, /inlineActions\?:/, 'must accept declarative inlineActions prop for hover buttons')
+    assert.doesNotMatch(src, /buildInlineActions\(/, 'must NOT call per-row buildInlineActions(change) inside v-for render')
+    assert.match(src, /untrackedIcon/, 'must support untracked (?) icon override without per-row closure')
+    assert.match(src, /act\.isDisabled\?\.\(change\)/, 'must evaluate deleted disabled state per row without closure allocation')
     assert.match(src, /lg:invisible lg:group-hover:visible/, 'inline buttons must use invisible/visible (no row jitter)')
     // 明确不再使用 kebab + EllipsisVerticalIcon
     assert.doesNotMatch(src, /EllipsisVerticalIcon/, 'must NOT use kebab anymore (replaced by inline action buttons)')
@@ -556,7 +569,8 @@ test('WorkspaceTabGit: 显式仓库选择不被静默覆写 + tab 挂载后台�
     assert.match(src, /reposRefreshPromise = git\.loadRepos\(props\.agentId,\s*\{\s*refresh:\s*true\s*\}\)/, 'must background-refresh repos with upstream fetch on cache hit')
     assert.match(src, /reposRefreshPromise\.then\(/, 'must chain background loadAll after reposRefreshPromise on cache hit')
     // agent 切换后的迟到 mutation 返回 stale → 跳过成功 toast（误导归属）
-    const toastSkips = src.match(/if \(!r\.stale\) toast\.success/g) || []
+    const commitBar = read('src/components/workspace/git/GitCommitBar.vue')
+    const toastSkips = commitBar.match(/if \(!r\.stale\) toast\.success/g) || []
     assert.ok(toastSkips.length >= 2, `commit+sync 都要 stale 守卫，got ${toastSkips.length}`)
     // diff viewer 对着被丢弃文件：强制重开（commit diff 跳过）—— 逻辑在 useGitBulkActions.afterDiscard
     const bulk = read('src/composables/useGitBulkActions.ts')
@@ -688,12 +702,24 @@ test('useWorkspaceGit: 三重防护（epoch + repo 门控 + seq）与同步归�
     // 同步归属守护：旧组件的迟到续体（save 收尾等）在 agent 切换后调用时，
     // epoch 拦不住（起头才捕获，已是新值），必须同步拦
     assert.match(src, /function ownedBy/, 'loads must have sync ownership guard')
-    // mutation 重拉仓库门控：在飞期间用户切了仓库 → 不得把 statusRepo/commitsRepo
-    // 拉回旧仓库（选择器/状态列表错位 → 错仓 stage/commit）
-    const gates = src.match(/state\.statusRepo === null \|\| state\.statusRepo === repo/g) || []
-    assert.ok(gates.length >= 5, `stage/unstage/discard/commit/sync 五处都要仓库门控，got ${gates.length}`)
-    const logGates = src.match(/state\.commitsRepo === null \|\| state\.commitsRepo === repo/g) || []
-    assert.ok(logGates.length >= 2, 'commit/sync 的 log 重拉也要仓库门控')
+    // mutation 共享互斥锁与后置刷新 helper：含仓库门控且被 stage/unstage/discard/commit/sync 五处调用
+    const lockMatch = src.match(/async function withMutationLock[\s\S]*?\n\}/)
+    assert.ok(lockMatch, 'must extract shared withMutationLock helper')
+    assert.match(lockMatch[0], /state\._mutating/, 'withMutationLock must guard _mutating')
+    assert.match(lockMatch[0], /myEpoch === agentEpoch/, 'withMutationLock must guard unlock by epoch')
+    const refreshMatch = src.match(/async function refreshAfterMutation[\s\S]*?\n\}/)
+    assert.ok(refreshMatch, 'must extract shared refreshAfterMutation helper')
+    assert.match(refreshMatch[0], /state\.statusRepo === null \|\| state\.statusRepo === repo/, 'refreshAfterMutation must gate loadStatus by statusRepo')
+    assert.match(refreshMatch[0], /state\.commitsRepo === null \|\| state\.commitsRepo === repo/, 'refreshAfterMutation must gate loadLog by commitsRepo')
+    for (const method of ['stage', 'unstage', 'discard', 'commit', 'sync']) {
+        const m = src.match(new RegExp(`async ${method}\\([\\s\\S]*?\\n    \\},`))
+        assert.ok(m, `${method} mutation must exist`)
+        assert.match(m[0], /withMutationLock\(/, `${method} must use shared withMutationLock`)
+        assert.match(m[0], /refreshAfterMutation\(/, `${method} must use shared refreshAfterMutation`)
+        if (method === 'commit' || method === 'sync') {
+            assert.match(m[0], /reloadLog:\s*true/, `${method} must request log reload via refreshAfterMutation`)
+        }
+    }
     // loadLog 只在切仓库时清列表：同仓库后台重拉保留旧数据（History 不闪空）
     assert.match(src, /if \(state\.commitsRepo !== repo\)\s*\{[\s\S]*?state\.commitsData = \[\]/, 'loadLog must only clear commitsData when repo changes')
 })

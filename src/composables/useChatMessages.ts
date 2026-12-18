@@ -6,7 +6,6 @@ import { getOrCreateSurface, updateSurfaceDataModel, deleteSurface } from './use
 import { ensureRenderableBlocks, markErroredToolBlocks, isAbortErrorMessage } from '../utils/chatMessageRender'
 import { isLiveStreamBlock, isActiveStreamBlock } from '../utils/chat-attach'
 import { resolveMediaUrl } from '../utils/media-url'
-import { extractAttachmentsFromText } from '../utils/attachment-markers'
 import type { PendingItem, PendingSendMode } from '../utils/pending-queue'
 import { i18n } from '../i18n'
 import { isSupportedA2uiMessage, isSurfaceCatalogAllowed, isComponentCatalogAllowed } from './a2uiClient'
@@ -160,21 +159,38 @@ export function createContentConverter(
                 const messages: any[] = []
                 let parseErrorMsg = ''
 
-                // 尝试将内容包装为数组整体解析（兼容大模型可能输出的带换行的多行格式）
-                try {
-                    let arrayRaw = a2uiContent.trim()
-                    // 替换只用空格/回车分隔的对象 } { 为 },{ 
-                    arrayRaw = arrayRaw.replace(/}\s*\{/g, '},{')
-                    messages.push(...JSON.parse(`[${arrayRaw}]`))
-                } catch (e: any) {
-                    // 兜底：原始的 NDJSON 逐行解析
-                    const lines = a2uiContent.split('\n').filter(l => l.trim())
-                    for (const line of lines) {
-                        try {
-                            messages.push(JSON.parse(line.trim()))
-                        } catch (err: any) {
-                            parseErrorMsg = err.message || String(err)
+                const lines = a2uiContent.split('\n').map(l => l.trim()).filter(Boolean)
+                const ndjsonMessages: any[] = []
+                let ndjsonOk = lines.length > 0
+                let ndjsonError = ''
+
+                // 优先严格 NDJSON 逐行解析：避免数组启发式正则 `}\s*{` 篡改合法 JSON 字符串字面量
+                for (const line of lines) {
+                    try {
+                        const parsed = JSON.parse(line)
+                        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                            throw new Error('A2UI message must be a JSON object')
                         }
+                        ndjsonMessages.push(parsed)
+                    } catch (err: any) {
+                        ndjsonOk = false
+                        ndjsonError = err?.message || String(err)
+                    }
+                }
+
+                if (ndjsonOk) {
+                    messages.push(...ndjsonMessages)
+                } else if (lines.length > 0) {
+                    // 回退：将内容包装为数组整体解析（兼容大模型可能输出的带换行的多行格式）
+                    try {
+                        let arrayRaw = a2uiContent.trim()
+                        // 替换只用空格/回车分隔的对象 } { 为 },{
+                        arrayRaw = arrayRaw.replace(/}\s*\{/g, '},{')
+                        messages.push(...JSON.parse(`[${arrayRaw}]`))
+                    } catch (e: any) {
+                        // 两种解析均失败：保留已成功解析的行并上报错误
+                        messages.push(...ndjsonMessages)
+                        parseErrorMsg = ndjsonError || e?.message || String(e)
                     }
                 }
 

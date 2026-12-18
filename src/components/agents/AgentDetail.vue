@@ -53,7 +53,6 @@ const agent = computed(() => {
         ...rawAgent,
         name: rawAgent.name || rawAgent.id,
         description: (rawAgent as any).description || '',
-        isDefault: false, // TODO: compare with actual default agent id if available
     }
 })
 
@@ -190,15 +189,12 @@ const handleAgentSaved = () => {
                                     agent.name
                                     }}
                                 </h1>
-                                <!-- Compact ID & Default Badge -->
+                                <!-- Compact ID Badge -->
                                 <div class="flex items-center gap-2">
                                     <div class="badge badge-ghost badge-sm font-mono opacity-60 text-xs shrink-0 max-w-[10ch] overflow-hidden align-middle"
                                         :title="agent.id">
                                         <span class="block truncate whitespace-nowrap">{{ agent.id }}</span>
                                     </div>
-                                    <div v-if="agent.isDefault" class="badge badge-primary badge-xs">{{
-                                        $t('agent.default')
-                                        }}</div>
                                 </div>
                             </div>
 

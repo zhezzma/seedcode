@@ -136,13 +136,6 @@ export function getSurface(surfaceId: string): SurfaceEntry | undefined {
 }
 
 /**
- * 清空所有 Surface（用于会话切换等场景）
- */
-export function clearAllSurfaces(): void {
-  surfaces.clear()
-}
-
-/**
  * 按命名空间前缀清理 Surface（如 TraceDrawer 关闭/切换 Tab 时回收 trace: 前缀条目，防止内存泄漏）
  */
 export function clearSurfacesByPrefix(prefix: string): void {

@@ -14,7 +14,6 @@ import { useI18n } from 'vue-i18n'
 import {
     ServerStackIcon,
     PlusIcon,
-    ArrowPathIcon,
     TrashIcon,
     PencilSquareIcon,
     LinkIcon,
@@ -153,7 +152,8 @@ let promptsSeq = 0
 /** 当前展开参数表单的 prompt 名与已渲染结果（name → messages JSON）。 */
 const promptArgInputs = ref<Record<string, Record<string, string>>>({})
 const promptResults = ref<Record<string, string>>({})
-/** 参数补全候选缓存（`${serverId}/${promptName}/${argName}/${value}` → values）。 */
+/** 参数补全候选缓存（`${serverId}/${promptName}/${argName}/${value}` → values），上限防长期输入无界增长。 */
+const COMPLETION_CACHE_MAX = 200
 const completionCache = new Map<string, string[]>()
 /** 按字段（`${promptName}/${argName}`）防抖计时器与请求代次。 */
 const completionTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -591,6 +591,8 @@ async function toggleSubscribe(uri: string) {
 function closePrompts() {
     promptsTarget.value = null
     clearCompletionTimers()
+    completionSeqs.clear()
+    completionCache.clear()
 }
 
 async function openPrompts(item: McpServerItem) {
@@ -671,6 +673,10 @@ function onPromptArgInput(prompt: McpPromptWire, argName: string) {
             )
             if (!alive || promptsTarget.value?.id !== serverId || completionSeqs.get(fieldKey) !== seq) return
             const values = res?.values ?? []
+            if (completionCache.size >= COMPLETION_CACHE_MAX) {
+                const oldestKey = completionCache.keys().next().value
+                if (oldestKey !== undefined) completionCache.delete(oldestKey)
+            }
             completionCache.set(cacheKey, values)
             completionValues.value = { ...completionValues.value, [fieldKey]: values }
         } catch {
@@ -803,6 +809,8 @@ onUnmounted(() => {
     alive = false
     stopAllPolling()
     clearCompletionTimers()
+    completionSeqs.clear()
+    completionCache.clear()
     document.removeEventListener('click', closeOpenDropdowns)
 })
 </script>

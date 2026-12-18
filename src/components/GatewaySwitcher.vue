@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { CheckIcon, Cog6ToothIcon, SunIcon, MoonIcon, ServerStackIcon, CloudIcon } from '@heroicons/vue/24/outline'
 import { useUiSettingsStore, type GatewayProfile } from '../stores/setting'
 import { localServer, switchGateway, gatewaySwitchBlockReason } from '../composables/local-server'
 import { useToast } from '../composables/useToast'
+import { useFloatingMenuDismiss } from '../composables/useFloatingMenuDismiss'
 import { gatewayHostLabel } from '../utils/gateway-url'
 import { getExtensionViewsBySlot } from '../extensions/extension-runtime'
 import { hasOpenNativeDialog } from '../extensions/host-capabilities'
@@ -94,34 +95,12 @@ const toggleMenu = () => {
 }
 
 // 点击菜单外/按 Esc 关闭（浏览器在触屏设备上合成 mousedown，监听它即可同时覆盖鼠标/触摸）；
-// 若存在已打开的原生 <dialog>（如 gateway-menu 扩展弹出的模态框），忽略外部 mousedown 防止误关
-const onDocumentMouseDown = (e: MouseEvent) => {
-    if (!isOpen.value || hasOpenNativeDialog()) return
-    const target = e.target as Node | null
-    if (target && rootRef.value?.contains(target)) return
-    dismissMenu()
-}
-const onDocumentKeydown = (e: KeyboardEvent) => {
-    if (e.key === 'Escape' && !e.defaultPrevented && isOpen.value) {
-        e.preventDefault()
-        e.stopImmediatePropagation()
-        dismissMenu()
-    }
-}
-
-watch(isOpen, (open) => {
-    if (open) {
-        document.addEventListener('mousedown', onDocumentMouseDown, true)
-        document.addEventListener('keydown', onDocumentKeydown)
-    } else {
-        document.removeEventListener('mousedown', onDocumentMouseDown, true)
-        document.removeEventListener('keydown', onDocumentKeydown)
-    }
-})
-
-onBeforeUnmount(() => {
-    document.removeEventListener('mousedown', onDocumentMouseDown, true)
-    document.removeEventListener('keydown', onDocumentKeydown)
+// 若存在已打开的原生 <dialog>（如 gateway-menu 扩展弹出的模态框），忽略外部事件防止误关
+useFloatingMenuDismiss(isOpen, dismissMenu, {
+    pointerEvent: 'mousedown',
+    capture: true,
+    guard: () => !hasOpenNativeDialog(),
+    isInside: (target) => Boolean(rootRef.value?.contains(target)),
 })
 
 /** 切换账号：共享守卫（local 未就绪/remote 未填地址）拦截，通过则激活并 reload。 */

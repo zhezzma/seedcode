@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import type { SessionTreeItem } from '../../utils/sessionTreeItems'
 
 /**
@@ -66,19 +66,40 @@ const hideCard = () => {
     hoveredIndex.value = null
 }
 
+let scrollRailRafId: number | null = null
+
+const cancelScrollRailRaf = () => {
+    if (scrollRailRafId !== null) {
+        if (typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(scrollRailRafId)
+        }
+        scrollRailRafId = null
+    }
+}
+
 // 当前项变化时把对应短横滚入 rail 可视区（block:'nearest' 只在出界时滚动）
 watch(
     () => props.activeEntryId,
-    async (id) => {
+    (id) => {
+        cancelScrollRailRaf()
         if (!id || !railEl.value) return
-        await new Promise(resolve => requestAnimationFrame(resolve))
-        const index = props.items.findIndex(item => item.jumpEntryId === id)
-        if (index < 0) return
-        railEl.value
-            .querySelectorAll<HTMLElement>('[data-dash]')
-            [index]?.scrollIntoView({ block: 'nearest' })
+        if (typeof requestAnimationFrame !== 'function') return
+        scrollRailRafId = requestAnimationFrame(() => {
+            scrollRailRafId = null
+            const rail = railEl.value
+            if (!rail) return
+            const index = props.items.findIndex(item => item.jumpEntryId === id)
+            if (index < 0) return
+            rail
+                .querySelectorAll<HTMLElement>('[data-dash]')
+                [index]?.scrollIntoView({ block: 'nearest' })
+        })
     },
 )
+
+onUnmounted(() => {
+    cancelScrollRailRaf()
+})
 </script>
 
 <template>

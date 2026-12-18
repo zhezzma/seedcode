@@ -666,7 +666,7 @@ pub fn run() {
             win_toast::setup(app.handle());
 
             #[cfg(desktop)]
-            if cfg!(desktop) {
+            {
                 let show_i = MenuItem::with_id(app, "show", "Show", true, None::<&str>)?;
                 let quit_i = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
                 let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
@@ -734,7 +734,6 @@ pub fn run() {
             abort_download,
             open_in_terminal,
             notify::notify_connect,
-            notify::notify_disconnect,
             notify::notify_check,
             server::server_status,
             server::server_restart

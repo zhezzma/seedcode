@@ -6,20 +6,20 @@
  *         每行有 hover 行内按钮 (PC) / 始终可见 (mobile)，右键弹完整菜单
  * - 底部：可折叠 History 区
  */
-import { onMounted, onUnmounted, computed, ref, nextTick, watch } from 'vue'
+import { onMounted, onUnmounted, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-    PlusIcon, MinusIcon, CheckIcon,
-    ArrowUturnLeftIcon, ArrowPathRoundedSquareIcon
+    PlusIcon, MinusIcon,
+    ArrowUturnLeftIcon, DocumentCheckIcon, TrashIcon,
 } from '@heroicons/vue/24/outline'
 import RepoSelector from './git/RepoSelector.vue'
-import StatusGroup from './git/StatusGroup.vue'
+import GitCommitBar from './git/GitCommitBar.vue'
+import StatusGroup, { type StatusInlineAction } from './git/StatusGroup.vue'
 import HistoryList from './git/HistoryList.vue'
 import CollapsibleSection from './CollapsibleSection.vue'
 import { useWorkspaceGit, repoJoin } from '../../composables/useWorkspaceGit'
 import { useWorkspacePanel, HISTORY_MIN_HEIGHT } from '../../composables/useWorkspacePanel'
 import { useWorkspaceViewer } from '../../composables/useWorkspaceViewer'
-import { useToast } from '../../composables/useToast'
 import { useConfirm } from '../../composables/useConfirm'
 import {
     buildGitFileMenuItems, buildGitInlineActions,
@@ -33,7 +33,6 @@ const props = defineProps<{ agentId: string }>()
 const git = useWorkspaceGit()
 const panel = useWorkspacePanel()
 const viewer = useWorkspaceViewer()
-const toast = useToast()
 const { confirm } = useConfirm()
 const { t } = useI18n()
 
@@ -265,104 +264,74 @@ function buildItemsFor(group: GitGroup, change: FileChange) {
     return buildGitFileMenuItems(callbacksFor(group, change))
 }
 
-function buildInlineFor(group: GitGroup, change: FileChange) {
-    const repo = selectedRepo.value
-    if (!repo) return []
-    return buildGitInlineActions(callbacksFor(group, change))
-}
+const isDeletedChange = (c: FileChange) => c.status === 'D'
 
-// 稳定回调引用传给 StatusGroup，避免 commit textarea 每次按键触发父组件重渲时
-// 因内联箭头函数引用变化导致 StatusGroup 全量重渲文件行。
-const onClickStagedChange = (c: FileChange) => openDiff('staged', c)
-const buildStagedItems = (c: FileChange) => buildItemsFor('staged', c)
-const buildStagedInlineActions = (c: FileChange) => buildInlineFor('staged', c)
-const onToggleStagedGroup = (o: boolean) => panel.setStatusGroup('staged', o)
-const buildUnstagedItems = (c: FileChange) => buildItemsFor('unstaged', c)
-const buildUnstagedInlineActions = (c: FileChange) => buildInlineFor('unstaged', c)
-const onToggleUnstagedGroup = (o: boolean) => panel.setStatusGroup('unstaged', o)
-
-// ── Commit bar ──
-const commitMessage = computed({
-    get: () => selectedRepo.value ? git.getCommitMessage(selectedRepo.value) : '',
-    set: (v: string) => { if (selectedRepo.value) git.setCommitMessage(selectedRepo.value, v) },
-})
-const stagedCount = computed(() => git.status.value?.staged.length ?? 0)
-const aheadCount = computed(() => git.status.value?.ahead ?? 0)
-const canCommit = computed(() => {
-    if (git.mutating.value) return false
-    if (!selectedRepo.value) return false
-    if (commitMessage.value.trim().length === 0) return false
-    return stagedCount.value > 0
-})
-
-/** 主按钮三态：暂存有文件→提交；暂存空且有未推送提交→同步；其余禁用。 */
-const primaryMode = computed<'commit' | 'sync' | 'disabled'>(() => {
-    if (stagedCount.value > 0) return 'commit'
-    if (aheadCount.value > 0) return 'sync'
-    return 'disabled'
-})
-
-/** 主按钮是否可点：commit 模式需 message 非空；sync 模式只需非 mutating。 */
-const canPrimary = computed(() => {
-    if (git.mutating.value) return false
-    if (!selectedRepo.value) return false
-    if (primaryMode.value === 'disabled') return false
-    if (primaryMode.value === 'commit' && commitMessage.value.trim().length === 0) return false
-    return true
-})
-
-const textareaRef = ref<HTMLTextAreaElement | null>(null)
-
-async function onCommit() {
+/** 仅在点击行内按钮时按需调用 buildGitInlineActions（复用 confirm 门控 / 错误 toast 单一真源），
+ *  避免 v-for 渲染期逐行分配闭包与重复调用 useToast/useConfirm。 */
+async function runInlineAction(group: GitGroup, change: FileChange, label: string) {
     const repo = selectedRepo.value
     if (!repo) return
-    if (!canCommit.value) return
-    const msg = commitMessage.value
-    try {
-        const r = await git.commit(props.agentId, repo, msg)
-        // agent 中途切换时 store 返回 stale：提交确实发生在旧 agent，
-        // 但在新 agent 的界面里弹「已提交」会误导归属，跳过。
-        if (!r.stale) toast.success(t('workspace.git.committed', { sha: r.head?.slice(0, 7) ?? '' }))
-        await nextTick()
-        textareaRef.value?.focus()
-    } catch (e: any) {
-        toast.error(`${t('workspace.git.commit')}: ${e?.message || e}`)
-    }
+    const action = buildGitInlineActions(callbacksFor(group, change)).find((a) => a.label === label)
+    if (action && !action.disabled) await action.action()
 }
 
-function onCommitKeydown(e: KeyboardEvent) {
-    // VSCode: Ctrl/Cmd+Enter 提交
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-        e.preventDefault()
-        onCommit()
-    }
-}
+const stagedInlineActions = computed<StatusInlineAction[]>(() => {
+    if (!selectedRepo.value) return []
+    const openLabel = t('workspace.menu.openFile')
+    const unstageLabel = t('workspace.git.unstage')
+    return [
+        {
+            key: 'openFile',
+            label: openLabel,
+            icon: DocumentCheckIcon,
+            isDisabled: isDeletedChange,
+            onClick: (c) => runInlineAction('staged', c, openLabel),
+        },
+        {
+            key: 'unstage',
+            label: unstageLabel,
+            icon: MinusIcon,
+            onClick: (c) => runInlineAction('staged', c, unstageLabel),
+        },
+    ]
+})
 
-// ── Sync ──
-const syncing = ref(false)
+const unstagedInlineActions = computed<StatusInlineAction[]>(() => {
+    if (!selectedRepo.value) return []
+    const openLabel = t('workspace.menu.openFile')
+    const discardLabel = t('workspace.git.discard')
+    const stageLabel = t('workspace.git.stage')
+    return [
+        {
+            key: 'openFile',
+            label: openLabel,
+            icon: DocumentCheckIcon,
+            isDisabled: isDeletedChange,
+            onClick: (c) => runInlineAction('unstaged', c, openLabel),
+        },
+        {
+            key: 'discard',
+            label: discardLabel,
+            icon: ArrowUturnLeftIcon,
+            untrackedIcon: TrashIcon,
+            danger: true,
+            onClick: (c) => runInlineAction('unstaged', c, discardLabel),
+        },
+        {
+            key: 'stage',
+            label: stageLabel,
+            icon: PlusIcon,
+            onClick: (c) => runInlineAction('unstaged', c, stageLabel),
+        },
+    ]
+})
 
-async function onSync() {
-    const repo = selectedRepo.value
-    if (!repo || git.mutating.value) return
-    syncing.value = true
-    try {
-        const r = await git.sync(props.agentId, repo)
-        if (!r.stale) toast.success(r.pushed ? t('workspace.git.syncedPushed') : t('workspace.git.synced'))
-    } catch (e: any) {
-        toast.error(`${t('workspace.git.sync')}: ${e?.message || e}`)
-    } finally {
-        syncing.value = false
-    }
-}
-
-/** 主按钮点击：按当前模式分流到提交或同步。 */
-async function onPrimary() {
-    if (primaryMode.value === 'commit') {
-        await onCommit()
-    } else if (primaryMode.value === 'sync') {
-        await onSync()
-    }
-}
+// 稳定回调引用传给 StatusGroup，避免父组件重渲时因内联箭头函数引用变化触发子组件不必要更新。
+const onClickStagedChange = (c: FileChange) => openDiff('staged', c)
+const buildStagedItems = (c: FileChange) => buildItemsFor('staged', c)
+const onToggleStagedGroup = (o: boolean) => panel.setStatusGroup('staged', o)
+const buildUnstagedItems = (c: FileChange) => buildItemsFor('unstaged', c)
+const onToggleUnstagedGroup = (o: boolean) => panel.setStatusGroup('unstaged', o)
 </script>
 
 <template>
@@ -372,42 +341,8 @@ async function onPrimary() {
             @click.self="onBlankAreaClick">
             <RepoSelector :selected-repo="selectedRepo" @select="onPickRepo" />
 
-            <!-- Commit bar：消息 textarea 在上，提交按钮另起一行 — VSCode 风格 -->
-            <div v-if="selectedRepo" class="px-2 pt-2 pb-1 border-b border-base-300">
-                <textarea ref="textareaRef" v-model="commitMessage" rows="2"
-                    class="textarea textarea-bordered textarea-xs w-full min-h-[2.5rem] resize-y leading-snug font-mono"
-                    :aria-label="$t('workspace.git.messagePlaceholder')"
-                    :placeholder="$t('workspace.git.messagePlaceholder')" :disabled="git.mutating.value"
-                    @keydown="onCommitKeydown" @contextmenu.stop />
-                <div class="flex gap-1 mt-1">
-                    <button type="button" class="btn btn-primary btn-sm flex-1 gap-1"
-                        :class="{ 'btn-disabled': !canPrimary }" :disabled="!canPrimary"
-                        :title="primaryMode === 'sync' ? $t('workspace.git.syncTip') : $t('workspace.git.commitTip')"
-                        @click="onPrimary">
-                        <template v-if="primaryMode === 'commit'">
-                            <CheckIcon class="h-4 w-4" />
-                            <span>
-                                {{ $t('workspace.git.commit') }}
-                                <span class="opacity-70">({{ stagedCount }})</span>
-                            </span>
-                        </template>
-                        <template v-else-if="primaryMode === 'sync'">
-                            <ArrowPathRoundedSquareIcon class="h-4 w-4" :class="{ 'animate-spin': syncing }" />
-                            <span>{{ $t('workspace.git.syncChanges') }} {{ aheadCount }}↑</span>
-                        </template>
-                        <template v-else>
-                            <CheckIcon class="h-4 w-4" />
-                            <span>{{ $t('workspace.git.commit') }}</span>
-                        </template>
-                    </button>
-                    <button type="button" class="btn   btn-sm px-2 gap-1"
-                        :class="{ 'btn-disabled': git.mutating.value || !selectedRepo }"
-                        :disabled="git.mutating.value || !selectedRepo"
-                        :title="$t('workspace.git.syncTip')" @click="onSync">
-                        <ArrowPathRoundedSquareIcon class="h-4 w-4" :class="{ 'animate-spin': syncing }" />
-                    </button>
-                </div>
-            </div>
+            <!-- Commit bar：独立子组件隔离 commitMessage 响应式读，避免打字触发下方两个 StatusGroup 重渲 -->
+            <GitCommitBar v-if="selectedRepo" :agent-id="agentId" :selected-repo="selectedRepo" />
 
             <div v-if="git.statusLoading.value && !git.status.value" class="px-3 py-2 text-xs text-base-content/50">
                 <span class="loading loading-spinner loading-xs mr-2" />{{ $t('common.loading') }}
@@ -422,7 +357,7 @@ async function onPrimary() {
                     :open="panel.statusGroups.value.staged"
                     :on-click="onClickStagedChange"
                     :build-items="buildStagedItems"
-                    :build-inline-actions="buildStagedInlineActions"
+                    :inline-actions="stagedInlineActions"
                     @toggle="onToggleStagedGroup">
                     <template #actions>
                         <button type="button" class="btn btn-ghost btn-xs btn-square"
@@ -439,7 +374,7 @@ async function onPrimary() {
                     :open="panel.statusGroups.value.unstaged"
                     :on-click="openUnstagedDiff"
                     :build-items="buildUnstagedItems"
-                    :build-inline-actions="buildUnstagedInlineActions"
+                    :inline-actions="unstagedInlineActions"
                     @toggle="onToggleUnstagedGroup">
                     <template #actions>
                         <button type="button" class="btn btn-ghost btn-xs btn-square"

@@ -42,12 +42,6 @@ const stopCamera = () => {
     if (videoEl.value) videoEl.value.srcObject = null
 }
 
-const releaseStream = () => {
-    stream?.getTracks().forEach((track) => track.stop())
-    stream = null
-    if (videoEl.value) videoEl.value.srcObject = null
-}
-
 /** 视频轨道中途死亡（权限被回收/被其他应用抢占）：停循环并给出可见提示，不留冻结帧 */
 const onTrackEnded = () => {
     cameraError.value = t('gateway.scanCameraError')
@@ -121,7 +115,7 @@ const startCamera = async () => {
         stream = media
         const video = videoEl.value
         if (!video) {
-            releaseStream()
+            stopCamera()
             return
         }
         stream.getVideoTracks()[0]?.addEventListener('ended', onTrackEnded)
@@ -139,7 +133,7 @@ const startCamera = async () => {
         // 绝不能回收当前会话正在跑的流——那会把正在用的相机直接杀掉
         if (my !== session) return
         console.warn('[qr-scanner] startCamera failed (permission denied / no camera / play rejected)')
-        // 用 stopCamera 而非 releaseStream：顺带清 rAF 与令牌，旧循环不续命
+        // 调 stopCamera 顺带清 rAF 与令牌，旧循环不续命
         stopCamera()
         cameraError.value = t('gateway.scanCameraError')
     }

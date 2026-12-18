@@ -11,6 +11,7 @@ import { useWorkspacePanel } from './useWorkspacePanel'
 import { useWorkspaceTree } from './useWorkspaceTree'
 import { useWorkspaceGit } from './useWorkspaceGit'
 import { useAgentFiles } from './useAgentFiles'
+import { clearWorkspacePathCaches } from '../utils/open-workspace-path'
 
 const REFRESH_CONCURRENCY = 6
 
@@ -54,6 +55,8 @@ export function useWorkspaceRefresh() {
      */
     async function refreshAll(agentId: string, getLiveAgentId?: () => string) {
         isRefreshing.value = true
+        // 手动刷新时清掉共享 workspace root / repos 缓存（如工作区内新增/删除 git 仓库）
+        clearWorkspacePathCaches()
         const stale = () => !!getLiveAgentId && getLiveAgentId() !== agentId
         try {
             if (panel.activeTab.value === 'files') {

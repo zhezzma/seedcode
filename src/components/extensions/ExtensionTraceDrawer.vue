@@ -590,18 +590,32 @@ defineExpose({ cleanup })
                     class="text-center text-xs text-base-content/50 py-1 px-2 rounded bg-base-200/60 font-mono">
                     {{ $t('agentTrace.omittedCount', { omitted: traceOmittedCount, shown: traceMessages.length }) }}
                 </div>
-                <MessageBubble
+                <div
                     v-for="(m, mi) in traceMessages"
                     :key="m.id"
-                    :message="m"
-                    :readonly="true"
-                    :is-busy="traceActive"
-                    :is-loading="traceActive && mi === traceMessages.length - 1"
-                    :agent-name="activeTraceTab?.agentName"
-                    @copy="copyTraceMessage"
-                    @read-aloud="readAloudTraceMessage"
-                />
+                    class="trace-message-item"
+                >
+                    <MessageBubble
+                        :message="m"
+                        :readonly="true"
+                        :is-busy="traceActive"
+                        :is-loading="traceActive && mi === traceMessages.length - 1"
+                        :agent-name="activeTraceTab?.agentName"
+                        @copy="copyTraceMessage"
+                        @read-aloud="readAloudTraceMessage"
+                    />
+                </div>
             </div>
         </div>
     </div>
 </template>
+
+<style scoped>
+.trace-message-item {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 96px;
+}
+.trace-message-item:last-child {
+    content-visibility: visible;
+}
+</style>

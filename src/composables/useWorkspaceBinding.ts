@@ -1,4 +1,4 @@
-import { computed, ref } from "vue";
+import { computed, getCurrentScope, onScopeDispose, ref } from "vue";
 import { apiGet } from "./api-client";
 
 export interface WorkspaceResolvePayload {
@@ -64,7 +64,10 @@ export function useWorkspaceBinding(options?: {
     function setPath(v: string): void {
         seq++; // 无条件作废在途请求：非空重入同样作废（模态复用窗口期，旧路径的迟到响应不得穿透 seq 检查）
         path.value = v;
-        if (timer) clearTimeout(timer);
+        if (timer) {
+            clearTimeout(timer);
+            timer = undefined;
+        }
         if (!v.trim()) {
             checking.value = false;
             result.value = null;
@@ -76,7 +79,20 @@ export function useWorkspaceBinding(options?: {
         // canNext/「更新绑定」/「创建并开始」
         result.value = null;
         error.value = null;
-        timer = setTimeout(() => { void validate(v.trim()); }, debounceMs);
+        timer = setTimeout(() => {
+            timer = undefined;
+            void validate(v.trim());
+        }, debounceMs);
+    }
+
+    if (getCurrentScope()) {
+        onScopeDispose(() => {
+            seq++;
+            if (timer) {
+                clearTimeout(timer);
+                timer = undefined;
+            }
+        });
     }
 
     return { path, checking, result, error, basename, boundAgents, setPath };

@@ -27,8 +27,22 @@ const renderedHtml = ref('')
 const contentElement = ref<HTMLElement | null>(null)
 let renderSeq = 0
 let pendingRenderRafId: number | null = null
+let pendingRenderTimerId: ReturnType<typeof setTimeout> | null = null
+let lastRenderAt = 0
+
+/** 长文本流式更新自适应节流：短消息维持每帧 rAF，长消息拉大重排/高亮间隔并在停止后保证最终帧落地 */
+const getRenderThrottleMs = (length: number): number => {
+    if (length > 20_000) return 160
+    if (length > 8_000) return 100
+    if (length > 2_048) return 50
+    return 0
+}
 
 const cancelScheduledRender = () => {
+    if (pendingRenderTimerId !== null) {
+        clearTimeout(pendingRenderTimerId)
+        pendingRenderTimerId = null
+    }
     if (pendingRenderRafId !== null) {
         if (typeof cancelAnimationFrame === 'function') {
             cancelAnimationFrame(pendingRenderRafId)
@@ -37,7 +51,7 @@ const cancelScheduledRender = () => {
     }
 }
 
-const scheduleRender = () => {
+const scheduleRenderFrame = () => {
     if (pendingRenderRafId !== null) return
     if (typeof requestAnimationFrame === 'undefined') {
         void renderContent(props.content)
@@ -49,9 +63,27 @@ const scheduleRender = () => {
     })
 }
 
+const scheduleRender = () => {
+    if (pendingRenderRafId !== null || pendingRenderTimerId !== null) return
+    const throttleMs = getRenderThrottleMs(props.content.length)
+    if (throttleMs > 0 && lastRenderAt > 0) {
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+        const remaining = throttleMs - (now - lastRenderAt)
+        if (remaining > 0) {
+            pendingRenderTimerId = setTimeout(() => {
+                pendingRenderTimerId = null
+                scheduleRenderFrame()
+            }, remaining)
+            return
+        }
+    }
+    scheduleRenderFrame()
+}
+
 const downloadIcon = '<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3" /></svg>'
 
 const enhanceRenderedImages = () => {
+    if (!renderedHtml.value.includes('<img')) return
     const container = contentElement.value
     if (!container) return
 
@@ -111,7 +143,11 @@ interface DetachedMedia {
     wrapper: HTMLElement
 }
 
+let hasMountedMediaWrappers = false
+
 const detachMediaWrappers = (): DetachedMedia[] => {
+    if (!hasMountedMediaWrappers) return []
+    hasMountedMediaWrappers = false
     const container = contentElement.value
     if (!container) return []
     return Array.from(container.querySelectorAll<HTMLElement>('.markdown-media-preview')).flatMap(wrapper => {
@@ -174,6 +210,7 @@ const enhanceRenderedMedia = () => {
     // apiBaseUrl 为空时保持 <a> 链接形态：升级成 <audio src> 会拼出指向当前
     // origin（tauri://localhost）的死链，链接至少可见可诊断（与图片渲染同等待遇）
     if (!settings.apiBaseUrl.trim()) return
+    if (!renderedHtml.value.includes('<a')) return
     const container = contentElement.value
     if (!container) return
 
@@ -219,6 +256,7 @@ const enhanceRenderedMedia = () => {
 
         // 链接使命完成（链接文本转为播放器 aria-label），避免重复升级（a 不存在即幂等）
         link.remove()
+        hasMountedMediaWrappers = true
     })
 }
 
@@ -243,7 +281,9 @@ const setRenderedHtml = async (html: string, seq: number, force = false) => {
     // 最终胜出的 seq === renderSeq 消费并清空暂存。
     // 整链（赋值→patch→enhance→移植）都在微任务里跑完，浏览器不会画出中间态帧。
     if (pendingCarouselState === null) {
-        pendingCarouselState = captureCarouselState(contentElement.value)
+        pendingCarouselState = renderedHtml.value.includes('md-carousel')
+            ? captureCarouselState(contentElement.value)
+            : new Map<string, number>()
     }
     if (pendingDetachedMedia === null) {
         pendingDetachedMedia = detachMediaWrappers()
@@ -266,9 +306,13 @@ const setRenderedHtml = async (html: string, seq: number, force = false) => {
     enhanceRenderedImages()
     enhanceRenderedMedia()
     transplantMediaWrappers(detached)
-    enhanceRenderedCarousels(contentElement.value, savedCarouselState, getCarouselLabels())
+    if (resolved.includes('md-carousel')) {
+        enhanceRenderedCarousels(contentElement.value, savedCarouselState, getCarouselLabels())
+    }
     // 绝对路径图片拉字节替换（异步不阻塞渲染；占位 1x1 先行，拉到后替换）
-    void hydrateAbsoluteImages()
+    if (resolved.includes('data-absolute-src')) {
+        void hydrateAbsoluteImages()
+    }
 }
 
 /** 绝对路径 markdown 图片（resolveMarkdownResourceUrls 打的 data-absolute-src
@@ -416,6 +460,7 @@ const renderContent = async (text: string, force = false) => {
     try {
         // 先同步渲染确保立即可见；无待渲染 mermaid 图表时单次渲染直接结束
         const syncHtml = md.renderSync(normalizedText)
+        lastRenderAt = typeof performance !== 'undefined' ? performance.now() : Date.now()
         await setRenderedHtml(syncHtml, seq, force)
         if (seq !== renderSeq || !syncHtml.includes('mermaid-loading')) return
 
@@ -451,7 +496,9 @@ watch(() => settings.apiBaseUrl, (newBase, oldBase) => {
 })
 
 watch(locale, () => {
-    applyCarouselLabels(contentElement.value, getCarouselLabels())
+    if (renderedHtml.value.includes('md-carousel')) {
+        applyCarouselLabels(contentElement.value, getCarouselLabels())
+    }
 })
 
 onMounted(() => {
@@ -462,6 +509,7 @@ onMounted(() => {
 onUnmounted(() => {
     cancelScheduledRender()
     ++renderSeq
+    hasMountedMediaWrappers = false
     disposeDetachedMedia(pendingDetachedMedia)
     pendingDetachedMedia = null
     pendingCarouselState = null

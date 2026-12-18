@@ -21,6 +21,7 @@ import {
 import { GLOBAL_VIEW_SLOTS } from '../../extensions/extension-registry'
 import { registerExtensionShadowRoot } from '../../extensions/host-capabilities'
 import { useUiSettingsStore } from '../../stores/setting'
+import { areViewPropsEqual, snapshotViewProps } from './view-props-compare'
 import type {
     ExtensionUiManifestEntry,
     ExtensionViewModule,
@@ -58,51 +59,6 @@ let mountHandle: ExtensionViewMountHandle<any> | null = null
 let instanceDisposers = new Set<() => void>()
 let mountSeq = 0
 let lastViewProps: Record<string, unknown> | undefined
-
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-    if (!v || typeof v !== 'object') return false
-    const proto = Object.getPrototypeOf(v)
-    return proto === Object.prototype || proto === null
-}
-
-/** 轻量 2 层对比：Object.is 优先短路，未变更的深层对象同引用 O(1) 命中，避免流式渲染时因嵌套深度退化为每帧全量克隆与重渲染。 */
-function shallowPropsEqual(a: unknown, b: unknown, depth: number): boolean {
-    if (Object.is(a, b)) return true
-    if (depth <= 0 || !a || !b || typeof a !== 'object' || typeof b !== 'object') return false
-    if (Array.isArray(a) && Array.isArray(b)) {
-        if (a.length !== b.length) return false
-        for (let i = 0; i < a.length; i++) {
-            if (!shallowPropsEqual(a[i], b[i], depth - 1)) return false
-        }
-        return true
-    }
-    if (isPlainObject(a) && isPlainObject(b)) {
-        const ka = Object.keys(a)
-        const kb = Object.keys(b)
-        if (ka.length !== kb.length) return false
-        for (const k of ka) {
-            if (!Object.prototype.hasOwnProperty.call(b, k)) return false
-            if (!shallowPropsEqual(a[k], b[k], depth - 1)) return false
-        }
-        return true
-    }
-    return false
-}
-
-const VIEW_PROPS_COMPARE_DEPTH = 2
-
-function snapshotViewProps(propsObj: Record<string, unknown>): Record<string, unknown> {
-    return { ...propsObj }
-}
-
-function areViewPropsEqual(
-    a: Record<string, unknown> | undefined,
-    b: Record<string, unknown> | undefined,
-): boolean {
-    if (a === b) return true
-    if (!a || !b) return false
-    return shallowPropsEqual(a, b, VIEW_PROPS_COMPARE_DEPTH)
-}
 
 function cleanupMounted() {
     if (mountHandle) {

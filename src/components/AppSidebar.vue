@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
     PlusIcon,
@@ -19,6 +19,7 @@ import SessionInfoModal from './chat/SessionInfoModal.vue'
 import GatewaySwitcher from './GatewaySwitcher.vue'
 
 import { useConfirm } from '../composables/useConfirm'
+import { useFloatingMenuDismiss } from '../composables/useFloatingMenuDismiss'
 import { useToast } from '../composables/useToast'
 import { NEW_SESSION_ROUTE_NAME } from '../utils/route-helpers'
 
@@ -571,22 +572,6 @@ const onSessionMenuSelect = (actionKey: string, event: MouseEvent) => {
     void handleSessionMenuSelect(target, actionKey)
 }
 
-const onSessionMenuDocClick = (event: MouseEvent) => {
-    if (!activeSessionMenuKey.value) return
-    const target = event.target as Node | null
-    if (!target) return
-    if (sessionMenuPanelRef.value?.contains(target) || sessionMenuAnchorEl.value?.contains(target)) return
-    closeSessionMenu()
-}
-
-const onSessionMenuKeydown = (event: KeyboardEvent) => {
-    if (event.key === 'Escape' && !event.defaultPrevented && activeSessionMenuKey.value) {
-        event.preventDefault()
-        event.stopImmediatePropagation()
-        closeSessionMenu()
-    }
-}
-
 const onSessionMenuViewportChange = (event: Event) => {
     if (!activeSessionMenuKey.value) return
     if (event.type === 'resize') {
@@ -609,34 +594,15 @@ const onSessionMenuViewportChange = (event: Event) => {
     }
 }
 
-let sessionMenuListenersAttached = false
-
-const attachSessionMenuListeners = () => {
-    if (sessionMenuListenersAttached) return
-    sessionMenuListenersAttached = true
-    document.addEventListener('click', onSessionMenuDocClick)
-    document.addEventListener('keydown', onSessionMenuKeydown)
-    window.addEventListener('resize', onSessionMenuViewportChange, { passive: true })
-    window.addEventListener('scroll', onSessionMenuViewportChange, { capture: true, passive: true })
-}
-
-const detachSessionMenuListeners = () => {
-    if (!sessionMenuListenersAttached) return
-    sessionMenuListenersAttached = false
-    document.removeEventListener('click', onSessionMenuDocClick)
-    document.removeEventListener('keydown', onSessionMenuKeydown)
-    window.removeEventListener('resize', onSessionMenuViewportChange)
-    window.removeEventListener('scroll', onSessionMenuViewportChange, true)
-}
+useFloatingMenuDismiss(activeSessionMenu, closeSessionMenu, {
+    isInside: (target) => Boolean(sessionMenuPanelRef.value?.contains(target) || sessionMenuAnchorEl.value?.contains(target)),
+    onViewportChange: onSessionMenuViewportChange,
+})
 
 watch(activeSessionMenu, (menu) => {
-    if (menu) {
-        attachSessionMenuListeners()
-    } else {
-        detachSessionMenuListeners()
-        if (activeSessionMenuKey.value !== null) {
-            closeSessionMenu()
-        }
+    if (menu) return
+    if (activeSessionMenuKey.value !== null) {
+        closeSessionMenu()
     }
 })
 
@@ -745,54 +711,9 @@ const toggleCreateMenu = () => {
     }
 }
 
-const onCreateMenuDocClick = (event: MouseEvent) => {
-    if (!createMenuOpen.value) return
-    const target = event.target as Node | null
-    if (!target) return
-    if (createMenuTriggerRef.value?.contains(target) || createMenuPanelRef.value?.contains(target)) return
-    closeCreateMenu()
-}
-
-const onCreateMenuKeydown = (event: KeyboardEvent) => {
-    if (event.key === 'Escape' && !event.defaultPrevented && createMenuOpen.value) {
-        event.preventDefault()
-        event.stopImmediatePropagation()
-        closeCreateMenu()
-    }
-}
-
-const onCreateMenuViewportChange = () => {
-    if (createMenuOpen.value) updateCreateMenuPosition()
-}
-
-let createMenuListenersAttached = false
-
-const attachCreateMenuListeners = () => {
-    if (createMenuListenersAttached) return
-    createMenuListenersAttached = true
-    document.addEventListener('click', onCreateMenuDocClick)
-    document.addEventListener('keydown', onCreateMenuKeydown)
-    window.addEventListener('resize', onCreateMenuViewportChange, { passive: true })
-    window.addEventListener('scroll', onCreateMenuViewportChange, { capture: true, passive: true })
-}
-
-const detachCreateMenuListeners = () => {
-    if (!createMenuListenersAttached) return
-    createMenuListenersAttached = false
-    document.removeEventListener('click', onCreateMenuDocClick)
-    document.removeEventListener('keydown', onCreateMenuKeydown)
-    window.removeEventListener('resize', onCreateMenuViewportChange)
-    window.removeEventListener('scroll', onCreateMenuViewportChange, true)
-}
-
-watch(createMenuOpen, (open) => {
-    if (open) attachCreateMenuListeners()
-    else detachCreateMenuListeners()
-})
-
-onBeforeUnmount(() => {
-    detachCreateMenuListeners()
-    detachSessionMenuListeners()
+useFloatingMenuDismiss(createMenuOpen, closeCreateMenu, {
+    isInside: (target) => Boolean(createMenuTriggerRef.value?.contains(target) || createMenuPanelRef.value?.contains(target)),
+    onViewportChange: updateCreateMenuPosition,
 })
 
 watch([isCollapsed, () => route.fullPath, hasMultipleCreateActions], () => {

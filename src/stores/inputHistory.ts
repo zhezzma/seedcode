@@ -252,10 +252,6 @@ const loadDraftsWithOrder = (
     }
 }
 
-/** loadDrafts 的可测形态：storage 显式注入（node:test 无法驱动 pinia store 初始化时序）。 */
-export const loadDraftsForTest = (storage: Storage | null | undefined): Record<string, string> =>
-    loadDraftsWithOrder(storage).drafts
-
 const loadDraftAttachmentsWithOrder = (
     storage: Storage | null | undefined,
 ): { draftAttachments: Record<string, PersistedDraftAttachment[]>; attachmentOrder: string[] } => {
@@ -270,10 +266,6 @@ const loadDraftAttachmentsWithOrder = (
         return { draftAttachments: {}, attachmentOrder: [] }
     }
 }
-
-/** loadDraftAttachments 的可测形态：storage 显式注入 */
-export const loadDraftAttachmentsForTest = (storage: Storage | null | undefined): Record<string, PersistedDraftAttachment[]> =>
-    loadDraftAttachmentsWithOrder(storage).draftAttachments
 
 export const useInputHistoryStore = defineStore('input-history', {
     state: (): InputHistoryState => {
@@ -307,12 +299,6 @@ export const useInputHistoryStore = defineStore('input-history', {
     },
 
     actions: {
-        persist() {
-            this.persistHistories()
-            this.persistDrafts()
-            this.persistDraftAttachments()
-        },
-
         persistHistories() {
             try {
                 const storage = getStorage()
