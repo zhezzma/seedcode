@@ -19,6 +19,7 @@ export const MANIFEST_CACHE_MAX_CLOCK_SKEW_MS = 5 * 60 * 1000
 
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const VALID_VIEW_MODES = new Set(['bundle', 'declarative'])
+const VALID_MODAL_SIZES = new Set(['sm', 'md', 'lg', 'xl'])
 const MATCH_STRING_ARRAY_FIELDS = ['toolNames', 'toolNamePrefixes', 'excludeToolNames', 'customTypes'] as const
 
 export interface CachedManifestRecord {
@@ -157,6 +158,9 @@ export function isValidManifestEntry(v: unknown): v is ExtensionUiManifestEntry 
         return false
     }
     if (rec.iconSvg !== undefined && typeof rec.iconSvg !== 'string') {
+        return false
+    }
+    if (rec.modalSize !== undefined && (typeof rec.modalSize !== 'string' || !VALID_MODAL_SIZES.has(rec.modalSize))) {
         return false
     }
     if (rec.match !== undefined) {

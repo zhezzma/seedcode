@@ -40,6 +40,7 @@ export interface ExtensionUiManifestEntry {
     hash?: string
     label?: string | Record<string, string>
     iconSvg?: string
+    modalSize?: 'sm' | 'md' | 'lg' | 'xl'
     shadowDom?: boolean
     match?: ExtensionViewMatch
     category?: string
