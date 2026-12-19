@@ -157,7 +157,7 @@ test('toolResult isError 且 content 为 ContentBlock[] 时提取可读文本到
     assert.equal(block.toolError, 'line1\nline2')
 })
 
-test('assistant 带 errorMessage 时未完成工具收敛为 error 终态，非 abort 错误附带错误块', () => {
+test('assistant 出错与 stopReason=aborted 时未完成工具收敛为 error 终态，仅非 abort 错误附带错误块', () => {
     const entries = [
         {
             kind: 'entry',
@@ -165,6 +165,7 @@ test('assistant 带 errorMessage 时未完成工具收敛为 error 终态，非 
             message: {
                 role: 'assistant',
                 content: [{ type: 'toolCall', id: 'tc-a', name: 'bash', arguments: {} }],
+                stopReason: 'error',
                 errorMessage: 'Provider 502',
             },
         },
@@ -174,17 +175,77 @@ test('assistant 带 errorMessage 时未完成工具收敛为 error 终态，非 
             message: {
                 role: 'assistant',
                 content: [],
+                stopReason: 'aborted',
+            },
+        },
+        {
+            kind: 'entry',
+            type: 'message',
+            message: {
+                role: 'assistant',
+                content: [
+                    { type: 'text', text: 'partial before abort' },
+                    { type: 'toolCall', id: 'tc-aborted', name: 'read', arguments: { path: 'x' } },
+                ],
+                stopReason: 'aborted',
+            },
+        },
+        {
+            kind: 'entry',
+            type: 'message',
+            message: {
+                role: 'assistant',
+                content: [],
+                stopReason: 'error',
                 errorMessage: 'Request was aborted.',
             },
         },
     ]
 
     const msgs = projectTraceEntriesToMessages(entries, simpleConvert)
-    assert.equal(msgs.length, 1)
+    assert.equal(msgs.length, 3)
+
+    // 1. 普通错误：工具收敛 + 错误块
     assert.equal(msgs[0].blocks[0].toolState, 'error')
     assert.equal(msgs[0].blocks[0].toolError, 'Provider 502')
     assert.equal(msgs[0].blocks[1].type, 'error')
     assert.equal(msgs[0].blocks[1].error, 'Provider 502')
+
+    // 2. 空 stopReason='aborted' 被过滤；半截 stopReason='aborted'（即使无 errorMessage）收敛悬空工具且不加错误块
+    assert.equal(msgs[1].blocks.length, 2)
+    assert.equal(msgs[1].blocks[0].type, 'text')
+    assert.equal(msgs[1].blocks[0].text, 'partial before abort')
+    assert.equal(msgs[1].blocks[1].type, 'tool')
+    assert.equal(msgs[1].blocks[1].toolState, 'error')
+    assert.equal(msgs[1].blocks[1].toolError, 'Aborted')
+
+    // 3. 零正则嗅探：stopReason !== 'aborted' 时，即使文案含 aborted 也按普通错误处理
+    assert.equal(msgs[2].blocks.length, 1)
+    assert.equal(msgs[2].blocks[0].type, 'error')
+    assert.equal(msgs[2].blocks[0].error, 'Request was aborted.')
+})
+
+test('清单 4：仅接受嵌套 raw.message，忽略扁平消息，同时保留 { id?, timestamp?, message } 形态', () => {
+    const entries = [
+        // 扁平旧形态：严格忽略
+        { role: 'user', content: 'legacy flat user' },
+        { role: 'assistant', content: [{ type: 'text', text: 'legacy flat assistant' }] },
+        // 非对象 message：安全忽略
+        { kind: 'entry', type: 'message', message: null },
+        // 轻量嵌套形态（保留 id 与 timestamp 透传）
+        { id: 'custom-u1', timestamp: 1700000001, message: { role: 'user', content: 'nested user' } },
+        // 标准契约形态
+        { kind: 'entry', type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'nested assistant' }], timestamp: 1700000002 } },
+    ]
+
+    const msgs = projectTraceEntriesToMessages(entries, simpleConvert)
+    assert.equal(msgs.length, 2)
+    assert.equal(msgs[0].id, 'custom-u1')
+    assert.equal(msgs[0].timestamp, 1700000001)
+    assert.equal(msgs[0].blocks[0].text, 'nested user')
+    assert.equal(msgs[1].role, 'assistant')
+    assert.equal(msgs[1].timestamp, 1700000002)
+    assert.equal(msgs[1].blocks[0].text, 'nested assistant')
 })
 
 test('ExtensionOverlayHost 懒加载 ExtensionTraceDrawer 且通用轨迹抽屉支持次级头、状态/轮次、错误态、compaction 重拉与实时防重入', () => {
@@ -237,6 +298,34 @@ test('ExtensionOverlayHost 懒加载 ExtensionTraceDrawer 且通用轨迹抽屉�
     assert.match(traceDrawerSrc, /\$t\('agentTrace\.omittedCount', \{ omitted: traceOmittedCount, shown: traceMessages\.length \}\)/)
     assert.match(traceDrawerSrc, /traceOmittedCount/)
     assert.doesNotMatch(traceDrawerSrc, /traceRawEntries/)
+
+    // 清单 7.4：TERMINAL_TRACE_STATUSES 收敛（删 failed/orphaned/faulted，补 interrupted）与 traceTabDone 主判据
+    // 终态状态优先级高于异常推送的 done: false（防 status:'idle' + done:false 陷入 8s 轮询）
+    assert.match(traceDrawerSrc, /const TERMINAL_TRACE_STATUSES = new Set\(\['completed', 'error', 'aborted', 'interrupted', 'idle'\]\)/)
+    assert.doesNotMatch(traceDrawerSrc, /'failed'|'orphaned'|'faulted'/)
+    assert.match(traceDrawerSrc, /const traceTabDone = ref<boolean \| undefined>\(undefined\)/)
+    assert.match(
+        traceDrawerSrc,
+        /const traceActive = computed\(\(\) => \{\s*const st = effectiveTraceStatus\.value\s*if \(st && TERMINAL_TRACE_STATUSES\.has\(st\)\) return false\s*return typeof traceTabDone\.value === 'boolean' \? !traceTabDone\.value : Boolean\(st\)\s*\}\)/,
+    )
+    assert.match(
+        traceDrawerSrc,
+        /if \(typeof meta\.status === 'string' && TERMINAL_TRACE_STATUSES\.has\(meta\.status\)\) \{\s*(?:\/\/[^\n]*\n\s*)?traceTabDone\.value = true\s*\}/,
+    )
+    assert.match(traceDrawerSrc, /case 'interrupted':[\s\S]*?badge-warning/)
+    assert.match(traceDrawerSrc, /case 'interrupted': return 'bg-warning'/)
+
+    // 清单 7.1：MessageBubble 删除 ext-block 的死别名 content
+    const bubbleSrc = readFileSync(resolve('src/components/chat/MessageBubble.vue'), 'utf-8')
+    assert.doesNotMatch(bubbleSrc, /content:\s*block\.extPayload/)
+
+    // i18n：补充 agentTrace.status.interrupted，删除 failed 与 extraFieldsHint
+    const zhSrc = readFileSync(resolve('src/i18n/zh.ts'), 'utf-8')
+    const enSrc = readFileSync(resolve('src/i18n/en.ts'), 'utf-8')
+    assert.match(zhSrc, /interrupted:\s*'已中断'/)
+    assert.match(enSrc, /interrupted:\s*'Interrupted'/)
+    assert.doesNotMatch(zhSrc, /extraFieldsHint/)
+    assert.doesNotMatch(enSrc, /extraFieldsHint/)
 })
 
 test('createTraceMessageProjector 500+ 条滑窗裁剪保持窗口上限与省略计数准确', () => {

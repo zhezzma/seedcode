@@ -101,7 +101,7 @@ const serverHistory = ((globalThis as any).__history = [
     return body({ ok: true, payload: {} })
 }
 
-const { useChatState } = await import('${'${STATE_SRC}'}')
+const { useChatState, attachToSessionIfNeeded } = await import('${'${STATE_SRC}'}')
 const { useChatMessages } = await import('${'${MSGS_SRC}'}')
 const { useUiSettingsStore } = await import('${'${STORE_SRC}'}')
 ;(useUiSettingsStore() as any).apiBaseUrl = 'http://mock-api'
@@ -122,7 +122,7 @@ await chat.setSessionKey('S1')
 // ─── 场景 D：切走时工具卡已入流，切回后快照历史已含同 id block（双卡）───
 await chat.sendMessage('draw it')
 // 服务端：assistant 文本流 + message_end（落盘，含 toolCall block）
-emit('chat', 'text_delta', { delta: '我来画一张图' })
+emit('chat', 'text_delta', { contentIndex: 0, delta: '我来画一张图' })
 serverHistory.push({ role: 'assistant', content: [
     { type: 'text', text: '我来画一张图' },
     { type: 'toolCall', id: 'call-D', name: 'generate_image', arguments: { prompt: 'cat' } },
@@ -142,7 +142,7 @@ emit('attach', 'message_start', { message: { role: 'toolResult', toolCallId: 'ca
 emit('attach', 'message_end', { message: { role: 'toolResult', toolCallId: 'call-D', toolName: 'generate_image', content: 'done' } })
 console.log('D_AFTER_TOOLRESULT cards=' + countCards('call-D') + ' order=' + dumpOrder())
 emit('attach', 'message_start', { message: { role: 'assistant' } })
-emit('attach', 'text_delta', { delta: '画好了' })
+emit('attach', 'text_delta', { contentIndex: 0, delta: '画好了' })
 emit('attach', 'message_end', { message: { role: 'assistant', timestamp: 3 } })
 emit('attach', 'done', { message: 'Complete' })
 console.log('D_FINAL cards=' + countCards('call-D') + ' totalCards=' + countCards('') + ' order=' + dumpOrder())
@@ -154,7 +154,7 @@ serverHistory.push({ role: 'user', content: 'again', timestamp: 10, entryId: 'e-
 await chat.setSessionKey('S2')
 await chat.setSessionKey('S1')   // 缓存路径：sessionsMap 已有 S1
 await chat.sendMessage('again')
-emit('chat', 'text_delta', { delta: '再画一张' })
+emit('chat', 'text_delta', { contentIndex: 0, delta: '再画一张' })
 // 断开窗口内服务端完成 message_end（落盘）+ 工具开跑
 serverHistory.push({ role: 'assistant', content: [
     { type: 'text', text: '再画一张' },
@@ -169,6 +169,45 @@ emit('attach', 'tool_execution_end', { toolCallId: 'call-G', toolName: 'subagent
 emit('attach', 'message_start', { message: { role: 'toolResult', toolCallId: 'call-G' } })
 emit('attach', 'message_end', { message: { role: 'toolResult', toolCallId: 'call-G', toolName: 'subagent', content: 'ok' } })
 console.log('G_FINAL order=' + dumpOrder() + ' textCount=' + msgs.processedMessages.value.flatMap((m: any) => m.blocks.filter((b: any) => b.type === 'text' && b.text === '再画一张')).length)
+
+// ─── 场景 M：sendMessage 2xx 建流、收到流事件后中途断流（onError）───
+// 服务端已持久化 user 消息并在跑 run：不得回滚乐观 user 气泡，须重挂 attach 对齐
+serverHistory.length = 0
+serverHistory.push({ role: 'user', content: 'persisted question', timestamp: 20, entryId: 'e-user3' })
+await chat.sendMessage('persisted question')
+emit('chat', 'message_start', { message: { role: 'user', content: 'persisted question', timestamp: 20 } })
+emit('chat', 'message_end', { message: { role: 'user', content: 'persisted question', timestamp: 20 } })
+emit('chat', 'text_delta', { contentIndex: 0, delta: 'half answer' })
+const userBubbleCount = (text: string) => chat.getSessionData('S1').chatMessages.filter((m: any) => m.role === 'user' && m.content === text).length
+console.log('M_BEFORE_ERROR userBubbles=' + userBubbleCount('persisted question'))
+const attachBeforeM = sse.handlers.attach
+sse.handlers.chat.onError(new Error('Failed to fetch'))
+{
+    const sd = chat.getSessionData('S1')
+    console.log('M_AFTER_ERROR userBubbles=' + userBubbleCount('persisted question') + ' chatSending=' + sd.chatSending + ' chatStream=' + (sd.chatStream === null ? 'null' : 'set') + ' reattached=' + (sse.handlers.attach !== attachBeforeM) + ' attachSession=' + (sse.handlers.attach && sse.handlers.attach.sessionId))
+}
+// 旧 chat 连接的 done 随后兑现：身份校验早退，不得摘掉新 attach 的注册
+const attachAfterM = sse.handlers.attach
+sse.dones.chat()
+await new Promise((r) => setTimeout(r, 0))
+attachToSessionIfNeeded('S1')
+console.log('M_AFTER_OLD_DONE attachKept=' + (sse.handlers.attach === attachAfterM))
+// attach 快照对齐服务端真实状态：持久化 user（带 entryId）+ 半截 streamMessage 重放
+emit('attach', 'message_state', { messages: JSON.parse(JSON.stringify(serverHistory)), streamMessage: { content: [{ type: 'text', text: 'half answer' }] }, isStreaming: true, pendingQueue: [] })
+console.log('M_AFTER_ATTACH userBubbles=' + userBubbleCount('persisted question') + ' order=' + dumpOrder())
+emit('attach', 'message_end', { message: { role: 'assistant', timestamp: 21 } })
+emit('attach', 'done', { message: 'Complete' })
+
+// ─── 场景 N（对照）：未见任何流事件的 onError（HTTP 级失败/建流前断开）维持回滚 ───
+serverHistory.length = 0
+await chat.sendMessage('ghost message')
+const attachBeforeN = sse.handlers.attach
+sse.handlers.chat.onError(new Error('HTTP 409'))
+sse.dones.chat()
+{
+    const sd = chat.getSessionData('S1')
+    console.log('N_AFTER_ERROR userBubbles=' + userBubbleCount('ghost message') + ' chatSending=' + sd.chatSending + ' reattached=' + (sse.handlers.attach !== attachBeforeN))
+}
 `
 
 const entry = harnessEntry
@@ -194,9 +233,12 @@ async function buildHarness(): Promise<string> {
     return r.outputFiles[0].text
 }
 
+let harnessSeq = 0
+
 async function runHarness(): Promise<Record<string, string>> {
     const code = await buildHarness()
-    const outfile = join(testDir, '.attach-stale-stream.bundle.mjs')
+    // node:test 并发跑用例：每个 harness 实例独占产物路径，避免并发写同一 bundle 互相覆盖
+    const outfile = join(testDir, `.attach-stale-stream.${process.pid}.${harnessSeq++}.bundle.mjs`)
     const { writeFile, rm } = await import('node:fs/promises')
     await writeFile(outfile, code)
     try {
@@ -232,4 +274,22 @@ test('场景 G：切走时未固化的文字，切回后不得渲染在工具卡
     // toolResult message_end 不得把遗留文字固化成重复消息
     assert.ok(lines.G_FINAL.endsWith('textCount=1'), `最终文本恰 1 份: ${lines.G_FINAL}`)
     assert.ok(lines.G_FINAL.includes('TEXT(再画一张) | CARD(call-G)'), `最终顺序应为 文本→卡: ${lines.G_FINAL}`)
+})
+
+test('场景 M：2xx 建流收到事件后中途断流，不回滚已持久化的乐观 user 气泡并重挂 attach 对齐（行为级）', async () => {
+    const lines = await runHarness()
+    assert.equal(lines.M_BEFORE_ERROR, 'userBubbles=1')
+    // onError（sawStreamEvent 门闩已置位）：user 气泡保留（修复前被当幻影回滚为 0），流状态兑底清零
+    assert.ok(lines.M_AFTER_ERROR.startsWith('userBubbles=1 '), `断流后 user 气泡必须保留: ${lines.M_AFTER_ERROR}`)
+    assert.match(lines.M_AFTER_ERROR, /chatSending=false/, `resetStreamState 必须执行: ${lines.M_AFTER_ERROR}`)
+    assert.match(lines.M_AFTER_ERROR, /chatStream=null/, `半截 chatStream 必须清空（由 attach 快照重建）: ${lines.M_AFTER_ERROR}`)
+    // 触发重新 attach（修复前不触发）：新 attach 连接已建立且指向本会话
+    assert.match(lines.M_AFTER_ERROR, /reattached=true attachSession=S1/, `断流后必须重挂 attach: ${lines.M_AFTER_ERROR}`)
+    // 旧连接 done 晚到不得摘掉新 attach 的注册（否则后续 attachToSessionIfNeeded 被跳过/快照丢失）
+    assert.equal(lines.M_AFTER_OLD_DONE, 'attachKept=true')
+    // attach 快照对齐后：user 消息仍是恰一条（服务端持久化副本替换乐观气泡，无双泡），半截文本重放
+    assert.ok(lines.M_AFTER_ATTACH.startsWith('userBubbles=1 '), `快照对齐后 user 气泡恰一条: ${lines.M_AFTER_ATTACH}`)
+    assert.ok(lines.M_AFTER_ATTACH.includes('TEXT(half answer)'), `半截 streamMessage 应重放: ${lines.M_AFTER_ATTACH}`)
+    // 对照：未见流事件的 onError 维持现有回滚口径，且不触发 attach
+    assert.equal(lines.N_AFTER_ERROR, 'userBubbles=0 chatSending=false reattached=false')
 })

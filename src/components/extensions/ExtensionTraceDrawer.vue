@@ -39,7 +39,7 @@ const { t, te } = useI18n()
 const { readAloud: ttsReadAloud } = useTTS()
 
 // ── 通用只读 TraceDrawer 状态机 ──────────────────────────────────────────────
-const TERMINAL_TRACE_STATUSES = new Set(['completed', 'error', 'failed', 'aborted', 'idle', 'orphaned', 'faulted'])
+const TERMINAL_TRACE_STATUSES = new Set(['completed', 'error', 'aborted', 'interrupted', 'idle'])
 const RECONCILE_INTERVAL_MS = 8000
 /** 展示窗口上限：防止万条长轨迹无限累积 DOM 节点导致页面卡死 */
 const MAX_TRACE_MESSAGES = 500
@@ -55,7 +55,7 @@ const traceTabStatusOverride = ref<string | undefined>(undefined)
 const traceTabStatusMap = reactive<Record<string, string>>({})
 const traceTabTurnsOverride = ref<number | undefined>(undefined)
 const traceTabTurnsMap = reactive<Record<string, number>>({})
-const traceTabDone = ref(false)
+const traceTabDone = ref<boolean | undefined>(undefined)
 const traceScrollRef = ref<HTMLElement | null>(null)
 const traceFollowTail = ref(true)
 
@@ -118,9 +118,9 @@ const effectiveTraceTab = computed(() => {
 })
 
 const traceActive = computed(() => {
-    if (traceTabDone.value) return false
     const st = effectiveTraceStatus.value
-    return Boolean(st && !TERMINAL_TRACE_STATUSES.has(st))
+    if (st && TERMINAL_TRACE_STATUSES.has(st)) return false
+    return typeof traceTabDone.value === 'boolean' ? !traceTabDone.value : Boolean(st)
 })
 
 const activeTraceStatusBadge = computed<{ label: string; cls: string } | null>(() => {
@@ -132,9 +132,10 @@ const activeTraceStatusBadge = computed<{ label: string; cls: string } | null>((
         case 'completed':
             return { label, cls: 'badge-success' }
         case 'error':
-        case 'failed':
         case 'aborted':
             return { label, cls: 'badge-error' }
+        case 'interrupted':
+            return { label, cls: 'badge-warning' }
         case 'thinking':
         case 'working':
         case 'running':
@@ -233,13 +234,14 @@ function applyTraceMetaUpdate(meta: { status?: string; done?: boolean; turns?: n
             traceTabTurnsOverride.value = meta.turns
         }
     }
-    if (meta.done === true) {
+    if (typeof meta.status === 'string' && TERMINAL_TRACE_STATUSES.has(meta.status)) {
+        // 终态状态优先级高于 done 标记：防止异常推送 { status: 'idle', done: false } 锁死在活跃轮询
         traceTabDone.value = true
-    } else if (meta.done === false) {
-        traceTabDone.value = false
-    } else if (typeof meta.status === 'string' && !TERMINAL_TRACE_STATUSES.has(meta.status)) {
-        // 后台子代理续跑恢复非终态时解除 done 锁死
-        traceTabDone.value = false
+    } else if (typeof meta.done === 'boolean') {
+        traceTabDone.value = meta.done
+    } else if (typeof meta.status === 'string') {
+        // 纯 status 推送不含 done 时，按收敛终态集同步 done（续跑恢复非终态时解除锁死）
+        traceTabDone.value = TERMINAL_TRACE_STATUSES.has(meta.status)
     }
     if (!traceActive.value) {
         stopTraceReconcile()
@@ -316,7 +318,7 @@ async function loadTraceEntries(tabId: string, reset: boolean) {
         traceErrorStatus.value = 0
         traceTabStatusOverride.value = undefined
         traceTabTurnsOverride.value = undefined
-        traceTabDone.value = false
+        traceTabDone.value = undefined
         traceFollowTail.value = true
         traceLoading.value = true
     } else {
@@ -414,7 +416,7 @@ watch(
         traceErrorStatus.value = 0
         traceTabStatusOverride.value = undefined
         traceTabTurnsOverride.value = undefined
-        traceTabDone.value = false
+        traceTabDone.value = undefined
         traceLoading.value = false
         traceIncrementalInFlight = false
         traceDeltaPending = false
@@ -478,8 +480,8 @@ function tabStatusDotClass(tab: { id: string; status?: string }): string {
     switch (st) {
         case 'completed': return 'bg-success'
         case 'error':
-        case 'failed':
         case 'aborted': return 'bg-error'
+        case 'interrupted': return 'bg-warning'
         case 'tool_running': return 'bg-warning animate-pulse'
         case 'thinking':
         case 'working':

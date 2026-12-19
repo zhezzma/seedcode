@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { useModelsState, AvailableModel, OAuthProviders } from '../../composables/useModelsState'
+import { useModelsState, type AvailableModel } from '../../composables/useModelsState'
 import { useToast } from '../../composables/useToast'
 import { useConfirm } from '../../composables/useConfirm'
 import { useI18n } from 'vue-i18n'
@@ -173,7 +173,7 @@ const handleClearModels = async () => {
                             :disabled="syncing" :title="$t('common.sync')">
                             <ArrowPathIcon class="h-5 w-5" :class="syncing ? 'animate-spin' : ''" />
                         </button>
-                        <button v-if="provider.type === 'oauth' || OAuthProviders.includes(props.providerId)"
+                        <button v-if="provider.supportsOAuth"
                             @click="showOAuthModal = true" class="btn btn-ghost btn-circle btn-xs"
                             :title="$t('provider.login', 'Login')">
                             <ArrowTopRightOnSquareIcon class="h-5 w-5" />
@@ -290,7 +290,8 @@ const handleClearModels = async () => {
             id: provider.id,
             baseUrl: provider.baseUrl,
             api: provider.api,
-            type: provider.type,
+            authMode: provider.authMode,
+            supportsOAuth: provider.supportsOAuth,
             apiKey: provider.apiKey,
             headers: provider.headers,
             compat: provider.compat

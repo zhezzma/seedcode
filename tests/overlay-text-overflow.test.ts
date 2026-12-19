@@ -58,7 +58,7 @@ const GUARDS: Array<[string, RegExp, RegExp, string]> = [
     ['src/components/workspace/WorkspaceTabFiles.vue',
         /<div v-else-if="tree\.errorAt\(''\)" class="([^"]*)">/, /wrap-anywhere/, '目录树加载报错'],
     ['src/views/McpView.vue',
-        /<div class="([^"]*)">\{\{ toolDisplayNames\.get\(tool\.name\) \?\? tool\.name \}\}/, /break-all/, 'mcp__server__tool 名（上限 64 字符、无断行机会）'],
+        /<div class="([^"]*)">\{\{ tool\.registeredName \}\}/, /break-all/, 'mcp__server__tool 名（上限 64 字符、无断行机会）'],
 ]
 
 for (const [file, element, wrap, why] of GUARDS) {

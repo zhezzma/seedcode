@@ -1,5 +1,5 @@
 import type { DisplayBlock, DisplayMessage } from '../composables/useChatMessages'
-import { isAbortErrorMessage, markErroredToolBlocks } from './chatMessageRender.ts'
+import { markErroredToolBlocks } from './chatMessageRender.ts'
 import { toolResultText } from './tool-result-media.ts'
 
 export interface TraceMessageProjectorOptions {
@@ -29,7 +29,7 @@ export interface TraceMessageProjector {
  * 与主会话 useChatMessages 保持同一套 DisplayBlock 字段契约：
  * - toolResult 回填 toolState ('success' | 'error') / toolResult / toolError / toolDetails；
  * - thinking 块正文在 b.text（而非 b.thinking）；
- * - 带 errorMessage 的 assistant 消息（出错或中止）将其中未执行的 toolCall 收敛为 error 终态，
+ * - 出错（errorMessage）或中止（stopReason === 'aborted'）的 assistant 消息将其未执行的 toolCall 收敛为 error 终态，
  *   防止轨迹里永久转圈。
  */
 export function createTraceMessageProjector(
@@ -64,7 +64,7 @@ export function createTraceMessageProjector(
         for (let i = 0; i < fresh.length; i++) {
             const entryIndex = projectedEntryCount++
             const raw = fresh[i]
-            const entry = raw?.message && typeof raw.message === 'object' ? raw.message : raw
+            const entry = raw?.message
             if (!entry || typeof entry !== 'object') continue
             const role = entry.role
 
@@ -114,14 +114,14 @@ export function createTraceMessageProjector(
                 return true
             })
 
-            const msgAborted = role === 'assistant' && isAbortErrorMessage(entry.errorMessage)
+            const msgAborted = role === 'assistant' && entry.stopReason === 'aborted'
             if (msgAborted && blocks.length === 0) continue
 
-            if (role === 'assistant' && entry.errorMessage) {
+            if (msgAborted) {
+                markErroredToolBlocks(blocks, entry.errorMessage || 'Aborted')
+            } else if (role === 'assistant' && entry.errorMessage) {
                 markErroredToolBlocks(blocks, entry.errorMessage)
-                if (!msgAborted) {
-                    blocks.push({ type: 'error', error: entry.errorMessage })
-                }
+                blocks.push({ type: 'error', error: entry.errorMessage })
             }
 
             if (!blocks.length) continue

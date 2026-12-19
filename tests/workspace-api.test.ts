@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { createPinia, setActivePinia } from 'pinia'
 import { useUiSettingsStore } from '../src/stores/setting.ts'
 import * as api from '../src/composables/workspace-api.ts'
@@ -114,14 +116,58 @@ test('saveFile 发 PUT 带 JSON body', async () => {
     assert.match(captured!.url, /\/api\/agents\/coder\/workspace\/file\?path=src%2Fa\.ts$/)
 })
 
-test('saveFile HTTP 错误抛出 WorkspaceApiError', async () => {
+test('saveFile HTTP 错误抛出 WorkspaceApiError 并携带 errorCode', async () => {
     globalThis.fetch = (async () => {
-        return new Response(JSON.stringify({ ok: false, error: 'File not found' }), { status: 404 })
+        return new Response(JSON.stringify({ ok: false, error: 'File not found', errorCode: 'not_found' }), { status: 404 })
     }) as any
     await assert.rejects(
         () => api.saveFile('coder', 'nope', 'x'),
-        (err: any) => /File not found/.test(err.message),
+        (err: any) => err instanceof api.WorkspaceApiError && err.code === 404 && err.errorCode === 'not_found' && /File not found/.test(err.message),
     )
+})
+
+test('readResponse 严格校验信封：非对象 / 裸 JSON / ok!==true 一律抛 500，payload 缺省放行为 undefined', async () => {
+    for (const badBody of [
+        { root: '/ws', path: '', entries: [] },
+        { foo: 1 },
+        { ok: 'yes', payload: { root: '/ws', path: '', entries: [] } },
+        null,
+        [1, 2],
+    ]) {
+        globalThis.fetch = (async () =>
+            new Response(JSON.stringify(badBody), { status: 200, headers: { 'content-type': 'application/json' } })) as any
+        await assert.rejects(
+            () => api.fetchTree('coder', ''),
+            (err: any) => err instanceof api.WorkspaceApiError && err.code === 500,
+            JSON.stringify(badBody),
+        )
+    }
+
+    globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ ok: false, error: 'bad repo', code: 400, errorCode: 'not_a_git_repo' }), { status: 200 })) as any
+    await assert.rejects(
+        () => api.fetchStatus('coder', 'r1'),
+        (err: any) => err instanceof api.WorkspaceApiError && err.code === 400 && err.errorCode === 'not_a_git_repo' && err.message === 'bad repo',
+    )
+})
+
+test('readResponse 放行合法空载荷 { ok: true }：返回 undefined 不抛错（方案 B）', async () => {
+    // 无返回值端点只回 { ok: true }：严格信封下 payload 允许缺省，不得报 Invalid API response envelope
+    globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })) as any
+
+    const viaGet = await api.fetchTree('coder', '')
+    assert.equal(viaGet, undefined)
+
+    // 各 HTTP method 共用 readResponse：delete / put / post 同样放行
+    assert.equal(await api.deleteFile('coder', 'a.txt'), undefined)
+    assert.equal(await api.saveFile('coder', 'a.txt', 'x'), undefined)
+    assert.equal(await api.renameEntry('coder', 'a.txt', 'b.txt'), undefined)
+
+    // payload 显式为 null 仍原样返回（与缺省 → undefined 区分，行为不变）
+    globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ ok: true, payload: null }), { status: 200 })) as any
+    assert.equal(await api.fetchTree('coder', ''), null)
 })
 
 test('fetchAgentTree 拼 agent-tree 路径', async () => {
@@ -553,4 +599,29 @@ test('fetchAbsoluteTree 打到 /api/files/tree 并编码绝对路径', async () 
     assert.equal(r.path, '/ro ot')
     // 空格必须走 encodeURIComponent；端点是 files 路由族（无 agent 前缀）
     assert.match(captured!.url, /\/api\/files\/tree\?path=%2Fro%20ot$/)
+})
+
+test('api-client 契约：ApiError 携带 errorCode；严格 ok===true 信封且 payload 允许缺省，不回退裸 body', () => {
+    const src = readFileSync(path.resolve(import.meta.dirname, '../src/composables/api-client.ts'), 'utf8')
+    assert.match(src, /readonly errorCode\?: string/)
+    assert.match(src, /body\?\.errorCode/)
+    // 放行条件只看 ok === true：不得再以 'payload' in body / payload !== undefined 把 { ok: true } 判为非法信封
+    assert.match(src, /if \(body && typeof body === 'object' && body\.ok === true\) \{\s*return body\.payload as T\s*\}/)
+    assert.doesNotMatch(src, /'payload' in body/, 'absent payload ({ ok: true }) must resolve to undefined, not be rejected')
+    assert.doesNotMatch(src, /\n\s*return body\s*\n/, 'api-client must not fall back to returning bare JSON body')
+    // 行为级回归（真实 apiGet + mock fetch，esbuild 打桩）见 tests/api-client-envelope.test.ts
+})
+
+test('useWorkspaceBinding 契约：ApiError 按 errorCode / 网关状态码分类为 server 与 network，无 forbidden_data_dir 与 [code] 文案嗅探', () => {
+    const src = readFileSync(path.resolve(import.meta.dirname, '../src/composables/useWorkspaceBinding.ts'), 'utf8')
+    assert.match(src, /import \{ ApiError, apiGet \} from "\.\/api-client"/)
+    assert.match(src, /export type WorkspacePathError = "not_exists" \| "not_dir" \| "invalid" \| "server" \| "network"/)
+    assert.match(src, /error\.value = toWorkspacePathError\(e\)/)
+    assert.match(src, /if \(!\(e instanceof ApiError\)\) return "network"/)
+    assert.match(src, /GATEWAY_STATUS_CODES = new Set\(\[0, 502, 503, 504\]\)/)
+    assert.match(src, /if \(GATEWAY_STATUS_CODES\.has\(e\.code\)\) return "network"/) 
+    assert.match(src, /return "server"/)
+    assert.doesNotMatch(src, /forbidden_data_dir/)
+    assert.doesNotMatch(src, /msg\.includes\(/)
+    // 行为级回归（真实 useWorkspaceBinding + api-client，esbuild 打桩）见 tests/workspace-binding-state.test.ts
 })

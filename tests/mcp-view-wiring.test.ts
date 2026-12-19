@@ -31,9 +31,12 @@ test('列表接口按 { servers } 形状解包（不是裸数组）', () => {
     assert.match(view, /servers\.value = Array\.isArray\(res\?\.servers\) \? res\.servers : \[\]/)
 })
 
-test('工具接口按 { tools, state } 形状解包', () => {
-    assert.match(view, /apiGet<\{\s*tools\?: Array<\{ name: string; description\?: string \}>;\s*state\?: McpServerState\s*\}>\(/)
+test('工具接口按 { tools, state } 形状解包并直接展示权威 registeredName', () => {
+    assert.match(view, /apiGet<\{\s*tools\?: McpToolInfo\[\];\s*state\?: McpServerState\s*\}>\(/)
     assert.match(view, /tools\.value = res\?\.tools \?\? \[\]/)
+    assert.match(view, /\{\{ tool\.registeredName \}\}/)
+    assert.doesNotMatch(view, /mcpToolNames|createMcpToolName|toolDisplayNames/)
+    assert.doesNotMatch(utils, /createMcpToolName|mcpToolNames|sha256Hex/)
 })
 
 test('OAuth 授权链接走 openExternalLink，不用 window.open', () => {
@@ -232,10 +235,9 @@ test('启停切换后单点轮询收敛（不冗余全量拉表；未收敛或�
     assert.match(bodyWithoutComments, /next && currentState === 'disabled'/, 'enabling while still disabled must trigger convergence polling')
 })
 
-test('MCP 四个修复回归：补全键防抖代次 / 切传输清 extraTransport / 订阅按 serverId 隔离 / 4 个弹窗 v-if + open + tabindex 聚焦 + closePrompts', () => {
+test('MCP 修复回归：补全键防抖代次 / 订阅按 serverId 隔离 / 4 个弹窗 v-if + open + tabindex 聚焦 + closePrompts', () => {
     assert.match(view, /const cacheKey = `\$\{serverId\}\/\$\{prompt\.name\}\/\$\{argName\}\/\$\{value\}`/)
     assert.match(view, /completionSeqs\.get\(fieldKey\) !== seq/)
-    assert.match(view, /form\.value\.extraTransport = \{\}/)
     assert.match(view, /const subscribeKey = \(serverId: string, uri: string\) => `\$\{serverId\}\\0\$\{uri\}`/)
     for (const tid of ['mcp-editor', 'mcp-tools-modal', 'mcp-resources-modal', 'mcp-prompts-modal']) {
         assert.match(view, new RegExp(`<dialog v-if="[^"]+" class="modal modal-open" open data-testid="${tid}"[\\s\\S]{0,120}tabindex="-1"`), `${tid} must be v-if mounted with native open attr and tabindex="-1"`)
@@ -252,9 +254,10 @@ test('溢出菜单 i18n 键 zh/en 双侧齐全', () => {
     assert.ok(en.includes("moreActions: 'More actions'"))
 })
 
-test('编辑保存保留未知传输字段（env/inheritEnv/headers 不丢）', () => {
-    assert.match(utils, /extraTransport: Record<string, unknown>/)
-    assert.match(utils, /transport: \{ \.\.\.form\.extraTransport, \.\.\.transport \}/)
+test('已彻底移除 extraTransport 与 extraFieldsHint 死代码', () => {
+    assert.doesNotMatch(utils, /extraTransport|KNOWN_STDIO_KEYS|KNOWN_HTTP_KEYS/)
+    assert.doesNotMatch(view, /extraTransport|extraFieldsHint|mcp-extra-fields/)
+    assert.match(utils, /\n        transport,\n/)
 })
 
 test('编辑表单掩码提示：SECRET_MASK 从 utils/mcp 契约导入，掩码态提示双 locale 有文案', () => {

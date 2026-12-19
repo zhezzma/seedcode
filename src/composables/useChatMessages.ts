@@ -3,7 +3,7 @@ import { useChatState, type ChatMessage, type LiveToolPatch } from './useChatSta
 import { useUiSettingsStore } from '../stores/setting'
 import type { A2UIComponent } from '../components/a2ui/types'
 import { getOrCreateSurface, updateSurfaceDataModel, deleteSurface } from './useA2UISurfaces'
-import { ensureRenderableBlocks, markErroredToolBlocks, isAbortErrorMessage } from '../utils/chatMessageRender'
+import { ensureRenderableBlocks, markErroredToolBlocks } from '../utils/chatMessageRender'
 import { isLiveStreamBlock, isActiveStreamBlock } from '../utils/chat-attach'
 import { resolveMediaUrl } from '../utils/media-url'
 import type { PendingItem, PendingSendMode } from '../utils/pending-queue'
@@ -636,11 +636,11 @@ export function useChatMessages(state: ChatStateShape) {
 
             // 1.2 处理普通消息 (User / Assistant)
             const convertedBlocks = convertToBlocks(msg.content)
-            // 中断签名（用户停止 / 扩展设计内中断如在线压缩前的 abort）：有意中断而非故障。
+            // 中断签名（stopReason === 'aborted'，用户停止 / 扩展设计内中断如在线压缩前的 abort）：有意中断而非故障。
             // 空内容 → 完全不渲染（压缩窗口由瞬态压缩行接管展示；ensureRenderableBlocks
             // 的空 assistant 保锚点逻辑会复活它，必须在锚点复活前拦截）；
             // 半截内容 → 保留内容但不加任何错误块/中断标记（用户停止有自己的按钮态反馈）
-            const msgAborted = msg.role === 'assistant' && isAbortErrorMessage(msg.errorMessage)
+            const msgAborted = msg.role === 'assistant' && msg.stopReason === 'aborted'
             if (msgAborted && convertedBlocks.length === 0) continue
 
             const blocks: DisplayBlock[] = ensureRenderableBlocks(
@@ -651,18 +651,15 @@ export function useChatMessages(state: ChatStateShape) {
                 convertedBlocks,
             )
 
-            // 顶级错误信息处理（真错误保持红色错误块；abort 签名不进错误分支）
-            if (msg.errorMessage) {
-                if (!msgAborted) {
-                    // 消息级错误时其中的 toolCall 从未执行（不会有 toolResult），
-                    // 先标成 error 态，避免渲染成永远转圈的 calling 卡
-                    markErroredToolBlocks(blocks, msg.errorMessage)
-                    blocks.push({ type: 'error', error: msg.errorMessage })
-                } else {
-                    // 半截内容被中断：未执行的 toolCall 永远等不到结果，仅标终态
-                    // 防永久转圈（工具卡内如实显示中断原因），不加气泡级错误块
-                    markErroredToolBlocks(blocks, msg.errorMessage)
-                }
+            // 顶级错误信息处理（真错误保持红色错误块；aborted 不加气泡级错误块，
+            // 但无论是否携带 errorMessage 都必须收敛未执行的 toolCall 防永久转圈）
+            if (msgAborted) {
+                markErroredToolBlocks(blocks, msg.errorMessage || 'Aborted')
+            } else if (msg.errorMessage) {
+                // 消息级错误时其中的 toolCall 从未执行（不会有 toolResult），
+                // 先标成 error 态，避免渲染成永远转圈的 calling 卡
+                markErroredToolBlocks(blocks, msg.errorMessage)
+                blocks.push({ type: 'error', error: msg.errorMessage })
             }
 
             if (blocks.length > 0) {

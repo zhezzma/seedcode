@@ -1295,3 +1295,40 @@ test('clearStatusView 清空 status 视图，并作废在飞 loadStatus 的迟�
     assert.equal(git.status.value, null, '被 clearStatusView 作废的迟到响应不得落地')
     assert.equal(git.statusRepo, null)
 })
+
+test('loadStatus 失败时暴露 statusErrorCode，reset 与 clearStatusView 同步清零', async () => {
+    await setupSettings()
+    globalThis.fetch = (async () =>
+        new Response(
+            JSON.stringify({ ok: false, error: 'Repo missing', errorCode: 'not_a_git_repo' }),
+            { status: 400, headers: { 'content-type': 'application/json' } },
+        )) as any
+
+    const { useWorkspaceGit } = await import('../src/composables/useWorkspaceGit.ts')
+    const git = useWorkspaceGit()
+    git.reset()
+    git.ensureAgent('coder')
+
+    const ok = await git.loadStatus('coder', 'deleted-repo')
+    assert.equal(ok, false)
+    assert.equal(git.statusError.value, 'Repo missing')
+    assert.equal(git.statusErrorCode.value, 'not_a_git_repo')
+
+    git.clearStatusView()
+    assert.equal(git.statusError.value, null)
+    assert.equal(git.statusErrorCode.value, null)
+
+    await git.loadStatus('coder', 'deleted-repo')
+    assert.equal(git.statusErrorCode.value, 'not_a_git_repo')
+
+    git.reset()
+    assert.equal(git.statusError.value, null)
+    assert.equal(git.statusErrorCode.value, null)
+
+    // 无 errorCode 的瞬态错误：statusErrorCode 为 null
+    globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ ok: false, error: 'Internal error' }), { status: 500 })) as any
+    await git.loadStatus('coder', 'r1')
+    assert.equal(git.statusError.value, 'Internal error')
+    assert.equal(git.statusErrorCode.value, null)
+})

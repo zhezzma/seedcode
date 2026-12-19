@@ -16,7 +16,7 @@
  * - done -> { message: string }
  */
 
-import { getApiUrl, getAuthToken } from './api-client'
+import { ApiError, getApiUrl, getAuthToken } from './api-client'
 import type { PromptAttachmentRef, PromptImageBlock } from '../utils/prompt-images'
 
 export type { PromptAttachmentRef, PromptImageBlock }
@@ -156,16 +156,24 @@ async function fetchSSE(
 
         if (!response.ok) {
             let errorMessage = `HTTP ${response.status}`
+            let errorCode: string | undefined
             try {
                 const text = await response.text()
                 const parsed = JSON.parse(text)
-                // 服务端 fail() 信封是 { ok:false, error }（response.ts）
+                // 服务端 fail() 信封是 { ok:false, error, errorCode? }（response.ts）
                 const detail = parsed?.error
                 if (detail) errorMessage = String(detail)
-            } catch {
+                if (typeof parsed?.errorCode === 'string' && parsed.errorCode) {
+                    errorCode = parsed.errorCode
+                }
+            } catch (e) {
+                // 非 2xx 读体期间用户 abort：response.text() 同样遵循 signal，抛出的
+                // AbortError 必须原样上抛交外层静默判定——在此吞掉会误转为 ApiError
+                // ('HTTP <status>')，让正常中止多弹一个错误 toast
+                if (e instanceof Error && e.name === 'AbortError') throw e
                 // ignore
             }
-            throw new Error(errorMessage)
+            throw new ApiError(errorMessage, response.status, errorCode)
         }
 
         // 响应头已到且状态 2xx：对重写类端点，服务端 handler 已完成流前状态变更

@@ -16,25 +16,28 @@ const label = computed(() => resolveString(props.comp.label))
 const variant = computed(() => props.comp.variant || 'mutuallyExclusive')
 const displayStyle = computed(() => props.comp.displayStyle || 'checkbox')
 const filterable = computed(() => props.comp.filterable || false)
+/** 选项数组 → 严格 { label, value }[]：仅对象项合法，null / 原始值项（异常数据）过滤掉，
+ *  不在 computed 内直接解引用抛 TypeError 炸渲染；合法项的解析行为不变 */
+function toOptions(items: unknown[]): { label: string; value: string }[] {
+  return items
+    .map((item: any) => {
+      if (!item || typeof item !== 'object') return null
+      return { label: resolveString(item.label), value: item.value }
+    })
+    .filter((item: { label: string; value: string } | null): item is { label: string; value: string } => item !== null)
+}
+
 const options = computed(() => {
   const raw = props.comp.options
   // 静态选项数组（官方 catalog 形态）
   if (Array.isArray(raw)) {
-    return raw.map((opt: any) => ({
-      label: resolveString(opt.label),
-      value: opt.value,
-    }))
+    return toOptions(raw)
   }
-  // 私有 catalog 扩展：options 可绑定数据模型路径（级联动态选项）。
-  // 解析结果兼容 {label, value}[] 与 string[] 两种形态，string 项 label==value。
+  // 私有 catalog 扩展：options 可绑定数据模型路径（级联动态选项），统一为 { label, value }[] 对象数组。
   if (raw && typeof raw === 'object' && 'path' in raw) {
     const items = getByPath(dataModelRef.value ?? {}, (raw as { path: string }).path)
     if (!Array.isArray(items)) return []
-    return items.map((item: any) => {
-      if (typeof item === 'string') return { label: item, value: item }
-      if (item && typeof item === 'object') return { label: resolveString(item.label), value: item.value }
-      return { label: String(item), value: String(item) }
-    })
+    return toOptions(items)
   }
   // 非法形态（缺省/非数组非 path 对象）：告警并按空选项处理，不炸渲染
   if (raw !== undefined && raw !== null) {

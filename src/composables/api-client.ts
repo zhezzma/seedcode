@@ -13,10 +13,12 @@ import { isLocalServerBooting, waitForLocalServerReady } from './local-server'
 
 export class ApiError extends Error {
     code: number
-    constructor(message: string, code: number) {
+    readonly errorCode?: string
+    constructor(message: string, code: number, errorCode?: string) {
         super(message)
         this.name = 'ApiError'
         this.code = code
+        this.errorCode = errorCode
     }
 }
 
@@ -93,28 +95,42 @@ async function fetchWithToast(url: string, init: RequestInit, silent = false): P
 async function handleResponse<T>(response: Response, silent = false): Promise<T> {
     if (!response.ok) {
         let errorMessage = `HTTP ${response.status}`
+        let errorCode: string | undefined
         try {
             const body = await response.json()
             if (body?.error) errorMessage = body.error
+            if (typeof body?.errorCode === 'string' && body.errorCode) {
+                errorCode = body.errorCode
+            }
         } catch {
             // ignore parse errors
         }
-        const err = new ApiError(errorMessage, response.status)
+        const err = new ApiError(errorMessage, response.status, errorCode)
         if (!silent && !SILENT_CODES.has(response.status)) {
             useToast().error(errorMessage, 5000)
         }
         throw err
     }
     const body = await response.json()
-    if (body.ok === false) {
-        const err = new ApiError(body.error || 'Unknown error', body.code || 500)
-        if (!silent) {
-            useToast().error(body.error || 'Unknown error', 5000)
-        }
-        throw err
+    // 严格信封：必须是对象且 ok === true，否则一律按错误处理（非对象 / ok !== true 不得回退返回裸 body）。
+    // payload 允许缺省：{ ok: true } 是无返回值端点的合法空载荷，解包为 undefined 而非报错。
+    if (body && typeof body === 'object' && body.ok === true) {
+        return body.payload as T
     }
-    if (body.payload !== undefined) return body.payload
-    return body
+    const errorMessage = (body && typeof body === 'object' && typeof body.error === 'string' && body.error)
+        ? body.error
+        : 'Invalid API response envelope'
+    const errorCode = (body && typeof body === 'object' && typeof body.errorCode === 'string' && body.errorCode)
+        ? body.errorCode
+        : undefined
+    const statusCode = (body && typeof body === 'object' && typeof body.code === 'number')
+        ? body.code
+        : 500
+    const err = new ApiError(errorMessage, statusCode, errorCode)
+    if (!silent) {
+        useToast().error(errorMessage, 5000)
+    }
+    throw err
 }
 
 // ==================== Public API ====================

@@ -598,7 +598,7 @@ const extBlockViewMap = computed(() => {
                     <ExtensionViewHost
                         v-else-if="block.type === 'ext-block' && block.extCustomType && extBlockViewMap.has(block.extCustomType)"
                         :entry="extBlockViewMap.get(block.extCustomType)"
-                        :view-props="{ customType: block.extCustomType, data: block.extPayload, content: block.extPayload, entryId: message.entryId, isLastMessage }"
+                        :view-props="{ customType: block.extCustomType, data: block.extPayload, entryId: message.entryId, isLastMessage }"
                     />
                     <div v-else-if="block.type === 'unknown'" class="alert alert-warning text-xs p-2 my-1">
                         <svg xmlns="http://www.w3.org/2000/svg" class="stroke-current shrink-0 h-4 w-4" fill="none"

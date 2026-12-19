@@ -11,12 +11,14 @@
 import { useUiSettingsStore } from '../stores/setting.ts'
 import { saveUrlToSystemFile } from '../utils/fileDownload.ts'
 
-class WorkspaceApiError extends Error {
+export class WorkspaceApiError extends Error {
     code: number
-    constructor(message: string, code: number) {
+    readonly errorCode?: string
+    constructor(message: string, code: number, errorCode?: string) {
         super(message)
         this.name = 'WorkspaceApiError'
         this.code = code
+        this.errorCode = errorCode
     }
 }
 
@@ -71,18 +73,32 @@ async function wsDelete<T>(path: string): Promise<T> {
 async function assertOk(response: Response): Promise<void> {
     if (response.ok) return
     let msg = `HTTP ${response.status}`
+    let errorCode: string | undefined
     try {
         const body = await response.json()
         if (body?.error) msg = body.error
+        if (typeof body?.errorCode === 'string' && body.errorCode) {
+            errorCode = body.errorCode
+        }
     } catch { /* 非 JSON / 二进制错误体，保留 HTTP 状态文案 */ }
-    throw new WorkspaceApiError(msg, response.status)
+    throw new WorkspaceApiError(msg, response.status, errorCode)
 }
 
 async function readResponse<T>(response: Response): Promise<T> {
     await assertOk(response)
     const body = await response.json()
-    if (body.ok === false) {
-        throw new WorkspaceApiError(body.error || 'Unknown error', body.code || 500)
+    // 严格信封：非对象 / ok !== true 一律抛错；payload 允许缺省（{ ok: true } = 合法空载荷 → undefined）
+    if (!body || typeof body !== 'object' || body.ok !== true) {
+        const msg = (body && typeof body === 'object' && typeof body.error === 'string' && body.error)
+            ? body.error
+            : 'Invalid API response envelope'
+        const code = (body && typeof body === 'object' && typeof body.code === 'number')
+            ? body.code
+            : 500
+        const errorCode = (body && typeof body === 'object' && typeof body.errorCode === 'string' && body.errorCode)
+            ? body.errorCode
+            : undefined
+        throw new WorkspaceApiError(msg, code, errorCode)
     }
     return body.payload as T
 }

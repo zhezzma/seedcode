@@ -18,7 +18,6 @@ import {
 } from '../utils/attachment-markers'
 import { blocksTextSignature, hasAssistantTextContent, hasAssistantToolCalls, solidifyAssistantContent } from '../utils/chat-solidify'
 import { findToolBlockInMessages } from '../utils/tool-event-target'
-import { isAbortErrorMessage } from '../utils/chatMessageRender'
 import { type KnownApi } from './useModelsState'
 import { useToast } from './useToast'
 import { clearSurfacesExceptPrefix } from './useA2UISurfaces'
@@ -49,6 +48,7 @@ export interface ChatMessage {
     model?: string
     provider?: string
     api?: KnownApi | (string & {})
+    stopReason?: string
     errorMessage?: string
     toolCallId?: string
     isError?: boolean
@@ -722,26 +722,45 @@ const sendMessage = async (message?: string, attachments?: ChatAttachment[], ses
         existingSSE.abort()
     }
 
+    // 流活动门闩（与 beginBranchRewriteSSE 的 sawStreamEvent 同构）：onError 不只在
+    // 「HTTP 级失败、流未建立」时触发——2xx 建流、收到过流事件之后的中途断网/服务重启
+    // 同样落到这里，但此时乐观 user 消息已被服务端持久化，回滚会误删已落盘的气泡，
+    // 且半截流无人追平。见过流事件：只重置流状态并重挂 attach 以 message_state 对齐
+    // 服务端真实状态；未见流事件：维持「回滚末条无 entryId 的 user 消息」的现有口径
+    let sawStreamEvent = false
+
     const sse = startChatSSE(
         sessionId,
         body,
         (event) => {
+            sawStreamEvent = true
             handleSSEEvent(event.event, event.data, targetKey)
         },
         (error) => {
-            // HTTP 级失败（网络断开/服务重启/双窗口并发首发 409）：流未建立，乐观 user
-            // 消息从未被持久化——按 case 'error' 同规则回滚末条无 entryId 的 user 消息并
-            // toast，否则幻影气泡残留至下次 done 全量刷新（与流内 error 路径口径一致）
+            // 未见流事件 = HTTP 级失败（网络断开/服务重启/双窗口并发首发 409）：流未建立，
+            // 乐观 user 消息从未被持久化——按 case 'error' 同规则回滚末条无 entryId 的 user
+            // 消息并 toast，否则幻影气泡残留至下次 done 全量刷新（与流内 error 路径口径一致）
             clearDeltaBuffer(targetKey)
             resetStreamState(sessionData)
-            const msgs = sessionData.chatMessages
-            if (msgs.length > 0) {
-                const lastMsg = msgs[msgs.length - 1]
-                if (lastMsg.role === 'user' && !lastMsg.entryId) {
-                    sessionData.chatMessages = msgs.slice(0, -1)
+            if (sawStreamEvent) {
+                // 先让出注册表坑位再 attach：此刻旧连接尚未 done（cleanup 未执行），
+                // sseConnections 仍持有本连接，attachToSessionIfNeeded 会按「已有活跃
+                // 连接」跳过。摘除后旧 done 兑现时 cleanup 命中身份校验安全早退
+                // （clearDeltaBuffer / resetStreamState 已在上方完成）
+                if (sseConnections.get(targetKey) === sse) {
+                    sseConnections.delete(targetKey)
+                }
+                attachToSessionIfNeeded(targetKey)
+            } else {
+                const msgs = sessionData.chatMessages
+                if (msgs.length > 0) {
+                    const lastMsg = msgs[msgs.length - 1]
+                    if (lastMsg.role === 'user' && !lastMsg.entryId) {
+                        sessionData.chatMessages = msgs.slice(0, -1)
+                    }
                 }
             }
-            useToast().error(error.message, 5000)
+            useToast().error(localizeCompactError(error.message, (error as { errorCode?: string })?.errorCode), 5000)
         }
     )
 
@@ -814,11 +833,10 @@ const handleCommandDelta = (data: any, targetKey: string) => {
     }
 }
 
-/** 压缩失败文案本地化：服务端固定英文原文（Nothing to compact / Already compacted）。
- * 未命中映射返回原文，保留真实错误信息 */
-const localizeCompactError = (raw: string): string => {
-    if (/nothing to compact/i.test(raw)) return (i18n.global as any).t('chat.compactNothingToDo')
-    if (/already compacted/i.test(raw)) return (i18n.global as any).t('chat.compactAlreadyDone')
+/** 压缩失败文案本地化：按后端结构化 errorCode 映射 i18n 键；未命中返回原文，保留真实错误信息 */
+const localizeCompactError = (raw: string, errorCode?: string): string => {
+    if (errorCode === 'nothing_to_compact') return (i18n.global as any).t('chat.compactNothingToDo')
+    if (errorCode === 'already_compacted') return (i18n.global as any).t('chat.compactAlreadyDone')
     return raw
 }
 /** settled 刷新并发合流（trailing-edge，v7.4.3 评审 C-I1）：同一会话在飞时
@@ -1132,7 +1150,10 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
             // 历史两路径同规则，不会出现流式无错、done 刷新后变红色错误的分叉
             const endMsg = data?.message
             const rawError = endMsg?.role === 'assistant' ? endMsg?.errorMessage : undefined
-            const aborted = isAbortErrorMessage(rawError)
+            const rawStopReason = endMsg?.role === 'assistant' && typeof endMsg?.stopReason === 'string'
+                ? endMsg.stopReason
+                : undefined
+            const aborted = rawStopReason === 'aborted'
             const hasError = !!rawError && !aborted
 
             if (stream.length > 0 || hasError || hasAssistantTextContent(endMsg) || hasAssistantToolCalls(endMsg)) {
@@ -1172,6 +1193,9 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
                         provider: endMsg?.provider,
                         api: endMsg?.api,
                         ...(endMsg?.sender ? { sender: endMsg.sender } : {}),
+                    }
+                    if (rawStopReason) {
+                        msg.stopReason = rawStopReason
                     }
                     if (rawError) {
                         msg.errorMessage = rawError
@@ -1254,8 +1278,8 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
                     sessionData.chatMessages = msgs.slice(0, -1)
                 }
             }
-            // 显示错误提示（压缩类固定英文文案本地化，避免中文 UI 裸英 toast）
-            const errorMsg = localizeCompactError(data?.error || 'Unknown error')
+            // 显示错误提示（按后端结构化 errorCode 本地化压缩类跳过文案）
+            const errorMsg = localizeCompactError(data?.error || 'Unknown error', data?.errorCode)
             useToast().error(errorMsg, 5000)
             break
         }

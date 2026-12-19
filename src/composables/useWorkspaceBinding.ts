@@ -1,5 +1,5 @@
 import { computed, getCurrentScope, onScopeDispose, ref } from "vue";
-import { apiGet } from "./api-client";
+import { ApiError, apiGet } from "./api-client";
 
 export interface WorkspaceResolvePayload {
     resolved: { path: string; basename: string; isGit: boolean };
@@ -11,9 +11,39 @@ export interface WorkspaceResolvePayload {
     warnings: string[];
 }
 
-export type WorkspacePathError = "not_exists" | "not_dir" | "forbidden_data_dir" | "invalid" | "network";
+/**
+ * 校验失败分类：
+ * - not_exists / not_dir / invalid：服务端明确返回的路径错误码；
+ * - server：服务端可达但处理失败（500、未知 errorCode、非法信封等），与路径本身无关；
+ * - network：请求根本没到业务处理（断网/DNS/CORS/abort，或 0 / 502 / 503 / 504 网关断连）。
+ */
+export type WorkspacePathError = "not_exists" | "not_dir" | "invalid" | "server" | "network";
 
-const ERROR_CODES: WorkspacePathError[] = ["not_exists", "not_dir", "forbidden_data_dir", "invalid"];
+type WorkspacePathErrorCode = Exclude<WorkspacePathError, "server" | "network">;
+
+const WORKSPACE_PATH_ERROR_CODES = new Set<WorkspacePathErrorCode>([
+    "not_exists",
+    "not_dir",
+    "invalid",
+]);
+
+/** 网关/连接层状态：0 = 请求未发出（如 apiBaseUrl 未配置），502/503/504 = 反代/网关上游不可达。 */
+const GATEWAY_STATUS_CODES = new Set([0, 502, 503, 504]);
+
+/**
+ * 校验异常 → WorkspacePathError。
+ * 非 ApiError（fetch 原生 TypeError / abort 等）= 真正的网络失败；
+ * ApiError 先按已知 errorCode 精确映射，再按网关断连状态码归 network，其余（500、未知 errorCode 等）归 server。
+ */
+export function toWorkspacePathError(e: unknown): WorkspacePathError {
+    if (!(e instanceof ApiError)) return "network";
+    const code = e.errorCode;
+    if (code && WORKSPACE_PATH_ERROR_CODES.has(code as WorkspacePathErrorCode)) {
+        return code as WorkspacePathErrorCode;
+    }
+    if (GATEWAY_STATUS_CODES.has(e.code)) return "network";
+    return "server";
+}
 
 /**
  * 工作区绑定校验状态机（spec §5.1）。
@@ -52,8 +82,7 @@ export function useWorkspaceBinding(options?: {
             error.value = null;
         } catch (e) {
             if (mine === seq) {
-                const msg = e instanceof Error ? e.message : String(e);
-                error.value = ERROR_CODES.find((c) => msg.includes(`[${c}]`)) ?? "network";
+                error.value = toWorkspacePathError(e);
                 result.value = null;
             }
         } finally {

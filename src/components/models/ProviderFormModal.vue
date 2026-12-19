@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, reactive, computed, watch } from 'vue'
-import { KnownApi, useModelsState, OAuthProviders, OpenAICompletionsCompat, AnthropicMessagesCompat, OpenAIResponsesCompat } from '../../composables/useModelsState'
+import { useModelsState, type KnownApi, type OpenAICompletionsCompat, type AnthropicMessagesCompat, type OpenAIResponsesCompat } from '../../composables/useModelsState'
 import { useToast } from '../../composables/useToast'
 import { useI18n } from 'vue-i18n'
 import { EyeIcon, EyeSlashIcon } from '@heroicons/vue/24/outline'
@@ -12,7 +12,8 @@ const props = defineProps<{
     initialData?: {
         id: string
         baseUrl: string
-        type?: 'api_key' | 'oauth' | 'none'
+        authMode?: 'none' | 'apiKey' | 'oauth'
+        supportsOAuth?: boolean
         api: KnownApi
         apiKey?: string
         headers?: Record<string, string>
@@ -34,15 +35,14 @@ const { saveProvider } = useModelsState()
 const formData = reactive({
     id: '',
     baseUrl: '',
-    // none = 无鉴权自定义网关（服务端 authMode: "none"，keyless）：不发 apiKey，
-    // 服务端 GET 对 keyless 自定义 provider 派生 type: "none" 供回填。
-    type: 'api_key' as 'api_key' | 'oauth' | 'none',
+    // none = 无鉴权自定义网关（服务端 authMode: "none"，keyless）：不发 apiKey
+    authMode: 'apiKey' as 'apiKey' | 'oauth' | 'none',
     apiKey: '',
     api: 'openai-completions' as KnownApi,
     headers: '',
     compat: {} as Record<string, unknown>,
 })
-const isKeyless = computed(() => formData.type === 'none')
+const isKeyless = computed(() => formData.authMode === 'none')
 const showApiKey = ref(false)
 const isSubmitting = ref(false)
 const hasAttemptedSubmit = ref(false)
@@ -159,10 +159,10 @@ watch(() => props.show, (newVal) => {
         if (props.mode === 'edit' && props.initialData) {
             formData.id = props.initialData.id
             formData.baseUrl = props.initialData.baseUrl
-            // 内置 provider 正常不会出现 none（服务端手改 overlay 的边缘态）：回落 api_key，
+            // 内置 provider 正常不会出现 none（服务端手改 overlay 的边缘态）：回落 apiKey，
             // 避免下拉无该选项时显示空白
-            const initialType = props.initialData.type === 'none' && !props.custom ? 'api_key' : props.initialData.type
-            formData.type = initialType || (OAuthProviders.includes(props.initialData.id) ? 'oauth' : 'api_key')
+            const initialAuthMode = props.initialData.authMode === 'none' && !props.custom ? 'apiKey' : props.initialData.authMode
+            formData.authMode = initialAuthMode || (props.initialData.supportsOAuth ? 'oauth' : 'apiKey')
             formData.api = props.initialData.api as KnownApi
             formData.apiKey = props.initialData.apiKey || ''
             formData.headers = props.initialData.headers ? JSON.stringify(props.initialData.headers, null, 2) : ''
@@ -175,7 +175,7 @@ watch(() => props.show, (newVal) => {
             // Reset for add
             formData.id = ''
             formData.baseUrl = ''
-            formData.type = 'api_key'
+            formData.authMode = 'apiKey'
             formData.apiKey = ''
             formData.api = 'openai-completions'
             formData.headers = ''
@@ -204,7 +204,7 @@ const validationErrors = computed(() => {
         errors.id = t('provider.validation.idRequired')
     }
     // 非 OAuth 时，baseUrl 必填；apiKey 允许留空以支持无密钥或后续补填的提供商。
-    if (formData.type !== 'oauth' && (props.custom || props.mode === 'add') && !formData.baseUrl.trim()) {
+    if (formData.authMode !== 'oauth' && (props.custom || props.mode === 'add') && !formData.baseUrl.trim()) {
         errors.baseUrl = t('provider.validation.baseUrlRequired')
     }
     if (headersError.value) {
@@ -244,7 +244,7 @@ const handleSubmit = async () => {
             parsedHeaders = JSON.parse(formData.headers)
         }
 
-        const shouldSendApiKey = formData.type !== 'none'
+        const shouldSendApiKey = formData.authMode !== 'none'
             && (!!formData.apiKey.trim() || props.mode === 'add' || props.initialData?.apiKey !== undefined)
 
         // compat 只保留当前 api 类型下的字段，避免切换 api 后残留无关项；
@@ -263,18 +263,16 @@ const handleSubmit = async () => {
             if (allowedNames.has(k)) compat[k] = v
         }
 
-        // 自定义/新增 provider：显式声明 authMode（none / apiKey），不给服务端留下
-        // 「空 apiKey 隐式归 none」的猜测空间（用户选 API Key 但暂不填 key = 未配置，
-        // 不再被静默转成 keyless 可用网关）；内置 provider 不发 authMode（服务端 400 拒绝）。
+        // 自定义/新增 provider：显式声明 authMode（none / apiKey）；内置 provider 在发送 apiKey 时
+        // 透传 authMode（apiKey / oauth），不发 none（服务端 400 拒绝）。
         const isCustomProviderForm = props.custom || props.mode === 'add'
         const explicitAuthMode = isCustomProviderForm
-            ? (formData.type === 'none' ? 'none' as const : formData.type === 'api_key' ? 'apiKey' as const : undefined)
-            : undefined
+            ? formData.authMode
+            : (formData.authMode === 'oauth' && !shouldSendApiKey ? undefined : formData.authMode)
 
         await saveProvider({
             id: formData.id,
             baseUrl: formData.baseUrl,
-            type: formData.type,
             authMode: explicitAuthMode,
             apiKey: shouldSendApiKey ? formData.apiKey : undefined,
             api: formData.api,
@@ -309,7 +307,7 @@ const handleSubmit = async () => {
 
                 <div class="form-control ">
                     <label class="label"><span class="label-text">{{ $t('provider.baseUrl') }}
-                        <span v-if="formData.type !== 'oauth'" class="text-error">*</span>
+                        <span v-if="formData.authMode !== 'oauth'" class="text-error">*</span>
                     </span></label>
                     <input v-model="formData.baseUrl" type="text" placeholder="https://...com/v1"
                         class="input input-bordered w-full" :disabled="isReadonly"
@@ -334,15 +332,15 @@ const handleSubmit = async () => {
 
                 <div class="form-control">
                     <label class="label"><span class="label-text">{{ $t('provider.authType') }}</span></label>
-                    <select v-model="formData.type" class="select select-bordered w-full">
-                        <option value="api_key">{{ $t('provider.authTypeApiKey') }}</option>
-                        <option value="oauth">{{ $t('provider.authTypeOAuth') }}</option>
+                    <select v-model="formData.authMode" class="select select-bordered w-full">
+                        <option value="apiKey">{{ $t('provider.authTypeApiKey') }}</option>
+                        <option v-if="mode === 'edit' && (initialData?.supportsOAuth || initialData?.authMode === 'oauth')" value="oauth">{{ $t('provider.authTypeOAuth') }}</option>
                         <!-- none = 无鉴权网关（keyless）：服务端 authMode: "none" -->
                         <option v-if="custom || mode === 'add'" value="none">{{ $t('provider.authTypeNone') }}</option>
                     </select>
                 </div>
 
-                <!-- 无鉴权网关没有密钥；apiKey 输入框仅 api_key / oauth 模式展示 -->
+                <!-- 无鉴权网关没有密钥；apiKey 输入框仅 apiKey / oauth 模式展示 -->
                 <div v-if="!isKeyless" class="form-control">
                     <label class="label"><span class="label-text">{{ $t('settings.apiKey') }}</span></label>
                     <div class="join w-full">

@@ -6,8 +6,6 @@
  * （{ servers } / { tools, state }），不是裸数组。
  */
 
-import { sha256Hex } from './sha256.ts'
-
 export type McpTransportKind = 'stdio' | 'http'
 
 /**
@@ -117,8 +115,13 @@ export interface McpServerItem {
     updatedAt: string
 }
 
-/** 编辑弹窗表单模型。extraTransport 承载 UI 不认识的传输字段，避免
- *  「编辑保存静默丢失手写配置」——原样合回，见 formToPayload。 */
+/** GET /api/mcp/servers/:id/tools 单条工具契约（服务端附加权威 registeredName）。 */
+export interface McpToolInfo {
+    name: string
+    registeredName: string
+    description?: string
+}
+
 /** http 传输的鉴权方式：无 / 静态 API Key（Authorization 等 header）/ OAuth 2.1。 */
 export type McpAuthMode = 'none' | 'apiKey' | 'oauth'
 
@@ -185,48 +188,9 @@ export interface McpServerForm {
     reconnectMaxRetries: string
     /** JSON-RPC 请求超时毫秒（顶层字段，两种传输通用；空 = 不下发）。 */
     requestTimeoutMs: string
-    extraTransport: Record<string, unknown>
 }
 
 export const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
-
-// ── MCP 工具注册名（与服务端上游 pi-mcp createMcpToolName 逐位一致）──────
-// 1.5.2 升级：服务端改用上游 createMcpToolName（mcp__<server>__<tool>，
-// 非 [A-Za-z0-9_] 一律清洗为 _（含 -），>64 字符或撞名加 sha256 前 8 位 hex
-// 后缀）。此处同步复刻（复用同步 sha256Hex——浏览器无 node:crypto，
-// crypto.subtle 是异步而模板同步调用）；期望值由服务端上游生成钉进测试。
-
-/** MCP 工具在 agent 工具目录中的真实名字（UI 展示用，与服务端注册名一致）：
- *  `mcp__<server>__<tool>` 清洗后 ≤64 且未被占用直用；否则截断 + `_` +
- *  sha256(`${server}\0${tool}`) 前 8 位 hex 后缀（上游 Codex 同款）。 */
-export function createMcpToolName(
-    serverId: string,
-    toolName: string,
-    isTaken: (name: string) => boolean = () => false,
-): string {
-    const name = `mcp__${serverId}__${toolName}`.replace(/[^A-Za-z0-9_]/g, '_')
-    if (name.length <= 64 && !isTaken(name)) return name
-    const hash = sha256Hex(`${serverId}\0${toolName}`).slice(0, 8)
-    return `${name.slice(0, 64 - hash.length - 1)}_${hash}`
-}
-
-/** 一个 server 的工具名列表 → 注册名映射（工具抽屉展示用）。同 server 内撞名
- *  （如 a-b 与 a_b 清洗后同名）按服务端装配同序走 hash 后缀；跨 server 撞名
- *  取决于 agent 可见集（服务端装配时全局 taken），管理页不可知——展示用途足够。 */
-export function mcpToolNames(serverId: string, toolNames: string[]): Map<string, string> {
-    const taken = new Set<string>()
-    const result = new Map<string, string>()
-    for (const tool of toolNames) {
-        const name = createMcpToolName(serverId, tool, (candidate) => taken.has(candidate))
-        taken.add(name)
-        result.set(tool, name)
-    }
-    return result
-}
-
-/** UI 认识的传输键（之外的字段进 extraTransport 透传）。 */
-const KNOWN_STDIO_KEYS = new Set(['type', 'command', 'args', 'cwd', 'env', 'inheritEnv', 'maxMessageBytes', 'maxStderrBytes', 'closeTimeoutMs'])
-const KNOWN_HTTP_KEYS = new Set(['type', 'url', 'headers', 'auth', 'maxMessageBytes', 'openGetStream', 'reconnect'])
 
 /** URL.hostname 对 IPv6 返回带方括号形态（[::1]）——归一后判定 loopback（与服务端 isLoopbackHostname 同规）。 */
 function isLoopbackHostname(hostname: string): boolean {
@@ -278,7 +242,6 @@ export function emptyForm(): McpServerForm {
         reconnectMaxDelayMs: '',
         reconnectMaxRetries: '',
         requestTimeoutMs: '',
-        extraTransport: {},
     }
 }
 
@@ -300,10 +263,6 @@ export function formFromItem(item: McpServerItem): McpServerForm {
         requestTimeoutMs: numToText(item.requestTimeoutMs),
     }
     if (item.transport.type === 'stdio') {
-        const extra: Record<string, unknown> = {}
-        for (const [key, value] of Object.entries(item.transport)) {
-            if (!KNOWN_STDIO_KEYS.has(key)) extra[key] = value
-        }
         return {
             ...base,
             ...common,
@@ -317,12 +276,7 @@ export function formFromItem(item: McpServerItem): McpServerForm {
             maxMessageBytes: numToText(item.transport.maxMessageBytes),
             maxStderrBytes: numToText(item.transport.maxStderrBytes),
             closeTimeoutMs: numToText(item.transport.closeTimeoutMs),
-            extraTransport: extra,
         }
-    }
-    const extra: Record<string, unknown> = {}
-    for (const [key, value] of Object.entries(item.transport)) {
-        if (!KNOWN_HTTP_KEYS.has(key)) extra[key] = value
     }
     // headers → 鉴权表单：有 auth 字段 = OAuth；有 headers = API Key（首个 header
     // 为主鉴权头，如 Authorization，其余进自定义列表）
@@ -360,11 +314,10 @@ export function formFromItem(item: McpServerItem): McpServerForm {
         authServerMetadataUrl: auth?.authServerMetadataUrl ?? '',
         resourceMetadataUrl: auth?.resourceMetadataUrl ?? '',
         skipIssuerValidation: auth?.skipIssuerValidation === true,
-        extraTransport: extra,
     }
 }
 
-/** 表单 → 服务端 wire 格式（extraTransport 原样合回，保护手写高级字段）。 */
+/** 表单 → 服务端 wire 格式。 */
 export function formToPayload(form: McpServerForm): Record<string, unknown> {
     let transport: Record<string, unknown>
     if (form.transportKind === 'stdio') {
@@ -472,7 +425,7 @@ export function formToPayload(form: McpServerForm): Record<string, unknown> {
         // 请求超时：空 = null（显式清除，回落服务端缺省——对齐 description 空串清除；
         // 不发 undefined 是为了保住「已配置值可在 UI 里清掉」的通路）；非法值由 validateForm 提前拦
         ...(requestTimeoutMs !== '' ? { requestTimeoutMs: Number(requestTimeoutMs) } : { requestTimeoutMs: null }),
-        transport: { ...form.extraTransport, ...transport },
+        transport,
         agents: form.agentsAll ? '*' : [...form.agents],
     }
 }

@@ -199,10 +199,15 @@ const submitForm = async () => {
         // 思考等级始终提交（默认 high，对齐服务端 DEFAULT_AGENT_CONFIG），服务端解析 + 枚举校验
         data.append('defaultThinkingLevel', formData.value.defaultThinkingLevel)
 
-        // workspaceDirRaw 契约守卫：当前网关的编辑详情必含 workspaceDirRaw，此时始终
-        // append（空串 = 明确解除绑定）；仅旧网关载荷缺该字段且表单值为空（未触碰）时
-        // 不 append，避免无关编辑（改名/头像）把既有绑定静默清掉。
-        if (formData.value.workspaceDir || 'workspaceDirRaw' in (props.agentData ?? {})) {
+        // workspaceDir 按字段存在守卫提交：
+        // - 编辑态：载荷含 workspaceDirRaw 字段时始终提交（有值 = 更新绑定，空串 = 明确解除绑定）；
+        //   载荷缺该字段（旧网关）时仅在用户主动填写了非空路径时提交，避免改名/换头像等无关编辑静默清空既有绑定。
+        // - 创建态：填了才提交。
+        if (props.mode === 'edit') {
+            if ('workspaceDirRaw' in (props.agentData ?? {}) || formData.value.workspaceDir) {
+                data.append('workspaceDir', formData.value.workspaceDir || '')
+            }
+        } else if (formData.value.workspaceDir) {
             data.append('workspaceDir', formData.value.workspaceDir || '')
         }
 

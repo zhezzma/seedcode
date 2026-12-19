@@ -30,6 +30,7 @@
  */
 import { reactive, markRaw } from 'vue'
 import {
+    WorkspaceApiError,
     fetchRepos, fetchStatus, fetchLog, fetchCommitFiles,
     stageFiles as apiStage, unstageFiles as apiUnstage,
     discardFiles as apiDiscard, commitChanges as apiCommit,
@@ -48,6 +49,7 @@ interface GitState {
 
     _statusLoading: boolean
     _statusError: string | null
+    _statusErrorCode: string | null
     statusData: RepoStatus | null
     statusRepo: string | null
 
@@ -83,6 +85,7 @@ const state = reactive<GitState>({
     reposData: [],
     _statusLoading: false,
     _statusError: null,
+    _statusErrorCode: null,
     statusData: null,
     statusRepo: null,
     _commitsLoading: false,
@@ -239,6 +242,7 @@ const _methods = {
     status: { get value() { return state.statusData } },
     statusLoading: { get value() { return state._statusLoading } },
     statusError: { get value() { return state._statusError } },
+    statusErrorCode: { get value() { return state._statusErrorCode } },
 
     commits: { get value() { return state.commitsData } },
     commitsLoading: { get value() { return state._commitsLoading } },
@@ -276,6 +280,7 @@ const _methods = {
         state._reposLoading = false
         state.statusData = null
         state._statusError = null
+        state._statusErrorCode = null
         state._statusLoading = false
         state.statusRepo = null
         state.commitsData = []
@@ -339,6 +344,7 @@ const _methods = {
         statusSeq++
         state.statusData = null
         state._statusError = null
+        state._statusErrorCode = null
         state._statusLoading = false
         state.statusRepo = null
     },
@@ -349,6 +355,7 @@ const _methods = {
         const mySeq = ++statusSeq
         state._statusLoading = true
         state._statusError = null
+        state._statusErrorCode = null
         state.statusRepo = repo
         try {
             const r = await fetchStatus(agentId, repo, opts)
@@ -364,7 +371,10 @@ const _methods = {
             return false
         } catch (err: any) {
             if (myEpoch !== agentEpoch || mySeq !== statusSeq) return false
-            if (state.statusRepo === repo) state._statusError = err?.message || String(err)
+            if (state.statusRepo === repo) {
+                state._statusError = err?.message || String(err)
+                state._statusErrorCode = err instanceof WorkspaceApiError ? (err.errorCode ?? null) : null
+            }
             return false
         } finally {
             if (myEpoch === agentEpoch && mySeq === statusSeq && state.statusRepo === repo) state._statusLoading = false

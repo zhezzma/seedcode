@@ -327,3 +327,92 @@ test('EX-4: A2UIText markdown regex ignores plain exclamation, bare underscores,
     assert.equal(re.test('[link](https://example.com)'), true)
     assert.equal(re.test('- list item'), true)
 })
+
+/** 清单 7.3：A2UIChoicePicker 动态选项统一按 { label, value } 对象数组解析，移除 string[] 兼容分支 */
+test('A2UIChoicePicker parses dynamic path options strictly as { label, value } objects without string fallback', () => {
+    const pickerSrc = readFileSync(resolve('src/components/a2ui/A2UIChoicePicker.vue'), 'utf-8')
+    assert.doesNotMatch(pickerSrc, /typeof item === 'string'/)
+    assert.doesNotMatch(pickerSrc, /String\(item\)/)
+    // 严格 { label, value } 契约不变；null / 原始值项仅做空值防御后过滤（不炸 computed，不转字符串项）
+    assert.match(pickerSrc, /if \(!item \|\| typeof item !== 'object'\) return null/)
+    assert.match(pickerSrc, /\{ label: resolveString\(item\.label\), value: item\.value \}/)
+    assert.match(pickerSrc, /return toOptions\(items\)/)
+    assert.match(pickerSrc, /return toOptions\(raw\)/)
+})
+
+/** 回归（第二轮审查 #3）：严格 { label, value } 解析保留，但 null / 原始值数组项不得在 computed 内解引用抛
+ *  TypeError 炸渲染。行为级：编译真实 SFC（@vue/compiler-sfc）并 SSR 渲染，断言不抛且仅渲染合法项 */
+test('A2UIChoicePicker tolerates null / primitive items in option arrays without throwing (behavioral, compiled SFC)', async () => {
+    const { parse, compileScript } = await import('@vue/compiler-sfc')
+    const { build } = await import('esbuild')
+    const { writeFile, rm } = await import('node:fs/promises')
+    const { dirname, join } = await import('node:path')
+    const { fileURLToPath, pathToFileURL } = await import('node:url')
+    const { createSSRApp, ref } = await import('vue')
+    const { renderToString } = await import('vue/server-renderer')
+
+    const sfcPath = resolve('src/components/a2ui/A2UIChoicePicker.vue')
+    const source = readFileSync(sfcPath, 'utf-8')
+    const { descriptor, errors } = parse(source, { filename: sfcPath })
+    assert.equal(errors.length, 0, 'SFC must parse cleanly')
+    const script = compileScript(descriptor, { id: 'a2ui-choice-picker-test', inlineTemplate: true })
+
+    const bundle = await build({
+        stdin: {
+            contents: script.content,
+            loader: 'ts',
+            resolveDir: dirname(sfcPath),
+            sourcefile: 'A2UIChoicePicker.vue.ts',
+        },
+        bundle: true,
+        format: 'esm',
+        platform: 'node',
+        external: ['vue'],
+        write: false,
+        logLevel: 'silent',
+        plugins: [{
+            name: 'stub-a2ui-context',
+            setup(b: any) {
+                // useA2UIContext 是 inject(A2UI_CONTEXT_KEY)：SSR 下无 provider，换成可注入的测试上下文
+                b.onResolve({ filter: /\/context$/ }, () => ({ path: 'context', namespace: 'stub' }))
+                b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
+                    contents: 'export function useA2UIContext() { return (globalThis).__pickerCtx }',
+                    loader: 'ts',
+                }))
+            },
+        }],
+    })
+    const outfile = join(dirname(fileURLToPath(import.meta.url)), '.tmp-a2ui-choice-picker.bundle.mjs')
+    await writeFile(outfile, bundle.outputFiles[0].text, 'utf8')
+    try {
+        const Component = (await import(pathToFileURL(outfile).href)).default
+        const render = async (comp: Record<string, unknown>, items?: unknown[]) => {
+            ;(globalThis as any).__pickerCtx = {
+                dataModelRef: ref({ items }),
+                resolveString: (v: any) => (typeof v === 'string' ? v : v == null ? '' : String(v)),
+                resolveStringList: (v: any) => (Array.isArray(v) ? v : []),
+                handleDataUpdate: () => {},
+                handleAction: () => {},
+            }
+            return renderToString(createSSRApp(Component, { comp }))
+        }
+        const MALFORMED = [{ label: 'A', value: 'a' }, null, 'str', 42, undefined, { label: 'B', value: 'b' }]
+        const pick = (html: string) => (html.match(/<button[^>]*>([^<]*)<\/button>/g) || []).map((b) => b.replace(/<[^>]+>/g, ''))
+
+        // 1) 数据模型路径绑定（级联动态选项）：混入 null / 字符串 / 数字 / undefined 不抛，仅渲染合法对象项
+        const boundHtml = await render({ id: 'p1', options: { path: '/items' }, value: { path: '/sel' }, displayStyle: 'chips' }, MALFORMED)
+        assert.deepEqual(pick(boundHtml), ['A', 'B'])
+        // 2) 静态选项数组：同样的异常项同样不炸
+        const staticHtml = await render({ id: 'p2', options: MALFORMED, value: ['a'], displayStyle: 'chips' }, undefined)
+        assert.deepEqual(pick(staticHtml), ['A', 'B'])
+        // 3) 合法项解析行为不变：value 原样进入模板（chips 选中态由本地选中值 ['a'] 驱动 → A 选中、B 未选）
+        const buttons = (staticHtml.match(/<button[^>]*>[^<]*<\/button>/g) || [])
+        assert.equal(buttons.length, 2)
+        assert.match(buttons[0], /btn-primary/)
+        assert.match(buttons[0], />A<\/button>/)
+        assert.match(buttons[1], /btn-outline/)
+        assert.match(buttons[1], />B<\/button>/)
+    } finally {
+        await rm(outfile, { force: true })
+    }
+})

@@ -62,7 +62,8 @@ export function startEditSSE(sessionId, body, onEvent, onError) { return makeCon
 `,
 }
 
-function stubPluginForTest() {
+function stubPluginForTest(options?: { stubSseClient?: boolean }) {
+    const stubSseClient = options?.stubSseClient ?? true
     return {
         name: 'seedcode-test-stubs',
         setup(b: any) {
@@ -70,7 +71,9 @@ function stubPluginForTest() {
             b.onResolve({ filter: /\/i18n$/ }, (a: any) => ({ path: a.path, namespace: 'stub' }))
             b.onResolve({ filter: /\/router$/ }, (a: any) => ({ path: a.path, namespace: 'stub' }))
             b.onResolve({ filter: /notify-client$/ }, (a: any) => ({ path: a.path, namespace: 'stub' }))
-            b.onResolve({ filter: /\/sse-client$/ }, (a: any) => ({ path: a.path, namespace: 'stub' }))
+            if (stubSseClient) {
+                b.onResolve({ filter: /\/sse-client$/ }, (a: any) => ({ path: a.path, namespace: 'stub' }))
+            }
             b.onLoad({ filter: /.*/, namespace: 'stub' }, (args: any) => {
                 const key = args.path.startsWith('@tauri-apps')
                     ? 'tauri'
@@ -85,8 +88,8 @@ function stubPluginForTest() {
     }
 }
 
-/** 真实抓流/落盘条目形态（capture3.sse + jsonl 证据），见文件头注释 */
-const ABORT_MSG = { role: 'assistant', content: [], api: 'anthropic-messages', provider: 'p0', model: 'm0', stopReason: 'error', errorMessage: 'This operation was aborted', timestamp: 1789480033627 }
+/** 真实抓流/落盘条目形态（后端统一输出 stopReason: 'aborted'） */
+const ABORT_MSG = { role: 'assistant', content: [], api: 'anthropic-messages', provider: 'p0', model: 'm0', stopReason: 'aborted', timestamp: 1789480033627 }
 const HIDDEN_CUSTOM_LIVE = { role: 'custom', customType: 'sol-pi-online-context-compact', content: 'Online context compaction finished. The parent task is still active. Before continuing work, call update_plan with a fresh plan for the remaining work.', display: false, timestamp: 1789480122492 }
 /** /messages 历史路径：custom 条目被 extractMessages 序列化为 role:"assistant" + display:false */
 const HIDDEN_CUSTOM_HISTORY = { type: 'custom_message', role: 'assistant', customType: 'sol-pi-online-context-compact', content: 'Online context compaction finished. The parent task is still active.', display: false, timestamp: 3, entryId: 'e-hidden', parentEntryId: 'e-abort-1' }
@@ -109,13 +112,13 @@ const state = { s1HistoryReady: false }
     if (u.pathname === '/api/sessions/S2/info') return sess('S2')
     if (u.pathname === '/api/chat/S1/messages') {
         if (!state.s1HistoryReady) return body({ ok: true, payload: { messages: [], isStreaming: false } })
-        // done 后全量刷新：真实落盘形态——空 abort 条目 + display:false 条目 + 半截 abort + 真错误 + 正常消息
+        // done 后全量刷新：真实落盘形态——空 abort 条目 + display:false 条目 + 半截 abort（无 errorMessage 且含悬空 toolCall）+ 真错误 + 正常消息
         return body({ ok: true, payload: { messages: [
             { role: 'user', content: 'run the 8-step task', timestamp: 1, entryId: 'e-user' },
             { role: 'assistant', content: [{ type: 'text', text: 'step 1 done' }], timestamp: 2, entryId: 'e-a1', parentEntryId: 'e-user' },
-            { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'This operation was aborted', timestamp: 3, entryId: 'e-abort-1', parentEntryId: 'e-a1' },
+            { role: 'assistant', content: [], stopReason: 'aborted', timestamp: 3, entryId: 'e-abort-1', parentEntryId: 'e-a1' },
             ${'${HIDDEN_CUSTOM_HISTORY_JSON}'},
-            { role: 'assistant', content: [{ type: 'text', text: 'half-written summary before stop' }], stopReason: 'error', errorMessage: 'This operation was aborted', timestamp: 4, entryId: 'e-abort-2', parentEntryId: 'e-abort-1' },
+            { role: 'assistant', content: [{ type: 'text', text: 'half-written summary before stop' }, { type: 'toolCall', id: 'tc-hist-abort', name: 'read', arguments: { path: 'y' } }], stopReason: 'aborted', timestamp: 4, entryId: 'e-abort-2', parentEntryId: 'e-abort-1' },
             { role: 'assistant', content: [{ type: 'text', text: 'crashed mid answer' }], stopReason: 'error', errorMessage: 'API Error 500: upstream failed', timestamp: 5, entryId: 'e-err', parentEntryId: 'e-abort-2' },
             { role: 'assistant', content: [{ type: 'text', text: 'step 2 done' }], timestamp: 6, entryId: 'e-a2', parentEntryId: 'e-err' },
             // /compact 的 durable 回执（appendCommandReceipt 双写后 /messages 投影带回：
@@ -127,7 +130,7 @@ const state = { s1HistoryReady: false }
         // 冷加载：与 S1 历史同一份形态（loadChatHistory 路径独立于 done 刷新）
         return body({ ok: true, payload: { messages: [
             { role: 'user', content: 'old task', timestamp: 1, entryId: 'f-user' },
-            { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'The operation was aborted', timestamp: 2, entryId: 'f-abort', parentEntryId: 'f-user' },
+            { role: 'assistant', content: [], stopReason: 'aborted', timestamp: 2, entryId: 'f-abort', parentEntryId: 'f-user' },
             { role: 'assistant', content: [{ type: 'text', text: 'final answer' }], timestamp: 3, entryId: 'f-a1', parentEntryId: 'f-abort' },
         ], isStreaming: false } })
     }
@@ -225,7 +228,8 @@ console.log('AFTER_DONE isCompacting=' + chat.compacting + ' chatSending=' + cha
     const errs = errorBlocks(list)
     console.log('HISTORY hiddenFiltered=' + !JSON.stringify(list).includes('Online context compaction finished') + ' emptyAbortVisible=' + visibleEntryIds(list).includes('e-abort-1') + ' errorBlocks=' + errs.length + ' errorTexts=' + JSON.stringify(errs.map(b => b.error)))
     const partial = list.find(m => m.entryId === 'e-abort-2')
-    console.log('HISTORY_PARTIAL kept=' + !!partial + ' text=' + (partial ? JSON.stringify(partial.blocks.map(b => b.type)) : 'none') + ' hasErrorBlock=' + (partial ? partial.blocks.some(b => b.type === 'error') : 'n/a'))
+    const partialTool = partial ? partial.blocks.find((b: any) => b.type === 'tool') : null
+    console.log('HISTORY_PARTIAL kept=' + !!partial + ' text=' + (partial ? JSON.stringify(partial.blocks.map(b => b.type)) : 'none') + ' hasErrorBlock=' + (partial ? partial.blocks.some(b => b.type === 'error') : 'n/a') + ' toolState=' + (partialTool ? partialTool.toolState : 'missing') + ' toolError=' + (partialTool ? partialTool.toolError : 'missing'))
     const realErr = list.find(m => m.entryId === 'e-err')
     console.log('HISTORY_REALERR hasErrorBlock=' + (realErr ? realErr.blocks.some(b => b.type === 'error') : 'missing'))
     console.log('HISTORY_DUMP=' + dump(list))
@@ -237,16 +241,16 @@ emit('message_start', { type: 'message_start', message: { role: 'user', content:
 emit('message_end', { type: 'message_end', message: { role: 'user', content: 'another task', timestamp: 10 } })
 emit('message_start', { type: 'message_start', message: { role: 'assistant', content: [], timestamp: 11 } })
 emit('text_delta', { type: 'text_delta', contentIndex: 0, delta: 'partial answer' })
-// 用户停止时工具可能还在执行：stream 里留下 calling 态的 toolCall block
+// 用户停止时工具可能还在执行：stream 里留下 calling 态的 toolCall block；无 errorMessage 仅 stopReason='aborted'
 emit('tool_execution_start', { type: 'tool_execution_start', toolCallId: 'tc-dangling', toolName: 'read', args: { path: 'x' } })
-emit('message_end', { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'partial answer' }], stopReason: 'error', errorMessage: 'This operation was aborted', timestamp: 11 } })
+emit('message_end', { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'partial answer' }], stopReason: 'aborted', timestamp: 11 } })
 {
     const sd = chat.getSessionData('S1')
     const last = sd.chatMessages[sd.chatMessages.length - 1]
     const list = msgs.processedMessages.value
     const lastBubble = list[list.length - 1]
     const toolBlock = lastBubble.blocks.find((b: any) => b.type === 'tool')
-    console.log('PARTIAL_LIVE kept=' + (last && last.content && last.content[0] && last.content[0].text === 'partial answer') + ' errorMessageKept=' + (last.errorMessage === 'This operation was aborted') + ' lastBubbleBlocks=' + JSON.stringify(lastBubble.blocks.map((b: any) => b.type)) + ' lastBubbleHasError=' + lastBubble.blocks.some((b: any) => b.type === 'error') + ' danglingToolState=' + (toolBlock ? toolBlock.toolState : 'missing'))
+    console.log('PARTIAL_LIVE kept=' + (last && last.content && last.content[0] && last.content[0].text === 'partial answer') + ' stopReason=' + (last?.stopReason ?? 'none') + ' lastBubbleBlocks=' + JSON.stringify(lastBubble.blocks.map((b: any) => b.type)) + ' lastBubbleHasError=' + lastBubble.blocks.some((b: any) => b.type === 'error') + ' danglingToolState=' + (toolBlock ? toolBlock.toolState : 'missing') + ' danglingToolError=' + (toolBlock ? toolBlock.toolError : 'missing'))
 }
 emit('compaction_start', { type: 'compaction_start', reason: 'manual' })
 console.log('DISCONNECT_BEFORE isCompacting=' + chat.compacting + ' pseudoVisible=' + msgs.processedMessages.value.some((m: any) => m.id === 'context-compacting'))
@@ -293,17 +297,42 @@ console.log('ATTACH_END isCompacting=' + chat.compacting + ' pseudoVisible=' + m
     console.log('MANUAL_DONE isCompacting=' + chat.compacting + ' chatSending=' + chat.chatSending + ' receiptBubble=' + receipt + ' receiptAfterDone=' + receiptAfterDone)
 }
 
-// 手动 /compact 失败路径：compaction_end 后 error 事件，干净收敛（无残留压缩行）
+// 手动 /compact 失败路径：按结构化 errorCode 本地化，不再按英文正则嗅探
 {
     await chat.sendMessage('/compact')
     const compactEmit = (event: string, data: any) => sse.handlers.chat.onEvent({ event, data })
     compactEmit('compaction_start', { type: 'compaction_start', reason: 'manual' })
     compactEmit('compaction_end', { type: 'compaction_end', reason: 'manual' })
-    compactEmit('error', { error: 'Nothing to compact (session too small)' })
+    compactEmit('error', { error: 'Nothing to compact (session too small)', errorCode: 'nothing_to_compact' })
     compactEmit('done', { message: 'Error' })
     sse.dones.chat()
     await new Promise((r) => setTimeout(r, 50))
     console.log('MANUAL_FAIL isCompacting=' + chat.compacting + ' chatSending=' + chat.chatSending + ' pseudoVisible=' + msgs.processedMessages.value.some((m: any) => m.id === 'context-compacting') + ' errorToast=' + JSON.stringify(((globalThis as any).__toasts || []).filter((x: any) => x.type === 'error').map((x: any) => x.message)))
+
+    // already_compacted via SSE errorCode
+    await chat.sendMessage('/compact')
+    const compactEmit2 = (event: string, data: any) => sse.handlers.chat.onEvent({ event, data })
+    compactEmit2('error', { error: 'Already compacted', errorCode: 'already_compacted' })
+    compactEmit2('done', { message: 'Error' })
+    sse.dones.chat()
+    await new Promise((r) => setTimeout(r, 20))
+
+    // 无 errorCode 时保留原文，绝不做英文正则嗅探
+    await chat.sendMessage('/compact')
+    const compactEmit3 = (event: string, data: any) => sse.handlers.chat.onEvent({ event, data })
+    compactEmit3('error', { error: 'Nothing to compact (raw without errorCode)' })
+    compactEmit3('done', { message: 'Error' })
+    sse.dones.chat()
+    await new Promise((r) => setTimeout(r, 20))
+
+    // HTTP/ApiError onError 路径读取 err.errorCode
+    await chat.sendMessage('/compact')
+    const apiErr: any = new Error('Already compacted (http)')
+    apiErr.errorCode = 'already_compacted'
+    sse.handlers.chat.onError(apiErr)
+    sse.dones.chat()
+    await new Promise((r) => setTimeout(r, 20))
+    console.log('MANUAL_FAIL_CODES toasts=' + JSON.stringify(((globalThis as any).__toasts || []).filter((x: any) => x.type === 'error').map((x: any) => x.message)))
 }
 
 // ===== 场景 3.6：!! bash-receipt 客户端驻留管线（登记 → done 重拉 → 锚点重挂存活 → reset 清账本）=====
@@ -435,14 +464,17 @@ test('compaction UX: 瞬态压缩行 + abort/display:false 中性渲染全生命
     const partial = need('HISTORY_PARTIAL')
     assert.match(partial, /kept=true/, `partial abort content kept: ${partial}`)
     assert.match(partial, /hasErrorBlock=false/, `partial abort has no error block: ${partial}`)
+    assert.match(partial, /toolState=error/, `partial abort without errorMessage converges dangling tool: ${partial}`)
+    assert.match(partial, /toolError=Aborted/, `partial abort without errorMessage defaults toolError to Aborted: ${partial}`)
     assert.equal(need('HISTORY_REALERR'), 'HISTORY_REALERR hasErrorBlock=true')
-    // 半截内容中断（流式）：内容固化、无 errorMessage、无错误块
+    // 半截内容中断（流式）：内容固化、写入 stopReason='aborted'、无错误块、悬空工具收敛
     const pl = need('PARTIAL_LIVE')
     assert.match(pl, /kept=true/, `partial live content kept: ${pl}`)
-    assert.match(pl, /errorMessageKept=true/, `errorMessage kept as truth (renderer decides neutrality): ${pl}`)
+    assert.match(pl, /stopReason=aborted/, `stopReason='aborted' persisted on solidified message: ${pl}`)
     assert.match(pl, /lastBubbleBlocks=\["text","tool"\]/, `partial bubble keeps text + dangling tool: ${pl}`)
     assert.match(pl, /lastBubbleHasError=false/, `partial bubble has no error block: ${pl}`)
     assert.match(pl, /danglingToolState=error/, `dangling toolCall converges to terminal state (no eternal spinner): ${pl}`)
+    assert.match(pl, /danglingToolError=Aborted/, `dangling toolCall without errorMessage uses Aborted: ${pl}`)
     // 断连兜底
     assert.match(need('DISCONNECT_BEFORE'), /isCompacting=true pseudoVisible=true/)
     assert.match(need('DISCONNECT_AFTER'), /isCompacting=false pseudoVisible=false/)
@@ -459,7 +491,13 @@ test('compaction UX: 瞬态压缩行 + abort/display:false 中性渲染全生命
     assert.equal(need('MANUAL_DONE'), 'MANUAL_DONE isCompacting=false chatSending=false receiptBubble=true receiptAfterDone=1')
     const mf = need('MANUAL_FAIL')
     assert.match(mf, /isCompacting=false chatSending=false pseudoVisible=false/, `failed compact converges: ${mf}`)
-    assert.match(mf, /errorToast=\["chat.compactNothingToDo"\]/, `localized too-small toast: ${mf}`)
+    assert.match(mf, /errorToast=\["chat.compactNothingToDo"\]/, `localized nothing_to_compact toast: ${mf}`)
+    const mfc = need('MANUAL_FAIL_CODES')
+    assert.match(
+        mfc,
+        /toasts=\["chat\.compactNothingToDo","chat\.compactAlreadyDone","Nothing to compact \(raw without errorCode\)","chat\.compactAlreadyDone"\]/,
+        `errorCode-only localization without regex sniffing: ${mfc}`,
+    )
     // !! 回执驻留管线：无乐观气泡 → live 气泡 → done 重拉后重挂存活且仅一条 → reset 后不复活
     assert.equal(need('BASH_RECEIPT'), 'BASH_RECEIPT noOptimistic=true liveBubble=true afterDoneCount=1')
     assert.equal(need('BASH_RECEIPT_RESET'), 'BASH_RECEIPT_RESET gone=true')
@@ -475,6 +513,205 @@ test('compaction UX: 瞬态压缩行 + abort/display:false 中性渲染全生命
     assert.match(cold, /emptyAbortVisible=false/, `cold-load empty abort invisible: ${cold}`)
     assert.match(cold, /texts=\["old task","final answer"\]/, `cold-load normal texts intact: ${cold}`)
     assert.match(cold, /errorBlocks=0/, `cold-load no error blocks: ${cold}`)
+
+    await rm(outDir, { recursive: true, force: true })
+})
+
+test('sse-client HTTP 400 errorCode 透传 ApiError 到 onError 与 useChatState localizeCompactError 真实链路', async () => {
+    const outDir = join(testDir, '.tmp-sse-errorcode-test')
+    await rm(outDir, { recursive: true, force: true })
+    await mkdir(outDir, { recursive: true })
+    const entryFile = join(outDir, 'entry.mjs')
+
+    const sseHarness = `
+;(globalThis as any).localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} }
+try { (globalThis as any).window = { matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }) } } catch {}
+;(globalThis as any).document = { createElement: () => ({ style: {} }), addEventListener: () => {}, removeEventListener: () => {} }
+
+import { createPinia, setActivePinia } from 'pinia'
+setActivePinia(createPinia())
+
+let chatPostMode: 'already_compacted' | 'empty_code' | 'non_json' = 'already_compacted'
+;(globalThis as any).fetch = async (url: string, init?: any) => {
+    const u = new URL(url)
+    const body = (obj: any, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json' } })
+    if (u.pathname === '/api/chat/S1/chat' && init?.method === 'POST') {
+        if (chatPostMode === 'already_compacted') {
+            return body({ ok: false, error: 'Already compacted', errorCode: 'already_compacted' }, 400)
+        }
+        if (chatPostMode === 'empty_code') {
+            return body({ ok: false, error: 'Bad request', errorCode: '' }, 400)
+        }
+        return new Response('plain error', { status: 502 })
+    }
+    if (u.pathname === '/api/sessions') return body({ ok: true, payload: { sessions: [{ id: 'S1', name: 'S1', modelProvider: 'p0', model: 'm0', thinkingLevel: 'off' }] } })
+    if (u.pathname === '/api/sessions/S1/info') return body({ ok: true, payload: { id: 'S1', name: 'S1', modelProvider: 'p0', model: 'm0', thinkingLevel: 'off', agentId: 'clear' } })
+    if (u.pathname === '/api/chat/S1/messages') return body({ ok: true, payload: { messages: [], isStreaming: false } })
+    if (u.pathname === '/api/chat/S1/entries') return body({ ok: true, payload: { leafId: null, entries: [] } })
+    return body({ ok: true, payload: {} })
+}
+
+const { ApiError } = await import('${srcPath('src/composables/api-client.ts')}')
+const { startChatSSE } = await import('${srcPath('src/composables/sse-client.ts')}')
+const { useChatState } = await import('${srcPath('src/composables/useChatState.ts')}')
+const { useUiSettingsStore } = await import('${srcPath('src/stores/setting.ts')}')
+const { useToast } = await import('${srcPath('src/composables/useToast.ts')}')
+
+;(useUiSettingsStore() as any).apiBaseUrl = 'http://mock-api'
+
+// 1. 直接验证 startChatSSE：HTTP 400 { ok: false, error, errorCode: "already_compacted" } → onError 收到带 errorCode 的 ApiError
+let captured1: any = null
+chatPostMode = 'already_compacted'
+const conn1 = startChatSSE('S1', { prompt: '/compact' }, () => {}, (err) => { captured1 = err })
+await conn1.done
+console.log('DIRECT_400 isApiError=' + (captured1 instanceof ApiError) + ' code=' + captured1?.code + ' errorCode=' + captured1?.errorCode + ' message=' + JSON.stringify(captured1?.message))
+
+// 2. 空字符串 errorCode 不写入（保持 undefined）
+let captured2: any = null
+chatPostMode = 'empty_code'
+const conn2 = startChatSSE('S1', { prompt: '/compact' }, () => {}, (err) => { captured2 = err })
+await conn2.done
+console.log('DIRECT_EMPTY isApiError=' + (captured2 instanceof ApiError) + ' code=' + captured2?.code + ' errorCode=' + String(captured2?.errorCode) + ' message=' + JSON.stringify(captured2?.message))
+
+// 3. 非 JSON 响应兜底为 HTTP <status> ApiError
+let captured3: any = null
+chatPostMode = 'non_json'
+const conn3 = startChatSSE('S1', { prompt: '/compact' }, () => {}, (err) => { captured3 = err })
+await conn3.done
+console.log('DIRECT_NONJSON isApiError=' + (captured3 instanceof ApiError) + ' code=' + captured3?.code + ' errorCode=' + String(captured3?.errorCode) + ' message=' + JSON.stringify(captured3?.message))
+
+// 4. 真实链路：useChatState.sendMessage('/compact') → 真实 sse-client.ts → onError → localizeCompactError → toast
+const chat = useChatState() as any
+await chat.setSessionKey('S1')
+chatPostMode = 'already_compacted'
+await chat.sendMessage('/compact')
+await new Promise((r) => setTimeout(r, 30))
+const errorToasts = useToast().toasts.value.filter((x: any) => x.type === 'error').map((x: any) => x.message)
+console.log('E2E_TOASTS=' + JSON.stringify(errorToasts))
+`
+    await writeFile(entryFile, sseHarness, 'utf8')
+
+    await build({
+        entryPoints: [entryFile],
+        bundle: true,
+        format: 'esm',
+        platform: 'node',
+        external: ['vue', 'pinia'],
+        loader: { '.mjs': 'ts' },
+        outfile: join(outDir, 'bundle.mjs'),
+        plugins: [stubPluginForTest({ stubSseClient: false })],
+        logLevel: 'silent',
+    })
+
+    const res = spawnSync(process.execPath, [join(outDir, 'bundle.mjs')], {
+        encoding: 'utf8',
+        timeout: 30_000,
+        env: { ...process.env, NODE_OPTIONS: '--experimental-vm-modules' },
+    })
+    if (res.status !== 0) {
+        console.error('STDERR:', res.stderr)
+        console.error('STDOUT:', res.stdout)
+    }
+    assert.equal(res.status, 0, 'sse errorCode harness must exit cleanly')
+
+    const out = res.stdout
+    const need = (tag: string) => {
+        const l = out.split('\n').find((x) => x.startsWith(tag))
+        assert.ok(l, `output line "${tag}" must exist:\n${out}`)
+        return l.trim()
+    }
+
+    assert.equal(need('DIRECT_400 '), 'DIRECT_400 isApiError=true code=400 errorCode=already_compacted message="Already compacted"')
+    assert.equal(need('DIRECT_EMPTY '), 'DIRECT_EMPTY isApiError=true code=400 errorCode=undefined message="Bad request"')
+    assert.equal(need('DIRECT_NONJSON '), 'DIRECT_NONJSON isApiError=true code=502 errorCode=undefined message="HTTP 502"')
+    assert.equal(need('E2E_TOASTS='), 'E2E_TOASTS=["chat.compactAlreadyDone"]')
+
+    await rm(outDir, { recursive: true, force: true })
+})
+
+test('sse-client 非 2xx 读体期间 abort：AbortError 透传外层静默判定，不误报 HTTP 错误', async () => {
+    const outDir = join(testDir, '.tmp-sse-abort-body-test')
+    await rm(outDir, { recursive: true, force: true })
+    await mkdir(outDir, { recursive: true })
+    const entryFile = join(outDir, 'entry.mjs')
+
+    const abortHarness = `
+;(globalThis as any).localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} }
+try { (globalThis as any).window = { matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }) } } catch {}
+;(globalThis as any).document = { createElement: () => ({ style: {} }), addEventListener: () => {}, removeEventListener: () => {} }
+
+import { createServer } from 'node:http'
+import { createPinia, setActivePinia } from 'pinia'
+setActivePinia(createPinia())
+
+// 本地真实 HTTP 服务端：立即回 502 响应头 + 半截错误体，随后挂起不结束
+//（模拟非 2xx 响应体读取慢/卡住，期间用户 abort）
+let requestSeen: (() => void) = () => {}
+const requestSeenPromise = new Promise<void>((r) => { requestSeen = r })
+const server = createServer((_req: any, res: any) => {
+    res.writeHead(502, { 'content-type': 'application/json', 'content-length': '4096' })
+    res.write('{"ok":false,"error":"slow body')
+    requestSeen()
+})
+await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()))
+const port = (server.address() as any).port
+
+const { startChatSSE } = await import('${srcPath('src/composables/sse-client.ts')}')
+const { useUiSettingsStore } = await import('${srcPath('src/stores/setting.ts')}')
+;(useUiSettingsStore() as any).apiBaseUrl = 'http://127.0.0.1:' + port
+
+let captured: any = null
+let sseConsoleErrors = 0
+const origError = console.error
+console.error = (...args: any[]) => {
+    if (String(args[0]).includes('[SSE]')) sseConsoleErrors++
+    else origError(...args)
+}
+const conn = startChatSSE('S1', { prompt: 'x' }, () => {}, (err) => { captured = err })
+await requestSeenPromise
+// 响应头已到（fetch 已 resolve）→ fetchSSE 进入非 2xx 分支的 response.text() 读体挂起
+await new Promise((r) => setTimeout(r, 100))
+conn.abort()
+await conn.done
+server.closeAllConnections()
+await new Promise<void>((r) => server.close(() => r()))
+console.error = origError
+console.log('ABORT_BODY_READ onErrorCalled=' + (captured !== null) + ' captured=' + (captured ? captured.name + ':' + captured.message : 'none') + ' consoleErrors=' + sseConsoleErrors)
+`
+    await writeFile(entryFile, abortHarness, 'utf8')
+
+    await build({
+        entryPoints: [entryFile],
+        bundle: true,
+        format: 'esm',
+        platform: 'node',
+        external: ['vue', 'pinia'],
+        loader: { '.mjs': 'ts' },
+        outfile: join(outDir, 'bundle.mjs'),
+        plugins: [stubPluginForTest({ stubSseClient: false })],
+        logLevel: 'silent',
+    })
+
+    const res = spawnSync(process.execPath, [join(outDir, 'bundle.mjs')], {
+        encoding: 'utf8',
+        timeout: 30_000,
+        env: { ...process.env, NODE_OPTIONS: '--experimental-vm-modules' },
+    })
+    if (res.status !== 0) {
+        console.error('STDERR:', res.stderr)
+        console.error('STDOUT:', res.stdout)
+    }
+    assert.equal(res.status, 0, 'sse abort harness must exit cleanly')
+    assert.ok(!res.stderr.includes('[SSE]'), `must not log an SSE connection error:\n${res.stderr}`)
+
+    const out = res.stdout
+    const need = (tag: string) => {
+        const l = out.split('\n').find((x) => x.startsWith(tag))
+        assert.ok(l, `output line "${tag}" must exist:\n${out}`)
+        return l.trim()
+    }
+    // 修复前：内层 catch 吞掉 AbortError → 转成 ApiError('HTTP 502') → onError 被调 + 控制台报错
+    assert.equal(need('ABORT_BODY_READ'), 'ABORT_BODY_READ onErrorCalled=false captured=none consoleErrors=0')
 
     await rm(outDir, { recursive: true, force: true })
 })

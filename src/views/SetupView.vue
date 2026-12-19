@@ -252,7 +252,6 @@ const handleModelSubmit = async () => {
         const existingProvider = modelsState.providers.value.find(p => p.id === finalProviderId)
         const isCustomProvider = !existingProvider || existingProvider.custom
         const isKeylessPreset = isCustomProvider && finalProviderId === 'ollama' && !modelApiKey.value.trim()
-        const providerType = isKeylessPreset ? 'none' as const : 'api_key' as const
         const explicitAuthMode = isCustomProvider
             ? (isKeylessPreset ? 'none' as const : 'apiKey' as const)
             : undefined
@@ -260,7 +259,6 @@ const handleModelSubmit = async () => {
         await modelsState.saveProvider({
             id: finalProviderId,
             baseUrl: modelBaseUrl.value,
-            type: providerType,
             authMode: explicitAuthMode,
             apiKey: isKeylessPreset ? undefined : modelApiKey.value,
             api: modelApiType.value

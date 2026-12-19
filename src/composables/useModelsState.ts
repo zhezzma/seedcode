@@ -56,15 +56,12 @@ export interface AvailableModel {
 //https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md
 export type KnownApi = "openai-completions" | "mistral-conversations" | "openai-responses" | "azure-openai-responses" | "openai-codex-responses" | "anthropic-messages" | "bedrock-converse-stream" | "google-generative-ai" | "google-vertex";
 
-export const OAuthProviders = ['anthropic', 'github-copilot', 'openai-codex'];
-
-
 /** Provider configuration in models.json */
 export interface ProviderConfig {
     baseUrl: string
-    // none = 无鉴权网关（服务端 authMode: "none"，keyless）；GET 响应的 type 为派生展示字段
-    type?: 'api_key' | 'oauth' | 'none'
+    // none = 无鉴权网关（服务端 authMode: "none"，keyless）
     authMode?: 'none' | 'apiKey' | 'oauth'
+    supportsOAuth?: boolean
     apiKey?: string
     api: KnownApi
     headers?: Record<string, string>
@@ -207,29 +204,15 @@ const state = reactive<ModelsState>({
 // ==================== Derived Computeds（模块级，仅初始化一次）====================
 
 /** Provider 是否已配置（可用于会话选择与默认侧栏展示）：有 apiKey 或自定义 keyless 网关 */
-export function isProviderConfigured(p: Pick<ProviderConfig, 'apiKey' | 'custom' | 'type' | 'authMode'>): boolean {
-    return !!p.apiKey || (p.custom && (p.type === 'none' || p.authMode === 'none'))
-}
-
-/** 与服务端对齐的 authMode 派生：显式声明优先，否则按 type / apiKey 归一 */
-function resolveProviderAuthMode(
-    authMode: ProviderConfig['authMode'],
-    type: ProviderConfig['type'],
-    apiKey: string | undefined,
-    includeNoneFromType = false,
-): ProviderConfig['authMode'] {
-    if (authMode) return authMode
-    if (type === 'oauth') return 'oauth'
-    if (apiKey) return 'apiKey'
-    if (includeNoneFromType && type === 'none') return 'none'
-    return undefined
+export function isProviderConfigured(p: Pick<ProviderConfig, 'apiKey' | 'custom' | 'authMode'>): boolean {
+    return !!p.apiKey || (p.custom && p.authMode === 'none')
 }
 
 /** All available models grouped by provider, filtered by auth availability（keyless 网关无 key 但可用） */
 const availableModels = computed<ProviderInfo[]>(() => {
     const result: ProviderInfo[] = []
     for (const [id, config] of Object.entries(state.providers)) {
-        // 无鉴权网关（type/authMode = none）无 apiKey 也可用；仅限自定义 provider（内置
+        // 无鉴权网关（authMode = none）无 apiKey 也可用；仅限自定义 provider（内置
         // provider 手改 overlay 的边缘态不误放行）；其余无 key 视为未配置
         if (!isProviderConfigured(config)) continue
         // 会话模型选择器只收 chat 模型：image/classifier 不支持 stream（type 缺省 = chat，兼容旧响应）。
@@ -269,18 +252,17 @@ const loadModels = async () => {
     }
 }
 
-const saveProvider = async (providerData: { id: string, baseUrl: string, type?: 'api_key' | 'oauth' | 'none', authMode?: 'none' | 'apiKey' | 'oauth', apiKey?: string, api: KnownApi, headers?: Record<string, string>, compat?: OpenAICompletionsCompat | AnthropicMessagesCompat | OpenAIResponsesCompat }) => {
+const saveProvider = async (providerData: { id: string, baseUrl: string, authMode?: 'none' | 'apiKey' | 'oauth', apiKey?: string, api: KnownApi, headers?: Record<string, string>, compat?: OpenAICompletionsCompat | AnthropicMessagesCompat | OpenAIResponsesCompat }) => {
     const existing = state.providers[providerData.id]
-    // 本地镜像与服务端落盘形态对齐：type 'none' 一律无 key；发送了的空 key 视同已删除，
+    // 本地镜像与服务端落盘形态对齐：authMode 'none' 一律无 key；发送了的空 key 视同已删除，
     // 避免刷新前旧密钥复活/陈旧 authMode 误判可用。
-    const normalizeApiKey = providerData.type === 'none'
+    const normalizeApiKey = providerData.authMode === 'none'
         ? undefined
         : providerData.apiKey !== undefined ? (providerData.apiKey.trim() ? providerData.apiKey : undefined) : undefined
     if (existing) {
         await apiPatch(`/api/models/providers/${providerData.id}`, {
             baseUrl: providerData.baseUrl,
-            type: providerData.type,
-            // undefined 字段不会序列化进 JSON：keyless/apiKey 显式声明，其余由服务端按 apiKey 派生
+            // undefined 字段不会序列化进 JSON：显式声明 authMode，缺省由服务端按 apiKey 派生
             ...(providerData.authMode ? { authMode: providerData.authMode } : {}),
             apiKey: providerData.apiKey,
             api: providerData.api,
@@ -288,16 +270,13 @@ const saveProvider = async (providerData: { id: string, baseUrl: string, type?: 
             compat: providerData.compat ?? {},
         })
         const hasCompat = !!providerData.compat && Object.keys(providerData.compat).length > 0
-        // 与服务端对齐的 authMode 派生：显式声明优先，否则 oauth→oauth、有 key→apiKey、
-        // 派生不出（未发 authMode 且无 key）时保留 existing 旧值（auth.json 凭据场景）
-        const nextAuthMode = resolveProviderAuthMode(providerData.authMode, providerData.type, normalizeApiKey)
-        const nextApiKey = providerData.type === 'none'
+        const nextAuthMode = providerData.authMode ?? (normalizeApiKey ? 'apiKey' : existing.authMode)
+        const nextApiKey = providerData.authMode === 'none'
             ? undefined
             : providerData.apiKey !== undefined ? normalizeApiKey : existing.apiKey
         state.providers[providerData.id] = {
             ...existing,
             baseUrl: providerData.baseUrl,
-            type: providerData.type,
             ...(nextAuthMode ? { authMode: nextAuthMode } : {}),
             apiKey: nextApiKey,
             api: providerData.api,
@@ -306,10 +285,10 @@ const saveProvider = async (providerData: { id: string, baseUrl: string, type?: 
             ...(hasCompat ? { compat: providerData.compat } : { compat: undefined }),
         }
     } else {
+        const nextAuthMode = providerData.authMode ?? (normalizeApiKey ? 'apiKey' : undefined)
         const newProvider: ProviderConfig = {
             baseUrl: providerData.baseUrl,
-            type: providerData.type,
-            authMode: resolveProviderAuthMode(providerData.authMode, providerData.type, normalizeApiKey, true),
+            ...(nextAuthMode ? { authMode: nextAuthMode } : {}),
             apiKey: normalizeApiKey,
             api: providerData.api,
             headers: providerData.headers,

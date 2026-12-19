@@ -5,7 +5,7 @@
  * 契约：seedagent /api/mcp/servers*（api-client 已解包 { ok, payload }）。
  * 注意 payload 形状：列表是 { servers }、单点是 { server }、工具是 { tools, state }。
  * 状态：卡片列表（状态点/服务器信息/工具数/最后错误/stderr 尾部）、
- * 新增/编辑弹窗（stdio 与 http 表单切换 + agents 多选 + 未知传输字段透传）、
+ * 新增/编辑弹窗（stdio 与 http 表单切换 + agents 多选）、
  * 连接/断开（乐观开关 + 失败回滚）、工具抽屉（请求代次保护）、
  * OAuth 授权引导（openExternalLink + 按服务器轮询单点状态直至收敛）。
  */
@@ -44,7 +44,6 @@ import {
     formToPayload,
     isOAuthServer,
     logLineClass,
-    mcpToolNames,
     MCP_LOG_LEVELS,
     needsAuthPolling,
     needsConvergePolling,
@@ -59,6 +58,7 @@ import {
     type McpServerForm,
     type McpServerItem,
     type McpServerState,
+    type McpToolInfo,
 } from '../utils/mcp'
 
 const { t } = useI18n()
@@ -97,10 +97,7 @@ let editToken = 0
 
 // 工具抽屉
 const toolsTarget = ref<McpServerItem | null>(null)
-const tools = ref<Array<{ name: string; description?: string }>>([])
-/** 原始工具名 → 注册名（mcp__<server>__<tool>，撞名/超长带 hash 后缀；
- *  与服务端上游 createMcpToolName 同序计算，见 utils/mcp.ts）。 */
-const toolDisplayNames = ref<Map<string, string>>(new Map())
+const tools = ref<McpToolInfo[]>([])
 const toolsState = ref<McpServerState>('disabled')
 const toolsLoading = ref(false)
 /** 工具请求代次：后发者覆盖先到者。 */
@@ -255,8 +252,6 @@ function closeEdit() {
 function setTransportKind(kind: 'stdio' | 'http') {
     if (form.value.transportKind === kind) return
     form.value.transportKind = kind
-    // 切换传输类型时清空旧传输的未知字段透传，避免 stdio ↔ http 残留脏字段
-    form.value.extraTransport = {}
     // 切换传输类型后清掉属于旧类型的错误键（url / 鉴权 ↔ command）
     formErrors.value = errorsForTransportKind(form.value, formErrors.value)
 }
@@ -525,21 +520,18 @@ async function openTools(item: McpServerItem) {
     const seq = ++toolsSeq
     toolsLoading.value = true
     tools.value = []
-    toolDisplayNames.value = new Map()
     toolsState.value = 'disabled'
     try {
-        const res = await apiGet<{ tools?: Array<{ name: string; description?: string }>; state?: McpServerState }>(
+        const res = await apiGet<{ tools?: McpToolInfo[]; state?: McpServerState }>(
             `/api/mcp/servers/${encodeURIComponent(item.id)}/tools`,
             true,
         )
         if (seq !== toolsSeq) return // 已被更新的请求取代
         tools.value = res?.tools ?? []
-        toolDisplayNames.value = mcpToolNames(item.id, tools.value.map((t) => t.name))
         toolsState.value = res?.state ?? 'disabled'
     } catch {
         if (seq === toolsSeq) {
             tools.value = []
-            toolDisplayNames.value = new Map()
         }
     } finally {
         if (seq === toolsSeq) toolsLoading.value = false
@@ -1613,12 +1605,6 @@ onUnmounted(() => {
                             <input v-model="form.enabled" type="checkbox" class="toggle toggle-primary toggle-sm" />
                         </label>
                     </div>
-
-                    <div v-if="editing?.mode === 'edit' && Object.keys(form.extraTransport).length > 0"
-                        class="alert py-2 text-xs opacity-70" data-testid="mcp-extra-fields">
-                        <span>{{ t('mcp.form.extraFieldsHint') }}：{{ Object.keys(form.extraTransport).join(', ')
-                            }}</span>
-                    </div>
                 </div>
 
                 <div class="modal-action">
@@ -1651,8 +1637,8 @@ onUnmounted(() => {
                     {{ toolsState === 'connected' ? t('mcp.noTools') : t('mcp.noToolsDisconnected') }}
                 </div>
                 <ul v-else class="space-y-2 max-h-[60vh] overflow-y-auto">
-                    <li v-for="tool in tools" :key="tool.name" class="border border-base-300 rounded-lg p-3">
-                        <div class="font-mono text-sm break-all">{{ toolDisplayNames.get(tool.name) ?? tool.name }}</div>
+                    <li v-for="tool in tools" :key="tool.registeredName" class="border border-base-300 rounded-lg p-3">
+                        <div class="font-mono text-sm break-all">{{ tool.registeredName }}</div>
                         <div v-if="tool.description" class="text-xs opacity-60 mt-1">{{ tool.description }}</div>
                     </li>
                 </ul>

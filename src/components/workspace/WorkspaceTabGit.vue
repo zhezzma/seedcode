@@ -84,7 +84,7 @@ onMounted(async () => {
     // 显式选过的仓库即使不在 /repos 列表里也保留：后端只扫顶层 + .worktrees，
     // 而嵌套仓库（Files 树徽章对任意含 .git 的目录显示）是有效选择；若在这里
     // 静默回退 repos[0]，嵌套仓库永远选不中。真正失效的选择（目录被删）由
-    // loadStatus 报「Not a git repository」暴露，下方的 statusError watcher 自动恢复。
+    // loadStatus 返回 errorCode='not_a_git_repo' 暴露，下方的 statusError watcher 自动恢复。
     if (!repo) return
     const inRepoList = git.repos.value.some(r => r.path === repo)
     const alreadyFetched = reposJustRefreshed && !git.reposError.value && inRepoList
@@ -117,7 +117,7 @@ function onPickRepo(repo: string) {
 
 // ── 失效仓库自动恢复 ──
 // 选中仓库目录被删后（/repos 返回空但持久化选择仍在，嵌套仓库设计要求不能按列表
-// 缺席误清），loadStatus 报 400「Not a git repository」是唯一能证明失效的信号。
+// 缺席误清），loadStatus 报 400 且 errorCode === 'not_a_git_repo' 是唯一能证明失效的信号。
 // 命中即清持久化选择 + 丢弃 status 视图（幽灵条目与错误条同时消失），并回退
 // repos[0]（跳过本生命周期内所有已失效仓：仅排除当前仓的话，≥2 仓同批被删
 // 时会 A↔B 乒乓循环重拉；列表刷新后自愈）；网络/5xx 瞬态错误不动。
@@ -125,7 +125,7 @@ function onPickRepo(repo: string) {
 // statusRepo；若用户已切到别的仓库（选择已换新）则不动新选择。
 const failedRepos = new Set<string>()
 watch(() => git.statusError.value, async (err) => {
-    if (!err || !/not a git repository/i.test(err)) return
+    if (!err || git.statusErrorCode.value !== 'not_a_git_repo') return
     const repo = git.statusRepo
     if (!repo || repo !== selectedRepo.value) return
     failedRepos.add(repo)
