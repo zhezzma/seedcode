@@ -358,12 +358,24 @@ export function getLoadedViewModule(entry: Pick<ExtensionUiManifestEntry, 'exten
     return memoryModuleCache.get(viewCacheKey(entry))
 }
 
-/** 清理某个扩展的加载缓存（切 Agent/热禁用默认仅清 inflightLoads 并递增 evictionEpochs，保留内容寻址的 memoryModuleCache 防重复 Blob URL import() 永久泄漏 ESM Module Map；切网关/登出时传 includeMemory=true 同步清理内存模块）。 */
-export function evictExtensionModuleCache(extensionId: string, opts?: { includeMemory?: boolean }): void {
+/** 清理某个扩展的加载缓存（切 Agent/热禁用默认仅清 inflightLoads 并递增 evictionEpochs，保留内容寻址的 memoryModuleCache 防重复 Blob URL import() 永久泄漏 ESM Module Map；切网关/登出/卸载时传 includeMemory=true 同步清理内存模块；热更新可传 keepHashes 精准逐出旧 hash 条目）。 */
+export function evictExtensionModuleCache(
+    extensionId: string,
+    opts?: { includeMemory?: boolean; keepHashes?: ReadonlySet<string> },
+): void {
     evictionEpochs.set(extensionId, (evictionEpochs.get(extensionId) ?? 0) + 1)
     if (opts?.includeMemory) {
         for (const k of [...memoryModuleCache.keys()]) {
             if (matchesExtensionCacheKey(k, extensionId)) memoryModuleCache.delete(k)
+        }
+    } else if (opts?.keepHashes) {
+        for (const k of [...memoryModuleCache.keys()]) {
+            if (!matchesExtensionCacheKey(k, extensionId)) continue
+            const parts = k.split('\0')
+            const hash = parts.length === 4 ? parts[3] : ''
+            if (!opts.keepHashes.has(hash)) {
+                memoryModuleCache.delete(k)
+            }
         }
     }
     for (const k of [...inflightLoads.keys()]) {

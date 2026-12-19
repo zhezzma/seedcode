@@ -328,15 +328,18 @@ test('EX-4: A2UIText markdown regex ignores plain exclamation, bare underscores,
     assert.equal(re.test('- list item'), true)
 })
 
-/** 清单 7.3：A2UIChoicePicker 动态选项统一按 { label, value } 对象数组解析，移除 string[] 兼容分支 */
-test('A2UIChoicePicker parses dynamic path options strictly as { label, value } objects without string fallback', () => {
+/** A2UIChoicePicker 静态选项统一按 { label, value } 对象数组解析，移除 string[] 兼容与设置专用扩展 */
+test('A2UIChoicePicker parses static options strictly as { label, value } objects without string fallback or settings-only extensions', () => {
     const pickerSrc = readFileSync(resolve('src/components/a2ui/A2UIChoicePicker.vue'), 'utf-8')
     assert.doesNotMatch(pickerSrc, /typeof item === 'string'/)
     assert.doesNotMatch(pickerSrc, /String\(item\)/)
+    assert.doesNotMatch(pickerSrc, /'path' in raw/)
+    assert.doesNotMatch(pickerSrc, /filterable/)
+    assert.doesNotMatch(pickerSrc, /displayStyle === 'select'/)
+    assert.doesNotMatch(pickerSrc, /props\.comp\.action/)
     // 严格 { label, value } 契约不变；null / 原始值项仅做空值防御后过滤（不炸 computed，不转字符串项）
     assert.match(pickerSrc, /if \(!item \|\| typeof item !== 'object'\) return null/)
     assert.match(pickerSrc, /\{ label: resolveString\(item\.label\), value: item\.value \}/)
-    assert.match(pickerSrc, /return toOptions\(items\)/)
     assert.match(pickerSrc, /return toOptions\(raw\)/)
 })
 
@@ -399,13 +402,10 @@ test('A2UIChoicePicker tolerates null / primitive items in option arrays without
         const MALFORMED = [{ label: 'A', value: 'a' }, null, 'str', 42, undefined, { label: 'B', value: 'b' }]
         const pick = (html: string) => (html.match(/<button[^>]*>([^<]*)<\/button>/g) || []).map((b) => b.replace(/<[^>]+>/g, ''))
 
-        // 1) 数据模型路径绑定（级联动态选项）：混入 null / 字符串 / 数字 / undefined 不抛，仅渲染合法对象项
-        const boundHtml = await render({ id: 'p1', options: { path: '/items' }, value: { path: '/sel' }, displayStyle: 'chips' }, MALFORMED)
-        assert.deepEqual(pick(boundHtml), ['A', 'B'])
-        // 2) 静态选项数组：同样的异常项同样不炸
+        // 1) 静态选项数组：混入 null / 字符串 / 数字 / undefined 不抛，仅渲染合法对象项
         const staticHtml = await render({ id: 'p2', options: MALFORMED, value: ['a'], displayStyle: 'chips' }, undefined)
         assert.deepEqual(pick(staticHtml), ['A', 'B'])
-        // 3) 合法项解析行为不变：value 原样进入模板（chips 选中态由本地选中值 ['a'] 驱动 → A 选中、B 未选）
+        // 2) 合法项解析行为不变：value 原样进入模板（chips 选中态由本地选中值 ['a'] 驱动 → A 选中、B 未选）
         const buttons = (staticHtml.match(/<button[^>]*>[^<]*<\/button>/g) || [])
         assert.equal(buttons.length, 2)
         assert.match(buttons[0], /btn-primary/)

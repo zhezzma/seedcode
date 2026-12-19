@@ -89,8 +89,8 @@ test('extension-runtime, ExtensionViewHost, and bundle-cache enforce async resur
             verifyContentIdx < idbPutIdx &&
             idbPutIdx < importIdx,
     )
-    // EX-1: evictExtensionModuleCache 默认保留内容寻址 memoryModuleCache，仅显式 includeMemory 时清理
-    assert.match(cacheSrc, /evictExtensionModuleCache\(extensionId: string, opts\?: \{ includeMemory\?: boolean \}\)/)
+    // EX-1: evictExtensionModuleCache 默认保留内容寻址 memoryModuleCache，仅显式 includeMemory 时清理；支持 keepHashes 精准逐出旧 hash
+    assert.match(cacheSrc, /evictExtensionModuleCache\(\s*extensionId: string,\s*opts\?: \{ includeMemory\?: boolean; keepHashes\?: ReadonlySet<string> \},?\s*\)/)
     assert.match(cacheSrc, /if \(opts\?\.includeMemory\) \{[\s\S]*memoryModuleCache\.delete\(k\)/)
     assert.match(runtimeSrc, /evictExtensionModuleCache\(extId, \{ includeMemory: true \}\)/)
     // EX-2: mountVue 托管 unmount disposer；invokeCreateActionView 沿用扩展级 scope.disposers（不提前清瞬时 disposers 误杀非阻塞 mod.open）
@@ -253,7 +253,7 @@ test('static isolation scan: seedcode/src/ contains zero hardcoded extension IDs
         }
         return out
     }
-    const concreteExtApiRe = /\/api\/extensions\/(?!ui-manifest\b)[a-z][a-z0-9-]+/
+    const concreteExtApiRe = /\/api\/extensions\/(?!ui-manifest\b|market\b|install\b)[a-z][a-z0-9-]+/
     const concreteExtEventRe = /(?:['`]ext\.[a-z][a-z0-9_]+['`]|"ext\.[a-z0-9]+_[a-z0-9_]+")/
     const violations: string[] = []
     for (const file of walk(srcRoot)) {
@@ -610,4 +610,16 @@ test('verifyBundleContentHash enforces fail-closed byte-for-byte SHA-256 verific
             /invalid expected content hash/,
         )
     }
+})
+
+test('extensions_ui_changed requires msg.payload and preserves memory cache when keepHashes is empty', () => {
+    const runtimeSrc = readFileSync(resolve('src/extensions/extension-runtime.ts'), 'utf-8')
+    assert.match(
+        runtimeSrc,
+        /msg\.event === 'extensions_ui_changed'[\s\S]*const payload = msg\.payload\s*if \(!payload \|\| typeof payload !== 'object'\) return[\s\S]*payload\.extensionId[\s\S]*payload\.action[\s\S]*payload\.agentId[\s\S]*evictExtensionModuleCache\(extId, \{ includeMemory: true \}\)[\s\S]*clearExtensionEventsForExtension\(/,
+    )
+    assert.match(
+        runtimeSrc,
+        /evictExtensionModuleCache\(extId, keepHashes\.size > 0 \? \{ keepHashes \} : undefined\)/,
+    )
 })

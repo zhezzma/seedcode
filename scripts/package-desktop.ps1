@@ -9,11 +9,11 @@ src-tauri\resources\seedagent\ 目录的过程。该目录会被 tauri 打进安
     node.exe                  Node 运行时（本机版本匹配则直接拷贝，否则从 nodejs.org 下载）
     dist\                     seedagent 编译产物（npm run build 生成）
     node_modules\             生产依赖（在装配目录内单独 npm ci --omit=dev，不动 seedagent 仓库）
-    seedserver.mjs            服务端单文件 bundle（步骤 ③.5 生成：扩展/工具说明符规范化 + 虚拟模块桥
-                              生成 + esbuild 从源码依赖直接打包 pi-agent-core/pi-ai 全部纯 JS 依赖；
-                              dist 仅留 extensions/tools/运行时资产；node_modules 仅留 jiti/chord。
-                              vendor 资产（ocr 运行时 / sol-pi / superpowers）均不随包：
-                              由扩展设置面板按需安装到用户数据目录 vendor/<name>）
+    seedserver.mjs            服务端单文件 bundle（步骤 ③.5 生成：build-desktop.mjs 产出
+                              seedserver.mjs、dist\extensions\**（单文件 index.cjs + ui\*.mjs）、
+                              dist\{skills,prompts,assets}，以及裁剪后的运行时 node_modules
+                              （jiti、@earendil-works\{chord,pi-telemetry,pi-schema,pi-images,pi-codemode}、
+                              quickjs-wasi、pdfjs-dist））
     package.json / package-lock.json
 
 【完整流程】
@@ -173,12 +173,9 @@ function Stop-ProcessesUnder([string]$Dir, [string]$Reason) {
     if ($victims) { Start-Sleep -Milliseconds 800 }
 }
 
-# 执行前清掉 target\debug：残留的 debug 增量产物会干扰构建。先结束从 debug 目录
-# 运行的 tauri dev 残留实例（文件被锁会删不掉），再删除（深路径走 Remove-LongPath）
+# 执行前先结束从 target\debug 运行的 tauri dev 残留实例（避免锁住构建资源）
 $debugDir = Join-Path $root 'src-tauri\target\debug'
 Stop-ProcessesUnder $debugDir "target\debug 内残留的 tauri dev 实例"
-# Write-Host "==> removing $debugDir"
-# Remove-LongPath $debugDir
 
 if ($SkipStage) {
     Write-Host "==> -SkipStage: reuse staging at $staging"
@@ -272,6 +269,8 @@ else {
     New-Item -ItemType Directory -Force -Path $staging | Out-Null
 
     Copy-Item (Join-Path $SeedagentDir 'dist') (Join-Path $staging 'dist') -Recurse
+    robocopy (Join-Path $SeedagentDir 'packages\sdk') (Join-Path $staging 'packages\sdk') /MIR /XD node_modules src ui bin /NFL /NDL /NJH /NJS | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "robocopy packages/sdk failed (exit $LASTEXITCODE)" }
     Copy-Item (Join-Path $SeedagentDir 'package.json') (Join-Path $staging 'package.json')
     Copy-Item (Join-Path $SeedagentDir 'package-lock.json') (Join-Path $staging 'package-lock.json')
     Copy-Item $nodeExe (Join-Path $staging 'node.exe') -ErrorAction Stop
@@ -283,12 +282,12 @@ else {
         if ($LASTEXITCODE -ne 0) { throw "npm ci --omit=dev failed" }
     } finally { Pop-Location }
 
-    # ③.5 S3 桌面管线（单脚本）：内联审计门禁 → pi 官方 bundle 补丁 → 扩展说明符规范化
-    #     → 虚拟模块桥生成 → esbuild 打包 seedserver.mjs → 最小盘裁剪。
-    #     产物：seedserver.mjs + dist/extensions + node_modules 仅 jiti/chord。
-    #     每次 pi-* 升级后先跑 seedagent scripts/audit-pi-bundle.mjs 守门。
+    # ③.5 桌面管线（build-desktop.mjs）：产出 seedserver.mjs、dist/extensions/**
+    #     （单文件 index.cjs + ui/*.mjs）、dist/{skills,prompts,assets}，以及白名单
+    #     node_modules（jiti、@earendil-works/{chord,pi-telemetry,pi-schema,pi-images,
+    #     pi-codemode}、quickjs-wasi、pdfjs-dist）。
     Write-Host "==> building desktop bundle (build-desktop.mjs)"
-    node (Join-Path $SeedagentDir 'scripts\build-desktop.mjs') $staging
+    & $nodeExe (Join-Path $SeedagentDir 'scripts\build-desktop.mjs') $staging
     if ($LASTEXITCODE -ne 0) { throw "build-desktop failed" }
 
     # ③.6 构建前端 SPA → staging web\（唯一一份：桌面 webview 经 seedui:// 协议加载它，

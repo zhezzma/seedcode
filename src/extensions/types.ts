@@ -9,6 +9,7 @@ export type ExtensionViewSlot =
     | 'tool-card'
     | 'message-block'
     | 'extension-panel'
+    | 'extension-settings'
     | 'sidebar-page'
     | 'sidebar-session-bucket'
     | 'agent-tab'

@@ -67,7 +67,7 @@ const onInput = (e: Event) => emit("update:modelValue", (e.target as HTMLInputEl
             <span class="flex items-center gap-1.5 text-success">
                 <CheckCircleIcon class="w-4 h-4 shrink-0" />
                 <span>{{ binding.result.value.resolved.isGit ? t('workspaceBinding.okGit') : t('workspaceBinding.okPlain') }}</span>
-                <span v-if="binding.result.value.seedcode.hasSkills || binding.result.value.seedcode.hasExtensions
+                <span v-if="binding.result.value.seedcode.hasSkills
                     || binding.result.value.seedcode.hasPrompts || binding.result.value.seedcode.hasTools"
                     class="badge badge-ghost badge-xs font-mono">.seedcode</span>
             </span>

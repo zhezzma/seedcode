@@ -250,8 +250,8 @@ export function createContentConverter(
                         } else if (msg.deleteSurface) {
                             const targetId = scopeSurfaceId(msg.deleteSurface.surfaceId)
                             if (targetId) emitDeleteSurface(targetId)
-                        } else if (msg.callRendererFunction || msg.agentFunctionResponse) {
-                            // v1.0 双向 RPC 消息：当前无 agent 侧发起方/挂起方，可见性告警后丢弃
+                        } else if (msg.callRendererFunction) {
+                            // v1.0 渲染端 RPC 消息：当前无 agent 侧发起方，可见性告警后丢弃
                             console.warn('[A2UI] chat-stream RPC message without handler:', Object.keys(msg)[1] ?? 'unknown')
                         }
                     } catch (err: any) {

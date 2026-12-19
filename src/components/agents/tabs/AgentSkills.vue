@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { onActivated, onDeactivated, ref, watch } from 'vue'
 
 import { apiGet, apiPost, apiDelete } from '../../../composables/api-client'
 import { useToast } from '../../../composables/useToast'
 import { useConfirm } from '../../../composables/useConfirm'
 import { useI18n } from 'vue-i18n'
+import { manifestVersion } from '../../../extensions/extension-runtime'
 import { TrashIcon, CubeTransparentIcon, DocumentTextIcon, PuzzlePieceIcon, ChevronDownIcon } from '@heroicons/vue/24/outline'
 
 // Props
@@ -64,22 +65,47 @@ const groupSkills = (skills: any[]) => {
     })
 }
 
-const fetchSkills = async () => {
+const isActive = ref(true)
+let stale = false
+
+const fetchSkills = async (opts?: { silent?: boolean }) => {
     const agentId = props.agent?.id
     if (!agentId) return
-    loading.value = true
+    if (!opts?.silent) loading.value = true
     try {
-        const result = await apiGet<{ skills: any[] }>(`/api/skills/${encodeURIComponent(agentId)}`)
+        const result = await apiGet<{ skills: any[] }>(`/api/skills/${encodeURIComponent(agentId)}`, Boolean(opts?.silent))
         groupSkills(result?.skills || [])
     } catch (err: any) {
         console.error(`Failed to load skills for agent ${agentId}:`, err)
-        groupSkills([])
+        if (!opts?.silent) groupSkills([])
     } finally {
-        loading.value = false
+        if (!opts?.silent) loading.value = false
     }
 }
 
-watch(() => props.agent?.id, fetchSkills, { immediate: true })
+onActivated(() => {
+    isActive.value = true
+    if (stale && props.agent?.id) {
+        stale = false
+        void fetchSkills({ silent: true })
+    }
+})
+onDeactivated(() => {
+    isActive.value = false
+})
+
+watch(() => props.agent?.id, () => {
+    stale = false
+    void fetchSkills()
+}, { immediate: true })
+watch(manifestVersion, () => {
+    if (!props.agent?.id) return
+    if (!isActive.value) {
+        stale = true
+        return
+    }
+    void fetchSkills({ silent: true })
+})
 
 const handleUninstall = async (skillId: string) => {
     if (!await confirm(t('skills.confirmUninstall', { name: skillId }), t('common.confirm'), { danger: true })) return
@@ -225,8 +251,6 @@ const openSkillDoc = async (skill: any, type: 'agent' | 'global') => {
                                 </h3>
                                 <div class="flex items-center gap-2">
                                     <p class="text-xs text-base-content/60 font-mono truncate">{{ skill.name }}</p>
-                                    <!-- <span v-if="!skill.enabled" class="badge badge-xs badge-warning">{{
-                                        $t('common.disabled') }}</span> -->
                                 </div>
                             </div>
                         </div>

@@ -27,11 +27,15 @@ const state = reactive<{
     commandsByAgentId: Record<string, CommandInfo[]>
     loadedByAgentId: Record<string, boolean>
     loadingByAgentId: Record<string, boolean>
+    dirtyByAgentId: Record<string, boolean>
+    dirtySilentByAgentId: Record<string, boolean>
     currentAgentId: string
 }>({
     commandsByAgentId: {},
     loadedByAgentId: {},
     loadingByAgentId: {},
+    dirtyByAgentId: {},
+    dirtySilentByAgentId: {},
     currentAgentId: '',
 })
 
@@ -48,13 +52,42 @@ const setCurrentAgent = (agentId?: string) => {
 
 // ==================== Derived Computeds & Actions（模块级，仅初始化一次）====================
 
-const loadCommands = async (agentId?: string, options?: { force?: boolean }) => {
+export interface ForceReloadOptions {
+    agentId?: string
+    silent?: boolean
+    preserveCurrentAgent?: boolean
+}
+
+const clearAllLoaded = () => {
+    for (const key of Object.keys(state.loadedByAgentId)) {
+        state.loadedByAgentId[key] = false
+    }
+}
+
+const invalidateAgent = (agentId: string) => {
+    const scopeKey = resolveScopeKey(agentId)
+    state.loadedByAgentId[scopeKey] = false
+}
+
+const loadCommands = async (
+    agentId?: string,
+    options?: { force?: boolean; silent?: boolean; preserveCurrentAgent?: boolean },
+) => {
     const scopeKey = resolveScopeKey(agentId)
     const force = options?.force === true
+    const silent = Boolean(options?.silent)
 
-    setCurrentAgent(agentId)
+    if (!options?.preserveCurrentAgent) {
+        setCurrentAgent(agentId)
+    }
 
-    if (state.loadingByAgentId[scopeKey]) return
+    if (state.loadingByAgentId[scopeKey]) {
+        if (force) {
+            state.dirtyByAgentId[scopeKey] = true
+            state.dirtySilentByAgentId[scopeKey] = silent
+        }
+        return
+    }
     if (!force && state.loadedByAgentId[scopeKey]) return
 
     // 服务端契约：/api/commands 的 agentId 必填（缺失 400 / 未注册 404）。
@@ -70,20 +103,36 @@ const loadCommands = async (agentId?: string, options?: { force?: boolean }) => 
 
     state.loadingByAgentId[scopeKey] = true
     try {
-        const result = await apiGet<CommandsResponse>(`/api/commands?agentId=${encodeURIComponent(trimmedAgentId)}`)
+        const result = await apiGet<CommandsResponse>(`/api/commands?agentId=${encodeURIComponent(trimmedAgentId)}`, silent)
         state.commandsByAgentId[scopeKey] = result?.commands ?? []
         state.loadedByAgentId[scopeKey] = true
     } catch (err) {
         console.error('[useCommandState] 获取命令列表失败:', err)
     } finally {
         state.loadingByAgentId[scopeKey] = false
+        if (state.dirtyByAgentId[scopeKey]) {
+            const nextSilent = Boolean(state.dirtySilentByAgentId[scopeKey])
+            state.dirtyByAgentId[scopeKey] = false
+            state.dirtySilentByAgentId[scopeKey] = false
+            void loadCommands(trimmedAgentId, {
+                force: true,
+                silent: nextSilent,
+                preserveCurrentAgent: options?.preserveCurrentAgent,
+            })
+        }
     }
 }
 
-const forceReload = async (agentId?: string) => {
-    const scopeKey = resolveScopeKey(agentId)
+const forceReload = async (options?: ForceReloadOptions) => {
+    const preserveCurrentAgent = Boolean(options?.preserveCurrentAgent)
+    const targetAgentId = preserveCurrentAgent ? (state.currentAgentId || undefined) : (options?.agentId ?? (state.currentAgentId || undefined))
+    const scopeKey = resolveScopeKey(targetAgentId)
     state.loadedByAgentId[scopeKey] = false
-    await loadCommands(agentId, { force: true })
+    await loadCommands(targetAgentId, {
+        force: true,
+        silent: Boolean(options?.silent),
+        preserveCurrentAgent,
+    })
 }
 
 const upsertCommand = (command: CommandInfo, agentId?: string) => {
@@ -137,6 +186,8 @@ const _commandState = {
     getCommandsForScope,
     loadCommands,
     forceReload,
+    clearAllLoaded,
+    invalidateAgent,
     upsertCommand,
     removeCommand,
     updateGlobalPromptCaches,

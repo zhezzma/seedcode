@@ -85,6 +85,8 @@ export interface SessionRow {
     deleted?: boolean
     /** 软删会话专属：被活会话 fork 链引用的次数（> 0 = 清空时会被保留） */
     referencedBy?: number
+    /** 扩展声明从通用会话列表中隐藏（渠道绑定会话有专属视图） */
+    hiddenFromListings?: boolean
 }
 
 export interface SessionsResult {
@@ -104,6 +106,8 @@ export interface SessionsState {
     deletedSessionsResult: SessionsResult | null
     /** 扩展声明式会话桶（sidebar-session-bucket，按 bucketKey 索引） */
     extensionBuckets: Record<string, SessionsResult | null>
+    /** 脱离列表展示的会话（hiddenFromListings 或 ownerDisabled），仅用于当前打开详情/只读条渲染，不污染侧栏列表 */
+    detachedSessions: Record<string, SessionRow>
 }
 
 const state = reactive<SessionsState>({
@@ -111,6 +115,7 @@ const state = reactive<SessionsState>({
     archivedSessionsResult: null,
     deletedSessionsResult: null,
     extensionBuckets: {},
+    detachedSessions: {},
 })
 
 /** 从当前活跃扩展清单派生 category → bucketKey 映射（扩展热禁用后立即剔除，不留陈旧路由）。 */
@@ -133,6 +138,9 @@ const sessionsIndex = computed(() => {
     for (const bucket of Object.values(state.extensionBuckets)) {
         bucket?.sessions?.forEach(s => map.set(s.id, s))
     }
+    for (const s of Object.values(state.detachedSessions)) {
+        if (!map.has(s.id)) map.set(s.id, s)
+    }
     return map
 })
 
@@ -153,9 +161,19 @@ const findSessionLocal = (id: string) => {
     return sessionsIndex.value.get(id)
 }
 
-const loadSessions = async (_opts?: any) => {
-    const result = await apiGet<SessionsResult>('/api/sessions')
-    state.sessionsResult = result || { sessions: [] }
+const clearDetachedSessions = () => {
+    state.detachedSessions = {}
+}
+
+const loadSessions = async (opts?: { silent?: boolean }) => {
+    const result = await apiGet<SessionsResult>('/api/sessions', Boolean(opts?.silent))
+    const next = result || { sessions: [] }
+    state.sessionsResult = next
+    for (const s of next.sessions ?? []) {
+        if (s.id in state.detachedSessions) {
+            delete state.detachedSessions[s.id]
+        }
+    }
 }
 
 // 懒加载请求序号：本地桶搬迁时递增全部序号，防止晚到的懒加载旧响应覆写新状态
@@ -194,6 +212,7 @@ const loadExtensionBucketSessions = async (
     endpoint: string,
     page = 1,
     pageSize = 50,
+    opts?: { silent?: boolean },
 ): Promise<SessionsResult | null> => {
     if (!isSafeApiEndpoint(endpoint)) {
         console.warn('[useSessionsState] Rejected unsafe extension bucket endpoint:', bucketKey, endpoint)
@@ -203,7 +222,10 @@ const loadExtensionBucketSessions = async (
     bucketRequestIds.set(bucketKey, requestId)
     try {
         const sep = endpoint.includes('?') ? '&' : '?'
-        const result = await apiGet<SessionsResult>(`${endpoint}${sep}page=${page}&pageSize=${pageSize}`)
+        const result = await apiGet<SessionsResult>(
+            `${endpoint}${sep}page=${page}&pageSize=${pageSize}`,
+            Boolean(opts?.silent),
+        )
         if (bucketRequestIds.get(bucketKey) !== requestId) return result || { sessions: [] }
         // 若在途期间该扩展桶被热禁用，放弃写回陈旧数据
         const isActiveBucket = getExtensionViewsBySlot('sidebar-session-bucket').some(
@@ -472,8 +494,28 @@ const commitNewSession = async (agentId: string, inputText?: string): Promise<st
     return session.id
 }
 
-const fetchSessionInfo = (id: string) =>
-    apiGet<SessionRow>(`/api/sessions/${encodeURIComponent(id)}/info`)
+const fetchSessionInfo = (id: string, silent = false) =>
+    apiGet<SessionRow>(`/api/sessions/${encodeURIComponent(id)}/info`, silent)
+
+/** 静默就地刷新会话信息（archived / deleted 就地合并；其余未在主列表中的会话写入 detachedSessions；404 时清除 detached 缓存）。 */
+const refreshSessionInfoInPlace = async (id: string): Promise<void> => {
+    const archivedHit = state.archivedSessionsResult?.sessions?.find((s) => s.id === id)
+    const deletedHit = state.deletedSessionsResult?.sessions?.find((s) => s.id === id)
+    try {
+        const info = await fetchSessionInfo(id, true)
+        if (!info) return
+        if (archivedHit || deletedHit) {
+            if (archivedHit) Object.assign(archivedHit, info)
+            if (deletedHit) Object.assign(deletedHit, info)
+        } else if (!state.sessionsResult?.sessions?.some((s) => s.id === id)) {
+            state.detachedSessions[id] = info
+        }
+    } catch (error: unknown) {
+        if (error instanceof ApiError && error.code === 404) {
+            delete state.detachedSessions[id]
+        }
+    }
+}
 
 const getSessionById = async (
     id: string,
@@ -487,7 +529,12 @@ const getSessionById = async (
         const session = await fetchSessionInfo(id)
         if (!session) return undefined
 
-        upsertSessionByRouteState(session)
+        if (session.hiddenFromListings || session.ownerDisabled) {
+            state.detachedSessions[session.id] = session
+        } else {
+            delete state.detachedSessions[session.id]
+            upsertSessionByRouteState(session)
+        }
         return sessionsIndex.value.get(id) || session
     } catch (error: unknown) {
         if (options?.throwOnError) {
@@ -520,6 +567,8 @@ const _sessionsState = Object.assign(state, {
     commitNewSession,
     triggerSessionRename,
     getSessionById,
+    refreshSessionInfoInPlace,
+    clearDetachedSessions,
 })
 
 export function useSessionsState() {

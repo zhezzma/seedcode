@@ -4,7 +4,7 @@ import { ApiError, apiGet } from "./api-client";
 export interface WorkspaceResolvePayload {
     resolved: { path: string; basename: string; isGit: boolean };
     seedcode: {
-        hasSkills: boolean; hasExtensions: boolean;
+        hasSkills: boolean;
         hasPrompts: boolean; hasTools: boolean;
     };
     boundAgents: Array<{ id: string; name: string }>;

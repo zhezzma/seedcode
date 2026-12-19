@@ -2,15 +2,12 @@
  * A2UI v1.0 renderer→agent 上行通道（HTTP RPC）。
  *
  * 通道：POST /api/a2ui/events（seedagent 核心路由）。
- * - action → 服务端面板 handler 注册表（question/questionnaire 提交）；
- * - callAgentFunction → <extensionId>.<method> → 扩展 settings.rpc（级联等 RPC 场景）。
- * 响应体 { messages: agent_to_renderer[] } 由调用方应用（聊天面板 → Surface
- * 注册表；设置表单 → 本地 dataModel）。
+ * - action → 服务端面板 handler 注册表（question/questionnaire 提交）。
+ * 响应体 { messages: agent_to_renderer[] } 由调用方应用（聊天面板 → Surface 注册表）。
  */
 
 import { apiPost } from './api-client'
-import { A2UI_VERSION, SEEDCODE_BASIC_CATALOG_ID, type CallRendererFunctionMessage } from '../components/a2ui/types'
-import { createRuntimeId } from '../utils/runtime-id'
+import { A2UI_VERSION, type CallRendererFunctionMessage } from '../components/a2ui/types'
 
 // 纯谓词（版本硬切 / catalog 解析）实现在零依赖的 types.ts，便于 node 原生测试
 export { isSupportedA2uiMessage, isSurfaceCatalogAllowed, isComponentCatalogAllowed } from '../components/a2ui/types'
@@ -36,7 +33,6 @@ export interface A2uiResponseMessage {
     updateDataModel?: { surfaceId: string; path?: string; value: any }
     updateComponents?: { surfaceId: string; components: unknown[] }
     deleteSurface?: { surfaceId: string }
-    agentFunctionResponse?: { functionCallId: string; value?: any; error?: { code: string; message: string } }
     callRendererFunction?: CallRendererFunctionMessage['callRendererFunction']
     [key: string]: any
 }
@@ -61,37 +57,4 @@ export async function sendA2uiAction(input: {
         surfaces: input.surfaces,
     })
     return filterResponseMessages(payload?.messages)
-}
-
-/** callAgentFunction RPC；返回首个匹配 functionCallId 的响应值 + 随行 messages */
-export async function callA2uiAgentFunction(input: {
-    surfaceId: string
-    call: string
-    args: Record<string, unknown>
-    surfaces: Record<string, Record<string, any>>
-}): Promise<{ value?: any; error?: { code: string; message: string }; messages: A2uiResponseMessage[] }> {
-    const functionCallId = createRuntimeId('call')
-    const payload = await apiPost<{ messages?: A2uiResponseMessage[] }>(A2UI_EVENTS_ENDPOINT, {
-        version: A2UI_VERSION,
-        callAgentFunction: {
-            surfaceId: input.surfaceId,
-            functionCallId,
-            callFunction: {
-                function: input.call,
-                args: input.args,
-                catalogId: SEEDCODE_BASIC_CATALOG_ID,
-            },
-        },
-        surfaces: input.surfaces,
-    })
-    const messages = filterResponseMessages(payload?.messages)
-    const response = messages.find((m) => m.agentFunctionResponse?.functionCallId === functionCallId)
-    // 区分三态：显式 error / 成功 value / 服务端未回带对应 functionCallId（NO_RESPONSE）。
-    // 注意成功响应无 error 字段，不得用 ?? 兑底（否则成功也会误报错误）。
-    const receipt = response?.agentFunctionResponse
-    return {
-        value: receipt?.value,
-        error: receipt ? receipt.error : { code: 'NO_RESPONSE', message: `no agentFunctionResponse for call ${input.call}` },
-        messages,
-    }
 }

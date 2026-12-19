@@ -12,6 +12,7 @@ export interface PromptInfo {
     content: string
     filePath: string
     scope: 'system' | 'global' | 'agent'
+    readonly?: boolean
 }
 
 interface PromptState {
@@ -75,7 +76,6 @@ const saveGlobalPrompt = async (data: { id: string; name: string; description?: 
         name: data.id,
         description: data.description || '',
         source: 'prompt',
-        extensionPath: undefined,
     })
 }
 
@@ -106,7 +106,6 @@ const saveAgentPrompt = async (agentId: string, data: { id: string; name: string
         name: data.id,
         description: data.description || '',
         source: 'prompt',
-        extensionPath: undefined,
     }, agentId)
 }
 

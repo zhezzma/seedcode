@@ -63,13 +63,13 @@ export type DynamicValue = string | number | boolean | any[] | DataBinding | Fun
 
 // ==================== 子组件与动作 ====================
 
-/** 子组件列表：静态 ID 数组 或 动态模板 */
-export type ChildList = string[] | { componentId: string; path: string }
+/** 子组件列表：静态 ID 数组 */
+export type ChildList = string[]
 
 /** 动作 */
-export type Action =
-  | { event: { name: string; context?: Record<string, DynamicValue>; userMessage?: DynamicString } }
-  | { functionCall: FunctionCall }
+export type Action = {
+  event: { name: string; context?: Record<string, DynamicValue> }
+}
 
 /** 验证规则（v1.0：message 降级为 fallback，优先取 ValidationResult.message） */
 export interface CheckRule {

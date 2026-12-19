@@ -232,7 +232,7 @@ export async function uploadSessionAttachment(
 /**
  * Upload a file via multipart/form-data
  */
-export async function apiUpload<T = any>(path: string, formData: FormData): Promise<T> {
+export async function apiUpload<T = any>(path: string, formData: FormData, silent = false): Promise<T> {
     const { url, sameOrigin } = resolveRequestUrl(path)
     const settings = useUiSettingsStore()
     const headers: Record<string, string> = {}
@@ -244,8 +244,8 @@ export async function apiUpload<T = any>(path: string, formData: FormData): Prom
         method: 'POST',
         headers,
         body: formData,
-    })
-    return handleResponse<T>(response)
+    }, silent)
+    return handleResponse<T>(response, silent)
 }
 
 /**

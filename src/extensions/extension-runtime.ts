@@ -11,9 +11,10 @@
 import { computed, effectScope, nextTick, reactive, ref, watch, type Component, type EffectScope } from 'vue'
 import router from '../router'
 import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiPut, getAuthToken } from '../composables/api-client'
-import { clearExtensionEventCache, isExtensionEvent, onExtensionEvent } from '../composables/extension-events'
+import { clearExtensionEventCache, clearExtensionEventsForExtension, isExtensionEvent, onExtensionEvent, recordExtensionEventSubscription } from '../composables/extension-events'
 import { onServerMessage } from '../composables/notify-server-connection'
 import { attachToSessionIfNeeded, useChatState } from '../composables/useChatState'
+import { useCommandState } from '../composables/useCommandState'
 import { useSessionsState } from '../composables/useSessionsState'
 import { useAgentsState } from '../composables/useAgentsState'
 import { useModelsState } from '../composables/useModelsState'
@@ -45,6 +46,7 @@ import {
     clearAllCachedManifests,
     deleteCachedManifest,
     deleteGatewayManifests,
+    deleteOtherAgentManifests,
     extractViewIdFromActivatedKey,
     makeActivatedViewKey,
     readCachedManifest,
@@ -99,6 +101,7 @@ export {
     getExtensionConnectionTooltipLines,
     getExtensionGhostSuggestion,
     getExtensionViewsBySlot,
+    globalManifestLoaded,
 }
 import {
     resolveLocalizedLabel,
@@ -604,7 +607,7 @@ export function createHostContext(
         extensionId,
         shared: scope.shared,
         get locale() {
-            return readEnvSnapshot().locale
+            return useUiSettingsStore().language || 'zh-CN'
         },
         get session() {
             const s = readStateSnapshot()
@@ -678,6 +681,7 @@ export function createHostContext(
                 if (!isExtensionEvent(eventName)) {
                     throw new Error(`Extension "${extensionId}" cannot subscribe to non-extension event "${eventName}"`)
                 }
+                recordExtensionEventSubscription(extensionId, eventName)
                 const unsub = onExtensionEvent(
                     eventName,
                     (data, key) => {
@@ -1166,7 +1170,14 @@ function commitManifestDiff(
             bumpExtensionScopeEpoch(extId)
         }
         clearExtensionRegistrySideEffects(extId)
-        evictExtensionModuleCache(extId)
+        const keepHashes = new Set<string>()
+        for (const v of nextViews) {
+            if (v.extensionId === extId && v.hash) keepHashes.add(v.hash)
+        }
+        for (const v of nextGlobalViews) {
+            if (v.extensionId === extId && v.hash) keepHashes.add(v.hash)
+        }
+        evictExtensionModuleCache(extId, keepHashes.size > 0 ? { keepHashes } : undefined)
     }
     for (const extId of extsToClearAgentEffects) {
         if (extsToDispose.has(extId)) continue
@@ -1232,6 +1243,7 @@ export function resetExtensionUiManifestState(opts?: { error?: string; markLoade
         evictExtensionModuleCache(extId, { includeMemory: true })
     }
     shadowStyleSheetCache.clear()
+    useSessionsState().clearDetachedSessions()
     manifestViews.value = []
     globalManifestViews.value = []
     globalManifestLoaded.value = false
@@ -1346,6 +1358,7 @@ export async function refreshExtensionUiManifest(
             pendingForceGlobal = true
             clearWorkspacePathCaches()
             clearExtensionEventCache()
+            useSessionsState().clearDetachedSessions()
             // 切换网关时立即清空旧网关视图与作用域，避免新网关请求失败时旧网关扩展残留运行
             const staleExts = new Set<string>([
                 ...scopes.keys(),
@@ -1499,6 +1512,10 @@ export async function refreshExtensionUiManifest(
             globalManifestHydrated.value = false
         }
 
+        if (shouldNotifyOtherAgents && (!shouldFetchGlobal || !globalFetchError)) {
+            deleteOtherAgentManifests(currentGatewayKey, agentId)
+        }
+
         const { detachedScopes } = commitManifestDiff(nextViews, nextGlobalViews, {
             bumpVersionEvenIfUnchanged: shouldNotifyOtherAgents,
         })
@@ -1642,7 +1659,7 @@ export async function invokeCreateActionView(entry: ExtensionUiManifestEntry): P
         ctx.ui.openModal({
             id: entry.id,
             title,
-            size: 'xl',
+            size: entry.modalSize ?? 'xl',
             view: mod,
         })
     }
@@ -1651,7 +1668,67 @@ export async function invokeCreateActionView(entry: ExtensionUiManifestEntry): P
 // ── 全局 WS 监听：扩展热启停实时同步 + WS 重连后对账 ui-manifest ───────────
 onServerMessage((msg: any) => {
     if (msg?.type === 'event' && msg.event === 'extensions_ui_changed') {
-        void refreshExtensionUiManifest(lastRequestedAgentId, { forceGlobal: true, notifyOtherAgents: true })
+        const payload = msg.payload
+        if (!payload || typeof payload !== 'object') return
+        const extId = typeof payload.extensionId === 'string' && payload.extensionId ? payload.extensionId : undefined
+        const action = typeof payload.action === 'string' ? payload.action : undefined
+        const evAgentId = typeof payload.agentId === 'string' && payload.agentId ? payload.agentId : undefined
+        if (extId && action === 'uninstalled') {
+            evictExtensionModuleCache(extId, { includeMemory: true })
+        }
+        if (extId && !evAgentId && (action === 'uninstalled' || action === 'updated' || action === 'disabled')) {
+            clearExtensionEventsForExtension(extId, { dropSubscriptions: action === 'uninstalled' })
+        }
+        const cmdState = useCommandState()
+        let manifestRefreshPromise: Promise<void> | null = null
+        if (evAgentId) {
+            deleteCachedManifest(resolveGatewayCacheKey(), evAgentId)
+            cmdState.invalidateAgent(evAgentId)
+            if (cmdState.currentAgentId.value === evAgentId) {
+                void cmdState.forceReload({ silent: true, preserveCurrentAgent: true })
+            }
+            if (lastRequestedAgentId === evAgentId) {
+                manifestRefreshPromise = refreshExtensionUiManifest(evAgentId)
+            } else {
+                manifestVersion.value += 1
+            }
+        } else {
+            cmdState.clearAllLoaded()
+            void cmdState.forceReload({ silent: true, preserveCurrentAgent: true })
+            manifestRefreshPromise = refreshExtensionUiManifest(lastRequestedAgentId, {
+                forceGlobal: true,
+                notifyOtherAgents: true,
+            })
+        }
+        void (async () => {
+            if (manifestRefreshPromise) {
+                await manifestRefreshPromise
+            }
+            const sessionsState = useSessionsState()
+            void sessionsState.loadSessions({ silent: true }).catch(() => {})
+            for (const view of getExtensionViewsBySlot('sidebar-session-bucket')) {
+                if (view.mode !== 'declarative' || !view.endpoint) continue
+                const bucketKey = `ext:${view.extensionId}:${view.id}`
+                const loaded = sessionsState.extensionBuckets[bucketKey]
+                if (!loaded) continue
+                void sessionsState.loadExtensionBucketSessions(
+                    bucketKey,
+                    view.endpoint,
+                    loaded.page ?? 1,
+                    loaded.pageSize ?? 50,
+                    { silent: true },
+                )
+            }
+            const key = useChatState().sessionKey
+            if (!key) return
+            const inSessions = Boolean(sessionsState.sessionsResult?.sessions?.some((s) => s.id === key))
+            const inBuckets = Object.values(sessionsState.extensionBuckets).some((b) =>
+                Boolean(b?.sessions?.some((s) => s.id === key)),
+            )
+            if (!inSessions && !inBuckets) {
+                void sessionsState.refreshSessionInfoInPlace(key)
+            }
+        })()
     } else if (msg?.type === 'event' && msg.event === 'hello_ok') {
         if (!seenInitialHelloOk) {
             seenInitialHelloOk = true

@@ -7,6 +7,7 @@
 import { computed, inject, provide, watch, type ComputedRef } from 'vue'
 import { A2UI_MAX_RENDER_DEPTH, checkA2uiRenderGuard, resolveVisibility } from '../../composables/useA2UIState'
 import { useA2UIContext } from './context'
+import { isComponentCatalogAllowed } from './types'
 
 interface A2uiRenderContext {
   ancestors: ReadonlySet<string>
@@ -63,8 +64,9 @@ watch(
   { immediate: true },
 )
 
-const isVisible = computed(() => Boolean(comp.value) && resolveVisibility(comp.value, dataModelRef.value))
-const vueComp = computed(() => (comp.value ? getVueComponent(comp.value.component) : null))
+const isCatalogAllowed = computed(() => Boolean(comp.value) && isComponentCatalogAllowed(comp.value))
+const isVisible = computed(() => isCatalogAllowed.value && resolveVisibility(comp.value, dataModelRef.value))
+const vueComp = computed(() => (isCatalogAllowed.value && comp.value ? getVueComponent(comp.value.component) : null))
 </script>
 
 <template>

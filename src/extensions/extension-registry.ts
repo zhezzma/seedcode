@@ -54,6 +54,7 @@ export const GLOBAL_VIEW_SLOTS = new Set<ExtensionViewSlot>([
     'create-action',
     'gateway-menu',
     'extension-panel',
+    'extension-settings',
 ])
 
 export const manifestViews = ref<ExtensionUiManifestEntry[]>([])
@@ -101,11 +102,10 @@ export function findExtensionViewById(extensionId: string, viewId: string): Exte
         (v) => GLOBAL_VIEW_SLOTS.has(v.slot) && v.extensionId === extensionId && v.id === viewId,
     )
     if (inGlobal) return inGlobal
-    const inAgent = manifestViews.value.find((v) => v.extensionId === extensionId && v.id === viewId)
-    if (inAgent && !(GLOBAL_VIEW_SLOTS.has(inAgent.slot) && hasGlobalManifest())) {
-        return inAgent
-    }
-    return undefined
+    const inAgent = manifestViews.value.find(
+        (v) => !GLOBAL_VIEW_SLOTS.has(v.slot) && v.extensionId === extensionId && v.id === viewId,
+    )
+    return inAgent
 }
 
 /** 校验指定视图条目是否仍属于当前最新 ui-manifest（防热禁用/热更新后的异步装载续体复活已回收扩展）。 */

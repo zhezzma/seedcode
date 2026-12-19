@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { usePromptState, type PromptInfo } from '../composables/usePromptState'
+import { manifestVersion } from '../extensions/extension-runtime'
 import { useToast } from '../composables/useToast'
 import { useConfirm } from '../composables/useConfirm'
 import { useI18n } from 'vue-i18n'
@@ -25,11 +26,16 @@ const editorMode = ref<'create' | 'edit'>('create')
 const editorData = ref<{ id: string; name: string; description: string; content: string } | undefined>()
 const saving = ref(false)
 
-onMounted(async () => {
+const reloadAllPrompts = async () => {
     await Promise.all([
         promptState.loadSystemPrompts(),
         promptState.loadGlobalPrompts(),
     ])
+}
+
+onMounted(reloadAllPrompts)
+watch(manifestVersion, () => {
+    void reloadAllPrompts()
 })
 
 const systemPrompts = computed(() => promptState.systemPrompts || [])
@@ -139,7 +145,8 @@ const toggleExpand = (id: string) => {
                     </div>
                     <div v-else class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                         <PromptCard v-for="prompt in globalPrompts" :key="prompt.id" :prompt="prompt"
-                            :icon="GlobeAltIcon" variant="primary" :expanded="expandedPromptId === prompt.id"
+                            :icon="GlobeAltIcon" variant="primary" :readonly="Boolean(prompt.readonly)"
+                            :expanded="expandedPromptId === prompt.id"
                             @toggle="toggleExpand(prompt.id)" @edit="openEditEditor(prompt)"
                             @delete="handleDelete(prompt)" />
                     </div>

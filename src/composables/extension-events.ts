@@ -40,6 +40,31 @@ type ExtensionEventCacheKey = string | typeof GLOBAL_CACHE_KEY
 
 const listeners = new Map<string, Set<ExtensionEventListener>>()
 const latestEvents = new Map<string, Map<ExtensionEventCacheKey, CachedExtensionEvent>>()
+/** 按扩展 scope 记录已订阅的 ext.* 事件名，仅在全局卸载/更新/全局禁用时按扩展精准清除 latestEvents 键。 */
+const subscribedEventsByExtension = new Map<string, Set<string>>()
+
+/** 记录某个扩展订阅的扩展事件名（由 extension-runtime ctx.events.on 调用）。 */
+export function recordExtensionEventSubscription(extensionId: string, eventName: string): void {
+    if (!extensionId || !isExtensionEvent(eventName)) return
+    let set = subscribedEventsByExtension.get(extensionId)
+    if (!set) {
+        set = new Set()
+        subscribedEventsByExtension.set(extensionId, set)
+    }
+    set.add(eventName)
+}
+
+/** 仅清除指定扩展已订阅事件在 latestEvents 中的缓存快照（切 Agent 绝不调用）。 */
+export function clearExtensionEventsForExtension(extensionId: string, opts?: { dropSubscriptions?: boolean }): void {
+    const names = subscribedEventsByExtension.get(extensionId)
+    if (!names) return
+    for (const name of names) {
+        latestEvents.delete(name)
+    }
+    if (opts?.dropSubscriptions) {
+        subscribedEventsByExtension.delete(extensionId)
+    }
+}
 
 /** 订阅扩展事件；返回注销函数。同名多监听器并存（都收到）；若已有缓存快照则立即回放最新态（可按 sessionKey 过滤回放）。 */
 export function onExtensionEvent(
@@ -123,4 +148,5 @@ export function emitExtensionEvent(name: string, data: unknown, sessionKey?: str
 /** 清空晚订阅重放缓存（切换网关/登出时调用）。 */
 export function clearExtensionEventCache(): void {
     latestEvents.clear()
+    subscribedEventsByExtension.clear()
 }

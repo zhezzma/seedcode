@@ -34,10 +34,10 @@ test('handleA2UIAction event 分支：上送成功后对当前会话发起 attac
 
     // 只在 event 分支（会触发服务端续跑 run 的提交语义）内 attach
     const eventIdx = a2uiActionsSource.indexOf("if ('event' in action)")
-    const fnIdx = a2uiActionsSource.indexOf("if ('functionCall' in action)")
-    assert.ok(eventIdx > 0, "event 分支未找到")
-    assert.ok(fnIdx > eventIdx, 'functionCall 分支应在 event 分支之后')
-    const eventBranch = a2uiActionsSource.slice(eventIdx, fnIdx)
+    const catchIdx = a2uiActionsSource.indexOf('} catch', eventIdx)
+    assert.ok(eventIdx > 0, 'event 分支未找到')
+    assert.ok(catchIdx > eventIdx, 'catch 块应在 event 分支之后')
+    const eventBranch = a2uiActionsSource.slice(eventIdx, catchIdx)
 
     // attach 在响应消息应用之后（先就地回填 /result，再接管续跑流）
     const applyIdx = eventBranch.indexOf('applyResponseMessages(messages)')
@@ -52,18 +52,10 @@ test('handleA2UIAction event 分支：上送成功后对当前会话发起 attac
     assert.ok(guardIdx > 0, 'sessionKey 为空时应跳过 attach（守卫）')
 })
 
-test('handleA2UIAction functionCall 分支与错误路径不触发 attach', () => {
-    // rpc 调用不产生 run，attach 无意义
-    const fnIdx = a2uiActionsSource.indexOf("if ('functionCall' in action)")
-    assert.ok(fnIdx > 0, 'functionCall 分支未找到')
-    const tail = a2uiActionsSource.slice(fnIdx)
-    const catchIdx = tail.indexOf('} catch')
-    const rpcBranch = catchIdx > 0 ? tail.slice(0, catchIdx) : tail
-    assert.ok(!rpcBranch.includes('attachToSessionIfNeeded'),
-        'functionCall（rpc）分支不应 attach')
-
+test('handleA2UIAction 错误路径不触发 attach', () => {
     // catch（404/409 面板失效等）：服务端没有受理，更没有 run，不 attach
-    const catchBlock = catchIdx > 0 ? tail.slice(catchIdx) : ''
-    assert.ok(catchBlock.length > 0, 'catch 块未找到')
+    const catchIdx = a2uiActionsSource.indexOf('} catch')
+    assert.ok(catchIdx > 0, 'catch 块未找到')
+    const catchBlock = a2uiActionsSource.slice(catchIdx)
     assert.ok(!catchBlock.includes('attachToSessionIfNeeded'), '错误路径不应 attach')
 })

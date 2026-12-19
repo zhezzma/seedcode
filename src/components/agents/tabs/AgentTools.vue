@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { watch, computed, ref, nextTick, onDeactivated, onBeforeUnmount } from 'vue'
+import { watch, computed, ref, nextTick, onActivated, onDeactivated, onBeforeUnmount } from 'vue'
 import { useAgentsState } from '@/composables/useAgentsState'
+import { manifestVersion } from '@/extensions/extension-runtime'
 import { CommandLineIcon } from '@heroicons/vue/24/outline'
 
 // Props
@@ -13,11 +14,31 @@ const props = defineProps<{
 
 const agentsState = useAgentsState()
 
+const isActive = ref(true)
+let stale = false
+
 watch(() => props.agent?.id, (newId) => {
+    stale = false
     if (newId) {
         agentsState.loadAgentTools(newId)
     }
 }, { immediate: true })
+watch(manifestVersion, () => {
+    if (!props.agent?.id) return
+    if (!isActive.value) {
+        stale = true
+        return
+    }
+    void agentsState.loadAgentTools(props.agent.id)
+})
+
+onActivated(() => {
+    isActive.value = true
+    if (stale && props.agent?.id) {
+        stale = false
+        void agentsState.loadAgentTools(props.agent.id)
+    }
+})
 
 const tools = computed(() => {
     if (!props.agent?.id) return []
@@ -138,7 +159,10 @@ const onDocPointerDown = (e: PointerEvent) => {
 // 滚动/改窗口尺寸后卡片位置已失效，直接关闭
 const onViewportChange = () => hideTip()
 
-onDeactivated(hideTip)
+onDeactivated(() => {
+    isActive.value = false
+    hideTip()
+})
 onBeforeUnmount(hideTip)
 </script>
 

@@ -32,8 +32,12 @@ let manuallyDisconnected = false
 
 // ==================== Public API ====================
 
-export function onServerMessage(handler: MessageHandler) {
+export function onServerMessage(handler: MessageHandler): () => void {
     listeners.push(handler)
+    return () => {
+        const idx = listeners.indexOf(handler)
+        if (idx >= 0) listeners.splice(idx, 1)
+    }
 }
 
 function getAuthKey(): string {

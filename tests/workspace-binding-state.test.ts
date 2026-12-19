@@ -102,7 +102,7 @@ afterEach(() => {
 
 const okPayload = (over: any = {}) => ({
     resolved: { path: "/srv/proj", basename: "proj", isGit: true },
-    seedcode: { hasSkills: false, hasExtensions: false, hasPrompts: false, hasTools: false },
+    seedcode: { hasSkills: false, hasPrompts: false, hasTools: false },
     boundAgents: [],
     warnings: [],
     ...over,

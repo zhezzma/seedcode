@@ -508,6 +508,33 @@ export function clearAllCachedManifests(opts?: { storage?: StorageLike | null })
         // ignore storage errors
     }
 }
+/** 删除指定网关下除 keepAgentId 之外的全部 Agent 级清单缓存（extensions_ui_changed / hello_ok 全局通知用）。 */
+export function deleteOtherAgentManifests(
+    gatewayKey: string,
+    keepAgentId?: string,
+    opts?: { storage?: StorageLike | null },
+): void {
+    const storage = opts?.storage !== undefined ? opts.storage : resolveDefaultStorage()
+    if (!storage) return
+    try {
+        const env = readEnvelope(storage)
+        const agentPrefix = `${gatewayKey}\0agent\0`
+        const keepKey = keepAgentId?.trim() ? makeManifestCacheKey(gatewayKey, keepAgentId) : undefined
+        let changed = false
+        for (const k of Object.keys(env.entries)) {
+            if (k.startsWith(agentPrefix) && k !== keepKey) {
+                delete env.entries[k]
+                changed = true
+            }
+        }
+        if (changed) {
+            storage.setItem(MANIFEST_CACHE_STORAGE_KEY, JSON.stringify(env))
+        }
+    } catch {
+        // ignore storage errors
+    }
+}
+
 export function deleteCachedManifest(
     gatewayKey: string,
     agentId?: string,
