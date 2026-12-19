@@ -10,8 +10,7 @@ src-tauri\resources\seedagent\ 目录的过程。该目录会被 tauri 打进安
     dist\                     seedagent 编译产物（npm run build 生成）
     node_modules\             生产依赖（在装配目录内单独 npm ci --omit=dev，不动 seedagent 仓库）
     seedserver.mjs            服务端单文件 bundle（步骤 ③.5 生成：build-desktop.mjs 产出
-                              seedserver.mjs、dist\extensions\**（单文件 index.cjs + ui\*.mjs）、
-                              dist\{skills,prompts,assets}，以及裁剪后的运行时 node_modules
+                              seedserver.mjs、dist\{skills,prompts,assets}，以及裁剪后的运行时 node_modules
                               （jiti、@earendil-works\{chord,pi-telemetry,pi-schema,pi-images,pi-codemode}、
                               quickjs-wasi、pdfjs-dist））
     package.json / package-lock.json
@@ -76,7 +75,7 @@ $staging = Join-Path $root 'src-tauri\resources\seedagent'
 $cache = Join-Path $PSScriptRoot '.cache'
 
 function Assert-Staging([string]$Dir) {
-    foreach ($p in @('node.exe', 'seedserver.mjs', 'dist\extensions', 'node_modules', 'web\index.html', 'web\static')) {
+    foreach ($p in @('node.exe', 'seedserver.mjs', 'dist\assets', 'node_modules', 'web\index.html', 'web\static')) {
         if (-not (Test-Path (Join-Path $Dir $p))) { throw "staging incomplete at ${Dir}: missing $p" }
     }
 }
@@ -282,9 +281,8 @@ else {
         if ($LASTEXITCODE -ne 0) { throw "npm ci --omit=dev failed" }
     } finally { Pop-Location }
 
-    # ③.5 桌面管线（build-desktop.mjs）：产出 seedserver.mjs、dist/extensions/**
-    #     （单文件 index.cjs + ui/*.mjs）、dist/{skills,prompts,assets}，以及白名单
-    #     node_modules（jiti、@earendil-works/{chord,pi-telemetry,pi-schema,pi-images,
+    # ③.5 桌面管线（build-desktop.mjs）：产出 seedserver.mjs、dist/{skills,prompts,assets}，
+    #     以及白名单 node_modules（jiti、@earendil-works/{chord,pi-telemetry,pi-schema,pi-images,
     #     pi-codemode}、quickjs-wasi、pdfjs-dist）。
     Write-Host "==> building desktop bundle (build-desktop.mjs)"
     & $nodeExe (Join-Path $SeedagentDir 'scripts\build-desktop.mjs') $staging
