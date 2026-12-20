@@ -58,3 +58,12 @@ test('Models/Prompts/WorkspaceBindDialog 弹窗按需挂载 v-if + open 属性 +
     assert.doesNotMatch(detailSource, /if \(!confirm\(/, 'ModelDetail must use await confirm() from useConfirm')
     assert.doesNotMatch(providerFormSource, /\balert\(/, 'ProviderFormModal must use toast instead of alert')
 })
+
+test('ModelDetail: 同步与清理提示走全局浮动 toast，不在页面内联渲染', () => {
+    const detailSource = readFileSync(detailPath, 'utf8')
+    assert.doesNotMatch(detailSource, /\bsyncError\b/, 'ModelDetail must not keep inline syncError state or banner')
+    assert.doesNotMatch(detailSource, /\bsyncResult\b/, 'ModelDetail must not keep inline syncResult state or banner')
+    assert.match(detailSource, /toast\.success\(t\('model\.syncSuccess'/, 'ModelDetail must toast sync success')
+    assert.match(detailSource, /toast\.success\(t\('model\.clearSuccess'/, 'ModelDetail must toast clear success')
+    assert.match(detailSource, /toast\.error\(e\?\.message \|\| t\('model\.syncFailed'\)\)/, 'ModelDetail must toast sync failure')
+})

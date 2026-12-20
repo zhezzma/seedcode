@@ -4,9 +4,9 @@ import {
     Bars3Icon,
     ArrowPathIcon,
     ArrowsPointingInIcon,
-    RectangleGroupIcon,
     QueueListIcon
 } from '@heroicons/vue/24/outline'
+import SidebarToggleIcon from '../icons/SidebarToggleIcon.vue'
 import { isConnected } from '../../composables/notify-server-connection'
 import { useWorkspacePanel } from '../../composables/useWorkspacePanel'
 
@@ -195,7 +195,7 @@ defineExpose({
                 <button v-if="chatState.agentsSelectedId && sessionCapabilities.workspace" @click="panel.toggle()"
                     class="btn btn-ghost btn-circle btn-xs" :class="{ 'text-primary': panel.isOpen.value }"
                     :title="$t('workspace.toggle')">
-                    <RectangleGroupIcon class="h-5 w-5" />
+                    <SidebarToggleIcon side="right" :open="panel.isOpen.value" class="h-5 w-5" />
                 </button>
             </div>
         </template>

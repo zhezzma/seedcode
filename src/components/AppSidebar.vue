@@ -9,9 +9,8 @@ import {
     HashtagIcon,
     FolderOpenIcon,
     SparklesIcon,
-    ArrowLeftStartOnRectangleIcon,
-    ArrowRightStartOnRectangleIcon,
 } from '@heroicons/vue/24/outline'
+import SidebarToggleIcon from './icons/SidebarToggleIcon.vue'
 import { FolderIcon } from '@heroicons/vue/24/solid'
 import { SIDEBAR_ITEMS, type NavItem } from '../config/navigation'
 import { isDesktopTauri } from '../utils/environment'
@@ -952,8 +951,7 @@ const handleExtPageClick = (entry: ExtensionUiManifestEntry) => {
                     class="btn btn-ghost btn-circle btn-sm hover:bg-base-300 hidden lg:inline-flex"
                     :title="isCollapsed ? $t('sidebar.expand') : $t('sidebar.collapse')"
                     :aria-label="isCollapsed ? $t('sidebar.expand') : $t('sidebar.collapse')">
-                    <ArrowRightStartOnRectangleIcon v-if="isCollapsed" class="h-5 w-5" />
-                    <ArrowLeftStartOnRectangleIcon v-else class="h-5 w-5" />
+                    <SidebarToggleIcon side="left" :open="!isCollapsed" class="h-5 w-5" />
                 </button>
             </div>
         </div>

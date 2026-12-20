@@ -332,9 +332,11 @@ test('WorkspaceDiffEditor: monaco diff editor + split/inline 切换 + 共享配�
     assert.doesNotMatch(src, /hljs/, 'must NOT fall back to hljs unified diff')
 })
 
-test('ChatHeader: 包含 RectangleGroupIcon panel toggle，PC 与移动端共用', () => {
+test('ChatHeader: 包含 SidebarToggleIcon (right) panel toggle，PC 与移动端共用', () => {
     const src = read('src/components/chat/ChatHeader.vue')
-    assert.match(src, /RectangleGroupIcon/, 'must import RectangleGroupIcon for workspace toggle')
+    assert.match(src, /SidebarToggleIcon/, 'must import SidebarToggleIcon for workspace toggle')
+    assert.match(src, /<SidebarToggleIcon\s+side="right"\s+:open="panel\.isOpen\.value"/, 'must render right-side SidebarToggleIcon bound to panel.isOpen.value')
+    assert.doesNotMatch(src, /RectangleGroupIcon/, 'must not reference legacy RectangleGroupIcon')
     assert.match(src, /useWorkspacePanel/, 'must call useWorkspacePanel')
     assert.match(src, /panel\.toggle/, 'toggle button must call panel.toggle')
     // 防回归：panel toggle 不能被限定为 PC only，移动端也需要能打开 right-drawer
@@ -348,6 +350,14 @@ test('ChatHeader: 包含 RectangleGroupIcon panel toggle，PC 与移动端共用
         /hidden lg:inline-flex[^"]*"[^>]*workspace\.toggle/,
         'workspace toggle must NOT carry the PC-only `hidden lg:inline-flex` class anymore'
     )
+})
+
+test('AppSidebar: 包含 SidebarToggleIcon (left) 折叠按钮，移除退出图标', () => {
+    const src = read('src/components/AppSidebar.vue')
+    assert.match(src, /SidebarToggleIcon/, 'must import SidebarToggleIcon for left sidebar toggle')
+    assert.match(src, /<SidebarToggleIcon\s+side="left"\s+:open="!isCollapsed"/, 'must render left-side SidebarToggleIcon bound to !isCollapsed')
+    assert.doesNotMatch(src, /ArrowLeftStartOnRectangleIcon/, 'must not reference legacy ArrowLeftStartOnRectangleIcon')
+    assert.doesNotMatch(src, /ArrowRightStartOnRectangleIcon/, 'must not reference legacy ArrowRightStartOnRectangleIcon')
 })
 
 test('HomeView: 接入 WorkspacePanel + WorkspaceViewer + 快捷键', () => {

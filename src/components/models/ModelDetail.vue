@@ -60,18 +60,14 @@ const formatNumber = (n: number) => {
 // Sync
 const syncing = ref(false)
 const clearingModels = ref(false)
-const syncError = ref('')
-const syncResult = ref('')
 
 const syncModels = async () => {
     syncing.value = true
-    syncError.value = ''
-    syncResult.value = ''
     try {
         const res = await syncModelsAction(props.providerId)
-        syncResult.value = t('model.syncSuccess', { n: res.created })
+        toast.success(t('model.syncSuccess', { n: res.created }))
     } catch (e: any) {
-        syncError.value = e.message
+        toast.error(e?.message || t('model.syncFailed'))
     } finally {
         syncing.value = false
     }
@@ -143,11 +139,9 @@ const handleClearModels = async () => {
     if (!await confirm(t('model.clearConfirm', { id: props.providerId }), t('common.confirm'), { danger: true })) return
 
     clearingModels.value = true
-    syncError.value = ''
-    syncResult.value = ''
     try {
         const res = await clearProviderModelsAction(props.providerId)
-        syncResult.value = t('model.clearSuccess', { n: res.deleted })
+        toast.success(t('model.clearSuccess', { n: res.deleted }))
     } catch (e: any) {
         toast.error(e.message || String(e))
     } finally {
@@ -190,8 +184,6 @@ const handleClearModels = async () => {
 
                 </template>
             </ViewHeader>
-            <div v-if="syncError" class="shrink-0 px-4 py-1 text-sm text-error">{{ syncError }}</div>
-            <div v-if="syncResult" class="shrink-0 px-4 py-1 text-sm text-success">{{ syncResult }}</div>
 
 
             <!-- Content -->
