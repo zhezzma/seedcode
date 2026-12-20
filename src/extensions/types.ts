@@ -93,7 +93,7 @@ export interface HostSessionSummary {
     sessionCategory?: string
     ownerExtensionId?: string
     ownerDisabled?: boolean
-    icon?: string
+    iconSvg?: string
     groupLabel?: string
     capabilities?: SessionCapabilities
     archived?: boolean

@@ -519,7 +519,7 @@ function subscribeSharedStateChange(listener: (snap: HostStateSnapshot) => void)
                     ? `${caps.branching ? 1 : 0}${caps.steer ? 1 : 0}${caps.modelConfig ? 1 : 0}${caps.compaction ? 1 : 0}${caps.builtinCommands ? 1 : 0}${caps.workspace ? 1 : 0}${caps.imageAttachments ? 1 : 0}${caps.schedulable ? 1 : 0}${caps.rename === false ? 0 : 1}${caps.sessionInfo === false ? 0 : 1}`
                     : ''
                 const sessKeyPart = sess
-                    ? `${sess.id}|${sess.agentId}|${sess.agentName ?? ''}|${sess.name ?? ''}|${sess.model ?? ''}|${sess.modelProvider ?? ''}|${sess.thinkingLevel ?? ''}|${sess.sessionCategory ?? ''}|${sess.ownerExtensionId ?? ''}|${sess.ownerDisabled ? 1 : 0}|${sess.icon ?? ''}|${sess.groupLabel ?? ''}|${sess.archived ? 1 : 0}|${sess.deleted ? 1 : 0}|${sess.pinned ? 1 : 0}|${capsBits}`
+                    ? `${sess.id}|${sess.agentId}|${sess.agentName ?? ''}|${sess.name ?? ''}|${sess.model ?? ''}|${sess.modelProvider ?? ''}|${sess.thinkingLevel ?? ''}|${sess.sessionCategory ?? ''}|${sess.ownerExtensionId ?? ''}|${sess.ownerDisabled ? 1 : 0}|${sess.iconSvg ?? ''}|${sess.groupLabel ?? ''}|${sess.archived ? 1 : 0}|${sess.deleted ? 1 : 0}|${sess.pinned ? 1 : 0}|${capsBits}`
                     : ''
                 const agentId = chatState.agentsSelectedId || ''
                 const isBusy = Boolean(chatState.chatSending || chatState.chatRunId)

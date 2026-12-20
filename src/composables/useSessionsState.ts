@@ -69,8 +69,6 @@ export interface SessionRow {
     ownerExtensionId?: string
     /** 归属扩展当前是否被全局或当前智能体禁用（由服务端 session-detail 统一计算） */
     ownerDisabled?: boolean
-    /** 侧栏展示图标名（由服务端 origin provider 声明） */
-    icon?: string
     /** 侧栏展示净化 SVG 图标（由服务端 session-detail 统一解析下发，零客户端图标名硬编码） */
     iconSvg?: string
     /** 侧栏分组显示名（由服务端 origin provider 声明） */
