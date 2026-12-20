@@ -2,7 +2,7 @@
 import { watch, computed, ref, nextTick, onActivated, onDeactivated, onBeforeUnmount } from 'vue'
 import { useAgentsState } from '@/composables/useAgentsState'
 import { manifestVersion } from '@/extensions/extension-runtime'
-import { CommandLineIcon } from '@heroicons/vue/24/outline'
+import { CommandLineIcon, MagnifyingGlassIcon } from '@heroicons/vue/24/outline'
 
 // Props
 const props = defineProps<{
@@ -202,6 +202,14 @@ onBeforeUnmount(hideTip)
                                 {{ tool.denied ? $t('agent.toolDenied') : $t('agent.toolActive') }}
                             </span>
                         </div>
+                        <span
+                            v-if="tool.deferred"
+                            class="badge badge-xs badge-info badge-outline gap-0.5 mt-1.5"
+                            :title="$t('agent.toolDeferredHint')"
+                        >
+                            <MagnifyingGlassIcon class="w-2.5 h-2.5 shrink-0" />
+                            <span>{{ $t('agent.toolDeferred') }}</span>
+                        </span>
                     </div>
 
                     <!-- Action -->
@@ -224,6 +232,9 @@ onBeforeUnmount(hideTip)
                     :style="{ left: `${tip.x}px`, top: `${tip.y}px`, visibility: tip.ready ? 'visible' : 'hidden' }">
                     <div class="font-bold">{{ tip.tool.name }}</div>
                     <div v-if="tip.tool.description" class="opacity-80">{{ tip.tool.description }}</div>
+                    <div v-if="tip.tool.deferred" class="text-[11px] text-info mt-1">
+                        {{ $t('agent.toolDeferredHint') }}
+                    </div>
                 </div>
             </Transition>
         </Teleport>

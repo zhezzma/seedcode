@@ -740,6 +740,7 @@ const handleDeleteAgent = async () => {
             </dialog>
 
             <WorkspaceBindDialog v-if="showWorkspaceDialog" :show="showWorkspaceDialog" :agent-id="agent.id"
+                :initial-path="agent.workspaceDirRaw || agent.workspaceDir || ''"
                 @close="showWorkspaceDialog = false" @updated="onWorkspaceUpdated" />
 
             <!-- Danger Zone -->

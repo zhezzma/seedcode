@@ -113,6 +113,7 @@ export interface AgentTool {
     description?: string
     parameters?: any
     denied: boolean
+    deferred?: boolean
 }
 
 export interface AgentsState {
@@ -179,7 +180,7 @@ const loadAgentTools = async (agentId: string) => {
     state.agentToolsBusy[agentId] = true
     try {
         const res = await apiGet<{
-            tools: { name: string, description?: string, parameters?: any }[],
+            tools: { name: string, description?: string, parameters?: any, deferred?: boolean }[],
             disabledTools: string[]
         }>(`/api/agents/${agentId}/tools`)
 
@@ -188,7 +189,8 @@ const loadAgentTools = async (agentId: string) => {
                 name: t.name,
                 description: t.description,
                 parameters: t.parameters,
-                denied: res.disabledTools.includes(t.name)
+                denied: res.disabledTools.includes(t.name),
+                deferred: Boolean(t.deferred),
             }))
         }
     } catch (err: any) {

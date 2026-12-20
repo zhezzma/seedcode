@@ -18,16 +18,20 @@ import {
     Cog6ToothIcon,
     MagnifyingGlassIcon,
     ArrowTopRightOnSquareIcon,
-    StarIcon,
     PlusIcon,
     ExclamationTriangleIcon,
-    ChevronDownIcon,
-    ChevronUpIcon,
+    CheckIcon,
     XMarkIcon,
 } from '@heroicons/vue/24/outline'
 import ViewHeader from '../components/ViewHeader.vue'
 import ExtensionUsageModal from '../components/extensions/ExtensionUsageModal.vue'
 import ExtensionPanelModal from '../components/extensions/ExtensionPanelModal.vue'
+import MarketExtensionRow from '../components/extensions/MarketExtensionRow.vue'
+import type {
+    MarketButtonState,
+    MarketExtensionCard,
+    MarketViewCard,
+} from '../components/extensions/market-types'
 import { apiGet, apiPost, apiPut, apiUpload } from '../composables/api-client'
 import { useToast } from '../composables/useToast'
 import { useConfirm } from '../composables/useConfirm'
@@ -68,34 +72,6 @@ interface ExtensionItem {
 
 interface ExtensionViewItem extends ExtensionItem {
     repoUrl: string | null
-}
-
-type MarketButtonState = 'builtin' | 'conflict' | 'incompatible' | 'hasUpdate' | 'installed' | 'install'
-
-interface MarketExtensionCard {
-    id: string
-    name: string
-    description?: string
-    category?: string
-    iconSvg?: string
-    source: 'official' | 'community'
-    repo?: string
-    stars?: number
-    builtin: boolean
-    installed: boolean
-    installedVersion?: string
-    defaultVersion: string
-    compatible: boolean
-    incompatibleReason?: string
-    hasUpdate: boolean
-    conflict: boolean
-    conflictReason?: string
-}
-
-interface MarketViewCard extends MarketExtensionCard {
-    buttonState: MarketButtonState
-    repoUrl: string | null
-    searchText: string
 }
 
 interface MarketResponse {
@@ -156,10 +132,18 @@ const { confirm } = useConfirm()
 // ==================== Tab Routing ====================
 
 const activeTab = computed<ExtensionTab>(() => (route.query.tab === 'market' ? 'market' : 'installed'))
+const selectedCategory = computed<ExtensionCategory | null>(() => {
+    const raw = route.query.category
+    if (typeof raw === 'string' && (CATEGORY_ORDER as readonly string[]).includes(raw)) {
+        return raw as ExtensionCategory
+    }
+    return null
+})
 
 function switchTab(tab: ExtensionTab) {
     if (activeTab.value === tab) return
-    void router.replace({ query: { ...route.query, tab } })
+    const { category: _category, ...rest } = route.query
+    void router.replace({ query: { ...rest, tab } })
 }
 
 // ==================== Helpers ====================
@@ -205,6 +189,19 @@ function categoryLabel(category?: string): string {
     }
 }
 
+function categoryDescription(category: ExtensionCategory): string {
+    switch (category) {
+        case 'coding': return t('extensions.categoryDescCoding')
+        case 'productivity': return t('extensions.categoryDescProductivity')
+        case 'media': return t('extensions.categoryDescMedia')
+        case 'channels': return t('extensions.categoryDescChannels')
+        case 'integrations': return t('extensions.categoryDescIntegrations')
+        case 'memory': return t('extensions.categoryDescMemory')
+        case 'security': return t('extensions.categoryDescSecurity')
+        case 'utilities': return t('extensions.categoryDescUtilities')
+    }
+}
+
 function normalizeCategory(category?: string): ExtensionCategory {
     if (category && (CATEGORY_ORDER as readonly string[]).includes(category)) {
         return category as ExtensionCategory
@@ -235,12 +232,14 @@ function panelTitle(panel: ExtensionPanelSummary): string {
 // ==================== Installed State ====================
 
 const extensions = ref<ExtensionViewItem[]>([])
+const installedSearch = ref('')
 const loading = ref(false)
 const loadError = ref('')
 const togglingIds = reactive(new Set<string>())
 const uninstallingIds = reactive(new Set<string>())
 const installingIds = reactive(new Set<string>())
 const refreshingMarket = ref(false)
+const updatingAll = ref(false)
 
 /** 覆盖全部变更/刷新态：期间到达的 manifestVersion 递增先记脏，结束后补刷一次静默列表 */
 let pendingReload = false
@@ -271,6 +270,7 @@ watch(extensions, () => {
 })
 
 const groupedInstalled = computed(() => {
+    const q = installedSearch.value.trim().toLowerCase()
     const buckets: Record<CanonicalSource, ExtensionViewItem[]> = {
         system: [],
         official: [],
@@ -278,6 +278,18 @@ const groupedInstalled = computed(() => {
         local: [],
     }
     for (const item of extensions.value) {
+        if (q) {
+            const haystack = [
+                item.name,
+                item.id,
+                item.description,
+                item.category ?? '',
+                item.category ? categoryLabel(item.category) : '',
+                item.repo ?? '',
+                sourceBadgeLabel(item.source),
+            ].join(' ').toLowerCase()
+            if (!haystack.includes(q)) continue
+        }
         buckets[item.source].push(item)
     }
     return SOURCE_ORDER
@@ -292,6 +304,7 @@ function isAnyMutationBusy(): boolean {
         uninstallingIds.size > 0 ||
         installingIds.size > 0 ||
         refreshingMarket.value ||
+        updatingAll.value ||
         directInstalling.value
     )
 }
@@ -347,7 +360,7 @@ async function loadExtensions(opts?: { silent?: boolean }) {
 }
 
 async function toggleExtension(item: ExtensionViewItem) {
-    if (togglingIds.has(item.id) || uninstallingIds.has(item.id)) return
+    if (togglingIds.has(item.id) || uninstallingIds.has(item.id) || installingIds.has(item.id) || updatingAll.value) return
     togglingIds.add(item.id)
     const prev = item.enabled
     const next = !prev
@@ -366,7 +379,7 @@ async function toggleExtension(item: ExtensionViewItem) {
 }
 
 async function uninstallExtension(item: ExtensionViewItem) {
-    if (!item.uninstallable || uninstallingIds.has(item.id) || togglingIds.has(item.id)) return
+    if (!item.uninstallable || uninstallingIds.has(item.id) || togglingIds.has(item.id) || installingIds.has(item.id) || updatingAll.value) return
     const ok = await confirm(
         t('extensions.uninstallConfirm', { name: item.name }),
         t('extensions.uninstallTitle'),
@@ -374,7 +387,7 @@ async function uninstallExtension(item: ExtensionViewItem) {
     )
     if (!ok) return
     if (!extensions.value.some((e) => e.id === item.id)) return
-    if (uninstallingIds.has(item.id) || togglingIds.has(item.id)) return
+    if (uninstallingIds.has(item.id) || togglingIds.has(item.id) || installingIds.has(item.id) || updatingAll.value) return
     uninstallingIds.add(item.id)
     try {
         await apiPost(`/api/extensions/${encodeURIComponent(item.id)}/uninstall`, undefined, true)
@@ -411,13 +424,15 @@ const marketLoaded = ref(false)
 const marketLoading = ref(false)
 const marketError = ref('')
 const marketSearch = ref('')
-const expandedCategories = reactive(new Set<string>())
+const scrollContainerRef = ref<HTMLElement | null>(null)
+const showCategoryMenu = ref(false)
+const categoryMenuRef = ref<HTMLElement | null>(null)
 
 let loadMarketSeq = 0
 let foregroundMarketLoads = 0
 let activeMarketRefreshes = 0
 
-async function loadMarket(opts?: { refresh?: boolean; silent?: boolean }) {
+async function loadMarket(opts?: { refresh?: boolean; silent?: boolean; quiet?: boolean }): Promise<boolean> {
     const seq = ++loadMarketSeq
     if (opts?.refresh) {
         activeMarketRefreshes += 1
@@ -431,7 +446,7 @@ async function loadMarket(opts?: { refresh?: boolean; silent?: boolean }) {
     try {
         const query = opts?.refresh ? '?refresh=1' : ''
         const res = await apiGet<MarketResponse>(`/api/extensions/market${query}`, true)
-        if (seq !== loadMarketSeq) return
+        if (seq !== loadMarketSeq) return false
         marketCards.value = (res?.extensions ?? []).map((card) => ({
             ...card,
             iconSvg: sanitizeExtensionSvg(card.iconSvg),
@@ -447,13 +462,15 @@ async function loadMarket(opts?: { refresh?: boolean; silent?: boolean }) {
         }))
         marketLoaded.value = true
         marketError.value = ''
+        return true
     } catch (e) {
-        if (seq !== loadMarketSeq) return
+        if (seq !== loadMarketSeq) return false
         if (!opts?.silent) {
             marketError.value = errorMessage(e)
-        } else {
+        } else if (!opts?.quiet) {
             toast.error(errorMessage(e), 5000)
         }
+        return false
     } finally {
         if (!opts?.silent) {
             foregroundMarketLoads = Math.max(0, foregroundMarketLoads - 1)
@@ -467,15 +484,77 @@ async function loadMarket(opts?: { refresh?: boolean; silent?: boolean }) {
     }
 }
 
-const hasMarketSearch = computed(() => marketSearch.value.trim().length > 0)
-
-const filteredMarketCards = computed(() => {
-    const q = marketSearch.value.trim().toLowerCase()
-    if (!q) return marketCards.value
-    return marketCards.value.filter((card) => card.searchText.includes(q))
+const marketCardById = computed(() => {
+    const map = new Map<string, MarketViewCard>()
+    for (const card of marketCards.value) {
+        map.set(card.id, card)
+    }
+    return map
 })
 
-const groupedMarket = computed(() => {
+const updatableCards = computed<MarketViewCard[]>(() => {
+    const result: MarketViewCard[] = []
+    for (const ext of extensions.value) {
+        const card = marketCardById.value.get(ext.id)
+        if (card && card.buttonState === 'hasUpdate') {
+            result.push(card)
+        }
+    }
+    return result
+})
+
+async function checkInstalledUpdates() {
+    if (marketLoading.value || refreshingMarket.value || updatingAll.value) return
+    const ok = await loadMarket({ refresh: true, silent: true })
+    if (ok && updatableCards.value.length === 0) {
+        toast.info(t('extensions.allUpToDate'))
+    }
+}
+
+async function updateAllExtensions() {
+    if (updatingAll.value || refreshingMarket.value || updatableCards.value.length === 0) return
+    const targets = [...updatableCards.value]
+    updatingAll.value = true
+    let succeeded = 0
+    const failed: string[] = []
+    try {
+        for (const card of targets) {
+            if (installingIds.has(card.id) || uninstallingIds.has(card.id) || togglingIds.has(card.id)) continue
+            installingIds.add(card.id)
+            try {
+                await apiPost(
+                    `/api/extensions/market/${encodeURIComponent(card.id)}/install`,
+                    { version: card.defaultVersion },
+                    true,
+                )
+                succeeded += 1
+            } catch (e) {
+                failed.push(`${card.name}: ${errorMessage(e)}`)
+            } finally {
+                installingIds.delete(card.id)
+            }
+        }
+        await Promise.all([
+            loadExtensions({ silent: true }),
+            loadMarket({ silent: true }),
+        ])
+        if (failed.length === 0) {
+            toast.success(t('extensions.updateAllSuccess', { count: succeeded }))
+        } else if (succeeded > 0) {
+            toast.warning(`${t('extensions.updateAllPartial', { succeeded, failed: failed.length })} — ${failed[0]}`, 6000)
+        } else {
+            toast.error(failed[0], 5000)
+        }
+    } finally {
+        updatingAll.value = false
+        flushPendingReload()
+    }
+}
+
+const hasMarketSearch = computed(() => marketSearch.value.trim().length > 0)
+const isMarketFiltered = computed(() => selectedCategory.value !== null || hasMarketSearch.value)
+
+const marketBuckets = computed(() => {
     const buckets: Record<ExtensionCategory, MarketViewCard[]> = {
         coding: [],
         productivity: [],
@@ -486,26 +565,79 @@ const groupedMarket = computed(() => {
         security: [],
         utilities: [],
     }
-    for (const card of filteredMarketCards.value) {
+    for (const card of marketCards.value) {
         buckets[normalizeCategory(card.category)].push(card)
     }
-    return CATEGORY_ORDER
-        .filter((category) => buckets[category].length > 0)
+    return buckets
+})
+
+const availableCategories = computed<ExtensionCategory[]>(() =>
+    CATEGORY_ORDER.filter((category) => marketBuckets.value[category].length > 0),
+)
+
+const filteredMarketCards = computed(() => {
+    const cat = selectedCategory.value
+    const q = marketSearch.value.trim().toLowerCase()
+    const base = cat ? marketBuckets.value[cat] : marketCards.value
+    if (!q) return base
+    return base.filter((card) =>
+        card.searchText.includes(q) || categoryLabel(card.category).toLowerCase().includes(q),
+    )
+})
+
+const groupedMarket = computed(() =>
+    CATEGORY_ORDER
+        .filter((category) => marketBuckets.value[category].length > 0)
         .map((category) => {
-            const all = buckets[category]
-            const isExpanded = expandedCategories.has(category) || hasMarketSearch.value
+            const all = marketBuckets.value[category]
             return {
                 category,
                 total: all.length,
-                collapsed: !isExpanded && all.length > CATEGORY_COLLAPSE_LIMIT,
-                items: isExpanded ? all : all.slice(0, CATEGORY_COLLAPSE_LIMIT),
+                remaining: Math.max(0, all.length - CATEGORY_COLLAPSE_LIMIT),
+                items: all.slice(0, CATEGORY_COLLAPSE_LIMIT),
             }
-        })
-})
+        }),
+)
 
-function toggleCategoryExpand(category: string) {
-    if (expandedCategories.has(category)) expandedCategories.delete(category)
-    else expandedCategories.add(category)
+function selectCategory(category: ExtensionCategory) {
+    showCategoryMenu.value = false
+    if (selectedCategory.value === category) return
+    void router.push({ query: { ...route.query, tab: 'market', category } })
+    scrollContainerRef.value?.scrollTo({ top: 0 })
+}
+
+function clearCategory() {
+    if (!selectedCategory.value) return
+    const { category: _category, ...rest } = route.query
+    void router.push({ query: { ...rest, tab: 'market' } })
+}
+
+function toggleCategoryFilter(category: ExtensionCategory) {
+    showCategoryMenu.value = false
+    if (selectedCategory.value === category) {
+        clearCategory()
+    } else {
+        selectCategory(category)
+    }
+}
+
+function clearSearchAndCategory() {
+    marketSearch.value = ''
+    clearCategory()
+}
+
+function onSearchBackspace() {
+    if (marketSearch.value === '' && selectedCategory.value) {
+        clearCategory()
+    }
+}
+
+function handleOutsidePointerDown(e: PointerEvent) {
+    if (!showCategoryMenu.value) return
+    const el = categoryMenuRef.value
+    if (el && e.target instanceof Node && !el.contains(e.target)) {
+        showCategoryMenu.value = false
+    }
 }
 
 /** 严格六态按钮优先级：builtin → conflict → !compatible → hasUpdate → installed → install */
@@ -803,12 +935,17 @@ function handleModalEscape(e: KeyboardEvent) {
         e.preventDefault()
         e.stopImmediatePropagation()
         closeSourceSettings()
+    } else if (showCategoryMenu.value) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        showCategoryMenu.value = false
     }
 }
 
 // ==================== Lifecycle ====================
 
 watch(activeTab, (tab) => {
+    showCategoryMenu.value = false
     if (tab === 'market' && !marketLoaded.value && !marketLoading.value) {
         void loadMarket()
     }
@@ -816,46 +953,54 @@ watch(activeTab, (tab) => {
 
 onMounted(() => {
     window.addEventListener('keydown', handleModalEscape)
+    document.addEventListener('pointerdown', handleOutsidePointerDown)
     void loadExtensions()
     if (activeTab.value === 'market') {
         void loadMarket()
+    } else {
+        void loadMarket({ silent: true, quiet: true })
     }
 })
 
 onUnmounted(() => {
     window.removeEventListener('keydown', handleModalEscape)
+    document.removeEventListener('pointerdown', handleOutsidePointerDown)
 })
 </script>
 
 <template>
     <div class="flex flex-col h-full">
-        <ViewHeader :title="t('extensions.title')" wc-pad :is-main-page="true" />
-
-        <div class="px-4 md:px-6 pt-3 border-b border-base-300 flex items-center justify-between gap-3 shrink-0">
-            <div role="tablist" class="tabs tabs-bordered">
-                <button
-                    role="tab"
-                    type="button"
-                    class="tab tab-sm md:tab-md font-medium"
-                    :class="{ 'tab-active text-primary': activeTab === 'installed' }"
-                    @click="switchTab('installed')"
+        <ViewHeader :title="t('extensions.title')" wc-pad :is-main-page="true">
+            <template #actions>
+                <div
+                    role="tablist"
+                    class="inline-flex items-center rounded-full bg-base-200 border border-base-300 p-0.5 shrink-0"
                 >
-                    {{ t('extensions.tabInstalled') }}
-                    <span v-if="extensions.length > 0" class="badge badge-xs badge-ghost ml-1.5">{{ extensions.length }}</span>
-                </button>
-                <button
-                    role="tab"
-                    type="button"
-                    class="tab tab-sm md:tab-md font-medium"
-                    :class="{ 'tab-active text-primary': activeTab === 'market' }"
-                    @click="switchTab('market')"
-                >
-                    {{ t('extensions.tabMarket') }}
-                </button>
-            </div>
-        </div>
+                    <button
+                        role="tab"
+                        type="button"
+                        class="px-3 py-1 text-xs md:text-sm font-medium rounded-full transition-colors cursor-pointer"
+                        :class="activeTab === 'market' ? 'bg-base-100 text-base-content shadow-xs' : 'text-base-content/60 hover:text-base-content'"
+                        @click="switchTab('market')"
+                    >
+                        {{ t('extensions.tabMarket') }}
+                    </button>
+                    <button
+                        role="tab"
+                        type="button"
+                        class="inline-flex items-center gap-1 px-3 py-1 text-xs md:text-sm font-medium rounded-full transition-colors cursor-pointer"
+                        :class="activeTab === 'installed' ? 'bg-base-100 text-base-content shadow-xs' : 'text-base-content/60 hover:text-base-content'"
+                        @click="switchTab('installed')"
+                    >
+                        <span>{{ t('extensions.tabInstalled') }}</span>
+                        <span v-if="extensions.length > 0" class="text-[11px] opacity-60 tabular-nums">{{ extensions.length }}</span>
+                        <span v-if="updatableCards.length > 0" class="w-1.5 h-1.5 rounded-full bg-primary shrink-0"></span>
+                    </button>
+                </div>
+            </template>
+        </ViewHeader>
 
-        <div class="flex-1 overflow-y-auto p-4 md:p-6">
+        <div ref="scrollContainerRef" class="flex-1 overflow-y-auto p-4 md:p-6">
             <!-- ==================== Installed Tab ==================== -->
             <template v-if="activeTab === 'installed'">
                 <div v-if="loading" class="flex justify-center p-8">
@@ -867,9 +1012,73 @@ onUnmounted(() => {
                 <div v-else-if="extensions.length === 0" class="text-center py-12 text-base-content/50">
                     <PuzzlePieceIcon class="w-10 h-10 mx-auto mb-2 opacity-40" />
                     <p class="text-sm">{{ t('extensions.noExtensions') }}</p>
+                    <button type="button" class="btn btn-primary btn-sm mt-4" @click="switchTab('market')">
+                        {{ t('extensions.goToMarket') }}
+                    </button>
                 </div>
 
-                <div v-else class="space-y-8">
+                <div v-else class="space-y-6">
+                    <div class="flex items-center gap-2 flex-wrap sm:flex-nowrap">
+                        <div
+                            class="flex-1 min-w-[200px] flex items-center gap-2 rounded-full bg-base-200/70 border border-base-300 focus-within:border-primary focus-within:bg-base-100 focus-within:ring-2 focus-within:ring-primary/15 px-3.5 h-10 transition-all"
+                        >
+                            <MagnifyingGlassIcon class="h-4 w-4 text-base-content/50 shrink-0" />
+                            <input
+                                v-model="installedSearch"
+                                type="text"
+                                class="grow min-w-0 bg-transparent text-sm outline-none placeholder:text-base-content/45"
+                                :placeholder="t('extensions.searchInstalledPlaceholder')"
+                            />
+                            <button
+                                v-if="installedSearch"
+                                type="button"
+                                class="rounded-full p-1 text-base-content/45 hover:text-base-content hover:bg-base-300/60 transition-colors shrink-0 cursor-pointer"
+                                :aria-label="t('extensions.clearSearch')"
+                                :title="t('extensions.clearSearch')"
+                                @click="installedSearch = ''"
+                            >
+                                <XMarkIcon class="h-3.5 w-3.5" />
+                            </button>
+                        </div>
+
+                        <div class="flex items-center gap-1.5 shrink-0">
+                            <button
+                                v-if="updatableCards.length > 0"
+                                type="button"
+                                class="btn btn-primary h-10 min-h-10 rounded-xl px-3 gap-1.5 text-xs font-medium"
+                                :disabled="updatingAll || refreshingMarket"
+                                @click="updateAllExtensions"
+                            >
+                                <span v-if="updatingAll" class="loading loading-spinner loading-xs"></span>
+                                <span>{{ updatingAll ? t('extensions.updatingAll') : t('extensions.updateAll', { count: updatableCards.length }) }}</span>
+                            </button>
+                            <button
+                                type="button"
+                                class="h-10 px-3 rounded-xl border border-base-300 bg-base-100 hover:bg-base-200 inline-flex items-center gap-1.5 text-xs font-medium text-base-content/75 hover:text-base-content transition-colors cursor-pointer disabled:opacity-40"
+                                :title="t('extensions.checkUpdates')"
+                                :aria-label="t('extensions.checkUpdates')"
+                                :disabled="marketLoading || refreshingMarket || updatingAll"
+                                @click="checkInstalledUpdates"
+                            >
+                                <ArrowPathIcon class="h-4 w-4" :class="{ 'animate-spin': refreshingMarket }" />
+                                <span class="hidden sm:inline">{{ t('extensions.checkUpdates') }}</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div v-if="groupedInstalled.length === 0" class="text-center py-12 text-base-content/50">
+                        <PuzzlePieceIcon class="w-10 h-10 mx-auto mb-2 opacity-40" />
+                        <p class="text-sm">{{ t('extensions.noMarketResults') }}</p>
+                        <button
+                            type="button"
+                            class="btn btn-ghost btn-sm mt-3"
+                            @click="installedSearch = ''"
+                        >
+                            {{ t('extensions.clearSearch') }}
+                        </button>
+                    </div>
+
+                    <div v-else class="space-y-8">
                     <section v-for="group in groupedInstalled" :key="group.source">
                         <div class="flex items-center gap-2 mb-3">
                             <h3 class="text-sm font-bold text-base-content/70 uppercase tracking-wider">
@@ -924,6 +1133,16 @@ onUnmounted(() => {
                                     <p class="text-xs text-base-content/60 line-clamp-2 min-h-8">{{ item.description || '—' }}</p>
 
                                     <div class="card-actions justify-end items-center pt-1 mt-auto">
+                                        <button
+                                            v-if="marketCardById.get(item.id)?.buttonState === 'hasUpdate'"
+                                            type="button"
+                                            class="btn btn-primary btn-xs rounded-full px-2.5 mr-auto"
+                                            :disabled="installingIds.has(item.id) || updatingAll || togglingIds.has(item.id) || uninstallingIds.has(item.id)"
+                                            @click="handleMarketAction(marketCardById.get(item.id)!)"
+                                        >
+                                            <span v-if="installingIds.has(item.id)" class="loading loading-spinner loading-xs"></span>
+                                            <span v-else>{{ t('extensions.btnUpdate') }}</span>
+                                        </button>
                                         <template v-if="item.enabled">
                                             <button
                                                 v-for="panel in item.panels"
@@ -960,7 +1179,7 @@ onUnmounted(() => {
                                             v-if="item.uninstallable"
                                             class="btn btn-ghost btn-sm btn-square text-base-content/50 hover:text-error"
                                             :title="t('extensions.uninstall')"
-                                            :disabled="uninstallingIds.has(item.id) || togglingIds.has(item.id)"
+                                            :disabled="uninstallingIds.has(item.id) || togglingIds.has(item.id) || installingIds.has(item.id) || updatingAll"
                                             @click="uninstallExtension(item)"
                                         >
                                             <span v-if="uninstallingIds.has(item.id)" class="loading loading-spinner loading-xs"></span>
@@ -970,7 +1189,7 @@ onUnmounted(() => {
                                             type="checkbox"
                                             class="toggle toggle-primary toggle-sm"
                                             :checked="item.enabled"
-                                            :disabled="togglingIds.has(item.id) || uninstallingIds.has(item.id)"
+                                            :disabled="togglingIds.has(item.id) || uninstallingIds.has(item.id) || installingIds.has(item.id) || updatingAll"
                                             @change="toggleExtension(item)"
                                         />
                                     </div>
@@ -978,46 +1197,127 @@ onUnmounted(() => {
                             </div>
                         </div>
                     </section>
+                    </div>
                 </div>
             </template>
 
             <!-- ==================== Market Tab ==================== -->
             <template v-else>
-                <div class="flex flex-col sm:flex-row sm:items-center gap-2 mb-5">
-                    <label class="input input-bordered input-sm flex items-center gap-2 flex-1 min-w-0">
-                        <MagnifyingGlassIcon class="h-4 w-4 opacity-50 shrink-0" />
+                <div class="flex items-center gap-2 mb-6 flex-wrap sm:flex-nowrap">
+                    <div
+                        class="flex-1 min-w-[200px] flex items-center gap-2 rounded-full bg-base-200/70 border border-base-300 focus-within:border-primary focus-within:bg-base-100 focus-within:ring-2 focus-within:ring-primary/15 px-3.5 h-10 transition-all"
+                    >
+                        <MagnifyingGlassIcon class="h-4 w-4 text-base-content/50 shrink-0" />
+                        <span
+                            v-if="selectedCategory"
+                            class="inline-flex items-center gap-1 rounded-full bg-base-100 border border-base-300 pl-2.5 pr-1 py-0.5 text-xs font-medium text-base-content shrink-0 shadow-xs"
+                        >
+                            <span>{{ categoryLabel(selectedCategory) }}</span>
+                            <button
+                                type="button"
+                                class="rounded-full p-0.5 text-base-content/50 hover:text-base-content hover:bg-base-200 transition-colors cursor-pointer"
+                                :aria-label="t('extensions.clearCategoryFilter')"
+                                :title="t('extensions.clearCategoryFilter')"
+                                @click="clearCategory"
+                            >
+                                <XMarkIcon class="h-3 w-3" />
+                            </button>
+                        </span>
                         <input
                             v-model="marketSearch"
                             type="text"
-                            class="grow bg-transparent outline-none"
+                            class="grow min-w-0 bg-transparent text-sm outline-none placeholder:text-base-content/45"
                             :placeholder="t('extensions.searchPlaceholder')"
+                            @keydown.backspace="onSearchBackspace"
                         />
                         <button
-                            v-if="marketSearch"
+                            v-if="marketSearch || selectedCategory"
                             type="button"
-                            class="btn btn-ghost btn-xs btn-circle"
-                            @click="marketSearch = ''"
+                            class="rounded-full p-1 text-base-content/45 hover:text-base-content hover:bg-base-300/60 transition-colors shrink-0 cursor-pointer"
+                            :aria-label="t('extensions.clearSearch')"
+                            :title="t('extensions.clearSearch')"
+                            @click="clearSearchAndCategory"
                         >
                             <XMarkIcon class="h-3.5 w-3.5" />
                         </button>
-                    </label>
-                    <div class="flex items-center gap-2 shrink-0 flex-wrap">
-                        <button type="button" class="btn btn-primary btn-sm gap-1.5" @click="openDirectInstall">
-                            <PlusIcon class="h-4 w-4" />
-                            <span>{{ t('extensions.directInstall') }}</span>
+                    </div>
+
+                    <div ref="categoryMenuRef" class="relative shrink-0">
+                        <button
+                            type="button"
+                            class="w-10 h-10 rounded-xl border inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40"
+                            :class="selectedCategory || showCategoryMenu
+                                ? 'bg-primary/10 border-primary/30 text-primary'
+                                : 'bg-base-100 border-base-300 text-base-content/70 hover:bg-base-200 hover:text-base-content'"
+                            :disabled="availableCategories.length === 0"
+                            :aria-label="t('extensions.filterCategoryTitle')"
+                            :title="t('extensions.filterCategoryTitle')"
+                            :aria-expanded="showCategoryMenu"
+                            @click="showCategoryMenu = !showCategoryMenu"
+                        >
+                            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                <path
+                                    d="M4 6h16M7 12h10M10 18h4"
+                                    stroke="currentColor"
+                                    stroke-width="1.75"
+                                    stroke-linecap="round"
+                                />
+                            </svg>
                         </button>
-                        <button type="button" class="btn btn-ghost btn-sm gap-1" @click="openSourceSettings">
-                            <Cog6ToothIcon class="h-4 w-4" />
-                            <span>{{ t('extensions.sourceSettings') }}</span>
+
+                        <div
+                            v-if="showCategoryMenu"
+                            class="absolute right-0 top-full mt-1.5 z-30 w-56 rounded-2xl bg-base-100 border border-base-300 shadow-lg py-1.5"
+                            role="menu"
+                        >
+                            <div class="px-3.5 py-1.5 text-xs font-medium text-base-content/50">
+                                {{ t('extensions.filterCategoryTitle') }}
+                            </div>
+                            <button
+                                v-for="cat in availableCategories"
+                                :key="cat"
+                                type="button"
+                                role="menuitemradio"
+                                :aria-checked="selectedCategory === cat"
+                                class="w-full px-3.5 py-2 text-left text-sm flex items-center justify-between gap-2 hover:bg-base-200/80 transition-colors cursor-pointer"
+                                :class="selectedCategory === cat ? 'text-base-content font-medium' : 'text-base-content/80'"
+                                @click="toggleCategoryFilter(cat)"
+                            >
+                                <span class="truncate">{{ categoryLabel(cat) }}</span>
+                                <CheckIcon v-if="selectedCategory === cat" class="w-4 h-4 text-primary shrink-0" />
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="flex items-center gap-1.5 shrink-0">
+                        <button
+                            type="button"
+                            class="h-10 px-3 rounded-xl border border-base-300 bg-base-100 hover:bg-base-200 inline-flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer"
+                            :title="t('extensions.directInstall')"
+                            :aria-label="t('extensions.directInstall')"
+                            @click="openDirectInstall"
+                        >
+                            <PlusIcon class="w-4 h-4" />
+                            <span class="hidden md:inline">{{ t('extensions.directInstallShort') }}</span>
                         </button>
                         <button
                             type="button"
-                            class="btn btn-ghost btn-sm gap-1"
+                            class="w-10 h-10 rounded-xl border border-base-300 bg-base-100 hover:bg-base-200 inline-flex items-center justify-center text-base-content/70 hover:text-base-content transition-colors cursor-pointer"
+                            :title="t('extensions.sourceSettings')"
+                            :aria-label="t('extensions.sourceSettings')"
+                            @click="openSourceSettings"
+                        >
+                            <Cog6ToothIcon class="h-4 w-4" />
+                        </button>
+                        <button
+                            type="button"
+                            class="w-10 h-10 rounded-xl border border-base-300 bg-base-100 hover:bg-base-200 inline-flex items-center justify-center text-base-content/70 hover:text-base-content transition-colors cursor-pointer disabled:opacity-40"
+                            :title="t('extensions.refresh')"
+                            :aria-label="t('extensions.refresh')"
                             :disabled="marketLoading || refreshingMarket"
                             @click="loadMarket({ refresh: true })"
                         >
                             <ArrowPathIcon class="h-4 w-4" :class="{ 'animate-spin': refreshingMarket }" />
-                            <span>{{ t('extensions.refresh') }}</span>
                         </button>
                     </div>
                 </div>
@@ -1048,159 +1348,98 @@ onUnmounted(() => {
                     </div>
                 </div>
 
-                <div v-else-if="groupedMarket.length === 0" class="text-center py-12 text-base-content/50">
-                    <PuzzlePieceIcon class="w-10 h-10 mx-auto mb-2 opacity-40" />
-                    <p class="text-sm">{{ t('extensions.noMarketResults') }}</p>
-                </div>
+                <!-- Overview Mode: Multi-category shelves capped at CATEGORY_COLLAPSE_LIMIT -->
+                <template v-else-if="!isMarketFiltered">
+                    <div v-if="groupedMarket.length === 0" class="text-center py-12 text-base-content/50">
+                        <PuzzlePieceIcon class="w-10 h-10 mx-auto mb-2 opacity-40" />
+                        <p class="text-sm">{{ t('extensions.noMarketResults') }}</p>
+                    </div>
 
-                <div v-else class="space-y-8">
-                    <section v-for="group in groupedMarket" :key="group.category">
-                        <div class="flex items-center justify-between mb-3">
-                            <div class="flex items-center gap-2">
-                                <h3 class="text-sm font-bold text-base-content/70 uppercase tracking-wider">
+                    <div v-else class="space-y-9">
+                        <section v-for="group in groupedMarket" :key="group.category">
+                            <div>
+                                <h3 class="text-base font-semibold text-base-content">
                                     {{ categoryLabel(group.category) }}
                                 </h3>
-                                <span class="badge badge-ghost badge-sm">{{ group.total }}</span>
+                                <p class="text-xs text-base-content/55 mt-0.5">
+                                    {{ categoryDescription(group.category) }}
+                                </p>
                             </div>
+
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-1.5 mt-3.5">
+                                <MarketExtensionRow
+                                    v-for="card in group.items"
+                                    :key="card.id"
+                                    :card="card"
+                                    :installing="installingIds.has(card.id)"
+                                    @action="handleMarketAction"
+                                    @open-repo="openExternalLink"
+                                />
+                            </div>
+
                             <button
-                                v-if="group.total > CATEGORY_COLLAPSE_LIMIT && !hasMarketSearch"
+                                v-if="group.remaining > 0"
                                 type="button"
-                                class="btn btn-ghost btn-xs gap-1"
-                                @click="toggleCategoryExpand(group.category)"
+                                class="inline-flex items-center gap-1.5 mt-3 text-xs font-medium text-base-content/60 hover:text-primary transition-colors cursor-pointer"
+                                @click="selectCategory(group.category)"
                             >
-                                <span>
-                                    {{ group.collapsed ? t('extensions.showMore', { count: group.total }) : t('extensions.collapse') }}
-                                </span>
-                                <ChevronDownIcon v-if="group.collapsed" class="h-3.5 w-3.5" />
-                                <ChevronUpIcon v-else class="h-3.5 w-3.5" />
+                                <PlusIcon class="w-3.5 h-3.5" />
+                                <span>{{ t('extensions.viewRemaining', { count: group.remaining }) }}</span>
                             </button>
-                        </div>
+                        </section>
+                    </div>
+                </template>
 
-                        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                            <div
-                                v-for="card in group.items"
-                                :key="card.id"
-                                class="card bg-base-200 shadow-sm border border-base-300 hover:border-primary/60 transition-colors h-full"
+                <!-- Filtered / Single-Category Mode: full list with no cap -->
+                <template v-else>
+                    <div class="flex items-start justify-between gap-3 mb-4">
+                        <div class="min-w-0">
+                            <p v-if="selectedCategory && !hasMarketSearch" class="text-sm font-medium text-base-content">
+                                {{ categoryLabel(selectedCategory) }} · {{ t('extensions.categoryItemCount', { count: filteredMarketCards.length }) }}
+                            </p>
+                            <p v-else class="text-sm font-medium text-base-content/75">
+                                {{ t('extensions.searchResultCount', { count: filteredMarketCards.length }) }}
+                            </p>
+                            <p
+                                v-if="selectedCategory && !hasMarketSearch"
+                                class="text-xs text-base-content/55 mt-0.5"
                             >
-                                <div class="card-body p-4 gap-2">
-                                    <div class="flex items-start justify-between gap-2">
-                                        <div class="flex items-start gap-2 min-w-0">
-                                            <span
-                                                v-if="card.iconSvg"
-                                                class="h-4 w-4 mt-1 shrink-0 inline-flex items-center justify-center text-base-content/70 [&>svg]:h-4 [&>svg]:w-4"
-                                                v-html="card.iconSvg"
-                                            />
-                                            <div class="min-w-0">
-                                                <h4 class="font-bold text-base truncate">{{ card.name }}</h4>
-                                                <div class="flex items-center gap-1.5 text-[11px] font-mono text-base-content/50">
-                                                    <span class="truncate">{{ card.id }}</span>
-                                                    <span>·</span>
-                                                    <span v-if="card.hasUpdate && card.installedVersion">
-                                                        v{{ card.installedVersion }} → v{{ card.defaultVersion }}
-                                                    </span>
-                                                    <span v-else>v{{ card.defaultVersion }}</span>
-                                                </div>
-                                            </div>
-                                        </div>
-                                        <span class="badge badge-sm badge-outline shrink-0" :class="sourceBadgeClass(card.source)">
-                                            {{ sourceBadgeLabel(card.source) }}
-                                        </span>
-                                    </div>
-
-                                    <div class="flex items-center flex-wrap gap-1.5">
-                                        <span v-if="card.stars !== undefined" class="badge badge-xs badge-ghost gap-1">
-                                            <StarIcon class="h-3 w-3" />
-                                            {{ card.stars }}
-                                        </span>
-                                        <button
-                                            v-if="card.repoUrl"
-                                            type="button"
-                                            class="badge badge-xs badge-ghost gap-1 hover:text-primary cursor-pointer"
-                                            @click="openExternalLink(card.repoUrl)"
-                                        >
-                                            {{ t('extensions.repoLink') }}
-                                            <ArrowTopRightOnSquareIcon class="h-3 w-3" />
-                                        </button>
-                                    </div>
-
-                                    <p class="text-xs text-base-content/60 line-clamp-2 min-h-8">{{ card.description || '—' }}</p>
-
-                                    <p
-                                        v-if="card.buttonState === 'conflict' && card.conflictReason"
-                                        class="text-[11px] text-warning line-clamp-1"
-                                        :title="card.conflictReason"
-                                    >
-                                        {{ card.conflictReason }}
-                                    </p>
-                                    <p
-                                        v-else-if="card.buttonState === 'incompatible' && card.incompatibleReason"
-                                        class="text-[11px] text-error line-clamp-1"
-                                        :title="card.incompatibleReason"
-                                    >
-                                        {{ card.incompatibleReason }}
-                                    </p>
-
-                                    <div class="card-actions justify-end items-center pt-1 mt-auto">
-                                        <button
-                                            v-if="card.buttonState === 'builtin'"
-                                            type="button"
-                                            class="btn btn-sm btn-ghost"
-                                            disabled
-                                        >
-                                            {{ t('extensions.btnBuiltin') }}
-                                        </button>
-                                        <button
-                                            v-else-if="card.buttonState === 'conflict'"
-                                            type="button"
-                                            class="btn btn-sm btn-warning btn-outline"
-                                            :title="card.conflictReason"
-                                            disabled
-                                        >
-                                            {{ t('extensions.btnConflict') }}
-                                        </button>
-                                        <button
-                                            v-else-if="card.buttonState === 'incompatible'"
-                                            type="button"
-                                            class="btn btn-sm btn-error btn-outline"
-                                            :title="card.incompatibleReason"
-                                            disabled
-                                        >
-                                            {{ t('extensions.btnIncompatible') }}
-                                        </button>
-                                        <button
-                                            v-else-if="card.buttonState === 'hasUpdate'"
-                                            type="button"
-                                            class="btn btn-sm btn-primary"
-                                            :disabled="installingIds.has(card.id)"
-                                            @click="handleMarketAction(card)"
-                                        >
-                                            <span v-if="installingIds.has(card.id)" class="loading loading-spinner loading-xs"></span>
-                                            {{ t('extensions.btnUpdate') }}
-                                        </button>
-                                        <button
-                                            v-else-if="card.buttonState === 'installed'"
-                                            type="button"
-                                            class="btn btn-sm btn-ghost"
-                                            disabled
-                                        >
-                                            {{ t('extensions.btnInstalled') }}
-                                        </button>
-                                        <button
-                                            v-else
-                                            type="button"
-                                            class="btn btn-sm btn-primary btn-outline"
-                                            :disabled="installingIds.has(card.id)"
-                                            @click="handleMarketAction(card)"
-                                        >
-                                            <span v-if="installingIds.has(card.id)" class="loading loading-spinner loading-xs"></span>
-                                            {{ t('extensions.btnInstall') }}
-                                        </button>
-                                    </div>
-                                </div>
-                            </div>
+                                {{ categoryDescription(selectedCategory) }}
+                            </p>
                         </div>
-                    </section>
-                </div>
+                        <button
+                            v-if="selectedCategory"
+                            type="button"
+                            class="text-xs text-base-content/60 hover:text-primary transition-colors shrink-0 cursor-pointer"
+                            @click="clearCategory"
+                        >
+                            ← {{ t('extensions.allCategories') }}
+                        </button>
+                    </div>
+
+                    <div v-if="filteredMarketCards.length === 0" class="text-center py-12 text-base-content/50">
+                        <PuzzlePieceIcon class="w-10 h-10 mx-auto mb-2 opacity-40" />
+                        <p class="text-sm">{{ t('extensions.noMarketResults') }}</p>
+                        <button
+                            type="button"
+                            class="btn btn-ghost btn-sm mt-3"
+                            @click="clearSearchAndCategory"
+                        >
+                            {{ t('extensions.clearSearch') }}
+                        </button>
+                    </div>
+
+                    <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-1.5">
+                        <MarketExtensionRow
+                            v-for="card in filteredMarketCards"
+                            :key="card.id"
+                            :card="card"
+                            :installing="installingIds.has(card.id)"
+                            @action="handleMarketAction"
+                            @open-repo="openExternalLink"
+                        />
+                    </div>
+                </template>
             </template>
         </div>
 
