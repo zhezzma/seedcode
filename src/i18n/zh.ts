@@ -701,6 +701,7 @@ export default {
         updateAllSuccess: '已更新 {count} 项扩展',
         updateAllPartial: '已更新 {succeeded} 项，{failed} 项失败',
         directInstallShort: '外部安装',
+        moreActions: '更多操作',
         viewRemaining: '查看其余 {count} 项',
         filterCategoryTitle: '分类',
         clearCategoryFilter: '清除分类筛选',

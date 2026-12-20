@@ -701,6 +701,7 @@ export default {
         updateAllSuccess: 'Updated {count} extensions',
         updateAllPartial: 'Updated {succeeded}, {failed} failed',
         directInstallShort: 'Install',
+        moreActions: 'More actions',
         viewRemaining: 'View {count} more',
         filterCategoryTitle: 'Category',
         clearCategoryFilter: 'Clear category filter',

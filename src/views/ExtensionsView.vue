@@ -21,6 +21,7 @@ import {
     PlusIcon,
     ExclamationTriangleIcon,
     CheckIcon,
+    EllipsisVerticalIcon,
     XMarkIcon,
 } from '@heroicons/vue/24/outline'
 import ViewHeader from '../components/ViewHeader.vue'
@@ -427,6 +428,10 @@ const marketSearch = ref('')
 const scrollContainerRef = ref<HTMLElement | null>(null)
 const showCategoryMenu = ref(false)
 const categoryMenuRef = ref<HTMLElement | null>(null)
+const showMarketActionsMenu = ref(false)
+const marketActionsMenuRef = ref<HTMLElement | null>(null)
+const showInstalledActionsMenu = ref(false)
+const installedActionsMenuRef = ref<HTMLElement | null>(null)
 
 let loadMarketSeq = 0
 let foregroundMarketLoads = 0
@@ -633,10 +638,15 @@ function onSearchBackspace() {
 }
 
 function handleOutsidePointerDown(e: PointerEvent) {
-    if (!showCategoryMenu.value) return
-    const el = categoryMenuRef.value
-    if (el && e.target instanceof Node && !el.contains(e.target)) {
+    if (!(e.target instanceof Node)) return
+    if (showCategoryMenu.value && categoryMenuRef.value && !categoryMenuRef.value.contains(e.target)) {
         showCategoryMenu.value = false
+    }
+    if (showMarketActionsMenu.value && marketActionsMenuRef.value && !marketActionsMenuRef.value.contains(e.target)) {
+        showMarketActionsMenu.value = false
+    }
+    if (showInstalledActionsMenu.value && installedActionsMenuRef.value && !installedActionsMenuRef.value.contains(e.target)) {
+        showInstalledActionsMenu.value = false
     }
 }
 
@@ -935,10 +945,12 @@ function handleModalEscape(e: KeyboardEvent) {
         e.preventDefault()
         e.stopImmediatePropagation()
         closeSourceSettings()
-    } else if (showCategoryMenu.value) {
+    } else if (showCategoryMenu.value || showMarketActionsMenu.value || showInstalledActionsMenu.value) {
         e.preventDefault()
         e.stopImmediatePropagation()
         showCategoryMenu.value = false
+        showMarketActionsMenu.value = false
+        showInstalledActionsMenu.value = false
     }
 }
 
@@ -946,6 +958,8 @@ function handleModalEscape(e: KeyboardEvent) {
 
 watch(activeTab, (tab) => {
     showCategoryMenu.value = false
+    showMarketActionsMenu.value = false
+    showInstalledActionsMenu.value = false
     if (tab === 'market' && !marketLoaded.value && !marketLoading.value) {
         void loadMarket()
     }
@@ -1018,9 +1032,9 @@ onUnmounted(() => {
                 </div>
 
                 <div v-else class="space-y-6">
-                    <div class="flex items-center gap-2 flex-wrap sm:flex-nowrap">
+                    <div class="flex items-center gap-2">
                         <div
-                            class="flex-1 min-w-[200px] flex items-center gap-2 rounded-full bg-base-200/70 border border-base-300 focus-within:border-primary focus-within:bg-base-100 focus-within:ring-2 focus-within:ring-primary/15 px-3.5 h-10 transition-all"
+                            class="flex-1 min-w-0 flex items-center gap-2 rounded-full bg-base-200/70 border border-base-300 focus-within:border-primary focus-within:bg-base-100 focus-within:ring-2 focus-within:ring-primary/15 px-3.5 h-10 transition-all"
                         >
                             <MagnifyingGlassIcon class="h-4 w-4 text-base-content/50 shrink-0" />
                             <input
@@ -1041,7 +1055,7 @@ onUnmounted(() => {
                             </button>
                         </div>
 
-                        <div class="flex items-center gap-1.5 shrink-0">
+                        <div class="hidden sm:flex items-center gap-1.5 shrink-0">
                             <button
                                 v-if="updatableCards.length > 0"
                                 type="button"
@@ -1061,8 +1075,56 @@ onUnmounted(() => {
                                 @click="checkInstalledUpdates"
                             >
                                 <ArrowPathIcon class="h-4 w-4" :class="{ 'animate-spin': refreshingMarket }" />
-                                <span class="hidden sm:inline">{{ t('extensions.checkUpdates') }}</span>
+                                <span>{{ t('extensions.checkUpdates') }}</span>
                             </button>
+                        </div>
+
+                        <div ref="installedActionsMenuRef" class="relative shrink-0 sm:hidden">
+                            <button
+                                type="button"
+                                class="w-10 h-10 rounded-xl border inline-flex items-center justify-center relative transition-colors cursor-pointer"
+                                :class="showInstalledActionsMenu
+                                    ? 'bg-base-200 border-base-content/20 text-base-content'
+                                    : 'bg-base-100 border-base-300 text-base-content/70 hover:bg-base-200 hover:text-base-content'"
+                                :title="t('extensions.moreActions')"
+                                :aria-label="t('extensions.moreActions')"
+                                :aria-expanded="showInstalledActionsMenu"
+                                @click="showInstalledActionsMenu = !showInstalledActionsMenu"
+                            >
+                                <EllipsisVerticalIcon class="w-4 h-4" />
+                                <span
+                                    v-if="updatableCards.length > 0"
+                                    class="w-2 h-2 rounded-full bg-primary absolute top-1.5 right-1.5"
+                                ></span>
+                            </button>
+                            <div
+                                v-if="showInstalledActionsMenu"
+                                class="absolute right-0 top-full mt-1.5 z-30 w-48 rounded-2xl bg-base-100 border border-base-300 shadow-lg py-1.5"
+                                role="menu"
+                            >
+                                <button
+                                    v-if="updatableCards.length > 0"
+                                    type="button"
+                                    role="menuitem"
+                                    class="w-full px-3.5 py-2.5 text-left text-sm flex items-center gap-2.5 text-primary font-medium hover:bg-base-200/80 transition-colors cursor-pointer disabled:opacity-40"
+                                    :disabled="updatingAll || refreshingMarket"
+                                    @click="showInstalledActionsMenu = false; updateAllExtensions()"
+                                >
+                                    <span v-if="updatingAll" class="loading loading-spinner loading-xs shrink-0"></span>
+                                    <ArrowPathIcon v-else class="w-4 h-4 shrink-0" />
+                                    <span class="truncate">{{ updatingAll ? t('extensions.updatingAll') : t('extensions.updateAll', { count: updatableCards.length }) }}</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    role="menuitem"
+                                    class="w-full px-3.5 py-2.5 text-left text-sm flex items-center gap-2.5 text-base-content/85 hover:bg-base-200/80 transition-colors cursor-pointer disabled:opacity-40"
+                                    :disabled="marketLoading || refreshingMarket || updatingAll"
+                                    @click="showInstalledActionsMenu = false; checkInstalledUpdates()"
+                                >
+                                    <ArrowPathIcon class="w-4 h-4 shrink-0" :class="{ 'animate-spin': refreshingMarket }" />
+                                    <span class="truncate">{{ t('extensions.checkUpdates') }}</span>
+                                </button>
+                            </div>
                         </div>
                     </div>
 
@@ -1203,9 +1265,9 @@ onUnmounted(() => {
 
             <!-- ==================== Market Tab ==================== -->
             <template v-else>
-                <div class="flex items-center gap-2 mb-6 flex-wrap sm:flex-nowrap">
+                <div class="flex items-center gap-2 mb-6">
                     <div
-                        class="flex-1 min-w-[200px] flex items-center gap-2 rounded-full bg-base-200/70 border border-base-300 focus-within:border-primary focus-within:bg-base-100 focus-within:ring-2 focus-within:ring-primary/15 px-3.5 h-10 transition-all"
+                        class="flex-1 min-w-0 flex items-center gap-2 rounded-full bg-base-200/70 border border-base-300 focus-within:border-primary focus-within:bg-base-100 focus-within:ring-2 focus-within:ring-primary/15 px-3.5 h-10 transition-all"
                     >
                         <MagnifyingGlassIcon class="h-4 w-4 text-base-content/50 shrink-0" />
                         <span
@@ -1253,7 +1315,7 @@ onUnmounted(() => {
                             :aria-label="t('extensions.filterCategoryTitle')"
                             :title="t('extensions.filterCategoryTitle')"
                             :aria-expanded="showCategoryMenu"
-                            @click="showCategoryMenu = !showCategoryMenu"
+                            @click="showMarketActionsMenu = false; showCategoryMenu = !showCategoryMenu"
                         >
                             <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                                 <path
@@ -1289,7 +1351,7 @@ onUnmounted(() => {
                         </div>
                     </div>
 
-                    <div class="flex items-center gap-1.5 shrink-0">
+                    <div class="hidden sm:flex items-center gap-1.5 shrink-0">
                         <button
                             type="button"
                             class="h-10 px-3 rounded-xl border border-base-300 bg-base-100 hover:bg-base-200 inline-flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer"
@@ -1319,6 +1381,56 @@ onUnmounted(() => {
                         >
                             <ArrowPathIcon class="h-4 w-4" :class="{ 'animate-spin': refreshingMarket }" />
                         </button>
+                    </div>
+
+                    <div ref="marketActionsMenuRef" class="relative shrink-0 sm:hidden">
+                        <button
+                            type="button"
+                            class="w-10 h-10 rounded-xl border inline-flex items-center justify-center transition-colors cursor-pointer"
+                            :class="showMarketActionsMenu
+                                ? 'bg-base-200 border-base-content/20 text-base-content'
+                                : 'bg-base-100 border-base-300 text-base-content/70 hover:bg-base-200 hover:text-base-content'"
+                            :title="t('extensions.moreActions')"
+                            :aria-label="t('extensions.moreActions')"
+                            :aria-expanded="showMarketActionsMenu"
+                            @click="showCategoryMenu = false; showMarketActionsMenu = !showMarketActionsMenu"
+                        >
+                            <EllipsisVerticalIcon class="w-4 h-4" />
+                        </button>
+                        <div
+                            v-if="showMarketActionsMenu"
+                            class="absolute right-0 top-full mt-1.5 z-30 w-48 rounded-2xl bg-base-100 border border-base-300 shadow-lg py-1.5"
+                            role="menu"
+                        >
+                            <button
+                                type="button"
+                                role="menuitem"
+                                class="w-full px-3.5 py-2.5 text-left text-sm flex items-center gap-2.5 text-base-content/85 hover:bg-base-200/80 transition-colors cursor-pointer"
+                                @click="showMarketActionsMenu = false; openDirectInstall()"
+                            >
+                                <PlusIcon class="w-4 h-4 shrink-0" />
+                                <span class="truncate">{{ t('extensions.directInstallShort') }}</span>
+                            </button>
+                            <button
+                                type="button"
+                                role="menuitem"
+                                class="w-full px-3.5 py-2.5 text-left text-sm flex items-center gap-2.5 text-base-content/85 hover:bg-base-200/80 transition-colors cursor-pointer"
+                                @click="showMarketActionsMenu = false; openSourceSettings()"
+                            >
+                                <Cog6ToothIcon class="w-4 h-4 shrink-0" />
+                                <span class="truncate">{{ t('extensions.sourceSettings') }}</span>
+                            </button>
+                            <button
+                                type="button"
+                                role="menuitem"
+                                class="w-full px-3.5 py-2.5 text-left text-sm flex items-center gap-2.5 text-base-content/85 hover:bg-base-200/80 transition-colors cursor-pointer disabled:opacity-40"
+                                :disabled="marketLoading || refreshingMarket"
+                                @click="showMarketActionsMenu = false; loadMarket({ refresh: true })"
+                            >
+                                <ArrowPathIcon class="w-4 h-4 shrink-0" :class="{ 'animate-spin': refreshingMarket }" />
+                                <span class="truncate">{{ t('extensions.refresh') }}</span>
+                            </button>
+                        </div>
                     </div>
                 </div>
 
