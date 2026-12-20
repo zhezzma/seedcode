@@ -83,6 +83,37 @@ test('useWorkspacePanel: setTab 切换并持久化，坏值回落 files', async 
     assert.equal(panel.activeTab.value, 'files')
 })
 
+test('useWorkspacePanel: 扩展 workspace-tab 持久化与非法 ext ID 校验回退 files', async () => {
+    const {
+        useWorkspacePanel,
+        isExtensionWorkspaceTab,
+        makeExtensionWorkspaceTabId,
+    } = await import('../src/composables/useWorkspacePanel.ts')
+    const { useUiSettingsStore } = await import('../src/stores/setting.ts')
+    const panel = useWorkspacePanel()
+
+    const tabId = makeExtensionWorkspaceTabId('demo-ext', 'preview')
+    assert.equal(tabId, 'ext:demo-ext:preview')
+    assert.equal(isExtensionWorkspaceTab(tabId), true)
+    assert.equal(isExtensionWorkspaceTab('ext:demo:foo bar'), true)
+    assert.equal(isExtensionWorkspaceTab('ext:'), false)
+    assert.equal(isExtensionWorkspaceTab('ext:bad id:v'), false)
+    assert.equal(isExtensionWorkspaceTab('ext:demo:'), false)
+    assert.equal(isExtensionWorkspaceTab('ext:demo: lead'), false)
+    assert.equal(isExtensionWorkspaceTab('ext:demo:trail '), false)
+    assert.equal(isExtensionWorkspaceTab('ext:demo:a\0b'), false)
+
+    panel.setTab(tabId)
+    assert.equal(panel.activeTab.value, tabId)
+    const raw = JSON.parse(globalThis.localStorage.getItem('openclaw_config') || '{}')
+    assert.equal(raw.workspacePanel?.tab, tabId)
+
+    for (const bad of ['ext:', 'ext:bad id:v', 'ext:demo:', 'ext:Demo:v', 'ext:demo: lead', 'ext:demo:trail ', 'ext:demo:a\0b']) {
+        ;(useUiSettingsStore().workspacePanel as any).tab = bad
+        assert.equal(panel.activeTab.value, 'files', `bad tab "${bad}" should fall back to files`)
+    }
+})
+
 test('useWorkspacePanel: setRepoForAgent 持久化到 localStorage', async () => {
     const { useWorkspacePanel } = await import('../src/composables/useWorkspacePanel.ts')
     const panel = useWorkspacePanel()

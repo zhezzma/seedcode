@@ -13,6 +13,7 @@ export type ExtensionViewSlot =
     | 'sidebar-page'
     | 'sidebar-session-bucket'
     | 'agent-tab'
+    | 'workspace-tab'
     | 'gateway-menu'
     | 'headless'
 
@@ -289,6 +290,7 @@ export interface ExtensionHostContext {
         openLightbox(src: string): void
         openWorkspaceFile(path: string, opts?: { preferDiff?: boolean }): void
         openWorkspaceDiff(opts: { repo: string; mode: 'working' | 'staged' | 'unstaged' | 'untracked' | 'commit'; file: string; ref?: string; deleted?: boolean }): void
+        openWorkspaceTab(viewId: string): void
         openExternalLink(url: string): void
         writeClipboard(text: string): Promise<boolean>
         bindExclusiveMedia(el: HTMLMediaElement): () => void

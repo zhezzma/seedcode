@@ -89,13 +89,15 @@ export function useWorkspaceRefresh() {
      *                       （loadPath 自带归属守护兜底，这里只是提前止损）
      */
     async function refreshAll(agentId: string, getLiveAgentId?: () => string) {
+        const activeTab = panel.activeTab.value
+        if (activeTab !== 'files' && activeTab !== 'git') return
         inFlightCount++
         isRefreshing.value = true
         // 手动刷新时清掉共享 workspace root / repos 缓存（如工作区内新增/删除 git 仓库）
         clearWorkspacePathCaches()
         const stale = () => !!getLiveAgentId && getLiveAgentId() !== agentId
         try {
-            if (panel.activeTab.value === 'files') {
+            if (activeTab === 'files') {
                 const expandedPaths = tree.expandedPaths()
                 tree.pruneCollapsed(agentId)
                 await tree.loadPath(agentId, '', { force: true })
@@ -120,7 +122,7 @@ export function useWorkspaceRefresh() {
                         stale,
                     )
                 }
-            } else {
+            } else if (activeTab === 'git') {
                 // 手动刷新是用户显式要最新状态：repos 带 refresh=1 让服务端刷各仓 upstream
                 await git.loadRepos(agentId, { refresh: true })
                 if (stale()) return

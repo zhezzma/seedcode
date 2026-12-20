@@ -26,6 +26,14 @@ test('WorkspacePanel: 包含 tab 切换、splitter、close 与 width 应用', ()
     assert.match(src, /function onSplitterMouseDown[\s\S]*?addEventListener\('mousemove'/, 'must attach mousemove on drag start')
     assert.match(src, /function onMouseUp[\s\S]*?detachDragListeners\(\)/, 'must detach drag listeners on mouseup')
     assert.match(src, /onUnmounted\([\s\S]*?detachDragListeners\(\)/, 'must detach drag listeners on unmount')
+    // 扩展 workspace-tab 插槽、窗口键安全区与右键菜单放行
+    assert.match(src, /getExtensionViewsBySlot\('workspace-tab'/, 'must query workspace-tab extension views')
+    assert.match(src, /extensionTabItems/, 'must precompute extensionTabItems with sanitized iconSvg')
+    assert.match(src, /manifestRefreshing/, 'must guard persisted ext tab reset against manifestRefreshing')
+    assert.match(src, /manifestError/, 'must guard persisted ext tab reset and render manifestError')
+    assert.match(src, /ExtensionViewHost/, 'must mount ExtensionViewHost for extension tabs')
+    assert.match(src, /pr-\[144px\]/, 'must reserve desktop Tauri WindowControls space')
+    assert.match(src, /panel\.activeTab\.value !== 'files' && panel\.activeTab\.value !== 'git'/, 'must skip panel context menu on agent and extension tabs')
 })
 
 test('WorkspaceTabFiles: 调用 tree composable + viewer.openFile', () => {

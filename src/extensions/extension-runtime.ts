@@ -15,7 +15,7 @@ import { clearExtensionEventCache, clearExtensionEventsForExtension, isExtension
 import { onServerMessage } from '../composables/notify-server-connection'
 import { attachToSessionIfNeeded, useChatState } from '../composables/useChatState'
 import { useCommandState } from '../composables/useCommandState'
-import { useSessionsState } from '../composables/useSessionsState'
+import { getSessionCapabilities, useSessionsState } from '../composables/useSessionsState'
 import { useAgentsState } from '../composables/useAgentsState'
 import { useModelsState } from '../composables/useModelsState'
 import { useUiSettingsStore } from '../stores/setting'
@@ -23,6 +23,7 @@ import { useToast } from '../composables/useToast'
 import { useConfirm } from '../composables/useConfirm'
 import { useMediaPreview } from '../composables/useMediaPreview'
 import { useWorkspaceViewer } from '../composables/useWorkspaceViewer'
+import { makeExtensionWorkspaceTabId, useWorkspacePanel } from '../composables/useWorkspacePanel'
 import { isAbsolutePath, isAssetUrl, toSlash } from '../utils/tool-file-paths'
 import { clearWorkspacePathCaches, openWorkspacePathWithDiff } from '../utils/open-workspace-path'
 import { useChatInput } from '../composables/useChatInput'
@@ -830,6 +831,22 @@ export function createHostContext(
             openWorkspaceDiff: (o) => {
                 if (scope.disposed) return
                 useWorkspaceViewer().openDiff(o as any)
+            },
+            openWorkspaceTab: (viewId) => {
+                if (scope.disposed || isIsolatedOverlay) return
+                const trimmed = typeof viewId === 'string' ? viewId.trim() : ''
+                if (!trimmed) return
+                const chatState = useChatState()
+                if (!chatState.agentsSelectedId) return
+                if (!getSessionCapabilities(chatState.currentSession).workspace) return
+                const sessionOwner = chatState.currentSession?.ownerExtensionId
+                const match = getExtensionViewsBySlot('workspace-tab', { sessionOwner }).find(
+                    (v) => v.extensionId === extensionId && v.id === trimmed,
+                )
+                if (!match) return
+                const panel = useWorkspacePanel()
+                panel.setTab(makeExtensionWorkspaceTabId(extensionId, match.id))
+                panel.open()
             },
             openExternalLink: (url) => {
                 if (scope.disposed) return

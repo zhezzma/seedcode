@@ -11,6 +11,10 @@ export type BusySendBehavior = 'steer' | 'follow'
 
 export type GatewayType = 'local' | 'remote'
 
+export type BuiltinWorkspacePanelTab = 'files' | 'git' | 'agent'
+export type ExtensionWorkspacePanelTab = `ext:${string}:${string}`
+export type WorkspacePanelTab = BuiltinWorkspacePanelTab | ExtensionWorkspacePanelTab
+
 /**
  * 网关账号（profile）：一台服务器 + 一份连接凭据 + 该服务器上的新会话页 agent 记忆。
  * - local：bundled 构建的内置服务端，id 固定 LOCAL_GATEWAY_ID，apiBaseUrl/token 由
@@ -69,7 +73,7 @@ export interface UiSettings {
     workspacePanel: {
         open: boolean
         width: number
-        tab: 'files' | 'git' | 'agent'
+        tab: WorkspacePanelTab
         repoByAgent: Record<string, string>
         /** 可折叠区域的展开状态，跨 session 持久化。
          *  - history: Git tab 的提交历史（默认展开，主要内容）

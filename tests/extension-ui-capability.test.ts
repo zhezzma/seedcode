@@ -131,9 +131,10 @@ test('hasOpenNativeDialog: 非浏览器环境不抛错（真·无 document 属�
     }
 })
 
-test('宿主接线：createHostContext.ui 暴露 hasHeaderSlot/hasOpenDialog 且走 host-capabilities', () => {
+test('宿主接线：createHostContext.ui 暴露 hasHeaderSlot/hasOpenDialog/openWorkspaceTab 且走对应能力', () => {
     assert.match(runtimeCode, /hasHeaderSlot:\s*\(\)/)
     assert.match(runtimeCode, /hasOpenDialog:\s*\(\)/)
+    assert.match(runtimeCode, /openWorkspaceTab:\s*\(viewId\)[\s\S]*?isIsolatedOverlay[\s\S]*?getSessionCapabilities\(chatState\.currentSession\)\.workspace/)
     assert.match(runtimeCode, /hasHostRouteActionsSlot/)
     assert.match(runtimeCode, /hasOpenNativeDialog/)
 })

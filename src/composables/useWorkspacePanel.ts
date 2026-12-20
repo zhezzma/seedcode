@@ -10,7 +10,32 @@
  *   生命周期的依赖陷阱（旧 computed 仍跟踪旧 store 实例）。
  */
 import { computed } from 'vue'
-import { useUiSettingsStore, WORKSPACE_HISTORY_DEFAULT_HEIGHT, WORKSPACE_HISTORY_MIN_HEIGHT, WORKSPACE_AGENT_FILES_DEFAULT_HEIGHT, WORKSPACE_AGENT_FILES_MIN_HEIGHT } from '../stores/setting.ts'
+import {
+    useUiSettingsStore,
+    WORKSPACE_HISTORY_DEFAULT_HEIGHT,
+    WORKSPACE_HISTORY_MIN_HEIGHT,
+    WORKSPACE_AGENT_FILES_DEFAULT_HEIGHT,
+    WORKSPACE_AGENT_FILES_MIN_HEIGHT,
+    type BuiltinWorkspacePanelTab,
+    type ExtensionWorkspacePanelTab,
+    type WorkspacePanelTab,
+} from '../stores/setting.ts'
+
+export type { BuiltinWorkspacePanelTab, ExtensionWorkspacePanelTab, WorkspacePanelTab }
+
+const EXT_TAB_ID_RE = /^ext:[a-z0-9][a-z0-9_-]*:[^\0\s](?:[^\0]*[^\0\s])?$/
+
+export function isExtensionWorkspaceTab(tab: string): tab is ExtensionWorkspacePanelTab {
+    return EXT_TAB_ID_RE.test(tab)
+}
+
+export function makeExtensionWorkspaceTabId(extensionId: string, viewId: string): ExtensionWorkspacePanelTab {
+    return `ext:${extensionId}:${viewId}`
+}
+
+export function isValidWorkspaceTab(tab: unknown): tab is WorkspacePanelTab {
+    return tab === 'files' || tab === 'git' || tab === 'agent' || (typeof tab === 'string' && isExtensionWorkspaceTab(tab))
+}
 
 export const PANEL_MIN_WIDTH = 240
 export const PANEL_MAX_WIDTH = 1000
@@ -39,7 +64,7 @@ function resolvePersistedHeight(raw: unknown, fallback: number, min: number): nu
 function persistPanel(patch: Partial<{
     open: boolean
     width: number
-    tab: 'files' | 'git' | 'agent'
+    tab: WorkspacePanelTab
     historyHeight: number
     agentFilesHeight: number
     bottomSections: Partial<{ history: boolean; agentFiles: boolean }>
@@ -70,9 +95,9 @@ export function useWorkspacePanel() {
             const w = store.workspacePanel.width
             return Math.max(PANEL_MIN_WIDTH, Math.min(PANEL_MAX_WIDTH, w))
         }),
-        activeTab: computed(() => {
+        activeTab: computed<WorkspacePanelTab>(() => {
             const tab = store.workspacePanel.tab
-            return tab === 'git' || tab === 'agent' ? tab : 'files'
+            return isValidWorkspaceTab(tab) ? tab : 'files'
         }),
 
         open() { persistPanel({ open: true }) },
@@ -85,7 +110,7 @@ export function useWorkspacePanel() {
         },
         resetWidth() { persistPanel({ width: PANEL_DEFAULT_WIDTH }) },
 
-        setTab(tab: 'files' | 'git' | 'agent') { persistPanel({ tab }) },
+        setTab(tab: WorkspacePanelTab) { persistPanel({ tab }) },
 
         // 提交历史区 / Files tab Agent 配置区高度：getter clamp 兼底旧持久化数据里的非法值（缺键/null 走默认）。
         historyHeight: computed(() =>

@@ -13,21 +13,34 @@
  * `display:contents` 让 wrapper 不参与布局，splitter 与 aside 仍是父 flex 的 item。
  */
 import { ref, watch, onUnmounted, computed } from 'vue'
-import { XMarkIcon, ArrowPathIcon, DocumentPlusIcon, FolderPlusIcon, ArrowUpOnSquareIcon, FolderIcon, CodeBracketIcon, PlusIcon, MinusIcon, ArrowUturnLeftIcon, CommandLineIcon, UserCircleIcon } from '@heroicons/vue/24/outline'
+import { XMarkIcon, ArrowPathIcon, DocumentPlusIcon, FolderPlusIcon, ArrowUpOnSquareIcon, FolderIcon, CodeBracketIcon, PlusIcon, MinusIcon, ArrowUturnLeftIcon, CommandLineIcon, UserCircleIcon, PuzzlePieceIcon } from '@heroicons/vue/24/outline'
 import { useI18n } from 'vue-i18n'
 import { useContextMenu, type ContextMenuItem } from '../../composables/useContextMenu'
 import { useWorkspaceRefresh } from '../../composables/useWorkspaceRefresh'
 import { isDesktopTauri } from '../../utils/environment'
 import { runNewFileFlow, runNewDirFlow, runUploadFlow, openInTerminalAt, shouldShowLocalOpenItems } from '../../composables/useFileActions'
 import { effectiveGatewayMode } from '../../composables/local-server'
-import { useWorkspacePanel, PANEL_MIN_WIDTH, PANEL_MAX_WIDTH } from '../../composables/useWorkspacePanel'
+import {
+    useWorkspacePanel,
+    PANEL_MIN_WIDTH,
+    PANEL_MAX_WIDTH,
+    isExtensionWorkspaceTab,
+    makeExtensionWorkspaceTabId,
+} from '../../composables/useWorkspacePanel'
 import { useWorkspaceTree } from '../../composables/useWorkspaceTree'
 import { useWorkspaceGit } from '../../composables/useWorkspaceGit'
 import { useGitBulkActions } from '../../composables/useGitBulkActions'
 import { useAgentFiles } from '../../composables/useAgentFiles'
+import { useChatState } from '../../composables/useChatState'
+import { useUiSettingsStore } from '../../stores/setting'
+import { getExtensionViewsBySlot, manifestError, manifestRefreshing } from '../../extensions/extension-runtime'
+import { manifestLoaded } from '../../extensions/extension-registry'
+import { sanitizeExtensionSvg } from '../../extensions/extension-guards'
+import { resolveLocalizedLabel } from '../../extensions/types'
 import WorkspaceTabFiles from './WorkspaceTabFiles.vue'
 import WorkspaceTabGit from './WorkspaceTabGit.vue'
 import AgentDetail from '../agents/AgentDetail.vue'
+import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
 
 const props = defineProps<{ agentId: string; mobile?: boolean }>()
 
@@ -35,6 +48,43 @@ const panel = useWorkspacePanel()
 const tree = useWorkspaceTree()
 const git = useWorkspaceGit()
 const agentFiles = useAgentFiles()
+const chatState = useChatState()
+const settingsStore = useUiSettingsStore()
+
+const currentSessionOwner = computed(() => chatState.currentSession?.ownerExtensionId)
+const extensionTabs = computed(() =>
+    getExtensionViewsBySlot('workspace-tab', { sessionOwner: currentSessionOwner.value }),
+)
+const extensionTabItems = computed(() => {
+    const locale = settingsStore.language || 'zh-CN'
+    return extensionTabs.value.map((entry) => ({
+        entry,
+        tabId: makeExtensionWorkspaceTabId(entry.extensionId, entry.id),
+        label: resolveLocalizedLabel(entry.label, locale, entry.id),
+        iconSvg: sanitizeExtensionSvg(entry.iconSvg),
+    }))
+})
+const activeExtTab = computed(() =>
+    extensionTabItems.value.find((item) => item.tabId === panel.activeTab.value)?.entry ?? null,
+)
+const extTabViewProps = computed(() => ({
+    agentId: props.agentId,
+    sessionKey: chatState.sessionKey || undefined,
+    mobile: Boolean(props.mobile),
+}))
+
+watch(
+    [extensionTabs, () => panel.activeTab.value, manifestLoaded, manifestRefreshing, manifestError, () => chatState.currentSession, () => panel.isOpen.value],
+    ([, tab, loaded, refreshing, err, currentSession, isOpen]) => {
+        if (props.mobile && !isOpen) return
+        if (!loaded || refreshing || Boolean(err)) return
+        if (chatState.sessionKey && !currentSession) return
+        if (isExtensionWorkspaceTab(tab) && !activeExtTab.value) {
+            panel.setTab('files')
+        }
+    },
+    { immediate: true },
+)
 
 // ─── Agent 切换隔离 ──────────────────────────────────────────────
 // 数据所有权显式化：三个 store 各自记录 currentAgentId，调用 ensureAgent(id) 在跨 agent 访问
@@ -138,9 +188,9 @@ async function onMutatedWorkspaceRoot(parent: string) {
 }
 
 function onPanelContextMenu(e: MouseEvent) {
-    // Agent tab 是表单内容（原生 input/select）：右键交给浏览器原生菜单（复制/粘贴），
-    // 自定义菜单里的刷新动作也与该 tab 无关。
-    if (props.mobile || e.defaultPrevented || panel.activeTab.value === 'agent') return
+    // Agent tab 与扩展 tab 由各自视图内部处理右键菜单：
+    // 自定义菜单里的刷新/文件/git 动作仅属于 files/git tab。
+    if (props.mobile || e.defaultPrevented || (panel.activeTab.value !== 'files' && panel.activeTab.value !== 'git')) return
     e.preventDefault()
     const items: ContextMenuItem[] = [{
         label: t('common.refresh'),
@@ -229,28 +279,40 @@ function onPanelContextMenu(e: MouseEvent) {
             <!-- header: tabs（智能体/文件/git）。
                  桌面右侧留白给悬浮窗口键（deep 拖拽使头部空白可拖动窗口/双击最大化）；
                  移动端 drawer 保留刷新/关闭按钮 -->
-            <div class="flex items-center justify-between border-b border-base-300 px-2 py-2 shrink-0"
+            <div class="flex items-center justify-between gap-1 border-b border-base-300 px-2 py-2 shrink-0"
+                :class="!mobile && isDesktopTauri && 'pr-[144px]'"
                 :data-tauri-drag-region="isDesktopTauri ? 'deep' : undefined">
-                <div class="tabs tabs-sm">
-                    <a class="tab tab-bordered gap-1" :class="{ 'tab-active': panel.activeTab.value === 'agent' }"
+                <div class="tabs tabs-sm flex-1 min-w-0 flex-nowrap overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                    <a class="tab tab-bordered gap-1 whitespace-nowrap shrink-0" :class="{ 'tab-active': panel.activeTab.value === 'agent' }"
                         @click="panel.setTab('agent')">
                         <UserCircleIcon class="h-4 w-4" />
                         <span>{{ $t('workspace.tabAgent') }}</span>
                     </a>
-                    <a class="tab tab-bordered gap-1" :class="{ 'tab-active': panel.activeTab.value === 'files' }"
+                    <a class="tab tab-bordered gap-1 whitespace-nowrap shrink-0" :class="{ 'tab-active': panel.activeTab.value === 'files' }"
                         @click="panel.setTab('files')">
                         <FolderIcon class="h-4 w-4" />
                         <span>{{ $t('workspace.tabFiles') }}</span>
                     </a>
-                    <a class="tab tab-bordered gap-1" :class="{ 'tab-active': panel.activeTab.value === 'git' }"
+                    <a class="tab tab-bordered gap-1 whitespace-nowrap shrink-0" :class="{ 'tab-active': panel.activeTab.value === 'git' }"
                         @click="panel.setTab('git')">
                         <CodeBracketIcon class="h-4 w-4" />
                         <span>{{ $t('workspace.tabGit') }}</span>
                     </a>
+                    <a v-for="item in extensionTabItems"
+                        :key="item.tabId"
+                        class="tab tab-bordered gap-1 whitespace-nowrap shrink-0"
+                        :class="{ 'tab-active': panel.activeTab.value === item.tabId }"
+                        @click="panel.setTab(item.tabId)">
+                        <span v-if="item.iconSvg" class="h-4 w-4 shrink-0 inline-flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4"
+                            v-html="item.iconSvg"></span>
+                        <PuzzlePieceIcon v-else class="h-4 w-4 shrink-0" />
+                        <span>{{ item.label }}</span>
+                    </a>
                 </div>
                 <!-- 仅移动端：桌面端该位置被悬浮窗口键占用 -->
-                <div v-if="mobile" class="flex items-center gap-0">
-                    <button class="btn btn-ghost btn-xs btn-circle" :title="$t('common.refresh')"
+                <div v-if="mobile" class="flex items-center gap-0 shrink-0">
+                    <button v-if="panel.activeTab.value === 'files' || panel.activeTab.value === 'git'"
+                        class="btn btn-ghost btn-xs btn-circle" :title="$t('common.refresh')"
                         :disabled="isRefreshing" @click="refreshAll(props.agentId, () => props.agentId)">
                         <ArrowPathIcon class="h-4 w-4" :class="{ 'animate-spin': isRefreshing }" />
                     </button>
@@ -271,7 +333,22 @@ function onPanelContextMenu(e: MouseEvent) {
                     @deleted="panel.setTab('files')" />
                 <WorkspaceTabFiles v-else-if="panel.activeTab.value === 'files'" :key="'files-' + agentId"
                     :agent-id="agentId" />
-                <WorkspaceTabGit v-else :key="'git-' + agentId" :agent-id="agentId" />
+                <WorkspaceTabGit v-else-if="panel.activeTab.value === 'git'" :key="'git-' + agentId" :agent-id="agentId" />
+                <ExtensionViewHost
+                    v-else-if="activeExtTab"
+                    :key="`${activeExtTab.extensionId}:${activeExtTab.id}:${agentId}:${activeExtTab.hash ?? ''}`"
+                    :entry="activeExtTab"
+                    :view-props="extTabViewProps"
+                    class="h-full w-full flex flex-col min-h-0"
+                />
+                <div v-else-if="manifestError" class="flex h-full items-center justify-center p-4">
+                    <div class="alert alert-error text-xs py-2 px-3">
+                        <span>{{ manifestError }}</span>
+                    </div>
+                </div>
+                <div v-else class="flex h-full items-center justify-center">
+                    <span class="loading loading-spinner loading-sm opacity-50"></span>
+                </div>
             </div>
         </aside>
     </div>
