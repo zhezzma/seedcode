@@ -171,9 +171,13 @@ const INTENT_STOP: u8 = 2;
 #[derive(Clone, Copy, Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum ServerPhase {
+    #[cfg(desktop)]
     Starting,
+    #[cfg(desktop)]
     Running,
+    #[cfg(desktop)]
     Restarting,
+    #[cfg(desktop)]
     Failed,
     Unavailable,
 }
