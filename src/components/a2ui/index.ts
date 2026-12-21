@@ -17,9 +17,9 @@ export type {
   ChildList,
   CheckRule,
   IconName,
-} from './types'
+} from '../../types/a2ui'
 
-export { ICON_NAMES, A2UI_VERSION, SEEDCODE_BASIC_CATALOG_ID } from './types'
+export { ICON_NAMES, A2UI_VERSION, SEEDCODE_BASIC_CATALOG_ID } from '../../types/a2ui'
 
 // 组件导出
 export { default as A2UIRenderer } from './A2UIRenderer.vue'

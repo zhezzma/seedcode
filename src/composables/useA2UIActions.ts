@@ -5,7 +5,7 @@
  * 客户端不含业务逻辑。
  */
 
-import type { Action } from '../components/a2ui/types'
+import type { Action } from '../types/a2ui'
 import { resolveDynamicRecord } from './useA2UIState'
 import { sendA2uiAction, type A2uiResponseMessage } from './a2uiClient'
 import { updateSurfaceDataModel, deleteSurface } from './useA2UISurfaces'

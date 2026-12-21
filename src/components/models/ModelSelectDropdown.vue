@@ -47,29 +47,39 @@ const resolvedLabel = computed(() =>
     }),
 )
 
-const updateDropdownPosition = () => {
+const updateDropdownPosition = (event?: Event) => {
+    // 下拉列表内部滚动由 capture 阶段监听捕获，不触发外层触发器位置重算
+    if (event?.type === 'scroll' && event.target instanceof Node && dropdownRef.value?.contains(event.target)) return
     if (props.variant !== 'pill') return
     if (window.innerWidth >= 640) {
-        dropdownStyle.value = {}
+        if (Object.keys(dropdownStyle.value).length > 0) {
+            dropdownStyle.value = {}
+        }
         return
     }
     const rect = triggerRef.value?.getBoundingClientRect()
     if (!rect) return
     const spaceAbove = rect.top - 16
     const spaceBelow = window.innerHeight - rect.bottom - 16
+    let nextStyle: Record<string, string>
     if (spaceAbove < 384 && spaceBelow > spaceAbove) {
         const availableSpace = spaceBelow
-        dropdownStyle.value = {
+        nextStyle = {
             top: `${rect.bottom + 8}px`,
             maxHeight: `${Math.max(160, Math.min(384, availableSpace))}px`,
         }
     } else {
         const availableSpace = spaceAbove
-        dropdownStyle.value = {
+        nextStyle = {
             bottom: `${window.innerHeight - rect.top + 8}px`,
             maxHeight: `${Math.max(160, Math.min(384, availableSpace))}px`,
         }
     }
+    const prev = dropdownStyle.value
+    if (prev.top === nextStyle.top && prev.bottom === nextStyle.bottom && prev.maxHeight === nextStyle.maxHeight) {
+        return
+    }
+    dropdownStyle.value = nextStyle
 }
 
 const closeDropdown = () => {

@@ -2,7 +2,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import PendingQueueBar from './PendingQueueBar.vue'
-import { getExtensionViewsBySlot } from '../../extensions/extension-runtime'
+import { getExtensionViewsBySlot } from '../../extensions/extension-registry'
 import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
 import { useChatState } from '../../composables/useChatState'
 

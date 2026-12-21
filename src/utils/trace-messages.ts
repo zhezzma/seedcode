@@ -1,4 +1,4 @@
-import type { DisplayBlock, DisplayMessage } from '../composables/useChatMessages'
+import type { DisplayBlock, DisplayMessage } from '../types/chat.ts'
 import { markErroredToolBlocks } from './chatMessageRender.ts'
 import { toolResultText } from './tool-result-media.ts'
 

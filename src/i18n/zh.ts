@@ -282,7 +282,7 @@ export default {
     provider: {
         addTitle: '添加提供商',
         editTitle: '编辑提供商',
-        invalidJson: '自定义请求头 JSON 格式无效',
+        invalidJson: '自定义请求头必须为有效的 JSON 对象，且所有值均为字符串',
         idExists: '提供商 ID 已存在，请使用其他 ID',
         validation: {
             idRequired: '提供商 ID 不能为空',
@@ -557,7 +557,6 @@ export default {
         error: '出错了',
         ready: '准备就绪',
         hangup: '挂断',
-        gatewayUrlHint: 'WebSocket 地址，例如: ws://192.168.1.100:18789',
         unknown: '未知',
     },
     tts: {
@@ -764,7 +763,6 @@ export default {
         clearDataConfirm: '确定要清空所有数据并退出吗？这将清除本地缓存。',
         confirmLogout: '确认退出',
         gatewayUrl: '网关地址',
-        gatewayUrlHint: 'WebSocket 地址，例如: ws://192.168.1.100:18789',
         token: '访问令牌',
         baseUrl: 'Base URL',
         engineToken: 'Token',
@@ -808,9 +806,7 @@ export default {
     setup: {
         enterGatewayUrl: '请输入网关地址',
         enterToken: '请输入访问令牌',
-        gatewayUrlFormatError: '网关地址必须以 ws:// 或 wss:// 开头',
-        httpsWssError: '当前网页使用 HTTPS 协议，网关地址必须使用 wss:// 安全连接',
-        deviceIdError: '无法获取设备 ID',
+        gatewayUrlFormatError: '网关地址必须以 http:// 或 https:// 开头',
         connectionFailed: '连接网关失败',
         gatewayUrl: '网关地址',
         token: '访问令牌',
@@ -826,7 +822,7 @@ export default {
         useRemoteServer: '连接远程服务器',
         useLocalServer: '使用本地服务',
         learnMore: '了解更多',
-        gatewayUrlHint: 'WebSocket 地址，例如: ws://192.168.1.100:18789',
+        gatewayUrlHint: 'HTTP 地址，例如: http://192.168.1.100:18789',
         unknown: '未知',
         steps: {
             connect: '连接',

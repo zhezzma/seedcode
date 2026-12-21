@@ -5,7 +5,7 @@ import { apiGet, apiPost, apiDelete } from '../../../composables/api-client'
 import { useToast } from '../../../composables/useToast'
 import { useConfirm } from '../../../composables/useConfirm'
 import { useI18n } from 'vue-i18n'
-import { manifestVersion } from '../../../extensions/extension-runtime'
+import { manifestVersion } from '../../../composables/extensions/extension-runtime'
 import { TrashIcon, CubeTransparentIcon, DocumentTextIcon, PuzzlePieceIcon, ChevronDownIcon } from '@heroicons/vue/24/outline'
 
 // Props
@@ -67,19 +67,29 @@ const groupSkills = (skills: any[]) => {
 
 const isActive = ref(true)
 let stale = false
+let fetchSeq = 0
 
 const fetchSkills = async (opts?: { silent?: boolean }) => {
     const agentId = props.agent?.id
-    if (!agentId) return
+    if (!agentId) {
+        ++fetchSeq
+        loading.value = false
+        groupSkills([])
+        return
+    }
+    const seq = ++fetchSeq
     if (!opts?.silent) loading.value = true
     try {
         const result = await apiGet<{ skills: any[] }>(`/api/skills/${encodeURIComponent(agentId)}`, Boolean(opts?.silent))
+        if (seq !== fetchSeq) return
         groupSkills(result?.skills || [])
     } catch (err: any) {
+        if (seq !== fetchSeq) return
         console.error(`Failed to load skills for agent ${agentId}:`, err)
         if (!opts?.silent) groupSkills([])
     } finally {
-        if (!opts?.silent) loading.value = false
+        // 最新请求完成时统一清 loading，避免非静默请求被后续静默请求取代后 spinner 永不关闭
+        if (seq === fetchSeq) loading.value = false
     }
 }
 
@@ -194,8 +204,10 @@ const skillDocModal = ref<HTMLDialogElement | null>(null)
 const currentSkillDocTitle = ref('')
 const currentSkillDocContent = ref('')
 const loadingDoc = ref(false)
+let docSeq = 0
 
 const openSkillDoc = async (skill: any, type: 'agent' | 'global') => {
+    const seq = ++docSeq
     currentSkillDocTitle.value = skill.name
     currentSkillDocContent.value = ''
     loadingDoc.value = true
@@ -207,12 +219,14 @@ const openSkillDoc = async (skill: any, type: 'agent' | 'global') => {
             ? `/api/skills/${encodeURIComponent(props.agent.id)}/${encodeURIComponent(skill.id)}`
             : `/api/skills/global/${encodeURIComponent(skill.id)}?agentId=${encodeURIComponent(props.agent.id)}`
         const res = await apiGet<{ content: string }>(url)
+        if (seq !== docSeq) return
         currentSkillDocContent.value = res?.content || t('skills.noContent', 'No documentation available.')
     } catch (e: any) {
+        if (seq !== docSeq) return
         currentSkillDocContent.value = t('skills.loadError', 'Failed to load documentation.')
         console.error(e)
     } finally {
-        loadingDoc.value = false
+        if (seq === docSeq) loadingDoc.value = false
     }
 }
 </script>
@@ -250,7 +264,8 @@ const openSkillDoc = async (skill: any, type: 'agent' | 'global') => {
                                     {{ skill.name }}
                                 </h3>
                                 <div class="flex items-center gap-2">
-                                    <p class="text-xs text-base-content/60 font-mono truncate">{{ skill.name }}</p>
+                                    <p class="text-xs text-base-content/60 font-mono truncate"
+                                        :title="skill.description || skill.path">{{ skill.description || skill.path }}</p>
                                 </div>
                             </div>
                         </div>
@@ -305,7 +320,7 @@ const openSkillDoc = async (skill: any, type: 'agent' | 'global') => {
                                     <PuzzlePieceIcon class="w-6 h-6" />
                                 </div>
                                 <div class="min-w-0">
-                                    <h3 class="font-bold truncate" :title="ext.description || ext.extensionId">
+                                    <h3 class="font-bold truncate" :title="ext.extensionId">
                                         {{ ext.name }}
                                     </h3>
                                     <div class="flex items-center gap-2">

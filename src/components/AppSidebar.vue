@@ -28,7 +28,8 @@ import { useChatState } from '../composables/useChatState'
 import { useAgentsState } from '../composables/useAgentsState'
 import { useUiSettingsStore } from '../stores/setting'
 import { useI18n } from 'vue-i18n'
-import { gatewayEpoch, getExtensionViewsBySlot, invokeCreateActionView } from '../extensions/extension-runtime'
+import { gatewayEpoch, invokeCreateActionView } from '../composables/extensions/extension-runtime'
+import { getExtensionViewsBySlot } from '../extensions/extension-registry'
 import { sanitizeExtensionSvg } from '../extensions/extension-guards'
 import {
     resolveLocalizedLabel,

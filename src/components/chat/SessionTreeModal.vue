@@ -6,7 +6,7 @@ import {
     CodeBracketSquareIcon,
     XMarkIcon,
 } from '@heroicons/vue/24/outline'
-import type { SessionTreeEntry } from '../../composables/useChatState'
+import type { SessionTreeEntry } from '../../types/chat'
 
 const props = defineProps<{
     open: boolean

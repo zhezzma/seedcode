@@ -282,7 +282,7 @@ export default {
     provider: {
         addTitle: 'Add Provider',
         editTitle: 'Edit Provider',
-        invalidJson: 'Invalid JSON for custom headers',
+        invalidJson: 'Custom headers must be a valid JSON object with string values',
         idExists: 'Provider ID already exists, please use another ID',
         validation: {
             idRequired: 'Provider ID is required',
@@ -557,7 +557,6 @@ export default {
         error: 'Error',
         ready: 'Ready',
         hangup: 'Hangup',
-        gatewayUrlHint: 'WebSocket URL, e.g. ws://192.168.1.100:18789',
         unknown: 'Unknown',
     },
     tts: {
@@ -764,7 +763,6 @@ export default {
         clearDataConfirm: 'Are you sure you want to clear all data and exit? This will clear local cache.',
         confirmLogout: 'Confirm Exit',
         gatewayUrl: 'Gateway URL',
-        gatewayUrlHint: 'WebSocket URL, e.g. ws://192.168.1.100:18789',
         token: 'Access Token',
         baseUrl: 'Base URL',
         engineToken: 'Token',
@@ -808,9 +806,7 @@ export default {
     setup: {
         enterGatewayUrl: 'Please enter Gateway URL',
         enterToken: 'Please enter Access Token',
-        gatewayUrlFormatError: 'Gateway URL must start with ws:// or wss://',
-        httpsWssError: 'Current page uses HTTPS, Gateway URL must use wss:// for secure connection',
-        deviceIdError: 'Unable to get Device ID',
+        gatewayUrlFormatError: 'Gateway URL must start with http:// or https://',
         connectionFailed: 'Connection to Gateway failed',
         gatewayUrl: 'Gateway URL',
         token: 'Access Token',
@@ -826,7 +822,7 @@ export default {
         useRemoteServer: 'Connect to a remote server',
         useLocalServer: 'Use local server',
         learnMore: 'Learn More',
-        gatewayUrlHint: 'WebSocket URL, e.g. ws://192.168.1.100:18789',
+        gatewayUrlHint: 'HTTP URL, e.g. http://192.168.1.100:18789',
         unknown: 'Unknown',
         steps: {
             connect: 'Connect',

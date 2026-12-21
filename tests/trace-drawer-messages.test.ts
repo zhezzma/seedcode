@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { createTraceMessageProjector, projectTraceEntriesToMessages } from '../src/utils/trace-messages.ts'
-import type { DisplayBlock } from '../src/composables/useChatMessages.ts'
+import type { DisplayBlock } from '../src/types/chat.ts'
 
 /** 与 createContentConverter 同构的轻量转换器（无 Pinia/store 依赖） */
 function simpleConvert(content: any): DisplayBlock[] {
@@ -252,7 +252,7 @@ test('ExtensionOverlayHost 懒加载 ExtensionTraceDrawer 且通用轨迹抽屉�
     const overlaySrc = readFileSync(resolve('src/components/extensions/ExtensionOverlayHost.vue'), 'utf-8')
     const traceDrawerSrc = readFileSync(resolve('src/components/extensions/ExtensionTraceDrawer.vue'), 'utf-8')
     const apiSrc = readFileSync(resolve('src/composables/api-client.ts'), 'utf-8')
-    const runtimeSrc = readFileSync(resolve('src/extensions/extension-runtime.ts'), 'utf-8')
+    const runtimeSrc = readFileSync(resolve('src/composables/extensions/extension-runtime.ts'), 'utf-8')
 
     // 宿主按需懒加载 + v-if="activeTraceDrawer" 挂载，卸载清理状态机与 A2UI surface 前缀
     assert.match(overlaySrc, /defineAsyncComponent\(\(\) => import\('\.\/ExtensionTraceDrawer\.vue'\)\)/)

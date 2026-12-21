@@ -9,10 +9,9 @@
  *   - setupDone = true 跳过首次引导向导，直接进 UI
  */
 import { gatewayHostLabel } from './gateway-url.ts'
-// 令牌可打印性判定与网关扫码共用单一实现（utils/gateway-qr.ts）：两侧令牌最终都会
-// 进 Authorization 头，白名单只此一份，避免手机路径漏校验后各改一遍
-import { isValidShareToken } from './gateway-qr.ts'
-import type { useUiSettingsStore } from '../stores/setting.ts'
+// hash 令牌提取与可打印性白名单与网关扫码共用单一实现（utils/gateway-qr.ts）：
+// 两侧令牌最终都会进 Authorization 头，统一保留 base64 裸 `+` 并校验可打印 ASCII
+import { extractHashToken } from './gateway-qr.ts'
 
 export interface GatewayHashBootstrap {
     token: string
@@ -20,28 +19,23 @@ export interface GatewayHashBootstrap {
 
 /**
  * 解析 hash 中的网关引导参数。
- * 支持格式：#token=xxx（及未来可能的 & 其他参数）；token 为空或缺失返回 null。
- * 前后空白会被裁剪；URL 编码自动解码（URLSearchParams 语义）。
- *
- * 令牌合法性沿用 gateway-qr.ts 的 isValidShareToken：手机打开的是别人发来的
- * 分享链接，链接被截断/贴错时可能带出非 Latin-1 或控制字符——该令牌写进 settings
- * 后会让这个网关的全部请求在 Headers 构造处 TypeError（表现为「网络错误」）。
- * 坏链接整体返回 null：不引导入、不写 settings，等用户拿正确链接重开。
+ * 支持格式：#token=xxx（大小写不敏感，及 & 其他参数）；token 为空、缺失或非法返回 null。
+ * 复用 gateway-qr.ts 的 extractHashToken：不把裸 `+` 转空格（修复含 `+` 的 base64 令牌被拒），
+ * 并强制过可打印 ASCII 白名单——坏链接整体返回 null，不写 settings。
  */
 export function parseGatewayHashBootstrap(hash: string): GatewayHashBootstrap | null {
-    if (!hash.startsWith('#')) return null
-    const params = new URLSearchParams(hash.slice(1))
-    const token = params.get('token')?.trim()
-    if (!token) return null
-    if (!isValidShareToken(token)) return null
-    return { token }
+    const { token } = extractHashToken(hash)
+    return token ? { token } : null
 }
 
-/** settings 桥接：从真实 store 派生，结构与签名不再手工维护（测试传真 store） */
-type GatewaySettingsBridge = Pick<
-    ReturnType<typeof useUiSettingsStore>,
-    'gateways' | 'addGateway' | 'updateGateway' | 'setActiveGateway' | 'save'
->
+/** settings 桥接：最小结构化接口（与 useUiSettingsStore() 返回值鸭子类型兼容，避免 utils 反向依赖 stores） */
+export interface GatewaySettingsBridge {
+    readonly gateways: ReadonlyArray<{ id: string; type: string; apiBaseUrl: string }>
+    addGateway(input: { type: 'remote'; name: string; apiBaseUrl: string; token: string }): { id: string }
+    updateGateway(id: string, patch: { token: string }): unknown
+    setActiveGateway(id: string): unknown
+    save(patch: { setupDone: boolean }): unknown
+}
 
 /**
  * 应用引导结果到 settings store（apiBaseUrl 取当前 origin，同源直连）。

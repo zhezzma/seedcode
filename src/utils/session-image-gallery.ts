@@ -1,5 +1,5 @@
 import MarkdownIt from 'markdown-it'
-import type { DisplayBlock, DisplayMessage } from '../composables/useChatMessages.ts'
+import type { DisplayBlock, DisplayMessage } from '../types/chat.ts'
 import markdownItCarousel from './markdown/markdown-it-carousel.ts'
 import { resolveMediaUrl } from './media-url.ts'
 

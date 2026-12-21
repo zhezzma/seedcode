@@ -1,5 +1,6 @@
 import MarkdownIt from 'markdown-it'
-import { isMermaidDarkTheme, mermaidCache } from './mermaid-cache.ts'
+import { isFenceUnclosed } from './markdown-it-code-title.ts'
+import { getMermaidCache, isMermaidDarkTheme } from './mermaid-cache.ts'
 
 /** Simple string hash function for deterministic IDs */
 function hashCode(str: string): string {
@@ -28,16 +29,8 @@ export default function markdownItMermaid(md: MarkdownIt): void {
     // 检查是否为mermaid代码块
     if (info === 'mermaid') {
       // 检查代码块是否正常闭合 (判断原始Markdown以避免在流式输出过程中提前渲染并闪烁)
-      if (env && typeof env.source === 'string' && token.map) {
-        const lines = env.source.split('\n');
-        const endLineIdx = token.map[1] - 1;
-        if (endLineIdx >= 0 && endLineIdx < lines.length) {
-          const lastLine = lines[endLineIdx].trim();
-          // 如果代码块的最后一行不是对应的闭合标记 (如 ```) => 尚未闭合，此时降级为普通代码块渲染
-          if (!lastLine.startsWith(token.markup)) {
-            return originalFence(tokens, idx, options, env, self);
-          }
-        }
+      if (isFenceUnclosed(token, env)) {
+        return originalFence(tokens, idx, options, env, self);
       }
 
       // 生成确定性的唯一ID（避免流式输出或worker重复渲染时ID随机导致Vue DOM刷新闪烁）
@@ -45,10 +38,7 @@ export default function markdownItMermaid(md: MarkdownIt): void {
 
       // 尝试从缓存中获取已经渲染好的SVG，避免最后阶段出现 placeholder 闪烁
       const cacheKey = `${isMermaidDarkTheme() ? 'dark' : 'light'}:${code}`;
-      let cachedSvg = `<div class="mermaid-loading">图表加载中...</div>`;
-      if (mermaidCache.has(cacheKey)) {
-        cachedSvg = mermaidCache.get(cacheKey) || cachedSvg;
-      }
+      const cachedSvg = getMermaidCache(cacheKey) ?? `<div class="mermaid-loading">图表加载中...</div>`;
 
       // 创建特殊元素，包含所需的数据属性和交互控件
       return `<div class="mermaid-diagram-wrapper">

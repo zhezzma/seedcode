@@ -14,7 +14,7 @@ import ViewHeader from '../ViewHeader.vue'
 import SessionCompactionModal from './SessionCompactionModal.vue'
 import { useChatState } from '../../composables/useChatState'
 import { getSessionCapabilities } from '../../composables/useSessionsState'
-import { getExtensionConnectionTooltipLines, getExtensionViewsBySlot } from '../../extensions/extension-runtime'
+import { getExtensionConnectionTooltipLines, getExtensionViewsBySlot } from '../../extensions/extension-registry'
 import { sanitizeExtensionSvg } from '../../extensions/extension-guards'
 import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
 

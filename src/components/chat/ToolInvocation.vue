@@ -13,7 +13,7 @@ import { useWorkspaceViewer } from '../../composables/useWorkspaceViewer'
 import { useChatState } from '../../composables/useChatState'
 import { fetchRawFile } from '../../composables/workspace-api.ts'
 import { extractArgsPaths } from '../../utils/tool-file-paths.ts'
-import { openWorkspacePathWithDiff } from '../../utils/open-workspace-path.ts'
+import { openWorkspacePathWithDiff } from '../../composables/open-workspace-path.ts'
 import {
     diffEdits,
     extractEdits,
@@ -24,7 +24,7 @@ import {
 import ToolDiffView from './ToolDiffView.vue'
 import { extractToolResultImages, extractAbsoluteToolResultImagePaths, toolResultText } from '../../utils/tool-result-media.ts'
 import { useUiSettingsStore } from '../../stores/setting'
-import { findToolCardView } from '../../extensions/extension-runtime'
+import { findToolCardView } from '../../extensions/extension-registry'
 import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
 
 const props = defineProps<{
@@ -129,13 +129,18 @@ const clearAbsoluteImages = () => {
 }
 
 watch(
-    () => [isOpen.value, extToolCardEntry.value ? '' : absoluteImagePaths.value.join('\n')] as const,
-    async ([open, joined]) => {
+    () => {
+        if (!isOpen.value) return null
+        return extToolCardEntry.value ? '' : absoluteImagePaths.value.join('\n')
+    },
+    async (joined) => {
+        // 折叠态返回 null：跳过 extractAbsoluteToolResultImagePaths 计算，并保留已缓存 Blob URL 供再展开复用
+        if (joined === null) return
         if (joined !== activeAbsoluteImageKey) {
             clearAbsoluteImages()
         }
-        // 折叠态不预拉 64MB 级磁盘图片；首次展开按需拉取，后续折叠/再展开直接复用缓存
-        if (!open || !joined || joined === activeAbsoluteImageKey) return
+        // 首次展开按需拉取，后续折叠/再展开直接复用缓存
+        if (!joined || joined === activeAbsoluteImageKey) return
 
         const abort = new AbortController()
         absoluteImageAbort = abort
@@ -172,10 +177,18 @@ onUnmounted(() => {
  * apiBaseUrl；read 等 inline base64 拼 data URI；磁盘绝对路径由上方
  * absoluteImageUrls 拉字节后并入）
  */
-const resultImages = computed(() => [
-    ...extractToolResultImages(props.result, settings.apiBaseUrl),
-    ...absoluteImageUrls.value,
-])
+const resultImages = computed(() => {
+    if (!isOpen.value) return []
+    return [
+        ...extractToolResultImages(props.result, settings.apiBaseUrl),
+        ...absoluteImageUrls.value,
+    ]
+})
+
+/** 纯图结果（无文本块且存在图片）：不触发 formattedResult 的 MB 级 base64 JSON 序列化，且隐藏无效文本预览按钮 */
+const isImageOnlyResult = computed(() =>
+    textResultContent.value === null && resultImages.value.length > 0
+)
 
 const MAX_EXTRACT_PATHS_INPUT_LENGTH = 65_536
 const MAX_EXTRACT_PATHS_RESULTS = 50
@@ -230,9 +243,9 @@ const argsPaths = computed(() => {
     return extractArgsPaths(props.args)
 })
 
-/** Result 中提取到的路径（折叠态或流式 calling 期跳过 64KB 路径正则扫描） */
+/** Result 中提取到的路径（折叠态、流式 calling 期或纯图结果跳过 64KB 路径正则扫描与 base64 JSON 序列化） */
 const resultPaths = computed(() => {
-    if (!isOpen.value || props.state === 'calling') return []
+    if (!isOpen.value || props.state === 'calling' || isImageOnlyResult.value) return []
     const text = textResultContent.value ?? formattedResult.value
     return extractPaths(text)
 })
@@ -331,8 +344,9 @@ const fileDiffLines = computed<DiffLine[] | null>(() => editDiffLines.value ?? w
                     <div class="flex items-center gap-2 mb-1 flex-wrap">
                         <div class="text-xs font-semibold text-base-content/50 uppercase tracking-wider">{{
                             $t('tool.result') }}</div>
-                        <!-- Preview button -->
-                        <button class="btn btn-ghost btn-xs gap-0.5 text-base-content/50 hover:text-primary"
+                        <!-- Preview button（纯图结果无文本可预览，隐藏以防触发 base64 JSON 序列化） -->
+                        <button v-if="!isImageOnlyResult"
+                            class="btn btn-ghost btn-xs gap-0.5 text-base-content/50 hover:text-primary"
                             @click="previewContent(textResultContent ?? formattedResult)"
                             :title="$t('tool.preview')">
                             <EyeIcon class="w-3.5 h-3.5" />

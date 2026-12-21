@@ -29,11 +29,28 @@ type RulesArgs = [Array<{
 
 const buildClipboardTextPayload = (text: string) => text.replace(/^\uFEFF/, '')
 
-/** 判定 fence 在原始 Markdown 中是否已闭合（与 markdown-it-mermaid 同源）：
- *  流式输出未闭合的 ```svg 若默认渲染 <iframe srcdoc>，每次 chunk 重写都会重建 iframe。 */
-const isFenceUnclosed = (token: { map?: [number, number] | null; markup?: string }, env: any): boolean => {
-  if (!env || typeof env.source !== 'string' || !token.map || !token.markup) return false
+const envSourceLinesCache = new WeakMap<object, { source: string; lines: string[] }>()
+
+const getEnvSourceLines = (env: { source: string }): string[] => {
+  const cached = envSourceLinesCache.get(env)
+  if (cached && cached.source === env.source) {
+    return cached.lines
+  }
   const lines = env.source.split('\n')
+  envSourceLinesCache.set(env, { source: env.source, lines })
+  return lines
+}
+
+/** 判定 fence 在原始 Markdown 中是否已闭合（markdown-it-code-title 与 markdown-it-mermaid 共用）：
+ *  - 流式输出未闭合的 ```svg 暂不默认渲染 <iframe srcdoc>，避免每个 chunk 重建 iframe；
+ *  - 流式输出未闭合的 ```mermaid 降级为普通代码块，避免提前渲染闪烁；
+ *  - 剥离引用块前缀 `>`，修复 `> ```mermaid` / `> ```svg` 闭合行误判。 */
+export const isFenceUnclosed = (
+  token: { map?: [number, number] | null; markup?: string },
+  env: any,
+): boolean => {
+  if (!env || typeof env !== 'object' || typeof env.source !== 'string' || !token.map || !token.markup) return false
+  const lines = getEnvSourceLines(env)
   const endLineIdx = token.map[1] - 1
   if (endLineIdx < 0 || endLineIdx >= lines.length) return false
   const line = lines[endLineIdx].replace(/^(?:\s*>\s*)+/, '').trim()

@@ -9,16 +9,15 @@
  * 性能优化：对 `viewProps` 做轻量指纹对比，防止 AI 流式输出每个 text_delta 引发视口内所有工具卡无意义 update()。
  */
 import { computed, effectScope, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { getLoadedViewModule, loadExtensionViewModule } from '../../extensions/bundle-cache'
+import { getLoadedViewModule, loadExtensionViewModule } from '../../composables/extensions/bundle-cache'
 import {
     createHostContext,
     ensureViewActivated,
     ensureViewStyleInjected,
     gatewayEpoch,
     getExtensionScopeEpoch,
-    isExtensionViewActive,
-} from '../../extensions/extension-runtime'
-import { GLOBAL_VIEW_SLOTS } from '../../extensions/extension-registry'
+} from '../../composables/extensions/extension-runtime'
+import { GLOBAL_VIEW_SLOTS, isExtensionViewActive } from '../../extensions/extension-registry'
 import { registerExtensionShadowRoot } from '../../extensions/host-capabilities'
 import { useUiSettingsStore } from '../../stores/setting'
 import { areViewPropsEqual, snapshotViewProps } from './view-props-compare'

@@ -14,7 +14,7 @@ test('notification clicks navigate precisely to the session chat route', () => {
     // 统一精确跳转：notificationClicked 事件携带 sessionKey extra，直接路由 /chat/:id
     assert.match(useNotifySource, /onNotificationClicked\(\(data\) => \{/)
     assert.match(useNotifySource, /navigateToSession\(String\(data\?\.data\?\.sessionKey \|\| ''\)\)/)
-    assert.match(useNotifySource, /router\.push\(\{ name: 'chat', params: \{ sessionkey: sessionKey \} \}\)/)
+    assert.match(useNotifySource, /navigateTo\(\{ name: 'chat', params: \{ sessionkey: sessionKey \} \}\)/)
     // 旧的单候选猜测 / 兜底跳转已删除
     assert.doesNotMatch(useNotifySource, /resolveNotificationNavigation/)
     assert.doesNotMatch(useNotifySource, /openTaskSessions/)

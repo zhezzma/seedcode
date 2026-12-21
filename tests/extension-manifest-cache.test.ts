@@ -439,8 +439,8 @@ test('globalManifestHydrated prevents empty or partial hydrated global cache fro
 test('SWR wiring guards in useAppInit, ExtensionRouteHostView, bundle-cache, and extension-runtime', () => {
     const appInitSrc = readFileSync(resolve('src/composables/useAppInit.ts'), 'utf-8')
     const routeHostSrc = readFileSync(resolve('src/views/ExtensionRouteHostView.vue'), 'utf-8')
-    const runtimeSrc = readFileSync(resolve('src/extensions/extension-runtime.ts'), 'utf-8')
-    const bundleCacheSrc = readFileSync(resolve('src/extensions/bundle-cache.ts'), 'utf-8')
+    const runtimeSrc = readFileSync(resolve('src/composables/extensions/extension-runtime.ts'), 'utf-8')
+    const bundleCacheSrc = readFileSync(resolve('src/composables/extensions/bundle-cache.ts'), 'utf-8')
 
     const hydrateIdx = appInitSrc.indexOf('hydrateExtensionUiManifestFromCache(')
     const loadAgentsIdx = appInitSrc.indexOf('agentsState.loadAgents()')

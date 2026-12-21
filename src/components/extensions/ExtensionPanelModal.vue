@@ -11,9 +11,11 @@ import {
     activeTraceDrawer,
     findExtensionViewById,
     globalManifestLoaded,
+} from '../../extensions/extension-registry'
+import {
     manifestRefreshing,
     refreshExtensionUiManifest,
-} from '../../extensions/extension-runtime'
+} from '../../composables/extensions/extension-runtime'
 import { hasOpenNativeDialog } from '../../extensions/host-capabilities'
 import { useMediaPreview } from '../../composables/useMediaPreview'
 import { resolveLocalizedLabel } from '../../extensions/types'
@@ -78,7 +80,7 @@ const modalBoxClass = computed(() => {
 })
 
 const onKeydown = (e: KeyboardEvent) => {
-    if (e.key !== 'Escape' || e.defaultPrevented) return
+    if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return
     if (hasOpenNativeDialog() || lightboxOpen.value || fileViewerOpen.value) return
     if (activeTraceDrawer.value || activeModal.value || activeDrawer.value) return
     e.preventDefault()

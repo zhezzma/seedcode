@@ -32,9 +32,10 @@ test('toolResult 并入 tool 卡时同样刷新锚点（组尾为 toolResult 的
 
 test('useChatMessages 合并分支维护 lastEntryId 为组内最后一条 entry', () => {
     const source = readFileSync(path.resolve(testDir, '../src/composables/useChatMessages.ts'), 'utf8')
+    const chatTypesSource = readFileSync(path.resolve(testDir, '../src/types/chat.ts'), 'utf8')
 
     // DisplayMessage 需声明 lastEntryId 字段
-    const iface = source.slice(source.indexOf('export interface DisplayMessage'), source.indexOf('export interface ChatStateShape'))
+    const iface = chatTypesSource.slice(chatTypesSource.indexOf('export interface DisplayMessage'), chatTypesSource.indexOf('export interface ChatStateShape'))
     assert.ok(iface.includes('lastEntryId'), 'DisplayMessage 应声明 lastEntryId 字段')
 
     // 合并分支：push blocks 后以 msg.entryId 刷新 lastEntryId（无 entryId 的消息不覆盖）

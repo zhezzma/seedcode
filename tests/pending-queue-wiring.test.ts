@@ -12,6 +12,7 @@ const read = (rel: string) => readFileSync(path.join(repoRoot, rel), 'utf8').rep
 
 const chatStateSource = read('src/composables/useChatState.ts')
 const chatMessagesSource = read('src/composables/useChatMessages.ts')
+const chatTypesSource = read('src/types/chat.ts')
 const homeViewSource = read('src/views/HomeView.vue')
 const sessionsStateSource = read('src/composables/useSessionsState.ts')
 const chatAttachSource = read('src/utils/chat-attach.ts')
@@ -173,7 +174,7 @@ test('useChatState: abort 成功后清空本地队列（对齐服务端 clearQue
 
 test('useChatState: tool_execution_end 同步写回 details 与终态并清理 liveToolPatches', () => {
     const handler = extractFn(chatStateSource, 'handleSSEEvent')
-    assert.match(handler, /toolCallItem\.toolDetails = data\.result\.details/)
+    assert.match(handler, /toolCallItem\.toolDetails = (?:markRawPayload\()?data\.result\.details\)?/)
     assert.match(handler, /delete sessionData\.liveToolPatches\[patchId\]/)
 })
 
@@ -216,8 +217,8 @@ test('useChatMessages: processedMessages 末尾追加 pending 气泡并标记 mo
     assert.match(chatMessagesSource, /const pendingQueue = state\.pendingQueue \|\| \[\]/)
     assert.match(chatMessagesSource, /pending: entry\.mode/)
     // DisplayMessage / ChatStateShape 字段
-    assert.match(chatMessagesSource, /pending\?: PendingSendMode/)
-    assert.match(chatMessagesSource, /pendingQueue\?: PendingItem\[\]/)
+    assert.match(chatTypesSource, /pending\?: PendingSendMode/)
+    assert.match(chatTypesSource, /pendingQueue\?: PendingItem\[\]/)
 })
 
 test('HomeView: 会话页输入框上方挂载 ChatDockArea（PendingQueueBar 经 dock 注册）', () => {

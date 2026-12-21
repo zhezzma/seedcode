@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
 import { usePromptState, type PromptInfo } from '../composables/usePromptState'
-import { manifestVersion } from '../extensions/extension-runtime'
+import { manifestVersion } from '../composables/extensions/extension-runtime'
 import { useToast } from '../composables/useToast'
 import { useConfirm } from '../composables/useConfirm'
 import { useI18n } from 'vue-i18n'

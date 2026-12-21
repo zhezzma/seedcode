@@ -3,16 +3,15 @@
  * 工作区路径输入 + 服务端校验字段（spec §5.1）。
  * - 校验管线来自 useWorkspaceBinding（防抖 + GET /api/workspace/resolve），
  *   状态行展示 校验中/成功(git・.seedcode 标记)/失败(错误码→i18n)。
- * - 仅 Tauri 壳内且网关指向本机（回环/*.localhost）时显示原生文件夹选择器
- *   （plugin-dialog，选完回填即走同一校验管线）；Web 构建/远程网关一律手输。
+ * - 仅 Tauri 桌面端且网关指向本机（回环/*.localhost）时显示原生文件夹选择器
+ *   （plugin-dialog，选完回填即走同一校验管线）；Web 构建/移动端/远程网关一律手输。
  * 注：binding 是含 refs 的普通对象，模板对其属性不自动解包，需 binding.x.value。
  */
 import { computed, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { CheckCircleIcon, XCircleIcon, FolderIcon } from "@heroicons/vue/24/outline";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useUiSettingsStore } from "../../stores/setting";
-import { isTauri } from "../../composables/notify-server-connection";
+import { isDesktopTauri } from "../../utils/environment";
 import { isLocalGateway } from "../../utils/gateway-url";
 import { errorToI18nKey } from "../../utils/workspace-binding";
 import { useWorkspaceBinding, type WorkspaceResolvePayload } from "../../composables/useWorkspaceBinding";
@@ -27,11 +26,12 @@ const { t } = useI18n();
 const settingsStore = useUiSettingsStore();
 const binding = useWorkspaceBinding({ agentId: () => props.agentId });
 
-// 本地网关（回环地址）+ Tauri 壳内才提供原生选择器；Web/远程一律手输
-const canBrowse = computed(() => isTauri && isLocalGateway(settingsStore.apiBaseUrl));
+// 本地网关（回环地址）+ Tauri 桌面端才提供原生选择器（移动端已移除 plugin-dialog）；Web/移动/远程一律手输
+const canBrowse = computed(() => isDesktopTauri && isLocalGateway(settingsStore.apiBaseUrl));
 
 const onBrowse = async () => {
     try {
+        const { open: openDialog } = await import("@tauri-apps/plugin-dialog");
         const picked = await openDialog({ directory: true, multiple: false });
         if (typeof picked === "string") emit("update:modelValue", picked);
     } catch { /* 用户取消/插件异常：静默，保持手输可用 */ }

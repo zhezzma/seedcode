@@ -40,29 +40,81 @@ type ExtensionEventCacheKey = string | typeof GLOBAL_CACHE_KEY
 
 const listeners = new Map<string, Set<ExtensionEventListener>>()
 const latestEvents = new Map<string, Map<ExtensionEventCacheKey, CachedExtensionEvent>>()
-/** 按扩展 scope 记录已订阅的 ext.* 事件名，仅在全局卸载/更新/全局禁用时按扩展精准清除 latestEvents 键。 */
+/** 按扩展 scope 记录关联过的 ext.* 事件名，仅在全局卸载/更新/全局禁用时按扩展精准清除 latestEvents 键。 */
 const subscribedEventsByExtension = new Map<string, Set<string>>()
+/** 当前处于活跃状态的扩展监听器引用计数（extensionId -> Map<eventName, count>），用于跨扩展共享事件保护。 */
+const activeEventsByExtension = new Map<string, Map<string, number>>()
 
-/** 记录某个扩展订阅的扩展事件名（由 extension-runtime ctx.events.on 调用）。 */
-export function recordExtensionEventSubscription(extensionId: string, eventName: string): void {
-    if (!extensionId || !isExtensionEvent(eventName)) return
+function hasAnyActiveSubscriber(eventName: string, excludeExtensionId?: string): boolean {
+    for (const [extId, events] of activeEventsByExtension) {
+        if (extId !== excludeExtensionId && (events.get(eventName) ?? 0) > 0) {
+            return true
+        }
+    }
+    return false
+}
+
+/** 记录某个扩展订阅的扩展事件名（由 extension-runtime ctx.events.on 调用），返回幂等引用计数释放回调。 */
+export function recordExtensionEventSubscription(extensionId: string, eventName: string): () => void {
+    if (!extensionId || !isExtensionEvent(eventName)) return () => {}
     let set = subscribedEventsByExtension.get(extensionId)
     if (!set) {
         set = new Set()
         subscribedEventsByExtension.set(extensionId, set)
     }
     set.add(eventName)
+
+    let activeCounts = activeEventsByExtension.get(extensionId)
+    if (!activeCounts) {
+        activeCounts = new Map()
+        activeEventsByExtension.set(extensionId, activeCounts)
+    }
+    activeCounts.set(eventName, (activeCounts.get(eventName) ?? 0) + 1)
+
+    let released = false
+    return () => {
+        if (released) return
+        released = true
+        if (activeEventsByExtension.get(extensionId) !== activeCounts) return
+        const next = (activeCounts.get(eventName) ?? 0) - 1
+        if (next > 0) {
+            activeCounts.set(eventName, next)
+        } else {
+            activeCounts.delete(eventName)
+            if (activeCounts.size === 0) {
+                activeEventsByExtension.delete(extensionId)
+            }
+        }
+    }
 }
 
-/** 仅清除指定扩展已订阅事件在 latestEvents 中的缓存快照（切 Agent 绝不调用）。 */
+/** 仅清除指定扩展已订阅事件在 latestEvents 中的缓存快照（切 Agent 绝不调用）。
+ *  - dropSubscriptions === true（如 uninstalled）：移除该扩展的活跃订阅计数并保护其他活跃扩展共享的事件缓存，同时移除历史事件名记录；
+ *  - dropSubscriptions !== true（如 disabled / updated）：不粗暴抹杀存活监听器的引用计数，仅在事件已无任何活跃订阅者（计数归 0）时回收缓存。 */
 export function clearExtensionEventsForExtension(extensionId: string, opts?: { dropSubscriptions?: boolean }): void {
+    const dropSubscriptions = Boolean(opts?.dropSubscriptions)
+    if (dropSubscriptions) {
+        activeEventsByExtension.delete(extensionId)
+    }
     const names = subscribedEventsByExtension.get(extensionId)
     if (!names) return
     for (const name of names) {
-        latestEvents.delete(name)
+        if (!hasAnyActiveSubscriber(name, dropSubscriptions ? extensionId : undefined)) {
+            latestEvents.delete(name)
+        }
     }
-    if (opts?.dropSubscriptions) {
+    if (dropSubscriptions) {
         subscribedEventsByExtension.delete(extensionId)
+    }
+}
+
+/** 清除指定会话在各扩展事件缓存中的快照（会话删除/清理时调用），内层为空时顺带回收外层事件键。 */
+export function clearExtensionEventsForSession(sessionKey: string): void {
+    if (!sessionKey) return
+    for (const [name, bySession] of latestEvents) {
+        if (bySession.delete(sessionKey) && bySession.size === 0) {
+            latestEvents.delete(name)
+        }
     }
 }
 
@@ -149,4 +201,5 @@ export function emitExtensionEvent(name: string, data: unknown, sessionKey?: str
 export function clearExtensionEventCache(): void {
     latestEvents.clear()
     subscribedEventsByExtension.clear()
+    activeEventsByExtension.clear()
 }

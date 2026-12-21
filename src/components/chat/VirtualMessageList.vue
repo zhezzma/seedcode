@@ -6,8 +6,17 @@
  * 上界 5000 条（超出按写入序驱逐最早条目），防止长期跨会话积累无限增长。
  */
 const MAX_GLOBAL_HEIGHTS = 5000
+const WIDTH_CHANGE_THRESHOLD = 16
 const globalHeights: Record<string, number> = {}
 const globalHeightOrder = new Set<string>()
+let globalHeightWidth = 0
+
+const clearGlobalHeights = (): void => {
+    for (const key of globalHeightOrder) {
+        delete globalHeights[key]
+    }
+    globalHeightOrder.clear()
+}
 </script>
 
 <script setup lang="ts">
@@ -19,7 +28,7 @@ import {
     onBeforeUnmount,
     nextTick,
 } from 'vue'
-import type { DisplayMessage } from '../../composables/useChatMessages'
+import type { DisplayMessage } from '../../types/chat'
 import type { BranchInfo } from './MessageBubble.vue'
 import { computeBranchTailFlags } from '../../utils/chatBranchTail'
 import { computeDisplayTailIndex } from '../../utils/chatDisplayTail'
@@ -80,6 +89,11 @@ const activeKey = ref<string | null>(null)
 
 /** 监听每个已挂载行的 ResizeObserver */
 let ro: ResizeObserver | null = null
+/** 监听滚动容器宽度变化的 ResizeObserver（宽度显著变化时清空过期行高缓存并重测） */
+let containerRo: ResizeObserver | null = null
+
+// 无 entryId 的易失 idx-N 行高仅存组件实例局部 Map，避免污染跨会话的模块级 globalHeights
+const localHeights = new Map<string, number>()
 
 // key → DOM 元素的映射
 const rowEls = new Map<string, HTMLElement>()
@@ -92,6 +106,8 @@ const rowRefCallbacks = new Map<string, (el: Element | null) => void>()
 const itemKey = (msg: DisplayMessage, index: number) =>
     msg.entryId ?? `idx-${index}`
 
+const isVolatileKey = (key: string): boolean => key.startsWith('idx-')
+
 const areSetsEqual = (a: Set<string>, b: Set<string>): boolean => {
     if (a.size !== b.size) return false
     for (const key of a) {
@@ -100,10 +116,17 @@ const areSetsEqual = (a: Set<string>, b: Set<string>): boolean => {
     return true
 }
 
+const getRawCachedHeight = (key: string): number | undefined =>
+    isVolatileKey(key) ? localHeights.get(key) : globalHeights[key]
+
 const getHeight = (key: string): number =>
-    globalHeights[key] ?? ESTIMATED_HEIGHT
+    getRawCachedHeight(key) ?? ESTIMATED_HEIGHT
 
 const setHeight = (key: string, height: number): void => {
+    if (isVolatileKey(key)) {
+        localHeights.set(key, height)
+        return
+    }
     globalHeights[key] = height
     globalHeightOrder.delete(key)
     globalHeightOrder.add(key)
@@ -116,6 +139,10 @@ const setHeight = (key: string, height: number): void => {
 }
 
 const deleteHeight = (key: string): void => {
+    if (isVolatileKey(key)) {
+        localHeights.delete(key)
+        return
+    }
     delete globalHeights[key]
     globalHeightOrder.delete(key)
 }
@@ -152,13 +179,14 @@ let prevTopology: TopologySnapshot[] = []
 const enrichedItems = computed<EnrichedItem[]>(() => {
     const messages = props.messages
     // 流式末尾追加 token 时 messages 长度与各条 key/role/pending 拓扑未变：
-    // 跳过 O(N) computeBranchTailFlags / computeDisplayTailIndex，并复用前序未变项引用
+    // 单遍遍历同时校验拓扑并惰性克隆变更项，跳过 O(N) computeBranchTailFlags / computeDisplayTailIndex
     if (messages.length === prevEnrichedItems.length && messages.length > 0) {
         let topologyUnchanged = true
-        let anyMsgChanged = false
+        let next: EnrichedItem[] | null = null
         for (let i = 0; i < messages.length; i++) {
             const msg = messages[i]
             const snap = prevTopology[i]
+            const prev = prevEnrichedItems[i]
             if (
                 itemKey(msg, i) !== snap.key ||
                 msg.role !== snap.role ||
@@ -167,26 +195,19 @@ const enrichedItems = computed<EnrichedItem[]>(() => {
                 topologyUnchanged = false
                 break
             }
-            if (msg !== prevEnrichedItems[i].msg) {
-                anyMsgChanged = true
+            if (msg !== prev.msg) {
+                if (next === null) next = prevEnrichedItems.slice()
+                next[i] = {
+                    msg,
+                    key: prev.key,
+                    index: i,
+                    isLast: prev.isLast,
+                    isBranchTail: prev.isBranchTail,
+                }
             }
         }
         if (topologyUnchanged) {
-            if (!anyMsgChanged) return prevEnrichedItems
-            const next = prevEnrichedItems.slice()
-            for (let i = 0; i < messages.length; i++) {
-                const msg = messages[i]
-                const prev = prevEnrichedItems[i]
-                if (msg !== prev.msg) {
-                    next[i] = {
-                        msg,
-                        key: prev.key,
-                        index: i,
-                        isLast: prev.isLast,
-                        isBranchTail: prev.isBranchTail,
-                    }
-                }
-            }
+            if (next === null) return prevEnrichedItems
             prevEnrichedItems = next
             return next
         }
@@ -358,7 +379,7 @@ const setupRO = () => {
             const newH =
                 entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height
 
-            const cachedH = globalHeights[key]
+            const cachedH = getRawCachedHeight(key)
             if (newH > 0 && cachedH !== newH) {
                 // 行内图片未加载完时禁止把缓存高度改小：此刻真实高度是「加载中」
                 // 的临时值，写回会让该行卸载后的 spacer 塌缩，scrollHeight 骤降
@@ -476,11 +497,49 @@ const handleScrollUpdate = () => {
     })
 }
 
+const handleContainerWidth = (width: number) => {
+    if (width <= 0) return
+    if (globalHeightWidth === 0) {
+        globalHeightWidth = width
+        return
+    }
+    if (Math.abs(width - globalHeightWidth) < WIDTH_CHANGE_THRESHOLD) return
+    globalHeightWidth = width
+    clearGlobalHeights()
+    localHeights.clear()
+    // 宽度显著变化后折行高度整体失效：通过 unobserve+observe 触发已挂载行按新宽度重测
+    if (ro) {
+        for (const el of rowEls.values()) {
+            ro.unobserve(el)
+            ro.observe(el)
+        }
+    }
+    handleScrollUpdate()
+}
+
+const attachContainerResize = (el: HTMLElement | null) => {
+    detachContainerResize()
+    if (!el || typeof ResizeObserver === 'undefined') return
+    handleContainerWidth(el.offsetWidth)
+    containerRo = new ResizeObserver((entries) => {
+        const width = entries[0]?.borderBoxSize?.[0]?.inlineSize ?? el.offsetWidth
+        handleContainerWidth(width)
+    })
+    containerRo.observe(el)
+}
+
+const detachContainerResize = () => {
+    containerRo?.disconnect()
+    containerRo = null
+}
+
 const attachScroll = (el: HTMLElement | null) => {
     el?.addEventListener('scroll', handleScrollUpdate, { passive: true })
+    attachContainerResize(el)
 }
 const detachScroll = (el: HTMLElement | null) => {
     el?.removeEventListener('scroll', handleScrollUpdate)
+    detachContainerResize()
     cancelScheduledScrollUpdate()
 }
 
@@ -524,7 +583,7 @@ watch(
             }
             if (changedIndexes.length > 0 && changedIndexes.length <= 2) {
                 for (const i of changedIndexes) {
-                    const oldH = globalHeights[prevKeys[i]]
+                    const oldH = getRawCachedHeight(prevKeys[i])
                     if (oldH !== undefined) {
                         setHeight(newKeys[i], oldH)
                         deleteHeight(prevKeys[i])
@@ -532,11 +591,16 @@ watch(
                 }
             }
         }
-        // 回收已离开列表的 key 对应的 ref 回调，防止切会话/流式重命名后缓存增长
+        // 回收已离开列表的 key 对应的 ref 回调与局部易失行高，防止切会话/流式重命名后缓存增长
         const newKeySet = new Set(newKeys)
         for (const cachedKey of rowRefCallbacks.keys()) {
             if (!newKeySet.has(cachedKey)) {
                 rowRefCallbacks.delete(cachedKey)
+            }
+        }
+        for (const localKey of localHeights.keys()) {
+            if (!newKeySet.has(localKey)) {
+                localHeights.delete(localKey)
             }
         }
         prevKeys = newKeys
@@ -600,6 +664,7 @@ onBeforeUnmount(() => {
     detachScroll(props.scrollContainer)
     rowRefCallbacks.clear()
     rowEls.clear()
+    localHeights.clear()
     prevEnrichedItems = []
     prevTopology = []
 })

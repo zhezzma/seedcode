@@ -161,7 +161,7 @@ test('MarkdownRenderer re-renders mounted mermaid diagrams on theme switch and p
     )
     assert.match(
         rendererSource,
-        /watch\(\(\) => settings\.isDark,\s*\(\) => \{\s*if \(renderedHtml\.value\.includes\('mermaid-diagram'\)\) \{\s*void renderContent\(props\.content\)\s*\}\s*\}\)/,
+        /watch\(\(\) => settings\.isDark,[\s\S]*?renderedHtml\.value\.includes\('mermaid-diagram'\)[\s\S]*?renderMermaidInContainer\(container,\s*isStale,\s*\{\s*force:\s*true\s*\}\)/,
     )
     assert.match(
         rendererSource,
@@ -171,7 +171,7 @@ test('MarkdownRenderer re-renders mounted mermaid diagrams on theme switch and p
 
 test('mermaid error path escapes code and message; securityLevel is strict (source assertion)', () => {
     const source = readFileSync(
-        path.resolve(testDir, '../src/utils/markdown/mermaid-render.ts'),
+        path.resolve(testDir, '../src/composables/mermaid-render.ts'),
         'utf8'
     )
     assert.match(source, /escapeHtml\(originalCode\)/)

@@ -1,6 +1,7 @@
 import { computed, reactive } from 'vue'
 
 import { ApiError, apiGet, apiPost, apiDelete } from './api-client'
+import { clearExtensionEventsForSession } from './extension-events'
 import { clearSavedScrollPosition } from './useScrollManager'
 import { useInputHistoryStore } from '../stores/inputHistory'
 import type { SessionCategory } from './session-route-state'
@@ -424,6 +425,7 @@ const cleanupDeletedSessionCaches = (key: string): void => {
     pendingDraftCanceler?.(key)
     sessionCacheEvictor?.(key)
     clearSavedScrollPosition(key)
+    clearExtensionEventsForSession(key)
 }
 
 const deleteSession = async (key: string) => {
@@ -495,17 +497,30 @@ const commitNewSession = async (agentId: string, inputText?: string): Promise<st
 const fetchSessionInfo = (id: string, silent = false) =>
     apiGet<SessionRow>(`/api/sessions/${encodeURIComponent(id)}/info`, silent)
 
-/** 静默就地刷新会话信息（archived / deleted 就地合并；其余未在主列表中的会话写入 detachedSessions；404 时清除 detached 缓存）。 */
+/** 静默就地刷新会话信息（archived / deleted / extensionBuckets 就地合并并清 detached 缓存；其余未在主列表中的会话写入 detachedSessions；404 时清除 detached 缓存）。 */
 const refreshSessionInfoInPlace = async (id: string): Promise<void> => {
-    const archivedHit = state.archivedSessionsResult?.sessions?.find((s) => s.id === id)
-    const deletedHit = state.deletedSessionsResult?.sessions?.find((s) => s.id === id)
     try {
         const info = await fetchSessionInfo(id, true)
         if (!info) return
-        if (archivedHit || deletedHit) {
+        // 在 await 返回后实时查找当前列表行，避免并发重载桶后将字段写到过期对象上
+        const archivedHit = state.archivedSessionsResult?.sessions?.find((s) => s.id === id)
+        const deletedHit = state.deletedSessionsResult?.sessions?.find((s) => s.id === id)
+        let extHit: SessionRow | undefined
+        for (const bucket of Object.values(state.extensionBuckets)) {
+            const found = bucket?.sessions?.find((s) => s.id === id)
+            if (found) {
+                extHit = found
+                break
+            }
+        }
+        if (archivedHit || deletedHit || extHit) {
             if (archivedHit) Object.assign(archivedHit, info)
             if (deletedHit) Object.assign(deletedHit, info)
-        } else if (!state.sessionsResult?.sessions?.some((s) => s.id === id)) {
+            if (extHit) Object.assign(extHit, info)
+            delete state.detachedSessions[id]
+        } else if (state.sessionsResult?.sessions?.some((s) => s.id === id)) {
+            delete state.detachedSessions[id]
+        } else {
             state.detachedSessions[id] = info
         }
     } catch (error: unknown) {

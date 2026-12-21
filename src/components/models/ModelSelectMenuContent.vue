@@ -67,6 +67,16 @@ const unknownCurrent = computed(() => {
 
 const emitSelect = (provider: string, modelId: string) => emit('select', `${provider}/${modelId}`)
 
+// 零字符串拼接等价判断 currentModel === `${provider}/${modelId}`
+const isCurrentModel = (provider: string, modelId: string) => {
+    const val = props.currentModel
+    if (!val) return false
+    return val.length === provider.length + 1 + modelId.length
+        && val.charCodeAt(provider.length) === 47
+        && val.startsWith(provider)
+        && val.endsWith(modelId)
+}
+
 const scrollContainerRef = ref<HTMLElement | null>(null)
 
 onMounted(() => {
@@ -122,13 +132,13 @@ onMounted(() => {
                         {{ group.provider }}
                     </div>
                     <button v-for="m in group.models" :key="m.id" @click="emitSelect(group.provider, m.id)"
-                        :data-current="currentModel === `${group.provider}/${m.id}` ? '' : null"
+                        :data-current="isCurrentModel(group.provider, m.id) ? '' : null"
                         class="flex items-center gap-2 p-2 rounded-lg hover:bg-base-content/10 transition-colors cursor-pointer w-full text-left"
-                        :class="{ 'bg-primary/10 text-primary': currentModel === `${group.provider}/${m.id}` }">
+                        :class="{ 'bg-primary/10 text-primary': isCurrentModel(group.provider, m.id) }">
                         <span class="truncate block text-xs flex-1 min-w-0" :title="m.name">
                             {{ m.name }}
                         </span>
-                        <CheckIcon v-if="currentModel === `${group.provider}/${m.id}`" class="h-4 w-4 shrink-0" />
+                        <CheckIcon v-if="isCurrentModel(group.provider, m.id)" class="h-4 w-4 shrink-0" />
                         <span v-else class="w-4 h-4 shrink-0"></span>
                     </button>
                 </template>

@@ -7,11 +7,11 @@
  *   同源空串归一为 window.location.origin；写新 hash 自动覆盖同槽旧值；
  * - 容错：IndexedDB 异常或 1.5s 无响应时静默穿透回内存 Map + 网络，绝不阻塞视图加载。
  */
-import { useUiSettingsStore } from '../stores/setting'
-import { effectiveGatewayMode, isLocalServerBootFailed, isLocalServerBooting, waitForLocalServerReady } from '../composables/local-server'
-import { matchesExtensionCacheKey } from './extension-registry'
-import { isSafeApiEndpoint, verifyBundleContentHash, verifyBundleEtag } from './extension-guards'
-import type { ExtensionUiManifestEntry, ExtensionViewModule } from './types'
+import { useUiSettingsStore } from '../../stores/setting'
+import { effectiveGatewayMode, isLocalServerBootFailed, isLocalServerBooting, waitForLocalServerReady } from '../local-server'
+import { matchesExtensionCacheKey } from '../../extensions/extension-registry'
+import { isSafeApiEndpoint, verifyBundleContentHash, verifyBundleEtag } from '../../extensions/extension-guards'
+import type { ExtensionUiManifestEntry, ExtensionViewModule } from '../../extensions/types'
 
 const DB_NAME = 'seed-ext-bundle-cache'
 const STORE_NAME = 'bundles'

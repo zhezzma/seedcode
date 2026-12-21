@@ -7,13 +7,16 @@ import { useUiSettingsStore } from '../stores/setting'
 
 // ==================== Types ====================
 
-// Re-export specific types if needed, but mainly we deal with raw objects here
-// and let the consumer validate.
-import type { WsMessage } from './notify-server-connection'
+export interface WsMessage {
+    type: string
+    event?: string
+    payload: any
+}
 
 type MessageCallback = (msg: WsMessage) => void
 type StatusCallback = (connected: boolean) => void
 type AuthFailedCallback = () => void
+type ConnectingCallback = () => void
 
 // ==================== State ====================
 
@@ -24,6 +27,7 @@ let isManualClose = false
 let onMessageFn: MessageCallback | null = null
 let onStatusFn: StatusCallback | null = null
 let onAuthFailedFn: AuthFailedCallback | null = null
+let onConnectingFn: ConnectingCallback | null = null
 let lifecycleListenersBound = false
 
 const RECONNECT_BASE_DELAY_MS = 2_000
@@ -146,6 +150,7 @@ function openBrowserWs() {
     const wsUrl = getWsUrl()
     if (!wsUrl) {
         console.warn('[notify-client] No API base URL configured, skipping WS connection.')
+        onStatusFn?.(false)
         return
     }
 
@@ -164,9 +169,11 @@ function openBrowserWs() {
         ws = socket
     } catch (err) {
         console.error('[notify-client] Failed to create WebSocket:', err)
+        onStatusFn?.(false)
         scheduleReconnect()
         return
     }
+    onConnectingFn?.()
 
     socket.onopen = () => {
         if (ws !== socket) return
@@ -216,6 +223,7 @@ export function connectBrowserWs(
     onMessage: MessageCallback,
     onStatus?: StatusCallback,
     onAuthFailed?: AuthFailedCallback,
+    onConnecting?: ConnectingCallback,
 ) {
     // Clean up previous connection
     disconnectBrowserWs()
@@ -224,9 +232,11 @@ export function connectBrowserWs(
     onMessageFn = onMessage
     onStatusFn = onStatus ?? null
     onAuthFailedFn = onAuthFailed ?? null
+    onConnectingFn = onConnecting ?? null
 
     if (!getWsUrl()) {
         console.warn('[notify-client] No API base URL configured, skipping WS connection.')
+        onStatusFn?.(false)
         return
     }
 
@@ -240,6 +250,7 @@ export function disconnectBrowserWs() {
     onMessageFn = null
     onStatusFn = null
     onAuthFailedFn = null
+    onConnectingFn = null
     clearReconnectTimer()
     unbindLifecycleListeners()
     if (ws) {

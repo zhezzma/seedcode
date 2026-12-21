@@ -465,7 +465,13 @@ const handleMicClick = async () => {
     }
 
     if (!speechService) {
-        speechService = new SpeechRecognitionService()
+        speechService = new SpeechRecognitionService(() => {
+            const store = useUiSettingsStore()
+            return {
+                engine: store.asrEngine,
+                config: { ...store.currentAsrConfig, language: store.language },
+            }
+        })
     }
 
     if (isRecording.value) {

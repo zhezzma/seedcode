@@ -8,12 +8,11 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-    findExtensionViewById,
     manifestError,
     manifestRefreshing,
     refreshExtensionUiManifest,
-} from '../extensions/extension-runtime'
-import { manifestLoaded } from '../extensions/extension-registry'
+} from '../composables/extensions/extension-runtime'
+import { findExtensionViewById, manifestLoaded } from '../extensions/extension-registry'
 import { resolveLocalizedLabel } from '../extensions/types'
 import { useUiSettingsStore } from '../stores/setting'
 import { useChatState } from '../composables/useChatState'

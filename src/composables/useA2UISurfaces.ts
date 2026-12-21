@@ -59,25 +59,6 @@ export function getOrCreateSurface(surfaceId: string): SurfaceEntry {
 }
 
 const MAX_PROCESSED_HASHES = 256
-/** 不可变原始值快速跳过缓存：同一 (surface, path, primitiveValue) 在非 force 路径下跳过重复 JSON.stringify（对象/数组走 makeHash 防原地 mutate 漏更） */
-const lastProcessedValueBySurface = new WeakMap<SurfaceEntry, Map<string, unknown>>()
-
-/** 清理受本次写入影响的原始值快路径缓存：
- *  - 写入根路径 '/' 清整表；
- *  - 写入子路径时清除自身、所有后代路径 `${targetPath}/...` 以及祖先路径（防止父/根路径覆写后子路径快路径脏命中）。 */
-function clearAffectedRefCache(cache: Map<string, unknown> | undefined, targetPath: string): void {
-  if (!cache || cache.size === 0) return
-  if (targetPath === '/') {
-    cache.clear()
-    return
-  }
-  const childPrefix = `${targetPath}/`
-  for (const key of cache.keys()) {
-    if (key === targetPath || key.startsWith(childPrefix) || key === '/' || targetPath.startsWith(`${key}/`)) {
-      cache.delete(key)
-    }
-  }
-}
 
 /** 双 32-bit FNV-1a + 长度定长指纹：避免 processedHashes 存储整段大 JSON 原文 */
 function hashString64(input: string): string {
@@ -106,6 +87,19 @@ function makeHash(surfaceId: string, path: string | undefined, value: any): stri
 }
 
 /**
+ * 隔离克隆对象载荷：避免 reactive(entry.dataModel) 与外部缓存（如 streamClosedA2UICache）共享可变嵌套引用。
+ * 原始值 / null 零拷贝透传；优先 structuredClone，仅对不可克隆值安全回退原值。
+ */
+function clonePayload(value: any): any {
+  if (typeof value !== 'object' || value === null) return value
+  try {
+    return structuredClone(value)
+  } catch {
+    return value
+  }
+}
+
+/**
  * 更新 Surface 的数据模型（幂等）
  * 相同内容不会重复应用，防止 computed 重算时覆盖用户输入
  * @param opts.force 跳过去重与哈希计算（HTTP 响应的服务端权威重写，需压过本地输入与重放去重）
@@ -124,27 +118,11 @@ export function updateSurfaceDataModel(
   }
   const entry = getOrCreateSurface(surfaceId)
 
-  // 去重：force 路径直接跳过 makeHash 与 processedHashes 读写；非 force 路径仅对不可变原始值走 Object.is 快路径，对象/数组始终走定长指纹防原地 mutate 绕过
-  const normPath = path || '/'
-  const isPrimitive = value === null || typeof value !== 'object'
+  // 去重：force 路径直接跳过 makeHash 与 processedHashes 读写；非 force 路径统一走定长内容指纹
   if (!opts?.force) {
-    let refCache = lastProcessedValueBySurface.get(entry)
-    if (isPrimitive && refCache && refCache.has(normPath) && Object.is(refCache.get(normPath), value)) {
-      return false
-    }
     const hash = makeHash(surfaceId, path, value)
     if (hash !== null) {
       if (entry.processedHashes.has(hash)) {
-        if (isPrimitive) {
-          if (!refCache) {
-            refCache = new Map()
-            lastProcessedValueBySurface.set(entry, refCache)
-          }
-          clearAffectedRefCache(refCache, normPath)
-          refCache.set(normPath, value)
-        } else {
-          clearAffectedRefCache(refCache, normPath)
-        }
         return false
       }
       entry.processedHashes.add(hash)
@@ -152,38 +130,20 @@ export function updateSurfaceDataModel(
         const oldest = entry.processedHashes.values().next().value
         if (oldest !== undefined) entry.processedHashes.delete(oldest)
       }
-      if (isPrimitive) {
-        if (!refCache) {
-          refCache = new Map()
-          lastProcessedValueBySurface.set(entry, refCache)
-        }
-        clearAffectedRefCache(refCache, normPath)
-        refCache.set(normPath, value)
-        if (refCache.size > MAX_PROCESSED_HASHES) {
-          const oldestPath = refCache.keys().next().value
-          if (oldestPath !== undefined) refCache.delete(oldestPath)
-        }
-      } else {
-        clearAffectedRefCache(refCache, normPath)
-      }
-    } else {
-      clearAffectedRefCache(refCache, normPath)
     }
-  } else {
-    clearAffectedRefCache(lastProcessedValueBySurface.get(entry), normPath)
   }
 
   // 写入必须走防护版 setByPath：这里的 path/value 都是 AI 输出，
   // 裸遍历（in 检查沿原型链）与 Object.assign 都可被 /__proto__、/constructor/prototype 污染
   // （代码审核 #2，与 useA2UIState 共用同一实现，勿在本文件复制逻辑）
   if (!path || path === '/') {
-    // 根路径：合并到 reactive 对象
+    // 根路径：合并到 reactive 对象（命中真实写路径后再隔离克隆对象载荷）
     if (typeof value === 'object' && value !== null) {
-      setByPath(entry.dataModel, '/', value)
+      setByPath(entry.dataModel, '/', clonePayload(value))
     }
   } else {
-    // 子路径：按 JSON Pointer 设置（防原型污染）
-    setByPath(entry.dataModel, path, value)
+    // 子路径：按 JSON Pointer 设置（防原型污染；非 null 对象做隔离克隆，原始值零拷贝透传）
+    setByPath(entry.dataModel, path, clonePayload(value))
   }
 
   return true

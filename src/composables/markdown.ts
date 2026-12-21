@@ -1,7 +1,7 @@
 import type MarkdownIt from 'markdown-it'
-import { createMarkdownItInstance } from './markdown-config'
-import { useToast } from '../../composables/useToast'
-import { useWorkspaceViewer } from '../../composables/useWorkspaceViewer'
+import { createMarkdownItInstance } from '../utils/markdown/markdown-config'
+import { useToast } from './useToast'
+import { useWorkspaceViewer } from './useWorkspaceViewer'
 
 let syncRenderer: MarkdownIt | null = null
 

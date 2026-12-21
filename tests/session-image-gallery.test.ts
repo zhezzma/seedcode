@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import type { DisplayMessage } from '../src/composables/useChatMessages.ts'
+import type { DisplayMessage } from '../src/types/chat.ts'
 import { collectSessionImageSources, getMarkdownImageCacheSize } from '../src/utils/session-image-gallery.ts'
 
 const messages: DisplayMessage[] = [

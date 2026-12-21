@@ -1,3 +1,5 @@
+import type { SessionTreeEntry } from '../types/chat.ts'
+
 /** 树根哨兵键：root 级消息（parentId 为 null/undefined，root 重试/编辑产生）在
  * childrenMap/allChildrenMap 中归入空串组；查询侧 null/undefined/'' 归一到此键。
  * 既有「合成 root entry」形状（消息 parentId 指向 type:'root' 条目）不受影响——
@@ -13,13 +15,6 @@ export interface BranchMessageLike {
     role: 'user' | 'assistant' | 'system'
     entryId?: string
     parentEntryId?: string | null
-}
-
-export interface SessionTreeEntry {
-    id: string
-    parentId: string | null
-    type: string
-    [key: string]: any
 }
 
 export interface BranchIndexes {

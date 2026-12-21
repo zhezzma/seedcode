@@ -7,6 +7,7 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { apiGet } from '../../composables/api-client'
+import { useMediaPreview } from '../../composables/useMediaPreview'
 import { useToast } from '../../composables/useToast'
 import { hasOpenNativeDialog } from '../../extensions/host-capabilities'
 import MarkdownRenderer from '../chat/MarkdownRenderer.vue'
@@ -20,6 +21,7 @@ const emit = defineEmits<{ (e: 'close'): void }>()
 
 const { t } = useI18n()
 const toast = useToast()
+const { lightboxOpen, fileViewerOpen } = useMediaPreview()
 
 const usage = ref('')
 const loading = ref(false)
@@ -27,7 +29,14 @@ let loadSeq = 0
 let unmounted = false
 
 const onKeydown = (e: KeyboardEvent) => {
-    if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || hasOpenNativeDialog()) return
+    if (
+        e.key !== 'Escape' ||
+        e.defaultPrevented ||
+        e.isComposing ||
+        hasOpenNativeDialog() ||
+        lightboxOpen.value ||
+        fileViewerOpen.value
+    ) return
     e.preventDefault()
     e.stopImmediatePropagation()
     emit('close')

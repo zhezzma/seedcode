@@ -614,8 +614,9 @@ test('api-client 契约：ApiError 携带 errorCode；严格 ok===true 信封且
 
 test('useWorkspaceBinding 契约：ApiError 按 errorCode / 网关状态码分类为 server 与 network，无 forbidden_data_dir 与 [code] 文案嗅探', () => {
     const src = readFileSync(path.resolve(import.meta.dirname, '../src/composables/useWorkspaceBinding.ts'), 'utf8')
+    const bindingUtilSrc = readFileSync(path.resolve(import.meta.dirname, '../src/utils/workspace-binding.ts'), 'utf8')
     assert.match(src, /import \{ ApiError, apiGet \} from "\.\/api-client"/)
-    assert.match(src, /export type WorkspacePathError = "not_exists" \| "not_dir" \| "invalid" \| "server" \| "network"/)
+    assert.match(bindingUtilSrc, /export type WorkspacePathError = "not_exists" \| "not_dir" \| "invalid" \| "server" \| "network"/)
     assert.match(src, /error\.value = toWorkspacePathError\(e\)/)
     assert.match(src, /if \(!\(e instanceof ApiError\)\) return "network"/)
     assert.match(src, /GATEWAY_STATUS_CODES = new Set\(\[0, 502, 503, 504\]\)/)

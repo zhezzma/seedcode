@@ -17,7 +17,7 @@ import {
     fetchExtensionViewsForAgent,
     manifestVersion,
     readCachedExtensionViewsForAgent,
-} from '../../extensions/extension-runtime'
+} from '../../composables/extensions/extension-runtime'
 import { areManifestViewsEqual } from '../../extensions/manifest-cache'
 import { resolveLocalizedLabel, type ExtensionUiManifestEntry } from '../../extensions/types'
 import { useUiSettingsStore } from '../../stores/setting'

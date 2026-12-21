@@ -32,8 +32,8 @@ import { useChatState } from '../../composables/useChatState'
 import { getSessionCapabilities } from '../../composables/useSessionsState'
 import { useTTS } from '../../composables/useTTS'
 import { computeBlockKeys } from '../../utils/blockKeys'
-import type { DisplayMessage } from '../../composables/useChatMessages'
-import { findMessageBlockView } from '../../extensions/extension-runtime'
+import type { DisplayMessage } from '../../types/chat'
+import { findMessageBlockView } from '../../extensions/extension-registry'
 import { resolveLocalizedLabel, type ExtensionUiManifestEntry } from '../../extensions/types'
 import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
 import { extractAttachmentsFromText } from '../../utils/attachment-markers'
@@ -524,7 +524,7 @@ const extBlockViewMap = computed(() => {
                 <div v-if="isLoading && (!message.blocks.length || (message.blocks.length === 1 && message.blocks[0].type === 'text' && !message.blocks[0].text))"
                     class="loading loading-dots loading-sm opacity-50 "></div>
                 <template v-else v-for="(block, bIndex) in assistantParsedBlocks" :key="assistantBlockKeys[bIndex]">
-                    <MarkdownRenderer v-if="block.type === 'text'" :content="block.text || ``" />
+                    <MarkdownRenderer v-if="block.type === 'text'" :content="block.text || ``" :streaming="block.streaming === true" />
                     <ToolInvocation v-else-if="block.type === 'tool'" :toolName="block.toolName || 'Unknown Tool'"
                         :args="block.toolArgs || {}" :result="block.toolResult" :state="block.toolState"
                         :errorMessage="block.toolError" :details="block.toolDetails" />

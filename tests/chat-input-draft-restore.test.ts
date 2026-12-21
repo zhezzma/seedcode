@@ -26,7 +26,7 @@ test('session switch restores the draft in the existing route watcher', () => {
     )
     assert.match(
         homeViewSource,
-        /await chatState\.setSessionKey\(sessionkey\)\s*\n(?:\s*if \(chatState\.sessionKey !== sessionkey\) return\s*\n)?\s*\/\/ 恢复该会话的输入草稿\s*\n\s*restoreSessionDraft\(\)/,
+        /await chatState\.setSessionKey\(sessionkey\)\s*\n(?:\s*if \([^)]*chatState\.sessionKey !== sessionkey\) return\s*\n)?\s*\/\/ 恢复该会话的输入草稿\s*\n\s*restoreSessionDraft\(\)/,
         'the session-switch branch should restore that session draft',
     )
 })
@@ -60,7 +60,7 @@ test('attachment restore skips redundant persistence by comparing toRaw(list) wi
     )
 })
 
-test('A8: /new, /fork command echo and forkFromEntry navigate via router.push without pre-calling setSessionKey', () => {
+test('A8: /new, /fork command echo and forkFromEntry navigate via navigateTo without pre-calling setSessionKey', () => {
     // HomeView 路由 watcher 对 chatState.sessionKey === sessionkey 直接早退；
     // 若导航前同步调用 setSessionKey(newSessionId)，watcher 会跳过 restoreSessionDraft / setCurrentAgent / loadCommands
     const cmdStart = chatStateSource.indexOf("case 'new':")
@@ -69,13 +69,13 @@ test('A8: /new, /fork command echo and forkFromEntry navigate via router.push wi
     const cmdSection = chatStateSource.slice(cmdStart, cmdEnd)
     assert.match(
         cmdSection,
-        /router\.push\(\{\s*name:\s*'chat',\s*params:\s*\{\s*sessionkey:\s*newSessionId\s*\}\s*\}\)/,
-        '/new 与 /fork 命令应通过 router.push 跳转到新会话',
+        /navigateTo\(\{\s*name:\s*'chat',\s*params:\s*\{\s*sessionkey:\s*newSessionId\s*\}\s*\}\)/,
+        '/new 与 /fork 命令应通过 navigateTo 跳转到新会话',
     )
     assert.doesNotMatch(
         cmdSection,
         /\bsetSessionKey\s*\(/,
-        '/new 与 /fork 命令不得在 router.push 前调用 setSessionKey，以免触发 HomeView 路由 watcher 早退跳过草稿/agent/命令刷新',
+        '/new 与 /fork 命令不得在 navigateTo 前调用 setSessionKey，以免触发 HomeView 路由 watcher 早退跳过草稿/agent/命令刷新',
     )
 
     const forkStart = chatStateSource.indexOf('const forkFromEntry = async')
@@ -84,12 +84,12 @@ test('A8: /new, /fork command echo and forkFromEntry navigate via router.push wi
     const forkSection = chatStateSource.slice(forkStart, forkEnd)
     assert.match(
         forkSection,
-        /router\.push\(\{\s*name:\s*'chat',\s*params:\s*\{\s*sessionkey:\s*newSessionId\s*\}\s*\}\)/,
-        'forkFromEntry 应通过 router.push 跳转到新会话',
+        /navigateTo\(\{\s*name:\s*'chat',\s*params:\s*\{\s*sessionkey:\s*newSessionId\s*\}\s*\}\)/,
+        'forkFromEntry 应通过 navigateTo 跳转到新会话',
     )
     assert.doesNotMatch(
         forkSection,
         /\bsetSessionKey\s*\(/,
-        'forkFromEntry 不得在 router.push 前调用 setSessionKey，以免触发 HomeView 路由 watcher 早退跳过草稿/agent/命令刷新',
+        'forkFromEntry 不得在 navigateTo 前调用 setSessionKey，以免触发 HomeView 路由 watcher 早退跳过草稿/agent/命令刷新',
     )
 })

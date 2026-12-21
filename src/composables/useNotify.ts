@@ -1,6 +1,7 @@
 import { useToast } from './useToast'
-import router from '../router'
-import { isTauri, onServerMessage, type WsMessage } from './notify-server-connection'
+import { navigateTo } from '../utils/navigation-bridge'
+import type { WsMessage } from './notify-client'
+import { isTauri, onServerMessage } from './notify-server-connection'
 import { markNotificationNavigation } from './useNotificationReloadGuard'
 
 /**
@@ -13,7 +14,7 @@ const navigateToSession = (sessionKey: string) => {
     if (!sessionKey) return
     // 打开重载抑制窗口：移动端点通知回前台时 App.vue 的 reload 流程需让路
     markNotificationNavigation()
-    router.push({ name: 'chat', params: { sessionkey: sessionKey } })
+    navigateTo({ name: 'chat', params: { sessionkey: sessionKey } })
 }
 
 /**
@@ -83,7 +84,8 @@ const showNativeNotification = (title: string, body: string, sessionKey: string)
     try {
         const n = new Notification(title, {
             body,
-            tag: 'chat-msg',
+            // 按会话隔离 tag，避免多会话并发通知互相覆写
+            tag: sessionKey ? `chat-msg:${sessionKey}` : 'chat-msg',
             requireInteraction: true
         })
 

@@ -3,7 +3,7 @@
  * A2UI List 组件 - 列表布局
  */
 import { computed } from 'vue'
-import type { A2UIComponent } from './types'
+import type { A2UIComponent } from '../../types/a2ui'
 import { useA2UIContext } from './context'
 import A2UINode from './A2UINode.vue'
 

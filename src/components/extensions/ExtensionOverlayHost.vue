@@ -12,7 +12,7 @@ import {
     activeDrawer,
     activeModal,
     activeTraceDrawer,
-} from '../../extensions/extension-runtime'
+} from '../../extensions/extension-registry'
 import { hasOpenNativeDialog } from '../../extensions/host-capabilities'
 import { useMediaPreview } from '../../composables/useMediaPreview'
 import ExtensionViewHost from './ExtensionViewHost.vue'
@@ -44,7 +44,7 @@ const drawerWidthClass = computed(() => {
 })
 
 const onGlobalKeydown = (e: KeyboardEvent) => {
-    if (e.key !== 'Escape' || e.defaultPrevented) return
+    if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return
     // 让位给更高层级的原生 <dialog open>（如 ConfirmPlugin）或媒体预览/文件查看弹层；
     // hasOpenNativeDialog 含扩展 shadowRoot 穿探，避免与隔离挂载扩展内的 dialog 双重关闭
     if (hasOpenNativeDialog() || lightboxOpen.value || fileViewerOpen.value) return

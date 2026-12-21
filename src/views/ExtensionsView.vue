@@ -37,8 +37,8 @@ import { apiGet, apiPost, apiPut, apiUpload } from '../composables/api-client'
 import { useToast } from '../composables/useToast'
 import { useConfirm } from '../composables/useConfirm'
 import { openExternalLink } from '../utils/external-link'
-import { evictExtensionModuleCache } from '../extensions/bundle-cache'
-import { manifestVersion } from '../extensions/extension-runtime'
+import { evictExtensionModuleCache } from '../composables/extensions/bundle-cache'
+import { manifestVersion } from '../composables/extensions/extension-runtime'
 import { sanitizeExtensionSvg } from '../extensions/extension-guards'
 import { hasOpenNativeDialog } from '../extensions/host-capabilities'
 import { resolveLocalizedLabel, type ExtensionPanelSummary } from '../extensions/types'
@@ -310,20 +310,29 @@ function isAnyMutationBusy(): boolean {
     )
 }
 
-function flushPendingReload() {
-    if (pendingReload && !isAnyMutationBusy()) {
-        pendingReload = false
-        void loadExtensions({ silent: true })
-        if (marketLoaded.value) {
-            void loadMarket({ silent: true })
-        }
-    }
+/** 计算已安装列表的 (id, version, source) 签名：仅在安装/卸载/版本或来源变化时改变，纯 enabled 开关切换不变 */
+function buildInstalledSignature(list: readonly Pick<ExtensionItem, 'id' | 'version' | 'source'>[]): string {
+    return list
+        .map((e) => `${e.id}\0${e.version ?? ''}\0${e.source ?? ''}`)
+        .sort()
+        .join('\n')
 }
 
 let loadExtensionsSeq = 0
 let foregroundExtensionsLoads = 0
+let extensionsLoaded = false
+let initialLoadCompleted = false
+let pendingMarketBaselineSync = false
 
-async function loadExtensions(opts?: { silent?: boolean }) {
+function flushPendingReload() {
+    if (pendingReload && !isAnyMutationBusy()) {
+        const forceSyncMarket = pendingMarketBaselineSync
+        pendingReload = false
+        void loadExtensions({ silent: true, syncMarketOnChange: true, forceSyncMarket })
+    }
+}
+
+async function loadExtensions(opts?: { silent?: boolean; syncMarketOnChange?: boolean; forceSyncMarket?: boolean }) {
     pendingReload = false
     const seq = ++loadExtensionsSeq
     if (!opts?.silent) {
@@ -334,7 +343,9 @@ async function loadExtensions(opts?: { silent?: boolean }) {
     try {
         const raw = await apiGet<ExtensionItem[]>('/api/extensions', Boolean(opts?.silent))
         if (seq !== loadExtensionsSeq) return
-        extensions.value = (raw ?? []).map((e) => ({
+        const prevLoaded = extensionsLoaded
+        const prevSig = prevLoaded ? buildInstalledSignature(extensions.value) : ''
+        const nextList: ExtensionViewItem[] = (raw ?? []).map((e) => ({
             ...e,
             iconSvg: sanitizeExtensionSvg(e.iconSvg),
             repoUrl: repoHref(e.repo),
@@ -343,7 +354,18 @@ async function loadExtensions(opts?: { silent?: boolean }) {
                 iconSvg: sanitizeExtensionSvg(p.iconSvg),
             })),
         }))
+        extensions.value = nextList
+        extensionsLoaded = true
         loadError.value = ''
+        const shouldSyncMarket =
+            (marketLoaded.value || loadMarketSeq > 0) &&
+            (Boolean(opts?.forceSyncMarket) ||
+                (Boolean(opts?.syncMarketOnChange) &&
+                    (pendingMarketBaselineSync || !prevLoaded || buildInstalledSignature(nextList) !== prevSig)))
+        if (shouldSyncMarket) {
+            pendingMarketBaselineSync = false
+            void loadMarket({ silent: true, quiet: true })
+        }
     } catch (e) {
         if (seq !== loadExtensionsSeq) return
         if (!opts?.silent) {
@@ -355,6 +377,9 @@ async function loadExtensions(opts?: { silent?: boolean }) {
             if (foregroundExtensionsLoads === 0) loading.value = false
         }
         if (seq === loadExtensionsSeq) {
+            if (!initialLoadCompleted && extensionsLoaded) {
+                initialLoadCompleted = true
+            }
             flushPendingReload()
         }
     }
@@ -368,11 +393,11 @@ async function toggleExtension(item: ExtensionViewItem) {
     item.enabled = next
     try {
         await apiPost(`/api/extensions/${encodeURIComponent(item.id)}/${next ? 'enable' : 'disable'}`, undefined, true)
-        await loadExtensions({ silent: true })
+        await loadExtensions({ silent: true, syncMarketOnChange: true })
     } catch (e) {
         item.enabled = prev
         toast.error(errorMessage(e), 5000)
-        await loadExtensions({ silent: true })
+        await loadExtensions({ silent: true, syncMarketOnChange: true })
     } finally {
         togglingIds.delete(item.id)
         flushPendingReload()
@@ -407,16 +432,20 @@ async function uninstallExtension(item: ExtensionViewItem) {
     }
 }
 
-watch(manifestVersion, () => {
-    if (isAnyMutationBusy()) {
-        pendingReload = true
-        return
-    }
-    void loadExtensions({ silent: true })
-    if (marketLoaded.value) {
-        void loadMarket({ silent: true })
-    }
-})
+watch(
+    manifestVersion,
+    () => {
+        if (isAnyMutationBusy()) {
+            pendingReload = true
+            if (!initialLoadCompleted) {
+                pendingMarketBaselineSync = true
+            }
+            return
+        }
+        void loadExtensions({ silent: true, syncMarketOnChange: true })
+    },
+    { flush: 'sync' },
+)
 
 // ==================== Market State ====================
 
@@ -439,6 +468,7 @@ let activeMarketRefreshes = 0
 
 async function loadMarket(opts?: { refresh?: boolean; silent?: boolean; quiet?: boolean }): Promise<boolean> {
     const seq = ++loadMarketSeq
+    pendingMarketBaselineSync = false
     if (opts?.refresh) {
         activeMarketRefreshes += 1
         refreshingMarket.value = true

@@ -4,7 +4,7 @@
  * 支持 58 个命名图标（SVG 内联）和自定义 SVG path
  */
 import { computed } from 'vue'
-import type { A2UIComponent, IconName } from './types'
+import type { A2UIComponent, IconName } from '../../types/a2ui'
 import { useA2UIContext } from './context'
 
 const props = defineProps<{ comp: A2UIComponent }>()

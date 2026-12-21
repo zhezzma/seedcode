@@ -139,7 +139,7 @@ test('useChatState: tool_execution_end 保留 prevPatch.toolDetails 并对齐 to
     const source = readFileSync(path.resolve(testDir, '../src/composables/useChatState.ts'), 'utf8')
     const endCase = source.match(/case 'tool_execution_end':[\s\S]*?\n\s*break/)?.[0]
     assert.ok(endCase, 'tool_execution_end case 应存在')
-    assert.match(endCase, /if \(!data\.result\?\.details && prevPatch\?\.toolDetails !== undefined\) \{\s*\r?\n\s*toolCallItem\.toolDetails = prevPatch\.toolDetails/)
+    assert.match(endCase, /if \(!data\.result\?\.details && prevPatch\?\.toolDetails !== undefined\) \{\s*\r?\n\s*toolCallItem\.toolDetails = (?:markRawPayload\()?prevPatch\.toolDetails\)?/)
     assert.match(endCase, /const isDetailError = !data\.isError && data\.result\?\.details\?\.status === 'error'/)
     assert.match(endCase, /toolCallItem\.toolState = \(data\.isError \|\| isDetailError\) \? 'error' : 'success'/)
     assert.match(endCase, /typeof data\.result\?\.content === 'string' \? data\.result\.content : JSON\.stringify\(data\.result\?\.content\)/)

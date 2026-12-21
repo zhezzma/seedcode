@@ -35,6 +35,43 @@ export function isValidShareToken(token: string): boolean {
     return SHARE_TOKEN_ALLOWED.test(token)
 }
 
+export interface HashTokenExtraction {
+    found: boolean
+    token: string | null
+}
+
+/**
+ * 从 URL hash（如 `#token=abc+123&foo=1`）提取并校验分享令牌。
+ * 网关扫码（gateway-qr.ts）与手机浏览器 hash 引导（gateway-hash.ts）共用此单一实现：
+ * - 按 `&` 切分，键名大小写不敏感匹配 `token=`；
+ * - 值按原串切片做 `decodeURIComponent`（不走 URLSearchParams，避免把 base64 中的裸 `+` 转为空格）；
+ * - 解码失败回退原文，裁剪首尾空白后过非空与 `isValidShareToken` 白名单校验。
+ *
+ * 返回 `{ found: false, token: null }` 表示 hash 中不含 `token=` 参数；
+ * `{ found: true, token: null }` 表示命中 `token=` 但值为空或含非法字符（坏码）。
+ */
+export function extractHashToken(hash: string): HashTokenExtraction {
+    if (!hash.startsWith('#')) return { found: false, token: null }
+    const hashBody = hash.slice(1)
+    const tokenPart = hashBody
+        ? hashBody.split('&').find((part) => part.toLowerCase().startsWith(TOKEN_PARAM_PREFIX))
+        : undefined
+    if (tokenPart === undefined) return { found: false, token: null }
+
+    const encoded = tokenPart.slice(TOKEN_PARAM_PREFIX.length)
+    let decoded: string
+    try {
+        decoded = decodeURIComponent(encoded)
+    } catch {
+        decoded = encoded
+    }
+    const token = decoded.trim()
+    if (!token || !isValidShareToken(token)) {
+        return { found: true, token: null }
+    }
+    return { found: true, token }
+}
+
 export function parseGatewayShareQr(text: string): GatewayShareInfo | null {
     const raw = text.trim()
     if (!raw) return null
@@ -45,29 +82,13 @@ export function parseGatewayShareQr(text: string): GatewayShareInfo | null {
         return null
     }
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
-    let token = ''
-    // 按 `&` 拆 hash 参数，支持 `#token=abc&foo=1` 与 `#foo=1&token=abc`；
-    // 键名匹配大小写不敏感（#Token=），值按原串切片不转 `+` 为空格（避免误伤 base64 裸 `+`）
-    const hashBody = url.hash.startsWith('#') ? url.hash.slice(1) : ''
-    const tokenPart = hashBody
-        ? hashBody.split('&').find((part) => part.toLowerCase().startsWith(TOKEN_PARAM_PREFIX))
-        : undefined
-    if (tokenPart !== undefined) {
-        const encoded = tokenPart.slice(TOKEN_PARAM_PREFIX.length)
-        try {
-            token = decodeURIComponent(encoded)
-        } catch {
-            token = encoded
-        }
-        token = token.trim()
-        // 前缀命中却是空值（#token= / #token=%20%20）：明确想带令牌却拿到坏码，
-        // 不降级为「只填地址」——那会让用户以为令牌已随码导入
-        if (!token) return null
-        if (!isValidShareToken(token)) return null
-    }
+    const { found, token } = extractHashToken(url.hash)
+    // 前缀命中却是空值或非法令牌（#token= / #token=%20%20 / 控制字符等）：明确想带令牌却拿到坏码，
+    // 不降级为「只填地址」——那会让用户以为令牌已随码导入
+    if (found && token === null) return null
     // 只取 origin+pathname：分享协议未定义 query——盲目保留 search 会让消费端
     // api-client 的字符串拼接（getBaseUrl()+path）整体错位；userinfo（basic auth
     // 凭据）同样不进表单，避免静默产出带凭据的网关地址
     const apiBaseUrl = `${url.origin}${url.pathname}`.replace(/\/+$/, '')
-    return { apiBaseUrl, token }
+    return { apiBaseUrl, token: token ?? '' }
 }

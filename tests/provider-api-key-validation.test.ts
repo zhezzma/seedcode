@@ -29,7 +29,10 @@ test('Models authMode + supportsOAuth contract: removes OAuthProviders, resolveP
     assert.doesNotMatch(modelsStateSource, /\bOAuthProviders\b/)
     assert.doesNotMatch(modelsStateSource, /\bresolveProviderAuthMode\b/)
     assert.match(modelsStateSource, /supportsOAuth\?:\s*boolean/)
-    assert.match(modelsStateSource, /export function isProviderConfigured\(p: Pick<ProviderConfig, 'apiKey' \| 'custom' \| 'authMode'>\): boolean \{\s*return !!p\.apiKey \|\| \(p\.custom && p\.authMode === 'none'\)\s*\}/)
+    assert.match(
+        modelsStateSource,
+        /export function isProviderConfigured\(p: Pick<ProviderConfig, 'apiKey' \| 'oauthCredentials' \| 'custom' \| 'authMode'>\): boolean \{\s*return !!p\.apiKey \|\| !!p\.oauthCredentials \|\| \(p\.custom && p\.authMode === 'none'\)\s*\}/,
+    )
     assert.doesNotMatch(modelsStateSource, /type\?:\s*'api_key'/)
     assert.doesNotMatch(modelsStateSource, /\btype:\s*providerData\.type\b/)
 
@@ -48,4 +51,41 @@ test('Models authMode + supportsOAuth contract: removes OAuthProviders, resolveP
         /<option v-if="mode === 'edit' && \(initialData\?\.supportsOAuth \|\| initialData\?\.authMode === 'oauth'\)" value="oauth">/,
         'OAuth option must only render in edit mode when supportsOAuth or existing authMode === oauth',
     )
+})
+
+test('OAuth credentials are strictly separated from apiKey across state, detail, and provider form', () => {
+    assert.match(
+        modelsStateSource,
+        /export interface OAuthCredentials \{\s*access: string\s*refresh: string\s*expires: number\s*\[key: string\]: unknown\s*\}/,
+    )
+    assert.match(modelsStateSource, /oauthCredentials\?:\s*OAuthCredentials/)
+    assert.match(modelsStateSource, /oauthCredentials\?:\s*OAuthCredentials \| null/)
+    assert.match(modelsStateSource, /\.\.\.\(patchApiKey !== undefined \? \{ apiKey: patchApiKey \} : \{\}\)/)
+    assert.match(modelsStateSource, /\.\.\.\(patchOAuthCredentials !== undefined \? \{ oauthCredentials: patchOAuthCredentials \} : \{\}\)/)
+    assert.match(modelsStateSource, /oauthCredentials:\s*nextOAuthCredentials/)
+
+    assert.match(modelDetailSource, /oauthCredentials:\s*provider\.oauthCredentials/)
+
+    assert.match(providerFormSource, /oauthCredentials\?:\s*OAuthCredentials/)
+    assert.match(providerFormSource, /oauthCredentials:\s*''/)
+    assert.match(providerFormSource, /JSON\.stringify\(props\.initialData\.oauthCredentials, null, 2\)/)
+    assert.match(providerFormSource, /const oauthCredentialsError = computed\(/)
+    assert.match(providerFormSource, /errors\.oauthCredentials = oauthCredentialsError\.value/)
+    assert.match(providerFormSource, /type ValidationField = 'id' \| 'baseUrl' \| 'headers' \| 'oauthCredentials'/)
+    assert.match(providerFormSource, /<div v-if="formData\.authMode === 'apiKey'" class="form-control">/)
+    assert.match(providerFormSource, /<div v-else-if="formData\.authMode === 'oauth'" class="form-control md:col-span-2">/)
+    assert.match(providerFormSource, /<textarea v-model="formData\.oauthCredentials" rows="4"/)
+    assert.doesNotMatch(
+        providerFormSource,
+        /const shouldSendApiKey = formData\.authMode !== 'none'/,
+        'oauth mode must never send credentials via apiKey',
+    )
+    assert.match(providerFormSource, /const shouldSendApiKey = formData\.authMode === 'apiKey'/)
+    assert.match(providerFormSource, /const shouldSendOAuthCredentials = formData\.authMode === 'oauth'/)
+    assert.match(
+        providerFormSource,
+        /formData\.authMode === 'oauth' && !shouldSendOAuthCredentials \? undefined : formData\.authMode/,
+    )
+    assert.match(providerFormSource, /apiKey:\s*apiKeyPayload,/)
+    assert.match(providerFormSource, /oauthCredentials:\s*oauthCredentialsPayload,/)
 })

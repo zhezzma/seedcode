@@ -4,7 +4,7 @@
  * trigger 组件点击后打开 content 组件
  */
 import { ref } from 'vue'
-import type { A2UIComponent } from './types'
+import type { A2UIComponent } from '../../types/a2ui'
 import A2UINode from './A2UINode.vue'
 
 defineProps<{ comp: A2UIComponent }>()

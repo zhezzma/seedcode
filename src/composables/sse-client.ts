@@ -17,9 +17,10 @@
  */
 
 import { ApiError, getApiUrl, getAuthToken } from './api-client'
-import type { PromptAttachmentRef, PromptImageBlock } from '../utils/prompt-images'
+import type { PromptAttachmentRef } from '../utils/prompt-images'
+import type { PromptImageBlock } from '../types/chat'
 
-export type { PromptAttachmentRef, PromptImageBlock }
+export type { PromptAttachmentRef }
 
 // ==================== Types ====================
 
@@ -211,32 +212,49 @@ async function fetchSSE(
             currentData = ''
         }
 
-        while (true) {
-            const { done, value } = await reader.read()
-            if (done) break
+        const processLine = (line: string) => {
+            const trimmed = line.trim()
 
-            buffer += decoder.decode(value, { stream: true })
+            if (trimmed === '') {
+                // Empty line = dispatch event
+                dispatchEvent('Event handler')
+            } else if (trimmed.startsWith('event:')) {
+                currentEvent = trimmed.slice(6).trim()
+            } else if (trimmed.startsWith('data:')) {
+                const dataContent = trimmed.slice(5).trim()
+                currentData = currentData ? currentData + '\n' + dataContent : dataContent
+            } else if (trimmed.startsWith(':')) {
+                // Comment, ignore
+            }
+        }
 
-            // Process complete lines
-            const lines = buffer.split('\n')
-            // Keep the last incomplete line in buffer
-            buffer = lines.pop() || ''
+        try {
+            while (true) {
+                const { done, value } = await reader.read()
+                if (done) break
 
-            for (const line of lines) {
-                const trimmed = line.trim()
+                buffer += decoder.decode(value, { stream: true })
 
-                if (trimmed === '') {
-                    // Empty line = dispatch event
-                    dispatchEvent('Event handler')
-                } else if (trimmed.startsWith('event:')) {
-                    currentEvent = trimmed.slice(6).trim()
-                } else if (trimmed.startsWith('data:')) {
-                    const dataContent = trimmed.slice(5).trim()
-                    currentData = currentData ? currentData + '\n' + dataContent : dataContent
-                } else if (trimmed.startsWith(':')) {
-                    // Comment, ignore
+                // Process complete lines
+                const lines = buffer.split('\n')
+                // Keep the last incomplete line in buffer
+                buffer = lines.pop() || ''
+
+                for (const line of lines) {
+                    processLine(line)
                 }
             }
+
+            // Flush trailing UTF-8 bytes and parse any final line lacking a trailing newline
+            buffer += decoder.decode()
+            if (buffer) {
+                for (const line of buffer.split('\n')) {
+                    processLine(line)
+                }
+                buffer = ''
+            }
+        } finally {
+            reader.releaseLock()
         }
 
         // Process any remaining data in buffer

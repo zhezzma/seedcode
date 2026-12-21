@@ -2,7 +2,6 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { createPinia, setActivePinia } from 'pinia'
 
 const root = path.resolve(import.meta.dirname, '..')
 const asrSource = readFileSync(path.join(root, 'src/utils/asr/voice-gateway.ts'), 'utf8')
@@ -148,22 +147,8 @@ class MockNativeWebSocket {
 }
 
 test('VoiceGatewayASRService streams binary Int16Array zero-copy over native WebSocket and aborts connecting on stop()', async () => {
-  const origLocalStorage = globalThis.localStorage
   const origWebSocket = (globalThis as Record<string, unknown>).WebSocket
-  const storeMap = new Map<string, string>()
   const sockets: MockNativeWebSocket[] = []
-
-  Object.defineProperty(globalThis, 'localStorage', {
-    configurable: true,
-    value: {
-      getItem: (k: string) => storeMap.get(k) ?? null,
-      setItem: (k: string, v: string) => { storeMap.set(k, v) },
-      removeItem: (k: string) => { storeMap.delete(k) },
-      clear: () => { storeMap.clear() },
-      key: () => null,
-      get length() { return storeMap.size },
-    },
-  })
 
   ;(globalThis as Record<string, unknown>).WebSocket = class extends MockNativeWebSocket {
     constructor(url: string) {
@@ -173,19 +158,16 @@ test('VoiceGatewayASRService streams binary Int16Array zero-copy over native Web
   }
 
   try {
-    setActivePinia(createPinia())
-    const { useUiSettingsStore } = await import('../src/stores/setting.ts')
     const { VoiceGatewayASRService } = await import('../src/utils/asr/voice-gateway.ts')
 
-    const settings = useUiSettingsStore()
-    settings.saveAsrEngineConfig('voice-gateway', {
+    const testConfig = {
       baseUrl: 'https://voice.example.com',
       token: 'secret-token',
       model: 'whisper-test',
-    })
+    }
 
     // 1. Happy path: open -> config -> zero-copy binary send -> transcript -> stop/audio_end -> final
-    const service = new VoiceGatewayASRService()
+    const service = new VoiceGatewayASRService(testConfig)
     const results: Array<{ text: string; isFinal: boolean }> = []
     const startPromise = service.start((text, isFinal) => results.push({ text, isFinal }))
 
@@ -228,7 +210,7 @@ test('VoiceGatewayASRService streams binary Int16Array zero-copy over native Web
     ])
 
     // 2. stop() during connecting immediately aborts handshake and closes socket
-    const service2 = new VoiceGatewayASRService()
+    const service2 = new VoiceGatewayASRService(testConfig)
     const start2 = service2.start(() => {})
     assert.equal(sockets.length, 2)
     const ws2 = sockets[1]
@@ -237,7 +219,7 @@ test('VoiceGatewayASRService streams binary Int16Array zero-copy over native Web
     assert.equal(ws2.closeCalls, 1)
 
     // 3. stop() during connecting immediately followed by start() must not kill the new session
-    const service3 = new VoiceGatewayASRService()
+    const service3 = new VoiceGatewayASRService(testConfig)
     const start3a = service3.start(() => {})
     assert.equal(sockets.length, 3)
     const ws3a = sockets[2]
@@ -264,7 +246,7 @@ test('VoiceGatewayASRService streams binary Int16Array zero-copy over native Web
 
     // 4. First-frame ready/error immediately after open is not lost (no microtask gap), and runtime error fires onError without useToast
     assert.doesNotMatch(asrSource, /useToast/)
-    const service4 = new VoiceGatewayASRService()
+    const service4 = new VoiceGatewayASRService(testConfig)
     const runtimeErrors4: Error[] = []
     const start4 = service4.start(() => {}, (err) => runtimeErrors4.push(err))
     assert.equal(sockets.length, 5)
@@ -279,7 +261,7 @@ test('VoiceGatewayASRService streams binary Int16Array zero-copy over native Web
     assert.equal(ws4.closeCalls, 1)
 
     // 5. Startup error arriving before start() resolves rejects start() with real server error and does NOT fire runtime onError
-    const service5 = new VoiceGatewayASRService()
+    const service5 = new VoiceGatewayASRService(testConfig)
     const runtimeErrors5: Error[] = []
     const start5 = service5.start(() => {}, (err) => runtimeErrors5.push(err))
     assert.equal(sockets.length, 6)
@@ -291,7 +273,6 @@ test('VoiceGatewayASRService streams binary Int16Array zero-copy over native Web
     assert.equal(runtimeErrors5.length, 0, 'startup error must reject start() directly without invoking runtime onError')
     assert.equal(ws5.closeCalls, 1)
   } finally {
-    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: origLocalStorage })
     ;(globalThis as Record<string, unknown>).WebSocket = origWebSocket
   }
 })

@@ -8,7 +8,13 @@ import { parseGatewayHashBootstrap, applyGatewayHashBootstrap, stripHashFromUrl 
 import { useUiSettingsStore } from './stores/setting'
 import { isTauri } from './composables/notify-server-connection'
 import { installNativeCopyInterceptor } from './utils/clipboard'
-import { installSeedSharedRuntime } from './extensions/shared-runtime'
+import { registerNavigator } from './utils/navigation-bridge'
+import { installSeedSharedRuntime } from './composables/extensions/shared-runtime'
+import MarkdownRenderer from './components/chat/MarkdownRenderer.vue'
+import { A2UIRenderer } from './components/a2ui'
+import ToolDiffView from './components/chat/ToolDiffView.vue'
+import AgentAvatar from './components/agents/AgentAvatar.vue'
+import ModelSelectMenuContent from './components/models/ModelSelectMenuContent.vue'
 
 // 桌面端拦截选中复制（Ctrl+C/右键菜单/Ctrl+X）改走原生剪贴板写入，
 // 否则内容进不了 Windows 剪贴板历史（内部自带环境判断，非 Tauri 环境为 no-op）
@@ -40,8 +46,15 @@ try {
 }
 
 app.use(router)
+registerNavigator((to) => router.push(to))
 
 // 挂载宿主共享 Vue 运行时与核心原语组件（供动态加载的扩展前端视图复用 appContext）
-installSeedSharedRuntime(app)
+installSeedSharedRuntime(app, {
+    MarkdownRenderer,
+    A2UIRenderer,
+    ToolDiffView,
+    AgentAvatar,
+    ModelSelectMenuContent,
+})
 
 app.mount('#app')

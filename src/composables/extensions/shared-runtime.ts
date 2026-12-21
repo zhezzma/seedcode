@@ -10,16 +10,11 @@
  */
 import * as VueRuntime from 'vue'
 import { defineComponent, h, onErrorCaptured, provide, ref, render, shallowReactive, type App, type Component, type InjectionKey } from 'vue'
-import MarkdownRenderer from '../components/chat/MarkdownRenderer.vue'
-import { A2UIRenderer } from '../components/a2ui'
-import ToolDiffView from '../components/chat/ToolDiffView.vue'
-import AgentAvatar from '../components/agents/AgentAvatar.vue'
-import ModelSelectMenuContent from '../components/models/ModelSelectMenuContent.vue'
 import type {
     ExtensionHostContext,
     ExtensionViewMountHandle,
     SeedSharedRuntime,
-} from './types'
+} from '../../extensions/types'
 
 export const EXTENSION_HOST_CONTEXT_KEY: InjectionKey<ExtensionHostContext> = Symbol.for(
     'seedcode.ExtensionHostContext',
@@ -27,19 +22,13 @@ export const EXTENSION_HOST_CONTEXT_KEY: InjectionKey<ExtensionHostContext> = Sy
 
 let installedHostApp: App | null = null
 
-export function installSeedSharedRuntime(app: App): void {
+export function installSeedSharedRuntime(app: App, components: SeedSharedRuntime['components']): void {
     installedHostApp = app
     const shared: SeedSharedRuntime = {
         version: { sdk: 1, vue: VueRuntime.version },
         vue: VueRuntime as unknown as Record<string, unknown>,
         hostContextKey: EXTENSION_HOST_CONTEXT_KEY,
-        components: {
-            MarkdownRenderer,
-            A2UIRenderer,
-            ToolDiffView,
-            AgentAvatar,
-            ModelSelectMenuContent,
-        },
+        components: { ...components },
     }
     ;(globalThis as unknown as { __SEED_SHARED__: SeedSharedRuntime }).__SEED_SHARED__ = shared
 }
@@ -103,7 +92,7 @@ export function mountVueWithHostContext<P extends Record<string, unknown>>(
     ctx: ExtensionHostContext,
 ): ExtensionViewMountHandle<P> {
     if (!installedHostApp) {
-        throw new Error('[extension-runtime] installSeedSharedRuntime(app) must be called before mounting views')
+        throw new Error('[extension-runtime] installSeedSharedRuntime(app, components) must be called before mounting views')
     }
     const reactiveProps = shallowReactive<Record<string, unknown>>({ ...initialProps })
     const vnode = h(ExtensionContextProvider, {

@@ -9,9 +9,9 @@ import {
     consumeInFlightSend,
     toPendingItems,
     applyQueueSnapshot,
-    type PendingItem,
     type QueueSnapshotTarget,
 } from '../src/utils/pending-queue.ts'
+import type { PendingItem } from '../src/types/chat.ts'
 
 const item = (over: Partial<PendingItem> = {}): PendingItem => ({
     id: 'p1',

@@ -10,7 +10,7 @@ const repoRoot = path.resolve(testDir, '..')
 const clipboardUtilsSource = readFileSync(path.join(repoRoot, 'src/utils/clipboard.ts'), 'utf8')
 const homeViewSource = readFileSync(path.join(repoRoot, 'src/views/HomeView.vue'), 'utf8')
 const markdownCodeTitleSource = readFileSync(path.join(repoRoot, 'src/utils/markdown/markdown-it-code-title.ts'), 'utf8')
-const mermaidRenderSource = readFileSync(path.join(repoRoot, 'src/utils/markdown/mermaid-render.ts'), 'utf8')
+const mermaidRenderSource = readFileSync(path.join(repoRoot, 'src/composables/mermaid-render.ts'), 'utf8')
 
 test('writeClipboard strips a leading BOM before writing text without exporting payload helpers', async () => {
   const mod = await import('../src/utils/clipboard.ts')
@@ -59,6 +59,6 @@ test('text-copy entry points use the shared clipboard writer', () => {
   assert.match(markdownCodeTitleSource, /from ['"]\.\.\/clipboard(?:\.ts)?['"]/)
   assert.match(markdownCodeTitleSource, /writeClipboard\(code\)/)
 
-  assert.match(mermaidRenderSource, /from ['"]\.\.\/clipboard(?:\.ts)?['"]/)
+  assert.match(mermaidRenderSource, /from ['"]\.\.\/utils\/clipboard(?:\.ts)?['"]/)
   assert.match(mermaidRenderSource, /writeClipboard\(originalCode\)/)
 })

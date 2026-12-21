@@ -4,7 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { errorToI18nKey } from '../src/utils/workspace-binding.ts'
-import type { WorkspacePathError } from '../src/composables/useWorkspaceBinding.ts'
+import type { WorkspacePathError } from '../src/utils/workspace-binding.ts'
 import zhMessages from '../src/i18n/zh.ts'
 import enMessages from '../src/i18n/en.ts'
 

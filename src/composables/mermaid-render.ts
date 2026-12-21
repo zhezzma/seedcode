@@ -1,11 +1,9 @@
 import mermaid, { MermaidConfig } from 'mermaid'
-import { watch } from 'vue'  // 添加watch以监视变化
-import { useUiSettingsStore } from '../../stores/setting'
-import { useToast } from '../../composables/useToast'
-import { i18n } from '../../i18n'
-import { isMermaidDarkTheme, mermaidCache, mermaidState, setMermaidCache } from './mermaid-cache'
-import { writeClipboard } from '../clipboard.ts'
-import { saveBlob } from '../fileDownload.ts'
+import { useToast } from './useToast'
+import { i18n } from '../i18n'
+import { getMermaidCache, isMermaidDarkTheme, setMermaidCache } from '../utils/markdown/mermaid-cache'
+import { writeClipboard } from '../utils/clipboard.ts'
+import { saveBlob } from '../utils/fileDownload.ts'
 
 /** 判定是否为确定的 Mermaid 语法/解析错误（仅此类错误写入缓存，避免瞬态异常永久污染缓存） */
 export function isMermaidSyntaxError(error: unknown): boolean {
@@ -393,49 +391,28 @@ function setupGlobalMermaidEventHandlers() {
 
 
 
-// 初始化标志，确保只初始化一次
-let isInitialized = false;
-let themeWatchInstalled = false;
-let globalHandlersInstalled = false;
+// 记录当前 mermaid.initialize 已应用的暗色模式，主题变更时按需惰性重配
+let initializedDark: boolean | null = null
+let mermaidConfigEpoch = 0
+let globalHandlersInstalled = false
+
+function ensureMermaidInitialized(): boolean {
+    const isDark = isMermaidDarkTheme()
+    if (initializedDark !== isDark) {
+        ++mermaidConfigEpoch
+        mermaid.initialize(getMermaidConfig(isDark))
+        initializedDark = isDark
+    }
+    if (!globalHandlersInstalled) {
+        globalHandlersInstalled = true
+        setupGlobalMermaidEventHandlers()
+    }
+    return isDark
+}
 
 // 初始化mermaid配置
 export function initializeMermaid() {
-    if (isInitialized) return;
-
-    try {
-        // 创建存储实例
-        const store = useUiSettingsStore();
-        // 获取当前显示模式
-        const currentMode = store.isDark;
-
-        // 使用初始模式配置mermaid
-        mermaid.initialize(getMermaidConfig(currentMode));
-
-        // 监视模式变化并重新初始化mermaid（幂等安装，防止部分失败重试重复注册）
-        if (!themeWatchInstalled) {
-            themeWatchInstalled = true;
-            watch(() => store.isDark, (newMode) => {
-                mermaidState.isDark = newMode;
-                mermaid.initialize(getMermaidConfig(newMode));
-            }, { immediate: true });
-        }
-
-        if (!globalHandlersInstalled) {
-            globalHandlersInstalled = true;
-            setupGlobalMermaidEventHandlers();
-        }
-
-        isInitialized = true;
-    } catch (error) {
-        console.error('初始化mermaid失败:', error);
-        // 使用默认配置初始化，并置位避免后续每次渲染都重复初始化与重复绑监听
-        mermaid.initialize(getMermaidConfig(false));
-        if (!globalHandlersInstalled) {
-            globalHandlersInstalled = true;
-            setupGlobalMermaidEventHandlers();
-        }
-        isInitialized = true;
-    }
+    ensureMermaidInitialized()
 }
 
 const ensureMermaidStyles = () => {
@@ -548,16 +525,21 @@ const ensureMermaidStyles = () => {
 }
 
 async function renderMermaidElements(mermaidElements: Iterable<Element>, isStale?: () => boolean): Promise<void> {
+    const isDark = ensureMermaidInitialized()
+    const configEpoch = mermaidConfigEpoch
     const renderPromises = Array.from(mermaidElements).map(async (element) => {
         const diagramId = element.id
         const code = decodeURIComponent(element.getAttribute('data-mermaid') || '')
 
         if (!code) return
 
-        const cacheKey = `${isMermaidDarkTheme() ? 'dark' : 'light'}:${code}`;
-        if (mermaidCache.has(cacheKey)) {
-            if (!isStale?.()) {
-                element.innerHTML = mermaidCache.get(cacheKey)!;
+        const cacheKey = `${isDark ? 'dark' : 'light'}:${code}`;
+        const cachedSvg = getMermaidCache(cacheKey)
+        if (cachedSvg !== undefined) {
+            if (!isStale?.() && element.isConnected) {
+                element.innerHTML = cachedSvg;
+            } else if (!isStale) {
+                element.innerHTML = cachedSvg;
             }
             return;
         }
@@ -567,7 +549,10 @@ async function renderMermaidElements(mermaidElements: Iterable<Element>, isStale
             const renderId = `svg-${diagramId || 'mermaid'}-${++mermaidRenderSeq}`
             const { svg } = await mermaid.render(renderId, code)
 
-            setMermaidCache(cacheKey, svg);
+            // 校验 await 期间主题未漂移，避免主题切换并发渲染污染 mermaidCache
+            if (configEpoch === mermaidConfigEpoch && initializedDark === isDark && isMermaidDarkTheme() === isDark) {
+                setMermaidCache(cacheKey, svg)
+            }
 
             if (!isStale?.() && element.isConnected) {
                 element.innerHTML = svg
@@ -604,10 +589,16 @@ async function renderMermaidElements(mermaidElements: Iterable<Element>, isStale
 }
 
 /** 已挂载容器原地填充 .mermaid-diagram：避免二次整段 v-html 重写、避免图片/播放器/轮播被整体重建；
- *  仅处理仍含 .mermaid-loading 的待渲染节点，避免同消息多张 Mermaid 图时对已缓存 SVG 重复写 innerHTML。 */
-export async function renderMermaidInContainer(container: HTMLElement, isStale?: () => boolean): Promise<void> {
+ *  默认仅处理仍含 .mermaid-loading 的待渲染节点，避免同消息多张 Mermaid 图时对已缓存 SVG 重复写 innerHTML；
+ *  主题切换时传 `{ force: true }` 原地重绘所有图表。 */
+export async function renderMermaidInContainer(
+    container: HTMLElement,
+    isStale?: () => boolean,
+    options?: { force?: boolean },
+): Promise<void> {
+    const force = options?.force === true
     const pendingElements = Array.from(container.querySelectorAll('.mermaid-diagram'))
-        .filter((element) => element.querySelector('.mermaid-loading') !== null)
+        .filter((element) => force || element.querySelector('.mermaid-loading') !== null)
     if (pendingElements.length === 0) return
     ensureMermaidStyles()
     await renderMermaidElements(pendingElements, isStale)

@@ -6,8 +6,8 @@ import { fileURLToPath } from 'node:url'
 import {
     buildPromptAttachmentRefs,
     buildPromptImageBlocks,
-    type PromptImageBlock,
 } from '../src/utils/prompt-images.ts'
+import type { PromptImageBlock } from '../src/types/chat.ts'
 
 const testDir = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(testDir, '..')

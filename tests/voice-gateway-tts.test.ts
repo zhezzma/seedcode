@@ -2,7 +2,6 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { createPinia, setActivePinia } from 'pinia'
 
 const root = path.resolve(import.meta.dirname, '..')
 const source = readFileSync(path.join(root, 'src/utils/tts/voice-gateway.ts'), 'utf8')
@@ -120,22 +119,8 @@ class MockTtsWebSocket {
 }
 
 test('VoiceGatewayTTS streams ArrayBuffer PCM chunks over native WebSocket and cleans up on abort', async () => {
-  const origLocalStorage = globalThis.localStorage
   const origWebSocket = (globalThis as Record<string, unknown>).WebSocket
-  const storeMap = new Map<string, string>()
   const sockets: MockTtsWebSocket[] = []
-
-  Object.defineProperty(globalThis, 'localStorage', {
-    configurable: true,
-    value: {
-      getItem: (k: string) => storeMap.get(k) ?? null,
-      setItem: (k: string, v: string) => { storeMap.set(k, v) },
-      removeItem: (k: string) => { storeMap.delete(k) },
-      clear: () => { storeMap.clear() },
-      key: () => null,
-      get length() { return storeMap.size },
-    },
-  })
 
   ;(globalThis as Record<string, unknown>).WebSocket = class extends MockTtsWebSocket {
     constructor(url: string) {
@@ -145,18 +130,13 @@ test('VoiceGatewayTTS streams ArrayBuffer PCM chunks over native WebSocket and c
   }
 
   try {
-    setActivePinia(createPinia())
-    const { useUiSettingsStore } = await import('../src/stores/setting.ts')
     const { VoiceGatewayTTS } = await import('../src/utils/tts/voice-gateway.ts')
 
-    const settings = useUiSettingsStore()
-    settings.saveTtsEngineConfig('voice-gateway', {
+    const tts = new VoiceGatewayTTS({
       baseUrl: 'https://voice.example.com',
       token: 'tts-secret',
       model: 'gemini-test',
     })
-
-    const tts = new VoiceGatewayTTS()
     const chunks: Uint8Array[] = []
     let ended = false
     const errors: unknown[] = []
@@ -231,7 +211,6 @@ test('VoiceGatewayTTS streams ArrayBuffer PCM chunks over native WebSocket and c
     assert.equal(sockets[1].closeCalls, 1)
     assert.equal(abortErrors, 0)
   } finally {
-    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: origLocalStorage })
     ;(globalThis as Record<string, unknown>).WebSocket = origWebSocket
   }
 })

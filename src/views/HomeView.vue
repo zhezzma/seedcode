@@ -6,7 +6,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { useUiSettingsStore, type BusySendBehavior } from '../stores/setting'
 import { ChevronDoubleDownIcon, ChevronDownIcon, CheckIcon, FolderIcon, FolderOpenIcon } from '@heroicons/vue/24/outline'
 
-import { useChatMessages, type DisplayMessage } from '../composables/useChatMessages'
+import { useChatMessages } from '../composables/useChatMessages'
+import type { ChatAttachment, DisplayMessage } from '../types/chat'
 import { useMediaPreview } from '../composables/useMediaPreview'
 import { useScrollManager } from '../composables/useScrollManager'
 import type { BranchInfo } from '../components/chat/MessageBubble.vue'
@@ -24,10 +25,10 @@ import AgentFormModal from '../components/agents/AgentFormModal.vue'
 
 import { isNewSession, NEW_SESSION_PATH } from '../utils/route-helpers'
 import { tryExecuteExtensionCommand } from '../composables/clientCommands'
-import { collectExtensionPromptOptions, getExtensionViewsBySlot } from '../extensions/extension-runtime'
+import { collectExtensionPromptOptions, getExtensionViewsBySlot } from '../extensions/extension-registry'
 import ExtensionViewHost from '../components/extensions/ExtensionViewHost.vue'
 import { writeClipboard } from '../utils/clipboard.ts'
-import { useChatState, splitModelId, type ChatSendOverrides, type ChatAttachment } from '../composables/useChatState'
+import { useChatState, splitModelId, type ChatSendOverrides } from '../composables/useChatState'
 import { useChatInput, uploadPendingAttachments, revokeAttachmentPreviews } from '../composables/useChatInput'
 import { useCommandState } from '../composables/useCommandState'
 import { SessionRow, useSessionsState, getSessionCapabilities } from '../composables/useSessionsState'
@@ -85,6 +86,9 @@ const welcomeAgentDropdownRef = ref<HTMLDetailsElement | null>(null)
 // 明确选择会持久化到 settingsStore 的激活网关条目：/new 与冷启动兜底优先复用它，
 // 而不是永远第一个。按条目隔离：各服务器 agent id 命名空间互不相通
 const selectWelcomeAgent = async (agentId: string) => {
+    if (reusableNewSession && reusableNewSession.agentId !== agentId) {
+        reusableNewSession = null
+    }
     chatState.selectAgent(agentId)
     setCurrentAgent(agentId)
     settingsStore.setLastNewSessionAgentId(agentId)
@@ -512,9 +516,13 @@ const handleSend = async (mode?: BusySendBehavior) => {
         const agentId = chatState.agentsSelectedId!
         isCreatingSession.value = true
         try {
-            if (reusableNewSession && reusableNewSession.agentId === agentId) {
-                targetSessionKey = reusableNewSession.key
+            const reusableRow = reusableNewSession && reusableNewSession.agentId === agentId
+                ? sessionsState.findSessionLocal(reusableNewSession.key)
+                : undefined
+            if (reusableRow && !reusableRow.deleted) {
+                targetSessionKey = reusableNewSession!.key
             } else {
+                reusableNewSession = null
                 targetSessionKey = await sessionsState.commitNewSession(agentId, inputText)
                 reusableNewSession = { key: targetSessionKey, agentId }
             }
@@ -625,8 +633,19 @@ const readAloud = (msg: DisplayMessage) => {
 // ==================== Retry / Branch ====================
 
 // 分支锚点记忆（会话隔离）：siblingId -> 离开该分支时停靠的 entryId，
-// 切回时优先恢复离开时的视图状态（见 navigateBranch）
+// 切回时优先恢复离开时的视图状态（见 navigateBranch）；按最近写入维护 200 条上界防止长期运行无界增长
+const MAX_BRANCH_ANCHORS = 200
 const branchAnchors = new Map<string, string>()
+
+const rememberBranchAnchor = (key: string, entryId: string) => {
+    if (branchAnchors.has(key)) branchAnchors.delete(key)
+    branchAnchors.set(key, entryId)
+    while (branchAnchors.size > MAX_BRANCH_ANCHORS) {
+        const oldestKey = branchAnchors.keys().next().value
+        if (oldestKey === undefined) break
+        branchAnchors.delete(oldestKey)
+    }
+}
 
 // Session tree data for branch navigation
 const sessionTreeEntries = computed(() => chatState.sessionTree)
@@ -698,7 +717,7 @@ const navigateBranch = async (msg: DisplayMessage, direction: 'prev' | 'next') =
     const currentSibling = info.siblings[info.currentIndex]
     const leavingEntryId = [...chatState.chatMessages].reverse().find(m => m.entryId)?.entryId
     if (currentSibling && leavingEntryId) {
-        branchAnchors.set(anchorKey(currentSibling), leavingEntryId)
+        rememberBranchAnchor(anchorKey(currentSibling), leavingEntryId)
     }
 
     const targetSibling = info.siblings[newIndex]
@@ -834,7 +853,7 @@ watch(
     },
 )
 
-onMounted(async () => {
+onMounted(() => {
     document.addEventListener('click', handleClickOutside)
     window.addEventListener('keydown', handleWorkspaceShortcut)
     setupScrollWatchers()
@@ -857,9 +876,14 @@ onUnmounted(() => {
 
 
 
+let routeWatchSeq = 0
+
 // 路由变化 → 切换会话（核心路由处理逻辑）；query.agent 入 watch 源：
 // 已在 /new 页时点击其他 agent 的分组「+」按钮也能重新选中目标 agent
 watch(() => [route.params.sessionkey, route.path, route.query.agent], async ([sessionkey]) => {
+    const seq = ++routeWatchSeq
+    // 路由切换（离开 /new、变更 query.agent 或切走会话）立即作废未发送成功的复用会话引用
+    reusableNewSession = null
 
     // /new 路由 → 创建新会话
     if (isNewSession(route)) {
@@ -878,7 +902,7 @@ watch(() => [route.params.sessionkey, route.path, route.query.agent], async ([se
             chatState.selectAgent(targetAgentId)
             setCurrentAgent(targetAgentId)
             await loadCommands(targetAgentId)
-            if (!isNewSession(route)) return
+            if (seq !== routeWatchSeq || !isNewSession(route)) return
         }
         await chatState.createNewSession()
         // 恢复 /new 页遗留的输入草稿
@@ -895,7 +919,7 @@ watch(() => [route.params.sessionkey, route.path, route.query.agent], async ([se
             return
         }
         await chatState.setSessionKey(sessionkey)
-        if (chatState.sessionKey !== sessionkey) return
+        if (seq !== routeWatchSeq || chatState.sessionKey !== sessionkey) return
         // 恢复该会话的输入草稿
         restoreSessionDraft()
         setCurrentAgent(chatState.agentsSelectedId || undefined)

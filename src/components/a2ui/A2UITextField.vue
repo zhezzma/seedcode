@@ -4,7 +4,7 @@
  * 支持 shortText/longText/number/obscured 变体
  */
 import { computed, ref, watch } from 'vue'
-import type { A2UIComponent } from './types'
+import type { A2UIComponent } from '../../types/a2ui'
 import { getWritePath, evaluateChecks } from '../../composables/useA2UIState'
 import { useA2UIContext } from './context'
 

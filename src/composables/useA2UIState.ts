@@ -15,7 +15,7 @@ import type {
   Action,
   ChildList,
   CheckRule,
-} from '../components/a2ui/types'
+} from '../types/a2ui'
 
 // ==================== JSON Pointer 工具 ====================
 

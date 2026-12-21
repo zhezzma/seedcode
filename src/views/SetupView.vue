@@ -4,7 +4,8 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useUiSettingsStore, LOCAL_GATEWAY_ID } from '../stores/setting'
 import { localServer, effectiveGatewayMode, restartLocalServer } from '../composables/local-server'
-import { useModelsState, type KnownApi } from '../composables/useModelsState'
+import { useModelsState } from '../composables/useModelsState'
+import type { KnownApi } from '../types/chat'
 import { useAgentsState } from '../composables/useAgentsState'
 import { useAppInit } from '../composables/useAppInit'
 
@@ -149,18 +150,21 @@ const handleLocalSubmit = async () => {
 const restartServer = () => { restartLocalServer() }
 
 const handleConnectionSubmit = async () => {
+    const url = apiBaseUrl.value.trim()
+    const token = authToken.value.trim()
+
     // Validate
-    if (!apiBaseUrl.value.trim()) {
+    if (!url) {
         error.value = t('setup.enterGatewayUrl')
         return
     }
-    if (!authToken.value.trim()) {
+    if (!token) {
         error.value = t('setup.enterToken')
         return
     }
 
     // Validate URL format (HTTP API)
-    if (!apiBaseUrl.value.startsWith('http://') && !apiBaseUrl.value.startsWith('https://')) {
+    if (!url.startsWith('http://') && !url.startsWith('https://')) {
         error.value = t('setup.gatewayUrlFormatError')
         return
     }
@@ -171,8 +175,6 @@ const handleConnectionSubmit = async () => {
     try {
         // Save configuration first
         // 远程模式：创建（或按 URL 复用）第一个远程条目并激活
-        const url = apiBaseUrl.value.trim()
-        const token = authToken.value.trim()
         const profileName = gatewayName.value.trim()
         const existing = configStore.gateways.find(
             (g) => g.type === 'remote' && g.apiBaseUrl.replace(/\/+$/, '') === url.replace(/\/+$/, ''),

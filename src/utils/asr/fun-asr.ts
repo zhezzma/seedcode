@@ -2,7 +2,6 @@ import type { ASREngine } from './types.ts';
 import { createRuntimeId } from '../runtime-id.ts';
 // UUID generation — replaced ~openclaw import with runtime-safe helper
 const generateUUID = () => createRuntimeId('asr');
-import { useUiSettingsStore } from '../../stores/setting.ts';
 import { isTauri } from '../environment.ts';
 
 export const FUN_ASR_MAX_PENDING_AUDIO_CHUNKS = 8;
@@ -39,17 +38,21 @@ export class FunASRService implements ASREngine {
     private onResultCallback: ((text: string, isFinal: boolean) => void) | null = null;
     private onErrorCallback: ((error: Error) => void) | null = null;
 
+    private readonly config: { token: string; model?: string };
+
     // 北京地域 URL
     private static readonly URL = 'wss://dashscope.aliyuncs.com/api-ws/v1/inference/';
 
+    constructor(config: { token: string; model?: string }) {
+        this.config = config;
+    }
+
     private getApiKey(): string {
-        const store = useUiSettingsStore();
-        return store.getAsrConfig('fun-asr').token;
+        return this.config.token;
     }
 
     private getModel(): string {
-        const store = useUiSettingsStore();
-        return store.getAsrConfig('fun-asr').model || 'fun-asr-realtime';
+        return this.config.model || 'fun-asr-realtime';
     }
 
     async _connectWebSocket(apiKey: string): Promise<TauriWebSocketConnection> {

@@ -1,26 +1,41 @@
 const MAX_MERMAID_CACHE_ENTRIES = 100
+const MAX_MERMAID_CACHE_CHARS = 5 * 1024 * 1024
 
-export const mermaidCache = new Map<string, string>() // key: `${isDark ? 'dark' : 'light'}:${code}`, value: svg html
+// key: `${isDark ? 'dark' : 'light'}:${code}`, value: svg html
+const mermaidCache = new Map<string, string>()
+let mermaidCacheChars = 0
 
-export function setMermaidCache(key: string, svg: string): void {
-  if (!mermaidCache.has(key) && mermaidCache.size >= MAX_MERMAID_CACHE_ENTRIES) {
-    const oldestKey = mermaidCache.keys().next().value
-    if (oldestKey !== undefined) {
-      mermaidCache.delete(oldestKey)
-    }
-  }
-  mermaidCache.set(key, svg)
+export function getMermaidCache(key: string): string | undefined {
+  const value = mermaidCache.get(key)
+  if (value === undefined) return undefined
+  // 真 LRU：命中时移到末尾保活
+  mermaidCache.delete(key)
+  mermaidCache.set(key, value)
+  return value
 }
 
-export const mermaidState = {
-  isDark: false,
+export function setMermaidCache(key: string, svg: string): void {
+  const entryChars = key.length + svg.length
+  const existing = mermaidCache.get(key)
+  if (existing !== undefined) {
+    mermaidCacheChars -= key.length + existing.length
+    mermaidCache.delete(key)
+  }
+  // 单条超预算时跳过写入，避免清空全部已有条目后仍超限
+  if (entryChars > MAX_MERMAID_CACHE_CHARS) return
+  mermaidCache.set(key, svg)
+  mermaidCacheChars += entryChars
+  while (mermaidCache.size > MAX_MERMAID_CACHE_ENTRIES || mermaidCacheChars > MAX_MERMAID_CACHE_CHARS) {
+    const oldest = mermaidCache.entries().next().value
+    if (!oldest) break
+    mermaidCache.delete(oldest[0])
+    mermaidCacheChars -= oldest[0].length + oldest[1].length
+  }
 }
 
 export function isMermaidDarkTheme(): boolean {
   if (typeof document !== 'undefined') {
-    const theme = document.documentElement?.getAttribute('data-theme')
-    if (theme === 'dark') return true
-    if (theme === 'light') return false
+    return document.documentElement?.getAttribute('data-theme') === 'dark'
   }
-  return mermaidState.isDark
+  return false
 }

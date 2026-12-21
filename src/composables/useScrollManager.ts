@@ -595,10 +595,13 @@ export function useScrollManager(options: ScrollManagerOptions) {
 
     const releaseAutoScrollByUserIntent = () => {
         if (isRestoringSavedPosition) return
-        if (!isAutoScrolling.value && autoScrollReleaseRafId === null && autoScrollReleaseFallbackTimer === null) return
-        ++autoScrollSeq
-        clearAutoScrollReleaseTimer()
-        isAutoScrolling.value = false
+        if (isAutoScrolling.value || autoScrollReleaseRafId !== null || autoScrollReleaseFallbackTimer !== null) {
+            ++autoScrollSeq
+            clearAutoScrollReleaseTimer()
+            isAutoScrolling.value = false
+        }
+        // 用户主动滚动时同步取消待执行的延迟滚底，防止 300ms/500ms 定时器把视口拉回底部
+        clearDelayedScrollBottomTimer()
     }
 
     const handleUserWheel = (e: WheelEvent) => {

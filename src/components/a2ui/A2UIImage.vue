@@ -4,7 +4,7 @@
  * 渲染图片，支持多种尺寸变体和 object-fit
  */
 import { computed } from 'vue'
-import type { A2UIComponent } from './types'
+import type { A2UIComponent } from '../../types/a2ui'
 import { useA2UIContext } from './context'
 
 const props = defineProps<{ comp: A2UIComponent }>()

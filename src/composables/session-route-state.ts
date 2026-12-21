@@ -76,12 +76,15 @@ export const removeSessionFromExtensionBuckets = <TSession extends SessionRouteR
     buckets: Record<string, SessionRouteResult<TSession> | null> | undefined,
     id: string,
 ): Record<string, SessionRouteResult<TSession> | null> => {
+    if (!buckets) return {}
+    let changed = false
     const next: Record<string, SessionRouteResult<TSession> | null> = {}
-    if (!buckets) return next
     for (const [key, bucket] of Object.entries(buckets)) {
-        next[key] = removeSessionFromResult(bucket, id)
+        const updated = removeSessionFromResult(bucket, id)
+        if (updated !== bucket) changed = true
+        next[key] = updated
     }
-    return next
+    return changed ? next : buckets
 }
 
 export const prependSessionToResult = <TSession extends SessionRouteRow>(
@@ -126,10 +129,14 @@ const routeSessionIntoBuckets = <TSession extends SessionRouteRow>(
     }
 
     if (target.kind === 'extension') {
-        nextExtensionBuckets[target.bucketKey] = insert(
-            nextExtensionBuckets[target.bucketKey] ?? null,
-            nextSession,
-        )
+        // 构造新对象防止 nextExtensionBuckets 复用原引用时原地突变
+        nextState.extensionBuckets = {
+            ...nextExtensionBuckets,
+            [target.bucketKey]: insert(
+                nextExtensionBuckets[target.bucketKey] ?? null,
+                nextSession,
+            ),
+        }
     } else {
         nextState[target.key] = insert(nextState[target.key], nextSession)
     }

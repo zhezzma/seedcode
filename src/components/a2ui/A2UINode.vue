@@ -7,7 +7,7 @@
 import { computed, inject, provide, watch, type ComputedRef } from 'vue'
 import { A2UI_MAX_RENDER_DEPTH, checkA2uiRenderGuard, resolveVisibility } from '../../composables/useA2UIState'
 import { useA2UIContext } from './context'
-import { isComponentCatalogAllowed } from './types'
+import { isComponentCatalogAllowed } from '../../types/a2ui'
 
 interface A2uiRenderContext {
   ancestors: ReadonlySet<string>

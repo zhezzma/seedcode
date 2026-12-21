@@ -16,28 +16,8 @@
  * - 图片由服务端 `imageUrls` 短地址广播（兜底保留本机刚入队时的 `images`）。
  */
 
-import type { PromptImageBlock } from './prompt-images.ts'
+import type { PendingItem, PromptImageBlock } from '../types/chat.ts'
 import { extractAttachmentsFromText } from './attachment-markers.ts'
-
-export type PendingSendMode = 'follow' | 'steer'
-
-export interface PendingItem {
-    /** 服务端排队账本签发的 entryId（删除/对账的唯一凭据） */
-    id: string
-    /** 原始文本（可能含服务端追加的附件标记行；展示时经 extractAttachmentsFromText 拆分） */
-    text: string
-    /** 附带图片数量（服务端 queue_state 轻量广播字段，非零时携带） */
-    imageCount?: number
-    /** 图片引用块（来自服务端 imageUrls 或本机入队副本，供缩略图渲染） */
-    images?: PromptImageBlock[]
-    mode: PendingSendMode
-    /** 本地展示用时间戳（快照下发时不携带，落地时取当下） */
-    timestamp: number
-    /** 来源标记（服务端 queue_state 广播）：extension = 扩展注入的受保护回执 */
-    source?: 'user' | 'extension'
-    /** 扩展回执可读预览文案（由服务端 InputEntry.data.queuePreview 透传） */
-    queuePreview?: string
-}
 
 /** 服务端队列条目载荷（sse-adapter QueueStateEntry / queue_state 广播） */
 export interface ServerQueueEntry {

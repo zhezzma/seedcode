@@ -1,5 +1,6 @@
 import { reactive, computed } from 'vue'
 import { apiGet, apiPost, apiPatch, apiDelete } from './api-client'
+import type { KnownApi } from '../types/chat'
 
 
 // ==================== Types ====================
@@ -52,17 +53,24 @@ export interface AvailableModel {
     thinkingLevelMap?: ThinkingLevelMap | null
     compat?: OpenAICompletionsCompat | AnthropicMessagesCompat | OpenAIResponsesCompat
 }
-//https://github.com/earendil-works/pi/blob/main/packages/ai/src/types.ts
-//https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md
-export type KnownApi = "openai-completions" | "mistral-conversations" | "openai-responses" | "azure-openai-responses" | "openai-codex-responses" | "anthropic-messages" | "bedrock-converse-stream" | "google-generative-ai" | "google-vertex";
+
+/** OAuth 凭据对象（与服务端 GET/PATCH /api/models 契约对齐） */
+export interface OAuthCredentials {
+    access: string
+    refresh: string
+    expires: number
+    [key: string]: unknown
+}
 
 /** Provider configuration in models.json */
 export interface ProviderConfig {
-    baseUrl: string
+    baseUrl?: string
     // none = 无鉴权网关（服务端 authMode: "none"，keyless）
     authMode?: 'none' | 'apiKey' | 'oauth'
     supportsOAuth?: boolean
+    oauth?: 'radius'
     apiKey?: string
+    oauthCredentials?: OAuthCredentials
     api: KnownApi
     headers?: Record<string, string>
     models: AvailableModel[]
@@ -203,9 +211,9 @@ const state = reactive<ModelsState>({
 
 // ==================== Derived Computeds（模块级，仅初始化一次）====================
 
-/** Provider 是否已配置（可用于会话选择与默认侧栏展示）：有 apiKey 或自定义 keyless 网关 */
-export function isProviderConfigured(p: Pick<ProviderConfig, 'apiKey' | 'custom' | 'authMode'>): boolean {
-    return !!p.apiKey || (p.custom && p.authMode === 'none')
+/** Provider 是否已配置（可用于会话选择与默认侧栏展示）：有 apiKey、oauthCredentials 或自定义 keyless 网关 */
+export function isProviderConfigured(p: Pick<ProviderConfig, 'apiKey' | 'oauthCredentials' | 'custom' | 'authMode'>): boolean {
+    return !!p.apiKey || !!p.oauthCredentials || (p.custom && p.authMode === 'none')
 }
 
 /** All available models grouped by provider, filtered by auth availability（keyless 网关无 key 但可用） */
@@ -252,44 +260,104 @@ const loadModels = async () => {
     }
 }
 
-const saveProvider = async (providerData: { id: string, baseUrl: string, authMode?: 'none' | 'apiKey' | 'oauth', apiKey?: string, api: KnownApi, headers?: Record<string, string>, compat?: OpenAICompletionsCompat | AnthropicMessagesCompat | OpenAIResponsesCompat }) => {
+const saveProvider = async (providerData: {
+    id: string,
+    baseUrl?: string,
+    authMode?: 'none' | 'apiKey' | 'oauth',
+    oauth?: 'radius' | null,
+    apiKey?: string,
+    oauthCredentials?: OAuthCredentials | null,
+    api: KnownApi,
+    headers?: Record<string, string>,
+    compat?: OpenAICompletionsCompat | AnthropicMessagesCompat | OpenAIResponsesCompat
+}) => {
     const existing = state.providers[providerData.id]
-    // 本地镜像与服务端落盘形态对齐：authMode 'none' 一律无 key；发送了的空 key 视同已删除，
+    // 本地镜像与服务端落盘形态对齐：authMode 'none' / 'oauth' 一律无 apiKey；发送了的空 key 视同已删除，
     // 避免刷新前旧密钥复活/陈旧 authMode 误判可用。
-    const normalizeApiKey = providerData.authMode === 'none'
+    const normalizedApiKey = providerData.authMode === 'none' || providerData.authMode === 'oauth'
         ? undefined
         : providerData.apiKey !== undefined ? (providerData.apiKey.trim() ? providerData.apiKey : undefined) : undefined
     if (existing) {
+        const patchApiKey = providerData.authMode === 'none' || providerData.authMode === 'oauth'
+            ? undefined
+            : providerData.apiKey
+        const patchOAuthCredentials = providerData.authMode === 'none' || providerData.authMode === 'apiKey'
+            ? undefined
+            : providerData.oauthCredentials
+        const nextAuthMode = providerData.authMode
+            ?? (patchOAuthCredentials !== undefined
+                ? 'oauth'
+                : normalizedApiKey
+                    ? 'apiKey'
+                    : existing.authMode)
+        const trimmedBaseUrl = providerData.baseUrl?.trim()
+        const patchBaseUrl: string | null | undefined = providerData.baseUrl !== undefined
+            ? (trimmedBaseUrl
+                ? trimmedBaseUrl
+                : (existing.baseUrl && nextAuthMode === 'oauth' ? null : undefined))
+            : undefined
         await apiPatch(`/api/models/providers/${providerData.id}`, {
-            baseUrl: providerData.baseUrl,
-            // undefined 字段不会序列化进 JSON：显式声明 authMode，缺省由服务端按 apiKey 派生
+            ...(patchBaseUrl !== undefined ? { baseUrl: patchBaseUrl } : {}),
+            // undefined 字段不会序列化进 JSON：显式声明 authMode，缺省由服务端按凭据派生
             ...(providerData.authMode ? { authMode: providerData.authMode } : {}),
-            apiKey: providerData.apiKey,
+            ...(providerData.oauth !== undefined ? { oauth: providerData.oauth } : {}),
+            ...(patchApiKey !== undefined ? { apiKey: patchApiKey } : {}),
+            ...(patchOAuthCredentials !== undefined ? { oauthCredentials: patchOAuthCredentials } : {}),
             api: providerData.api,
             headers: providerData.headers ?? {},
             compat: providerData.compat ?? {},
         })
         const hasCompat = !!providerData.compat && Object.keys(providerData.compat).length > 0
-        const nextAuthMode = providerData.authMode ?? (normalizeApiKey ? 'apiKey' : existing.authMode)
-        const nextApiKey = providerData.authMode === 'none'
+        let nextApiKey: string | undefined
+        let nextOAuthCredentials: OAuthCredentials | undefined
+        if (providerData.authMode === 'none') {
+            nextApiKey = undefined
+            nextOAuthCredentials = undefined
+        } else if (providerData.authMode === 'oauth') {
+            nextApiKey = undefined
+            nextOAuthCredentials = patchOAuthCredentials === null
+                ? undefined
+                : (patchOAuthCredentials !== undefined ? patchOAuthCredentials : existing.oauthCredentials)
+        } else if (providerData.authMode === 'apiKey') {
+            nextApiKey = patchApiKey !== undefined ? normalizedApiKey : existing.apiKey
+            nextOAuthCredentials = undefined
+        } else {
+            nextApiKey = patchOAuthCredentials !== undefined
+                ? undefined
+                : (patchApiKey !== undefined ? normalizedApiKey : existing.apiKey)
+            nextOAuthCredentials = patchApiKey !== undefined
+                ? undefined
+                : (patchOAuthCredentials === null
+                    ? undefined
+                    : (patchOAuthCredentials !== undefined ? patchOAuthCredentials : existing.oauthCredentials))
+        }
+        const nextBaseUrl = patchBaseUrl === null
             ? undefined
-            : providerData.apiKey !== undefined ? normalizeApiKey : existing.apiKey
+            : (patchBaseUrl !== undefined ? patchBaseUrl : (existing.baseUrl || undefined))
+        const nextOAuth = providerData.oauth === null
+            ? undefined
+            : (providerData.oauth !== undefined ? providerData.oauth : existing.oauth)
         state.providers[providerData.id] = {
             ...existing,
-            baseUrl: providerData.baseUrl,
+            baseUrl: nextBaseUrl,
             ...(nextAuthMode ? { authMode: nextAuthMode } : {}),
+            oauth: nextOAuth,
             apiKey: nextApiKey,
+            oauthCredentials: nextOAuthCredentials,
             api: providerData.api,
             headers: providerData.headers ?? {},
             // compat 空时后端会删字段，本地 state 同步剔除，避免遗留 {}。
             ...(hasCompat ? { compat: providerData.compat } : { compat: undefined }),
         }
     } else {
-        const nextAuthMode = providerData.authMode ?? (normalizeApiKey ? 'apiKey' : undefined)
+        const nextAuthMode = providerData.authMode ?? (normalizedApiKey ? 'apiKey' : undefined)
+        const normalizedBaseUrl = providerData.baseUrl?.trim() || undefined
+        const normalizedOAuth = providerData.oauth ?? undefined
         const newProvider: ProviderConfig = {
-            baseUrl: providerData.baseUrl,
+            ...(normalizedBaseUrl ? { baseUrl: normalizedBaseUrl } : {}),
             ...(nextAuthMode ? { authMode: nextAuthMode } : {}),
-            apiKey: normalizeApiKey,
+            ...(normalizedOAuth ? { oauth: normalizedOAuth } : {}),
+            apiKey: normalizedApiKey,
             api: providerData.api,
             headers: providerData.headers,
             compat: providerData.compat,
@@ -374,10 +442,10 @@ const syncModels = async (providerId: string) => {
 
 // 启动 OAuth 流程，返回会话 ID 和 授权 URL
 const startOAuth = async (provider: string) => {
-    return await apiPost<{ sessionId: string, url: string, instructions?: string, status: string }>(`/api/auth/oauth/${provider}`)
+    return await apiPost<{ sessionId: string, url: string, instructions?: string, status: string }>(`/api/auth/oauth/${encodeURIComponent(provider)}`)
 }
 
-// 轮询 OAuth 状态
+// 轮询 OAuth 状态（silent = true：避免 2s 轮询在短暂断网时重复弹全局 toast）
 const pollOAuthStatus = async (sessionId: string) => {
     return await apiGet<{
         id: string,
@@ -386,17 +454,17 @@ const pollOAuthStatus = async (sessionId: string) => {
         instructions?: string,
         prompt?: { message: string, placeholder?: string },
         error?: string
-    }>(`/api/auth/oauth/${sessionId}`)
+    }>(`/api/auth/oauth/${encodeURIComponent(sessionId)}`, true)
 }
 
 // 提交用户手动输入（验证码、手动粘贴的回调 URL 等）
 const submitOAuthInput = async (sessionId: string, input: string) => {
-    return await apiPost(`/api/auth/oauth/${sessionId}/input`, { input })
+    return await apiPost(`/api/auth/oauth/${encodeURIComponent(sessionId)}/input`, { input })
 }
 
-// 终止 OAuth 流程并释放资源
+// 终止 OAuth 流程并释放资源（关闭弹窗/卸载时静默清理，避免已结束会话误弹 toast）
 const abortOAuthSession = async (sessionId: string) => {
-    return await apiDelete(`/api/auth/oauth/${sessionId}`)
+    return await apiDelete(`/api/auth/oauth/${encodeURIComponent(sessionId)}`, true)
 }
 
 // ==================== Export ====================

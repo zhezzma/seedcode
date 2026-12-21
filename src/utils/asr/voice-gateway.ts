@@ -1,4 +1,3 @@
-import { useUiSettingsStore } from '../../stores/setting.ts'
 import type { ASREngine } from './types.ts'
 
 export const DEFAULT_VOICE_GATEWAY_ASR_MODEL = '@cf/openai/whisper-large-v3-turbo'
@@ -43,15 +42,18 @@ export class VoiceGatewayASRService implements ASREngine {
     private sessionSeq: number = 0
     private startupCompleted: boolean = false
     private startupError: Error | null = null
+    private readonly config: { baseUrl: string; token: string; model?: string; language?: 'zh' | 'en' }
+
+    constructor(config: { baseUrl: string; token: string; model?: string; language?: 'zh' | 'en' }) {
+        this.config = config
+    }
 
     private getConfig(): VoiceGatewayConfig {
-        const store = useUiSettingsStore()
-        const config = store.getAsrConfig('voice-gateway')
         return {
-            token: resolveVoiceGatewayAsrToken(config.token),
-            model: config.model.trim() || DEFAULT_VOICE_GATEWAY_ASR_MODEL,
-            baseUrl: config.baseUrl.trim(),
-            language: store.language,
+            token: resolveVoiceGatewayAsrToken(this.config.token),
+            model: (this.config.model ?? '').trim() || DEFAULT_VOICE_GATEWAY_ASR_MODEL,
+            baseUrl: this.config.baseUrl.trim(),
+            language: this.config.language ?? 'zh',
         }
     }
 

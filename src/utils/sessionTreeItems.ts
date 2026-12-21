@@ -7,7 +7,7 @@
  * 伪消息（streaming 占位 / 压缩行）没有 entryId，不产生短横。
  */
 
-import type { DisplayBlock } from '../composables/useChatMessages'
+import type { DisplayBlock } from '../types/chat.ts'
 
 /** rail 需要的最小消息形状（DisplayMessage 结构化子集） */
 export interface RailMessageLike {

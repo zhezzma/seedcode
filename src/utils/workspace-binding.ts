@@ -1,4 +1,10 @@
-import type { WorkspacePathError } from "../composables/useWorkspaceBinding";
+/**
+ * 校验失败分类：
+ * - not_exists / not_dir / invalid：服务端明确返回的路径错误码；
+ * - server：服务端可达但处理失败（500、未知 errorCode、非法信封等），与路径本身无关；
+ * - network：请求根本没到业务处理（断网/DNS/CORS/abort，或 0 / 502 / 503 / 504 网关断连）。
+ */
+export type WorkspacePathError = "not_exists" | "not_dir" | "invalid" | "server" | "network";
 
 /**
  * 工作区路径校验错误码 → i18n 键映射（workspaceBinding.* 键组，Task 2 落地）。

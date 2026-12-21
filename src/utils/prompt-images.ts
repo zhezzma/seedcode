@@ -6,13 +6,8 @@
  * 不再通过 base64 上行图片。
  */
 
+import type { PromptImageBlock } from '../types/chat.ts'
 import { isSendableImageAttachment } from './attachment-markers.ts'
-
-export interface PromptImageBlock {
-    type: 'image'
-    url: string
-    mimeType: string
-}
 
 export interface PromptAttachmentRef {
     name: string

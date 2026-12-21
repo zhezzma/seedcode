@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, watch } from 'vue'
-import { useModelsState, type KnownApi, type OpenAICompletionsCompat, type AnthropicMessagesCompat, type OpenAIResponsesCompat } from '../../composables/useModelsState'
+import { useModelsState, type OAuthCredentials, type OpenAICompletionsCompat, type AnthropicMessagesCompat, type OpenAIResponsesCompat } from '../../composables/useModelsState'
+import type { KnownApi } from '../../types/chat'
 import { useToast } from '../../composables/useToast'
 import { useI18n } from 'vue-i18n'
 import { EyeIcon, EyeSlashIcon } from '@heroicons/vue/24/outline'
@@ -11,11 +12,13 @@ const props = defineProps<{
     custom?: boolean
     initialData?: {
         id: string
-        baseUrl: string
+        baseUrl?: string
         authMode?: 'none' | 'apiKey' | 'oauth'
         supportsOAuth?: boolean
+        oauth?: 'radius'
         api: KnownApi
         apiKey?: string
+        oauthCredentials?: OAuthCredentials
         headers?: Record<string, string>
         compat?: OpenAICompletionsCompat | AnthropicMessagesCompat | OpenAIResponsesCompat
     }
@@ -35,14 +38,14 @@ const { saveProvider } = useModelsState()
 const formData = reactive({
     id: '',
     baseUrl: '',
-    // none = 无鉴权自定义网关（服务端 authMode: "none"，keyless）：不发 apiKey
+    // none = 无鉴权自定义网关（服务端 authMode: "none"，keyless）：不发 apiKey / oauthCredentials
     authMode: 'apiKey' as 'apiKey' | 'oauth' | 'none',
     apiKey: '',
+    oauthCredentials: '',
     api: 'openai-completions' as KnownApi,
     headers: '',
     compat: {} as Record<string, unknown>,
 })
-const isKeyless = computed(() => formData.authMode === 'none')
 const showApiKey = ref(false)
 const isSubmitting = ref(false)
 const hasAttemptedSubmit = ref(false)
@@ -158,13 +161,16 @@ watch(() => props.show, (newVal) => {
     if (newVal) {
         if (props.mode === 'edit' && props.initialData) {
             formData.id = props.initialData.id
-            formData.baseUrl = props.initialData.baseUrl
+            formData.baseUrl = props.initialData.baseUrl || ''
             // 内置 provider 正常不会出现 none（服务端手改 overlay 的边缘态）：回落 apiKey，
             // 避免下拉无该选项时显示空白
             const initialAuthMode = props.initialData.authMode === 'none' && !props.custom ? 'apiKey' : props.initialData.authMode
             formData.authMode = initialAuthMode || (props.initialData.supportsOAuth ? 'oauth' : 'apiKey')
             formData.api = props.initialData.api as KnownApi
             formData.apiKey = props.initialData.apiKey || ''
+            formData.oauthCredentials = props.initialData.oauthCredentials
+                ? JSON.stringify(props.initialData.oauthCredentials, null, 2)
+                : ''
             formData.headers = props.initialData.headers ? JSON.stringify(props.initialData.headers, null, 2) : ''
             // 深拷避免表单编辑直接窜改到 state.providers 里的原始对象
             //（含 chatTemplateKwargs / routing 等嵌套字段）。
@@ -177,6 +183,7 @@ watch(() => props.show, (newVal) => {
             formData.baseUrl = ''
             formData.authMode = 'apiKey'
             formData.apiKey = ''
+            formData.oauthCredentials = ''
             formData.api = 'openai-completions'
             formData.headers = ''
             formData.compat = {}
@@ -189,9 +196,41 @@ watch(() => props.show, (newVal) => {
 
 // 独立缓存 headers 的 JSON.parse 校验，避免编辑 id / baseUrl 时重复解析大段 headers 文本
 const headersError = computed(() => {
-    if (!formData.headers) return ''
+    if (isReadonly.value || !formData.headers.trim()) return ''
     try {
-        JSON.parse(formData.headers)
+        const parsed = JSON.parse(formData.headers)
+        if (
+            parsed === null
+            || typeof parsed !== 'object'
+            || Array.isArray(parsed)
+            || !Object.values(parsed).every((v) => typeof v === 'string')
+        ) {
+            return t('provider.invalidJson')
+        }
+        return ''
+    } catch {
+        return t('provider.invalidJson')
+    }
+})
+
+// 校验 OAuth 凭据 JSON：非空时必须为含非空 access / refresh 与有限 expires 的对象
+const oauthCredentialsError = computed(() => {
+    if (formData.authMode !== 'oauth' || !formData.oauthCredentials.trim()) return ''
+    try {
+        const parsed = JSON.parse(formData.oauthCredentials)
+        if (
+            parsed === null
+            || typeof parsed !== 'object'
+            || Array.isArray(parsed)
+            || typeof parsed.access !== 'string'
+            || !parsed.access.trim()
+            || typeof parsed.refresh !== 'string'
+            || !parsed.refresh.trim()
+            || typeof parsed.expires !== 'number'
+            || !Number.isFinite(parsed.expires)
+        ) {
+            return t('provider.invalidJson')
+        }
         return ''
     } catch {
         return t('provider.invalidJson')
@@ -210,12 +249,15 @@ const validationErrors = computed(() => {
     if (headersError.value) {
         errors.headers = headersError.value
     }
+    if (oauthCredentialsError.value) {
+        errors.oauthCredentials = oauthCredentialsError.value
+    }
     return errors
 })
 
 const isFormValid = computed(() => Object.keys(validationErrors.value).length === 0)
 
-type ValidationField = 'id' | 'baseUrl' | 'headers'
+type ValidationField = 'id' | 'baseUrl' | 'headers' | 'oauthCredentials'
 
 function shouldShowError(field: ValidationField): boolean {
     return !!validationErrors.value[field] && (hasAttemptedSubmit.value || formData[field] !== '')
@@ -240,12 +282,22 @@ const handleSubmit = async () => {
     isSubmitting.value = true
     try {
         let parsedHeaders: Record<string, string> | undefined = undefined
-        if (formData.headers && formData.headers.trim()) {
+        if (isReadonly.value) {
+            parsedHeaders = props.initialData?.headers
+        } else if (formData.headers && formData.headers.trim()) {
             parsedHeaders = JSON.parse(formData.headers)
         }
 
-        const shouldSendApiKey = formData.authMode !== 'none'
-            && (!!formData.apiKey.trim() || props.mode === 'add' || props.initialData?.apiKey !== undefined)
+        const trimmedOAuthCredentials = formData.oauthCredentials.trim()
+        const shouldSendOAuthCredentials = formData.authMode === 'oauth'
+            && (!!trimmedOAuthCredentials || props.initialData?.oauthCredentials !== undefined)
+        const oauthCredentialsPayload: OAuthCredentials | null | undefined = shouldSendOAuthCredentials
+            ? (trimmedOAuthCredentials ? (JSON.parse(trimmedOAuthCredentials) as OAuthCredentials) : null)
+            : undefined
+
+        const shouldSendApiKey = formData.authMode === 'apiKey'
+            && (!!formData.apiKey.trim() || props.mode === 'add' || props.initialData?.apiKey !== undefined || props.initialData?.oauthCredentials !== undefined)
+        const apiKeyPayload = shouldSendApiKey ? formData.apiKey : undefined
 
         // compat 只保留当前 api 类型下的字段，避免切换 api 后残留无关项；
         // 同时透传同 api 的无 UI 嵌套字段（如 chatTemplateKwargs），防止例行编辑冲掉配置。
@@ -263,18 +315,30 @@ const handleSubmit = async () => {
             if (allowedNames.has(k)) compat[k] = v
         }
 
-        // 自定义/新增 provider：显式声明 authMode（none / apiKey）；内置 provider 在发送 apiKey 时
-        // 透传 authMode（apiKey / oauth），不发 none（服务端 400 拒绝）。
+        // 自定义/新增 provider：显式声明 authMode（none / apiKey）；非自定义内置 provider 仅在
+        // 发送 oauthCredentials 时透传 authMode: 'oauth'（不改凭据只改其他字段时省略 authMode，对齐服务端校验），不发 none。
         const isCustomProviderForm = props.custom || props.mode === 'add'
         const explicitAuthMode = isCustomProviderForm
             ? formData.authMode
-            : (formData.authMode === 'oauth' && !shouldSendApiKey ? undefined : formData.authMode)
+            : (formData.authMode === 'oauth' && !shouldSendOAuthCredentials ? undefined : formData.authMode)
+
+        const oauthPayload: 'radius' | null | undefined =
+            props.initialData?.oauth === 'radius' && formData.authMode !== 'oauth'
+                ? null
+                : undefined
+
+        const baseUrlPayload: string | undefined =
+            formData.authMode === 'oauth' && !formData.baseUrl.trim()
+                ? (props.initialData?.baseUrl ? '' : undefined)
+                : formData.baseUrl
 
         await saveProvider({
             id: formData.id,
-            baseUrl: formData.baseUrl,
+            baseUrl: baseUrlPayload,
             authMode: explicitAuthMode,
-            apiKey: shouldSendApiKey ? formData.apiKey : undefined,
+            oauth: oauthPayload,
+            apiKey: apiKeyPayload,
+            oauthCredentials: oauthCredentialsPayload,
             api: formData.api,
             headers: parsedHeaders,
             compat: Object.keys(compat).length > 0
@@ -303,6 +367,9 @@ const handleSubmit = async () => {
                                 class="text-error">*</span></span></label>
                     <input v-model="formData.id" type="text" placeholder="e.g. openai, anthropic"
                         class="input input-bordered w-full font-mono" :class="{ 'input-error': shouldShowError('id') }" />
+                    <p v-if="shouldShowError('id')" class="text-error text-xs mt-1">
+                        {{ validationErrors.id }}
+                    </p>
                 </div>
 
                 <div class="form-control ">
@@ -312,6 +379,9 @@ const handleSubmit = async () => {
                     <input v-model="formData.baseUrl" type="text" placeholder="https://...com/v1"
                         class="input input-bordered w-full" :disabled="isReadonly"
                         :class="{ 'input-error': shouldShowError('baseUrl') }" />
+                    <p v-if="shouldShowError('baseUrl')" class="text-error text-xs mt-1">
+                        {{ validationErrors.baseUrl }}
+                    </p>
                 </div>
 
                 <div class="form-control">
@@ -340,8 +410,8 @@ const handleSubmit = async () => {
                     </select>
                 </div>
 
-                <!-- 无鉴权网关没有密钥；apiKey 输入框仅 apiKey / oauth 模式展示 -->
-                <div v-if="!isKeyless" class="form-control">
+                <!-- 认证凭据区：apiKey 与 oauthCredentials 彻底分离，none 模式不渲染 -->
+                <div v-if="formData.authMode === 'apiKey'" class="form-control">
                     <label class="label"><span class="label-text">{{ $t('settings.apiKey') }}</span></label>
                     <div class="join w-full">
                         <input v-model="formData.apiKey" :type="showApiKey ? 'text' : 'password'" placeholder="sk-..."
@@ -352,6 +422,16 @@ const handleSubmit = async () => {
                             <EyeIcon v-else class="w-4 h-4" />
                         </button>
                     </div>
+                </div>
+                <div v-else-if="formData.authMode === 'oauth'" class="form-control md:col-span-2">
+                    <label class="label"><span class="label-text">{{ $t('provider.authTypeOAuth') }}</span></label>
+                    <textarea v-model="formData.oauthCredentials" rows="4"
+                        class="textarea textarea-bordered w-full font-mono text-sm"
+                        :class="{ 'textarea-error': shouldShowError('oauthCredentials') }"
+                        placeholder='{"access":"...","refresh":"...","expires":1893456000000}'></textarea>
+                    <p v-if="shouldShowError('oauthCredentials')" class="text-error text-xs mt-1">
+                        {{ validationErrors.oauthCredentials }}
+                    </p>
                 </div>
 
                 <div class="form-control md:col-span-2">

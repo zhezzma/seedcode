@@ -25,6 +25,7 @@ import { isEdgeTtsTauriOnlyError } from '../utils/tts/edge-tts.ts'
 
 import { cleanTextForTTS, splitText } from '../utils/textUtils'
 import { takeAudioControl, releaseAudioControl } from '../utils/audioManager'
+import { useUiSettingsStore } from '../stores/setting'
 import { useToast } from './useToast'
 import { i18n } from '../i18n'
 
@@ -112,7 +113,11 @@ const readAloud = async (msgId: string, text: string) => {
 
         // Split text if too long
         const chunks = splitText(cleaned)
-        const tts: TTSEngine = createTTSEngine()
+        const store = useUiSettingsStore()
+        const tts: TTSEngine = createTTSEngine(store.ttsEngine, {
+            ...store.currentTtsConfig,
+            language: store.language,
+        })
 
         for (const chunk of chunks) {
             // Check if we were stopped/interrupted during previous chunk

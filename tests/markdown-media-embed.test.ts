@@ -132,27 +132,29 @@ test('播放器样式：宽度跟随气泡 + 限宽，视频圆角', () => {
   assert.match(markdownRendererSource, /\.markdown-image-preview video\)[\s\S]*?max-width:\s*35rem[\s\S]*?border-radius:\s*0\.5rem/)
 })
 
-test('downloadMedia：文件名优先 URL 末段，落盘走 saveBlob，toast 用媒体文案', () => {
-  assert.match(useMediaPreviewSource, /const downloadMedia = async \(src: string\) => \{/)
+test('downloadMedia：文件名优先 URL 末段，落盘走共享 downloadResource + saveBlob，toast 用媒体文案', () => {
+  assert.match(useMediaPreviewSource, /const downloadResource = async \(src: string, options: DownloadResourceOptions\) => \{/)
+  assert.match(useMediaPreviewSource, /const downloadImage = \(src: string, defaultName\?: string\) => downloadResource\(src, \{/)
+  assert.match(useMediaPreviewSource, /const downloadMedia = \(src: string\) => downloadResource\(src, \{/)
   assert.match(useMediaPreviewSource, /export const getMediaFileName = \(src: string, mimeType: string, fallbackPrefix = 'media'\): string => \{/)
-  assert.match(useMediaPreviewSource, /const fileName = getMediaFileName\(src, blob\.type \|\| 'application\/octet-stream'\)/)
+  assert.match(useMediaPreviewSource, /getMediaFileName\(src, blob\.type \|\| 'application\/octet-stream'\)/)
   assert.match(useMediaPreviewSource, /chat\.downloadMediaSuccess/)
   assert.match(useMediaPreviewSource, /chat\.downloadMediaFailed/)
   // 与 downloadImage 共用落盘通道
-  assert.match(useMediaPreviewSource, /const downloadMedia = async[\s\S]*?saveBlob\(blob, fileName\)/)
+  assert.match(useMediaPreviewSource, /const downloadResource = async[\s\S]*?saveBlob\(blob, fileName\)/)
 })
 
-test('downloadMedia/downloadImage：非 2xx 拒绝落盘，双侧防重入（回归锁）', () => {
-  // 回归：修复前 404/413 的 JSON 错误体会被存成 .mp3/.png 并弹成功 toast。
-  // 计数断言：两个函数各一处（旧单次 match 只锁了一处，删掉另一处不红）
+test('downloadMedia/downloadImage：非 2xx 拒绝落盘，双侧经共享 downloadResource 防重入（回归锁）', () => {
+  // 回归：修复前 404/413 的 JSON 错误体会被存成 .mp3/.png 并弹成功 toast；
+  // 现由共享 downloadResource 统一守卫，downloadImage 与 downloadMedia 均委托给它
   const okGuards = useMediaPreviewSource.match(/if \(!response\.ok\) throw new Error\(`HTTP \$\{response\.status\}`\)/g) ?? []
-  assert.equal(okGuards.length, 2, `expected 2 response.ok guards, got ${okGuards.length}`)
-  // 回归：连点会并发拉两份大文件到内存与磁盘；双侧共用进行中集合 + finally 清理
+  assert.equal(okGuards.length, 1, `expected 1 shared response.ok guard in downloadResource, got ${okGuards.length}`)
+  // 回归：连点会并发拉两份大文件到内存与磁盘；共享进行中集合 + finally 清理
   assert.match(useMediaPreviewSource, /const activeDownloads = new Set<string>\(\)/)
   const reentryGuards = useMediaPreviewSource.match(/activeDownloads\.has\(src\)/g) ?? []
-  assert.equal(reentryGuards.length, 2, 'expected reentry guards in both downloadImage and downloadMedia')
+  assert.equal(reentryGuards.length, 1, 'expected 1 shared reentry guard in downloadResource')
   const cleanups = useMediaPreviewSource.match(/activeDownloads\.delete\(src\)/g) ?? []
-  assert.equal(cleanups.length, 2, 'expected finally cleanup in both downloadImage and downloadMedia')
+  assert.equal(cleanups.length, 1, 'expected 1 shared finally cleanup in downloadResource')
   // 进行中再点不再静默 no-op：明确提示（否则 body 流悬挂期间点击无声无息）
   assert.match(useMediaPreviewSource, /downloadInProgress/)
 })

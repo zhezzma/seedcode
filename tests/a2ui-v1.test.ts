@@ -8,7 +8,7 @@ import {
     isSupportedA2uiMessage,
     isSurfaceCatalogAllowed,
     isComponentCatalogAllowed,
-} from '../src/components/a2ui/types.ts'
+} from '../src/types/a2ui.ts'
 import {
     A2UI_MAX_RENDER_DEPTH,
     checkA2uiRenderGuard,
@@ -132,7 +132,7 @@ test('E-07: evaluateChecks prefers ValidationResult.message over check.message f
     const imageSrc = readFileSync(resolve('src/components/a2ui/A2UIImage.vue'), 'utf-8')
     const iconSrc = readFileSync(resolve('src/components/a2ui/A2UIIcon.vue'), 'utf-8')
     const a2uiClientSrc = readFileSync(resolve('src/composables/a2uiClient.ts'), 'utf-8')
-    const a2uiTypesSrc = readFileSync(resolve('src/components/a2ui/types.ts'), 'utf-8')
+    const a2uiTypesSrc = readFileSync(resolve('src/types/a2ui.ts'), 'utf-8')
     assert.match(imageSrc, /resolveString\(props\.comp\.accessibility\?\.label\)/)
     assert.match(iconSrc, /resolveString\(label\)/)
     assert.match(iconSrc, /typeof props\.comp\.name === 'string'/)

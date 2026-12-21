@@ -13,7 +13,7 @@ import {
 } from '../src/extensions/host-capabilities.ts'
 
 const root = path.resolve(import.meta.dirname, '..')
-const runtimeSource = readFileSync(path.join(root, 'src/extensions/extension-runtime.ts'), 'utf8')
+const runtimeSource = readFileSync(path.join(root, 'src/composables/extensions/extension-runtime.ts'), 'utf8')
 const hostSource = readFileSync(path.join(root, 'src/components/extensions/ExtensionViewHost.vue'), 'utf8')
 const overlaySource = readFileSync(path.join(root, 'src/components/extensions/ExtensionOverlayHost.vue'), 'utf8')
 const modalSource = readFileSync(path.join(root, 'src/components/extensions/ExtensionPanelModal.vue'), 'utf8')

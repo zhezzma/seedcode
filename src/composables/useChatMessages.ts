@@ -1,86 +1,18 @@
 import { computed, watch } from 'vue'
-import { useChatState, type ChatMessage, type LiveToolPatch } from './useChatState'
 import { useUiSettingsStore } from '../stores/setting'
-import type { A2UIComponent } from '../components/a2ui/types'
+import {
+    isSupportedA2uiMessage,
+    isSurfaceCatalogAllowed,
+    isComponentCatalogAllowed,
+    type A2UIComponent,
+} from '../types/a2ui'
+import type { ChatStateShape, DisplayBlock, DisplayMessage } from '../types/chat'
 import { getOrCreateSurface, updateSurfaceDataModel, deleteSurface } from './useA2UISurfaces'
 import { ensureRenderableBlocks, markErroredToolBlocks } from '../utils/chatMessageRender'
 import { isLiveStreamBlock, isActiveStreamBlock } from '../utils/chat-attach'
 import { resolveMediaUrl } from '../utils/media-url'
-import type { PendingItem, PendingSendMode } from '../utils/pending-queue'
 import { i18n } from '../i18n'
-import { isSupportedA2uiMessage, isSurfaceCatalogAllowed, isComponentCatalogAllowed } from './a2uiClient'
 import { findMessageBlockView } from '../extensions/extension-registry.ts'
-
-// Types for internal display
-
-export interface DisplayBlock {
-    type: 'text' | 'tool' | 'image' | 'thinking' | 'error' | 'unknown' | 'a2ui' | 'a2ui_loading' | 'a2ui-action' | 'compacting' | 'ext-block'
-    /** ext-block 专用：服务端 custom_message 或双面 InputEntry 的 customType 与原始结构化载荷 */
-    extCustomType?: string
-    extPayload?: unknown
-    text?: string
-    /** thinking 块专用：仍处于流式增长中（delta 正落在该块上）→ 纯文本直播，不做 markdown 渲染。
-     * 语义是「曾经增长过」（保守，交错推理防抖见 chat-attach.markLiveStreamBlock） */
-    streaming?: boolean
-    /** thinking 块专用：最近一个 delta 落在该块上（正在思考）→ 三点动画亮。
-     * 覆盖式单标记，正文 delta 到达即转移走（三点随思考结束消失），
-     * 见 chat-attach.markActiveStreamBlock */
-    active?: boolean
-    toolCallId?: string
-    toolName?: string
-    toolArgs?: any
-    toolResult?: any
-    toolState?: 'calling' | 'success' | 'error'
-    toolError?: string
-    toolDetails?: any
-    error?: string // For top-level message errors
-    source?: {
-        type: 'url'
-        media_type?: string
-        url?: string
-        name?: string
-    }
-    // A2UI 相关字段
-    a2uiComponents?: A2UIComponent[]
-    a2uiDataModel?: Record<string, any>
-    a2uiSurfaceId?: string
-    a2uiRootIds?: string[]
-    // A2UI User Action 字段
-    a2uiEventName?: string
-    a2uiPayload?: any
-}
-
-export interface DisplayMessage {
-    id: string
-    role: 'user' | 'assistant' | 'system'
-    blocks: DisplayBlock[]
-    timestamp?: number
-    entryId?: string
-    parentEntryId?: string | null
-    /** 通用消息发送者元信息（seed.message 投影） */
-    sender?: { key?: string; name: string; avatar?: string }
-    /** 合并气泡（assistantMsgMerge）下组内最后一条 entry 的 id；
-     *  fork 等以「气泡末尾」为锚点的操作应优先用它，entryId 保持指向组内第一条
-     *  （会话树跳转的反向定位依赖该语义，不可改动） */
-    lastEntryId?: string
-    /** steer / follow-up 排队中标识：气泡半透明 + 徽标，无 entryId 时操作按钮自动隐藏 */
-    pending?: PendingSendMode
-}
-
-export interface ChatStateShape {
-    chatMessages: ChatMessage[]
-    liveToolPatches?: Record<string, LiveToolPatch>
-    chatStream: any[] | null
-    chatSending?: boolean
-    chatRunId?: string | null
-    chatLoading?: boolean
-    sessionKey?: string
-    /** busy 期间 steer/follow-up 的本地排队队列（会话页消息末尾追加为半透明气泡） */
-    pendingQueue?: PendingItem[]
-    /** 上下文压缩进行中（compaction_start/end 事件驱动），消息列表尾部追加瞬态压缩行 */
-    compacting?: boolean
-    [key: string]: any
-}
 
 type A2UISurfaceEffect =
     | { kind: 'create'; surfaceId: string }
@@ -88,6 +20,17 @@ type A2UISurfaceEffect =
     | { kind: 'delete'; surfaceId: string }
 
 const EMPTY_SURFACE_EFFECTS: readonly A2UISurfaceEffect[] = Object.freeze([])
+
+interface ParsedA2UIBlock {
+    components: A2UIComponent[]
+    surfaceId: string | undefined
+    rootIds: string[]
+    effects: A2UISurfaceEffect[]
+    versionRejected: boolean
+    parseErrorMsg: string
+}
+
+const MAX_STREAM_A2UI_CACHE = 32
 
 function applySurfaceEffects(effects: readonly A2UISurfaceEffect[]): void {
     for (const effect of effects) {
@@ -109,10 +52,16 @@ function applySurfaceEffects(effects: readonly A2UISurfaceEffect[]): void {
  */
 export function createContentConverter(
     renderedSurfaceIds: Set<string>,
-    options?: { namespacePrefix?: string; collectEffects?: A2UISurfaceEffect[] },
+    options?: {
+        namespacePrefix?: string
+        collectEffects?: A2UISurfaceEffect[]
+        /** 流式已闭合 <a2ui> 片段解析短缓存（由调用方按流生命周期清理，避免每次 text_delta 重复 JSON.parse） */
+        closedA2UICache?: Map<string, ParsedA2UIBlock>
+    },
 ) {
     const nsPrefix = options?.namespacePrefix ?? ''
     const collectEffects = options?.collectEffects
+    const closedA2UICache = options?.closedA2UICache
     const scopeSurfaceId = (rawId: string | undefined): string | undefined =>
         rawId ? `${nsPrefix}${rawId}` : undefined
     const emitCreateSurface = (surfaceId: string) => {
@@ -126,6 +75,152 @@ export function createContentConverter(
     const emitDeleteSurface = (surfaceId: string) => {
         if (collectEffects) collectEffects.push({ kind: 'delete', surfaceId })
         else deleteSurface(surfaceId)
+    }
+
+    const parseClosedA2UIBlock = (a2uiContent: string): ParsedA2UIBlock => {
+        const cacheKey = nsPrefix ? `${nsPrefix}\0${a2uiContent}` : a2uiContent
+        const cached = closedA2UICache?.get(cacheKey)
+        if (cached) return cached
+
+        const components: A2UIComponent[] = []
+        const effects: A2UISurfaceEffect[] = []
+        let surfaceId: string | undefined
+
+        const messages: any[] = []
+        let parseErrorMsg = ''
+
+        const lines = a2uiContent.split('\n').map(l => l.trim()).filter(Boolean)
+        const ndjsonMessages: any[] = []
+        let ndjsonOk = lines.length > 0
+        let ndjsonError = ''
+
+        // 严格 NDJSON 逐行解析；若整段文本本身是单个合法多行 JSON 对象，回退 JSON.parse(trimmed)
+        for (const line of lines) {
+            try {
+                const parsed = JSON.parse(line)
+                if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                    throw new Error('A2UI message must be a JSON object')
+                }
+                ndjsonMessages.push(parsed)
+            } catch (err: any) {
+                ndjsonOk = false
+                ndjsonError = err?.message || String(err)
+            }
+        }
+
+        if (ndjsonOk) {
+            messages.push(...ndjsonMessages)
+        } else if (lines.length > 0) {
+            try {
+                const single = JSON.parse(a2uiContent)
+                if (!single || typeof single !== 'object' || Array.isArray(single)) {
+                    throw new Error('A2UI message must be a JSON object')
+                }
+                messages.push(single)
+            } catch (e: any) {
+                // 两种解析均失败：保留已成功解析的行并上报错误
+                messages.push(...ndjsonMessages)
+                parseErrorMsg = ndjsonError || e?.message || String(e)
+            }
+        }
+
+        let versionRejected = false
+        for (const msg of messages) {
+            try {
+                // v1.0 硬切：非 v1.0 envelope 一律丢弃并标记（不再兼容 v0.9）
+                if (!isSupportedA2uiMessage(msg)) {
+                    versionRejected = true
+                    console.error('[A2UI] rejected non-v1.0 message:', JSON.stringify(msg).slice(0, 200))
+                    continue
+                }
+                if (msg.createSurface) {
+                    // v1.0 catalogId 解析：surface 默认 catalog 仅接受本渲染端私有 catalog
+                    if (!isSurfaceCatalogAllowed(msg.createSurface.catalogId)) {
+                        versionRejected = true
+                        console.error('[A2UI] rejected surface with unknown catalogId:', msg.createSurface.catalogId)
+                        continue
+                    }
+                    // 注册 Surface
+                    surfaceId = scopeSurfaceId(msg.createSurface.surfaceId)
+                    if (surfaceId) effects.push({ kind: 'create', surfaceId })
+                    // v1.0：createSurface 可内联 components / 初始 dataModel（单消息整面 UI）
+                    if (Array.isArray(msg.createSurface.components)) {
+                        const inline = (msg.createSurface.components as A2UIComponent[]).filter((comp) => {
+                            if (isComponentCatalogAllowed(comp)) return true
+                            console.error('[A2UI] dropped inline component with unknown catalogId:', comp?.id)
+                            return false
+                        })
+                        components.push(...inline)
+                    }
+                    if (msg.createSurface.dataModel && typeof msg.createSurface.dataModel === 'object' && !Array.isArray(msg.createSurface.dataModel) && surfaceId) {
+                        effects.push({ kind: 'update', surfaceId, path: '/', value: msg.createSurface.dataModel })
+                    }
+                } else if (msg.updateComponents) {
+                    surfaceId = surfaceId || scopeSurfaceId(msg.updateComponents.surfaceId)
+                    const comps = msg.updateComponents.components
+                    // 组件级 catalogId：非本渲染端 catalog 的组件不渲染（v1.0 无 fallback）
+                    if (Array.isArray(comps)) {
+                        for (const comp of comps) {
+                            if (isComponentCatalogAllowed(comp)) components.push(comp)
+                            else console.error('[A2UI] dropped component with unknown catalogId:', comp?.id)
+                        }
+                    }
+                } else if (msg.updateDataModel) {
+                    const targetId = scopeSurfaceId(msg.updateDataModel.surfaceId) || surfaceId
+                    if (targetId) {
+                        // 通过 Surface 注册表更新数据模型（reactive，跨消息生效）
+                        effects.push({
+                            kind: 'update',
+                            surfaceId: targetId,
+                            path: msg.updateDataModel.path,
+                            value: msg.updateDataModel.value,
+                        })
+                    }
+                } else if (msg.deleteSurface) {
+                    const targetId = scopeSurfaceId(msg.deleteSurface.surfaceId)
+                    if (targetId) effects.push({ kind: 'delete', surfaceId: targetId })
+                } else if (msg.callRendererFunction) {
+                    // v1.0 渲染端 RPC 消息：当前无 agent 侧发起方，可见性告警后丢弃
+                    console.warn('[A2UI] chat-stream RPC message without handler:', Object.keys(msg)[1] ?? 'unknown')
+                }
+            } catch (err: any) {
+                parseErrorMsg = err.message || String(err)
+            }
+        }
+
+        let rootIds: string[] = []
+        if (components.length > 0 && surfaceId) {
+            const childIds = new Set<string>()
+            for (const comp of components) {
+                if (comp.children && Array.isArray(comp.children)) {
+                    comp.children.forEach((id: string) => childIds.add(id))
+                }
+                if (comp.child && typeof comp.child === 'string') childIds.add(comp.child)
+                if (comp.trigger && typeof comp.trigger === 'string') childIds.add(comp.trigger)
+                if (comp.content && typeof comp.content === 'string') childIds.add(comp.content)
+                if (comp.tabs && Array.isArray(comp.tabs)) {
+                    comp.tabs.forEach((tab: any) => { if (tab.child) childIds.add(tab.child) })
+                }
+            }
+            rootIds = components.filter(c => c.id && !childIds.has(c.id)).map(c => c.id!)
+        }
+
+        const result: ParsedA2UIBlock = {
+            components,
+            surfaceId,
+            rootIds,
+            effects,
+            versionRejected,
+            parseErrorMsg,
+        }
+        if (closedA2UICache) {
+            closedA2UICache.set(cacheKey, result)
+            if (closedA2UICache.size > MAX_STREAM_A2UI_CACHE) {
+                const oldestKey = closedA2UICache.keys().next().value
+                if (oldestKey !== undefined) closedA2UICache.delete(oldestKey)
+            }
+        }
+        return result
     }
 
     // 辅助函数：将API返回的内容项转换为显示 Block
@@ -155,108 +250,11 @@ export function createContentConverter(
             // 解析 <a2ui> 内容
             try {
                 const a2uiContent = match[1].trim()
-                const components: A2UIComponent[] = []
-                let surfaceId: string | undefined
-
-                const messages: any[] = []
-                let parseErrorMsg = ''
-
-                const lines = a2uiContent.split('\n').map(l => l.trim()).filter(Boolean)
-                const ndjsonMessages: any[] = []
-                let ndjsonOk = lines.length > 0
-                let ndjsonError = ''
-
-                // 严格 NDJSON 逐行解析；若整段文本本身是单个合法多行 JSON 对象，回退 JSON.parse(trimmed)
-                for (const line of lines) {
-                    try {
-                        const parsed = JSON.parse(line)
-                        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-                            throw new Error('A2UI message must be a JSON object')
-                        }
-                        ndjsonMessages.push(parsed)
-                    } catch (err: any) {
-                        ndjsonOk = false
-                        ndjsonError = err?.message || String(err)
-                    }
-                }
-
-                if (ndjsonOk) {
-                    messages.push(...ndjsonMessages)
-                } else if (lines.length > 0) {
-                    try {
-                        const single = JSON.parse(a2uiContent)
-                        if (!single || typeof single !== 'object' || Array.isArray(single)) {
-                            throw new Error('A2UI message must be a JSON object')
-                        }
-                        messages.push(single)
-                    } catch (e: any) {
-                        // 两种解析均失败：保留已成功解析的行并上报错误
-                        messages.push(...ndjsonMessages)
-                        parseErrorMsg = ndjsonError || e?.message || String(e)
-                    }
-                }
-
-                let versionRejected = false
-                for (const msg of messages) {
-                    try {
-                        // v1.0 硬切：非 v1.0 envelope 一律丢弃并标记（不再兼容 v0.9）
-                        if (!isSupportedA2uiMessage(msg)) {
-                            versionRejected = true
-                            console.error('[A2UI] rejected non-v1.0 message:', JSON.stringify(msg).slice(0, 200))
-                            continue
-                        }
-                        if (msg.createSurface) {
-                            // v1.0 catalogId 解析：surface 默认 catalog 仅接受本渲染端私有 catalog
-                            if (!isSurfaceCatalogAllowed(msg.createSurface.catalogId)) {
-                                versionRejected = true
-                                console.error('[A2UI] rejected surface with unknown catalogId:', msg.createSurface.catalogId)
-                                continue
-                            }
-                            // 注册 Surface
-                            surfaceId = scopeSurfaceId(msg.createSurface.surfaceId)
-                            if (surfaceId) emitCreateSurface(surfaceId)
-                            // v1.0：createSurface 可内联 components / 初始 dataModel（单消息整面 UI）
-                            if (Array.isArray(msg.createSurface.components)) {
-                                const inline = (msg.createSurface.components as A2UIComponent[]).filter((comp) => {
-                                    if (isComponentCatalogAllowed(comp)) return true
-                                    console.error('[A2UI] dropped inline component with unknown catalogId:', comp?.id)
-                                    return false
-                                })
-                                components.push(...inline)
-                            }
-                            if (msg.createSurface.dataModel && typeof msg.createSurface.dataModel === 'object' && !Array.isArray(msg.createSurface.dataModel) && surfaceId) {
-                                emitUpdateSurface(surfaceId, '/', msg.createSurface.dataModel)
-                            }
-                        } else if (msg.updateComponents) {
-                            surfaceId = surfaceId || scopeSurfaceId(msg.updateComponents.surfaceId)
-                            const comps = msg.updateComponents.components
-                            // 组件级 catalogId：非本渲染端 catalog 的组件不渲染（v1.0 无 fallback）
-                            if (Array.isArray(comps)) {
-                                for (const comp of comps) {
-                                    if (isComponentCatalogAllowed(comp)) components.push(comp)
-                                    else console.error('[A2UI] dropped component with unknown catalogId:', comp?.id)
-                                }
-                            }
-                        } else if (msg.updateDataModel) {
-                            const targetId = scopeSurfaceId(msg.updateDataModel.surfaceId) || surfaceId
-                            if (targetId) {
-                                // 通过 Surface 注册表更新数据模型（reactive，跨消息生效）
-                                emitUpdateSurface(
-                                    targetId,
-                                    msg.updateDataModel.path,
-                                    msg.updateDataModel.value
-                                )
-                            }
-                        } else if (msg.deleteSurface) {
-                            const targetId = scopeSurfaceId(msg.deleteSurface.surfaceId)
-                            if (targetId) emitDeleteSurface(targetId)
-                        } else if (msg.callRendererFunction) {
-                            // v1.0 渲染端 RPC 消息：当前无 agent 侧发起方，可见性告警后丢弃
-                            console.warn('[A2UI] chat-stream RPC message without handler:', Object.keys(msg)[1] ?? 'unknown')
-                        }
-                    } catch (err: any) {
-                        parseErrorMsg = err.message || String(err)
-                    }
+                const { components, surfaceId, rootIds, effects, versionRejected, parseErrorMsg } = parseClosedA2UIBlock(a2uiContent)
+                for (const eff of effects) {
+                    if (eff.kind === 'create') emitCreateSurface(eff.surfaceId)
+                    else if (eff.kind === 'update') emitUpdateSurface(eff.surfaceId, eff.path, eff.value)
+                    else emitDeleteSurface(eff.surfaceId)
                 }
 
                 if (components.length > 0 && surfaceId) {
@@ -273,21 +271,6 @@ export function createContentConverter(
                         renderedSurfaceIds.add(surfaceId)
                         // 有组件 → 生成 a2ui block（引用 Surface 注册表中的 reactive 数据模型）
                         emitCreateSurface(surfaceId)
-
-                        // 计算根组件 ID
-                        const childIds = new Set<string>()
-                        for (const comp of components) {
-                            if (comp.children && Array.isArray(comp.children)) {
-                                comp.children.forEach((id: string) => childIds.add(id))
-                            }
-                            if (comp.child && typeof comp.child === 'string') childIds.add(comp.child)
-                            if (comp.trigger && typeof comp.trigger === 'string') childIds.add(comp.trigger)
-                            if (comp.content && typeof comp.content === 'string') childIds.add(comp.content)
-                            if (comp.tabs && Array.isArray(comp.tabs)) {
-                                comp.tabs.forEach((tab: any) => { if (tab.child) childIds.add(tab.child) })
-                            }
-                        }
-                        const rootIds = components.filter(c => c.id && !childIds.has(c.id)).map(c => c.id!)
 
                         blocks.push({
                             type: 'a2ui',
@@ -725,6 +708,10 @@ export function useChatMessages(state: ChatStateShape) {
     // 已落盘消息的只读投影（供 sessionTreeItems 等不关心流式末条的消费者复用）
     const settledMessages = computed(() => settledResult.value.messages)
 
+    // 流式输出期间已闭合 <a2ui> 片段解析短缓存：同一消息含已闭合面板并继续流式吐字时跳过重复 JSON.parse；
+    // 流结束后（!hasStream）立即清空，不跨流保留引用。
+    const streamClosedA2UICache = new Map<string, ParsedA2UIBlock>()
+
     // 2. 在已落盘结果之上叠加运行中工具补丁、流式输出、加载占位、压缩行与排队消息。
     //    始终返回新的顶层数组，并在修改/合并气泡时浅克隆目标消息及 blocks，绝不原地 mutate settledResult。
     const processedResult = computed(() => {
@@ -779,10 +766,16 @@ export function useChatMessages(state: ChatStateShape) {
         const pendingQueue = state.pendingQueue || []
         const hasStream = Boolean(streamArr && Array.isArray(streamArr) && streamArr.length > 0)
         const hasPending = pendingQueue.length > 0
+        if (!hasStream && streamClosedA2UICache.size > 0) {
+            streamClosedA2UICache.clear()
+        }
 
         // 仅在存在流式内容或排队条目时创建增量 converter，并复用已落盘 surfaceId 的浅拷贝
         const convertToBlocks = (hasStream || hasPending)
-            ? createContentConverter(new Set(settled.renderedSurfaceIds), { collectEffects: surfaceEffects })
+            ? createContentConverter(new Set(settled.renderedSurfaceIds), {
+                collectEffects: surfaceEffects,
+                closedA2UICache: hasStream ? streamClosedA2UICache : undefined,
+            })
             : null
 
         const streamBlocks: DisplayBlock[] = hasStream && convertToBlocks

@@ -1,8 +1,12 @@
 import { AudioProcessor } from './audioProcessor.ts';
-import { useUiSettingsStore } from '../../stores/setting.ts';
 import type { ASREngine } from './types.ts';
 import { FunASRService } from './fun-asr.ts';
 import { VoiceGatewayASRService } from './voice-gateway.ts';
+
+export interface AsrSelection {
+    engine: string;
+    config: { baseUrl: string; token: string; model: string; language?: 'zh' | 'en' };
+}
 
 export class SpeechRecognitionService {
     private audioProcessor: AudioProcessor;
@@ -10,19 +14,24 @@ export class SpeechRecognitionService {
     private isStarting: boolean = false;
     private isRunning: boolean = false;
     private startSeq: number = 0;
+    private readonly getAsrSelection: () => AsrSelection;
 
-    constructor() {
+    constructor(getAsrSelection: () => AsrSelection) {
         this.audioProcessor = new AudioProcessor();
+        this.getAsrSelection = getAsrSelection;
     }
 
-    private createEngine(engineType: string | null | undefined): ASREngine {
+    private createEngine(
+        engineType: string | null | undefined,
+        config: AsrSelection['config'],
+    ): ASREngine {
         if (engineType === 'voice-gateway') {
-            return new VoiceGatewayASRService();
+            return new VoiceGatewayASRService(config);
         }
         if (engineType && engineType !== 'fun-asr') {
             console.warn(`Unknown ASR engine: ${engineType}, defaulting to FunASR`);
         }
-        return new FunASRService();
+        return new FunASRService(config);
     }
 
     /**
@@ -39,7 +48,6 @@ export class SpeechRecognitionService {
 
         const seq = ++this.startSeq;
         this.isStarting = true;
-        const store = useUiSettingsStore();
 
         try {
             // Start Audio capture first so microphone/device errors surface before any remote ASR session is opened.
@@ -54,7 +62,8 @@ export class SpeechRecognitionService {
                 return;
             }
 
-            const engine = this.createEngine(store.asrEngine);
+            const selection = this.getAsrSelection();
+            const engine = this.createEngine(selection.engine, selection.config);
             this.currentEngine = engine;
 
             // Start Engine after microphone is ready.

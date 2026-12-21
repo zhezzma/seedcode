@@ -7,7 +7,7 @@ import type {
   DynamicNumber,
   DynamicString,
   DynamicStringList,
-} from './types'
+} from '../../types/a2ui'
 
 export interface A2UIContext {
   dataModelRef: ComputedRef<Record<string, any>>

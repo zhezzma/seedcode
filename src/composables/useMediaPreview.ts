@@ -153,22 +153,26 @@ const canShareImage =
     (typeof navigator !== 'undefined' && typeof navigator.share === 'function') ||
     (isTauri() && isMobileDevice)
 
+/** 提取 http(s) URL 路径的解码末段（目录路径或非法 URL 返回 null） */
+const extractHttpPathLastSegment = (src: string): string | null => {
+    if (!/^https?:/i.test(src)) return null
+    try {
+        const { pathname } = new URL(src)
+        // 以 / 结尾指向目录而非文件，交由上层走兜底命名
+        if (pathname.endsWith('/')) return null
+        const lastSegment = decodeURIComponent(pathname.split('/').filter(Boolean).pop() || '')
+        return lastSegment || null
+    } catch {
+        return null
+    }
+}
+
 /** 从图片 src 提取底部展示与分享共用的文件名：http(s) 取 URL 路径末段；
  *  data URL 按 MIME 推扩展名，命名沿用 downloadImage 的 image-{timestamp} 规则。
  *  两处共用本函数，保证分享出去的名字与界面显示一致。纯函数，便于测试。 */
 export const getLightboxImageName = (src: string): string => {
-    if (/^https?:/i.test(src)) {
-        try {
-            const { pathname } = new URL(src)
-            // 以 / 结尾指向目录而非文件，直接走兜底命名
-            if (!pathname.endsWith('/')) {
-                const lastSegment = decodeURIComponent(pathname.split('/').filter(Boolean).pop() || '')
-                if (lastSegment) return lastSegment
-            }
-        } catch {
-            // 非法 URL 落入下方兜底命名
-        }
-    }
+    const lastSegment = extractHttpPathLastSegment(src)
+    if (lastSegment) return lastSegment
     const mime = /^data:([^;,]+)/.exec(src)?.[1]
     const extension = mime && mime.startsWith('image/') ? getImageExtension(mime) : 'png'
     return `image-${nextFallbackStamp()}.${extension}`
@@ -183,16 +187,9 @@ const lightboxImageName = computed(() => getLightboxImageName(lightboxSrc.value)
  *  直接用作文件名会被 API 写入 Download 目录时展开成路径穿越（同 shareImageNative
  *  落盘名的同款处理）。纯函数，便于测试。 */
 export const getMediaFileName = (src: string, mimeType: string, fallbackPrefix = 'media'): string => {
-    if (/^https?:/i.test(src)) {
-        try {
-            const { pathname } = new URL(src)
-            if (!pathname.endsWith('/')) {
-                const lastSegment = decodeURIComponent(pathname.split('/').filter(Boolean).pop() || '')
-                if (/\.[a-z0-9]+$/i.test(lastSegment)) return lastSegment.replace(/[\\/]+/g, '_')
-            }
-        } catch {
-            // 非法 URL 落入下方兑底命名
-        }
+    const lastSegment = extractHttpPathLastSegment(src)
+    if (lastSegment && /\.[a-z0-9]+$/i.test(lastSegment)) {
+        return lastSegment.replace(/[\\/]+/g, '_')
     }
     return `${fallbackPrefix}-${nextFallbackStamp()}.${getMediaExtension(mimeType)}`
 }
@@ -408,21 +405,31 @@ export const resolveDirectHttpFileName = (
         const sanitized = explicitName.replace(/[\\/]+/g, '_')
         return isAllowedDirectExtension(sanitized, mode) ? sanitized : null
     }
-    try {
-        const { pathname } = new URL(src)
-        if (!pathname.endsWith('/')) {
-            const lastSegment = decodeURIComponent(pathname.split('/').filter(Boolean).pop() || '')
-            const sanitized = lastSegment.replace(/[\\/]+/g, '_')
-            if (isAllowedDirectExtension(sanitized, mode)) return sanitized
-        }
-    } catch { /* 非法 URL 回退 blob 路径 */ }
+    const lastSegment = extractHttpPathLastSegment(src)
+    if (lastSegment) {
+        const sanitized = lastSegment.replace(/[\\/]+/g, '_')
+        if (isAllowedDirectExtension(sanitized, mode)) return sanitized
+    }
     return null
 }
 
 const isStreamingBodyUnavailableError = (error: unknown): boolean =>
     error instanceof Error && /Streaming response body is unavailable/i.test(error.message)
 
-const downloadImage = async (src: string, defaultName?: string) => {
+/** 下载中的地址（防重入）：双击/连点会并发拉两份大文件到内存与磁盘。downloadImage 与
+ *  downloadMedia 共用（审核修复：此前只有媒体侧有，图片侧双击会并发两份落盘）。 */
+const activeDownloads = new Set<string>()
+
+interface DownloadResourceOptions {
+    mode: 'image' | 'media'
+    defaultName?: string
+    resolveBlobFileName: (blob: Blob) => string
+    successKey: string
+    failedKey: string
+    errorLogLabel: string
+}
+
+const downloadResource = async (src: string, options: DownloadResourceOptions) => {
     const toast = useToast()
     const { i18n } = await import('../i18n')
     const _t = (key: string, named?: Record<string, unknown>) => named ? i18n.global.t(key, named) : i18n.global.t(key)
@@ -434,7 +441,7 @@ const downloadImage = async (src: string, defaultName?: string) => {
     activeDownloads.add(src)
 
     try {
-        const directFileName = resolveDirectHttpFileName(src, 'image', defaultName)
+        const directFileName = resolveDirectHttpFileName(src, options.mode, options.defaultName)
         let savedPath: string | null = null
         if (directFileName) {
             try {
@@ -445,67 +452,43 @@ const downloadImage = async (src: string, defaultName?: string) => {
         }
         if (savedPath === null) {
             const response = await fetch(src)
-            // 非 2xx（404/500 页）也会得到 blob：不查 ok 会把 JSON 错误体存成 .png 并报成功
+            // 非 2xx（404/413/500 页）也会得到 blob：不查 ok 会把 JSON 错误体存成文件并报成功
             if (!response.ok) throw new Error(`HTTP ${response.status}`)
             const blob = await response.blob()
-            const extension = getImageExtension(blob.type)
-            const fileName = ensureFileExtension(defaultName || `image-${nextFallbackStamp()}`, extension)
+            const fileName = options.resolveBlobFileName(blob)
             // 落盘逻辑与任意文件下载共用 saveBlob：Tauri 写 Download 目录、浏览器走锚点。
             savedPath = await saveBlob(blob, fileName)
         }
-        toast.success(_t('chat.downloadImageSuccess', { path: savedPath }))
+        toast.success(_t(options.successKey, { path: savedPath }))
     } catch (error) {
-        console.error('Download failed:', error)
-        toast.error(_t('chat.downloadImageFailed'))
+        console.error(options.errorLogLabel, error)
+        toast.error(_t(options.failedKey))
     } finally {
         activeDownloads.delete(src)
     }
 }
 
-/** 下载中的地址（防重入）：双击/连点会并发拉两份大文件到内存与磁盘。downloadImage 与
- *  downloadMedia 共用（审核修复：此前只有媒体侧有，图片侧双击会并发两份落盘）。 */
-const activeDownloads = new Set<string>()
+const downloadImage = (src: string, defaultName?: string) => downloadResource(src, {
+    mode: 'image',
+    defaultName,
+    resolveBlobFileName: (blob) => {
+        const extension = getImageExtension(blob.type)
+        return ensureFileExtension(defaultName || `image-${nextFallbackStamp()}`, extension)
+    },
+    successKey: 'chat.downloadImageSuccess',
+    failedKey: 'chat.downloadImageFailed',
+    errorLogLabel: 'Download failed:',
+})
 
 /** 下载音频/视频（markdown 内嵌播放器的 hover 下载按钮）：文件名优先 URL 末段
- *  （保留后端唯一命名 sound-*.mp3），与 downloadImage 的差异只在命名与 toast 文案。 */
-const downloadMedia = async (src: string) => {
-    if (activeDownloads.has(src)) {
-        const toast = useToast()
-        const { i18n } = await import('../i18n')
-        toast.info(i18n.global.t('chat.downloadInProgress'))
-        return
-    }
-    activeDownloads.add(src)
-    const toast = useToast()
-    const { i18n } = await import('../i18n')
-    const _t = (key: string, named?: Record<string, unknown>) => named ? i18n.global.t(key, named) : i18n.global.t(key)
-
-    try {
-        const directFileName = resolveDirectHttpFileName(src, 'media')
-        let savedPath: string | null = null
-        if (directFileName) {
-            try {
-                savedPath = await saveUrlToSystemFile(src, undefined, directFileName)
-            } catch (error) {
-                if (!isStreamingBodyUnavailableError(error)) throw error
-            }
-        }
-        if (savedPath === null) {
-            const response = await fetch(src)
-            // 非 2xx（404/413/500）也会得到 blob：不查 ok 会把 JSON 错误体存成 .mp3 并报成功
-            if (!response.ok) throw new Error(`HTTP ${response.status}`)
-            const blob = await response.blob()
-            const fileName = getMediaFileName(src, blob.type || 'application/octet-stream')
-            savedPath = await saveBlob(blob, fileName)
-        }
-        toast.success(_t('chat.downloadMediaSuccess', { path: savedPath }))
-    } catch (error) {
-        console.error('Media download failed:', error)
-        toast.error(_t('chat.downloadMediaFailed'))
-    } finally {
-        activeDownloads.delete(src)
-    }
-}
+ *  （保留后端唯一命名 sound-*.mp3），与 downloadImage 共用 downloadResource，差异只在命名与 toast 文案。 */
+const downloadMedia = (src: string) => downloadResource(src, {
+    mode: 'media',
+    resolveBlobFileName: (blob) => getMediaFileName(src, blob.type || 'application/octet-stream'),
+    successKey: 'chat.downloadMediaSuccess',
+    failedKey: 'chat.downloadMediaFailed',
+    errorLogLabel: 'Media download failed:',
+})
 
 // Tauri 桌面端走原生剪贴板写入（WebView 的 Clipboard API 写入不进 Windows 剪贴板历史）。
 // 走 Tauri 原始二进制 IPC（Uint8Array 直接作请求体 + x-width/x-height 头），

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { buildSessionTreeItems, type RailMessageLike } from '../src/utils/sessionTreeItems.ts'
-import type { DisplayBlock } from '../src/composables/useChatMessages.ts'
+import type { DisplayBlock } from '../src/types/chat.ts'
 
 const text = (t: string): DisplayBlock => ({ type: 'text', text: t })
 const tool = (name: string): DisplayBlock => ({ type: 'tool', toolName: name })

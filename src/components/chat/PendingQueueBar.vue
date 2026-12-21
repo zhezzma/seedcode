@@ -11,7 +11,7 @@ import {
     type ParsedAttachmentMarker,
 } from '../../utils/attachment-markers'
 import { resolveMediaUrl } from '../../utils/media-url'
-import type { PendingItem } from '../../utils/pending-queue'
+import type { PendingItem } from '../../types/chat'
 
 // 自取全局 store（扩展自包含约定：容器不传 props）
 const chatState = useChatState()

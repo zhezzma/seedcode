@@ -30,15 +30,20 @@ export function cleanTextForTTS(text: string): string {
     // 4. Remove markdown links [text](url) -> keep text (including empty [](url) left by nested image badges)
     cleaned = cleaned.replace(/\[([^\]]*)\]\([^)]+\)/g, '$1')
 
-    // 5. Remove markdown emphasis markers (**, *, __, _)
-    cleaned = cleaned.replace(/(\*\*|__)(.*?)\1/g, '$2')  // bold
-    cleaned = cleaned.replace(/(\*|_)(.*?)\1/g, '$2')     // italic
-
-    // 6. Remove markdown headers # ## ### etc
-    cleaned = cleaned.replace(/^#{1,6}\s*/gm, '')
-
-    // 7. Remove horizontal rules --- *** ___
+    // 5. Remove horizontal rules --- *** ___ (before emphasis cleanup so ***/___ aren't partially stripped)
     cleaned = cleaned.replace(/^[-*_]{3,}\s*$/gm, '')
+
+    // 6. Remove markdown emphasis markers (**, *, ___, __, _)
+    // 拆分 * 与 _ 规则：星号要求紧邻非空白（不破坏 `2 * 3 * 4`），
+    // 下划线遵循 CommonMark 词边界（不破坏 `foo_bar_baz` / `MAX_TTS_CHARS` / `a__b__c`）。
+    cleaned = cleaned.replace(/\*\*(\S(?:(?!\*\*)[^\n])*?\S|\S)\*\*/g, '$1')
+    cleaned = cleaned.replace(/(?<![\p{L}\p{N}_])___(\S(?:(?!___)[^\n])*?\S|\S)___(?![\p{L}\p{N}_])/gu, '$1')
+    cleaned = cleaned.replace(/(?<![\p{L}\p{N}_])__(\S(?:(?!__)[^\n])*?\S|\S)__(?![\p{L}\p{N}_])/gu, '$1')
+    cleaned = cleaned.replace(/(?<!\*)\*(\S(?:[^*\n]*\S)?)\*(?!\*)/g, '$1')
+    cleaned = cleaned.replace(/(?<![\p{L}\p{N}_])_(\S(?:[^_\n]*\S)?)_(?![\p{L}\p{N}_])/gu, '$1')
+
+    // 7. Remove markdown headers # ## ### etc
+    cleaned = cleaned.replace(/^#{1,6}\s*/gm, '')
 
     // 8. Remove kaomoji/emoticons and complex symbols
     // Common patterns: (xxx), （xxx）, ╮(╯▽╰)╭, etc.
@@ -73,20 +78,23 @@ export function cleanTextForTTS(text: string): string {
  */
 export function splitText(text: string, maxLength: number = MAX_TTS_CHARS): string[] {
     if (!text) return []
-    if (text.length <= maxLength) return [text]
+    const limit = Number.isFinite(maxLength) ? Math.floor(maxLength) : MAX_TTS_CHARS
+    if (limit <= 0) return text.trim() ? [text] : []
+    if (text.length <= limit) return text.trim() ? [text] : []
 
     const chunks: string[] = []
     let remaining = text
 
     while (remaining.length > 0) {
-        if (remaining.length <= maxLength) {
-            chunks.push(remaining)
+        if (remaining.length <= limit) {
+            const tail = remaining.trim()
+            if (tail) chunks.push(tail)
             break
         }
 
         // Find the best split point within the limit
         let splitIndex = -1
-        const searchRange = remaining.substring(0, maxLength)
+        const searchRange = remaining.substring(0, limit)
 
         // 1. Try sentence breaks (prioritize finding the last one within range)
         for (const char of SENTENCE_BREAKS) {
@@ -108,7 +116,7 @@ export function splitText(text: string, maxLength: number = MAX_TTS_CHARS): stri
 
         // 3. If still no break found (extremely long word/sentence), hard split
         if (splitIndex === -1) {
-            splitIndex = maxLength - 1
+            splitIndex = limit - 1
         }
 
         // Include the split character in the first chunk (e.g., "Hello." -> "Hello." + " World")
@@ -116,7 +124,8 @@ export function splitText(text: string, maxLength: number = MAX_TTS_CHARS): stri
         // For simplicity, we cut AT splitIndex + 1 to include the punctuation.
         const cutLength = splitIndex + 1
 
-        chunks.push(remaining.substring(0, cutLength).trim())
+        const piece = remaining.substring(0, cutLength).trim()
+        if (piece) chunks.push(piece)
         remaining = remaining.substring(cutLength).trim()
     }
 

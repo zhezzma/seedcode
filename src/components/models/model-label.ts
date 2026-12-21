@@ -29,7 +29,10 @@ export function resolveModelLabel(
 ): string {
     if (!modelValue) return opts.emptyLabel ?? ''
     for (const group of groups) {
-        const matched = group.models.find((m) => `${group.provider}/${m.id}` === modelValue)
+        const prefix = `${group.provider}/`
+        if (!modelValue.startsWith(prefix)) continue
+        const targetId = modelValue.slice(prefix.length)
+        const matched = group.models.find((m) => m.id === targetId)
         if (matched) {
             return opts.includeProvider ? `${group.provider} / ${matched.name}` : matched.name
         }
@@ -40,5 +43,11 @@ export function resolveModelLabel(
 /** 判断 composite id 是否存在于当前可用模型列表中（空串视为未选/合法）。 */
 export function isModelAvailable(groups: readonly ModelGroup[], modelValue: string): boolean {
     if (!modelValue) return true
-    return groups.some((group) => group.models.some((m) => `${group.provider}/${m.id}` === modelValue))
+    for (const group of groups) {
+        const prefix = `${group.provider}/`
+        if (!modelValue.startsWith(prefix)) continue
+        const targetId = modelValue.slice(prefix.length)
+        if (group.models.some((m) => m.id === targetId)) return true
+    }
+    return false
 }

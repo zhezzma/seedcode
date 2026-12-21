@@ -1,4 +1,3 @@
-import { useUiSettingsStore } from '../../stores/setting.ts'
 import { isTauri } from '../environment.ts'
 import type { PcmTTSEngine } from './types.ts'
 
@@ -12,15 +11,18 @@ interface TauriWebSocketConnection {
 
 export class QwenTTS implements PcmTTSEngine {
     readonly streamFormat = 'pcm' as const
+    private readonly config: { token: string; model?: string }
+
+    constructor(config: { token: string; model?: string }) {
+        this.config = config
+    }
 
     private getApiKey(): string {
-        const store = useUiSettingsStore()
-        return store.getTtsConfig('qwen').token
+        return this.config.token
     }
 
     private getModel(): string {
-        const store = useUiSettingsStore()
-        return store.getTtsConfig('qwen').model || 'qwen3-tts-flash-realtime'
+        return this.config.model || 'qwen3-tts-flash-realtime'
     }
 
     private getWebSocketUrl(): string {
@@ -49,21 +51,14 @@ export class QwenTTS implements PcmTTSEngine {
 
         let ws: TauriWebSocketConnection | null = null
         let finished = false
+        let textSent = false
         let listenerCleanup: (() => void) | null = null
         let sessionTimeout: ReturnType<typeof setTimeout> | null = null
-        let finishTimer: ReturnType<typeof setTimeout> | null = null
 
         const clearSessionTimeout = () => {
             if (sessionTimeout) {
                 clearTimeout(sessionTimeout)
                 sessionTimeout = null
-            }
-        }
-
-        const clearFinishTimer = () => {
-            if (finishTimer) {
-                clearTimeout(finishTimer)
-                finishTimer = null
             }
         }
 
@@ -75,7 +70,6 @@ export class QwenTTS implements PcmTTSEngine {
 
         const disconnect = () => {
             clearSessionTimeout()
-            clearFinishTimer()
             signal?.removeEventListener('abort', onAbort)
 
             if (listenerCleanup) {
@@ -188,6 +182,18 @@ export class QwenTTS implements PcmTTSEngine {
                                 console.error('Qwen Error Code:', event.error.code)
                             }
                             fail(new Error(errMsg))
+                        } else if (type === 'session.updated' && !textSent) {
+                            textSent = true
+                            armSessionTimeout()
+                            // 等待服务端确认 session.update 生效后再顺序推入文本并结束会话；
+                            // server_commit 模式下由服务端自动提交，严禁补发 input_text_buffer.commit。
+                            void (async () => {
+                                await sendEvent({
+                                    type: "input_text_buffer.append",
+                                    text: text
+                                })
+                                await sendEvent({ type: "session.finish" })
+                            })()
                         } else if (type === 'response.audio.delta') {
                             const b64 = event.delta
                             if (b64) {
@@ -226,7 +232,7 @@ export class QwenTTS implements PcmTTSEngine {
             return
         }
 
-        // 1. Update Session
+        // 1. Update Session（收到服务端 session.updated 后在 listener 中顺序发送 append + session.finish）
         await sendEvent({
             type: "session.update",
             session: {
@@ -237,19 +243,5 @@ export class QwenTTS implements PcmTTSEngine {
                 language_type: "Auto"
             }
         })
-
-        // 2. Send Text
-        await sendEvent({
-            type: "input_text_buffer.append",
-            text: text
-        })
-
-        // 3. Finish (Delay slightly to allow processing)
-        if (!finished && !signal?.aborted) {
-            finishTimer = setTimeout(async () => {
-                finishTimer = null
-                await sendEvent({ type: "session.finish" })
-            }, 1000)
-        }
     }
 }

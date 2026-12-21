@@ -1,5 +1,5 @@
-import { fetchRepos, fetchStatus, fetchTree, type DiffMode } from '../composables/workspace-api.ts'
-import { useConfirm } from '../composables/useConfirm.ts'
+import { fetchRepos, fetchStatus, fetchTree, type DiffMode } from './workspace-api.ts'
+import { useConfirm } from './useConfirm.ts'
 import { i18n } from '../i18n/index.ts'
 import {
     findRepoFor,
@@ -10,7 +10,7 @@ import {
     toRepoRelative,
     toSlash,
     toWorkspaceRelative,
-} from './tool-file-paths.ts'
+} from '../utils/tool-file-paths.ts'
 
 export interface WorkspacePathViewer {
     dirty?: { readonly value: { path: string } | null }

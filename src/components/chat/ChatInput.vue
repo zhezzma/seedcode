@@ -38,8 +38,8 @@ import {
     clearExtensionGhostSuggestion,
     getExtensionGhostSuggestion,
     getExtensionViewsBySlot,
-    readStateSnapshot,
-} from '../../extensions/extension-runtime'
+} from '../../extensions/extension-registry'
+import { readStateSnapshot } from '../../composables/extensions/extension-runtime'
 import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
 import ModelSelectMenuContent from '../models/ModelSelectMenuContent.vue'
 import { isNewSession } from '../../utils/route-helpers'

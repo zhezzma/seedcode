@@ -4,7 +4,7 @@
  * 支持 default/primary/borderless 变体和 Action 触发
  */
 import { computed } from 'vue'
-import type { A2UIComponent } from './types'
+import type { A2UIComponent } from '../../types/a2ui'
 import { evaluateChecks } from '../../composables/useA2UIState'
 import { useA2UIContext } from './context'
 import A2UINode from './A2UINode.vue'

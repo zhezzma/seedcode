@@ -6,8 +6,8 @@ import {
     findLeafId,
     getBranchInfo,
     type BranchMessageLike,
-    type SessionTreeEntry,
 } from '../src/utils/chatBranchNavigation.ts'
+import type { SessionTreeEntry } from '../src/types/chat.ts'
 
 const getInfo = (tree: SessionTreeEntry[], msg: BranchMessageLike) =>
     getBranchInfo(msg, buildBranchIndexes(tree))

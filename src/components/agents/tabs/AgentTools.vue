@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { watch, computed, ref, nextTick, onActivated, onDeactivated, onBeforeUnmount } from 'vue'
 import { useAgentsState } from '@/composables/useAgentsState'
-import { manifestVersion } from '@/extensions/extension-runtime'
+import { manifestVersion } from '@/composables/extensions/extension-runtime'
 import { CommandLineIcon, MagnifyingGlassIcon } from '@heroicons/vue/24/outline'
 
 // Props

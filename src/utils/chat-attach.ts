@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatSessionData } from '../composables/useChatState'
+import type { ChatMessage, ChatSessionData, LocalReceipt } from '../types/chat.ts'
 import { applyQueueSnapshot, type ServerQueueEntry } from './pending-queue.ts'
 
 export interface AttachMessageState {
@@ -123,14 +123,6 @@ export function replayPartialBlocks(content: unknown): any[] {
 
 export function shouldAttachSession(hasActiveSSE: boolean): boolean {
     return !hasActiveSSE
-}
-
-/** 会话内本地回执条目（`!!` 的 bash-receipt：master 裁决排除≈不存档，仅客户端驻留）：
- *  在 ChatMessage 基础上多一个定位锚。 */
-export interface LocalReceipt extends ChatMessage {
-    /** 登记时所在位置前一条 durable 消息的 entryId（null = 当时会话无 durable 消息）
- *  ——重挂定位用，取代 timestamp 比较（免客户端/服务端钟差错位） */
-    anchor: string | null
 }
 
 /**

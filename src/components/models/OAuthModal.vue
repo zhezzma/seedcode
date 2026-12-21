@@ -70,10 +70,12 @@ const startFlow = async (seq: number) => {
 
 // 轮询状态更新（支持 document.hidden 暂停与 15 分钟超时上限，防止遗忘弹窗永久空转）
 const OAUTH_POLL_MAX_MS = 15 * 60 * 1000
+const MAX_CONSECUTIVE_POLL_ERRORS = 5
 const startPolling = (seq: number) => {
     stopPolling()
     if (seq !== flowSeq) return
     let inFlight = false
+    let consecutiveErrors = 0
     const deadline = Date.now() + OAUTH_POLL_MAX_MS
     pollTimer = setInterval(async () => {
         if (seq !== flowSeq || inFlight || document.hidden) return
@@ -85,6 +87,7 @@ const startPolling = (seq: number) => {
         try {
             const res = await pollOAuthStatus(sessionId.value)
             if (seq !== flowSeq) return
+            consecutiveErrors = 0
             status.value = res.status
             if (res.prompt) prompt.value = res.prompt
             if (res.url) url.value = res.url
@@ -108,11 +111,15 @@ const startPolling = (seq: number) => {
             }
         } catch (err: any) {
             if (seq !== flowSeq) return
-            // session 不存在（被清理）或超时兜底拉取失败时停止轮询
+            // session 不存在（被清理）或超时兜底拉取失败时停止轮询；持续网络异常达到上限后停表并内联报错
             if (timedOut || err?.code === 404 || err?.message?.includes('not found')) {
                 stopPolling()
                 status.value = 'failed'
                 error.value = t('provider.sessionExpired', 'Session expired, please try again')
+            } else if (++consecutiveErrors >= MAX_CONSECUTIVE_POLL_ERRORS) {
+                stopPolling()
+                status.value = 'failed'
+                error.value = err?.message || t('common.error')
             }
         } finally {
             inFlight = false

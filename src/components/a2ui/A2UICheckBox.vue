@@ -3,7 +3,7 @@
  * A2UI CheckBox 组件
  */
 import { computed, ref, watch } from 'vue'
-import type { A2UIComponent } from './types'
+import type { A2UIComponent } from '../../types/a2ui'
 import { getWritePath, evaluateChecks } from '../../composables/useA2UIState'
 import { useA2UIContext } from './context'
 

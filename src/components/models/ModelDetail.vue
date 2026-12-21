@@ -284,7 +284,9 @@ const handleClearModels = async () => {
             api: provider.api,
             authMode: provider.authMode,
             supportsOAuth: provider.supportsOAuth,
+            oauth: provider.oauth,
             apiKey: provider.apiKey,
+            oauthCredentials: provider.oauthCredentials,
             headers: provider.headers,
             compat: provider.compat
         } : undefined" @close="showEditProviderModal = false" @saved="handleProviderSaved" />

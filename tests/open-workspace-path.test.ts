@@ -10,7 +10,7 @@ import {
     clearWorkspacePathCaches,
     normalizeWorkspaceInputPath,
     openWorkspacePathWithDiff,
-} from '../src/utils/open-workspace-path.ts'
+} from '../src/composables/open-workspace-path.ts'
 
 const originalFetch = globalThis.fetch
 const originalLocalStorage = globalThis.localStorage
@@ -420,6 +420,6 @@ test('D9(e): clearWorkspacePathCaches 清除 reposCache 使新初始化的仓库
 
     // 确认 useWorkspaceRefresh.refreshAll 在刷新时调用 clearWorkspacePathCaches()
     const refreshSrc = readFileSync(resolve('src/composables/useWorkspaceRefresh.ts'), 'utf-8')
-    assert.match(refreshSrc, /import\s*\{[^}]*clearWorkspacePathCaches[^}]*\}\s*from\s*'\.\.\/utils\/open-workspace-path'/)
+    assert.match(refreshSrc, /import\s*\{[^}]*clearWorkspacePathCaches[^}]*\}\s*from\s*'\.\/open-workspace-path'/)
     assert.match(refreshSrc, /async function refreshAll[\s\S]*?clearWorkspacePathCaches\(\)/)
 })

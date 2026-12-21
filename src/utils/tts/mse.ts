@@ -7,9 +7,10 @@ export interface MsePlaybackHooks {
     onUnregisterCleanup?: (cleanup: () => void) => void
 }
 
+const SOURCE_OPEN_TIMEOUT_MS = 10_000
+
 const isAbortError = (err: unknown): boolean =>
-    (err instanceof Error && err.name === 'AbortError')
-    || (typeof err === 'object' && err !== null && (err as { name?: unknown }).name === 'AbortError')
+    typeof err === 'object' && err !== null && (err as { name?: unknown }).name === 'AbortError'
 
 /**
  * 使用 MediaSource Extensions 流式播放压缩 TTS 音频（无 Vue 副作用，可直接单测）。
@@ -27,15 +28,25 @@ export function playStreamWithMSE(
         }
         let cleaned = false
         let sourceBuffer: SourceBuffer | null = null
+        let sourceOpenTimer: ReturnType<typeof setTimeout> | null = null
         const chunkController = new AbortController()
         const mediaSource = new MediaSource()
         const url = URL.createObjectURL(mediaSource)
         const audio = new Audio()
 
+        const clearSourceOpenTimer = () => {
+            if (sourceOpenTimer !== null) {
+                clearTimeout(sourceOpenTimer)
+                sourceOpenTimer = null
+            }
+        }
+
         const cleanup = () => {
             if (cleaned) return
             cleaned = true
 
+            clearSourceOpenTimer()
+            mediaSource.removeEventListener?.('sourceopen', onSourceOpen)
             signal.removeEventListener('abort', onParentAbort)
             chunkController.abort()
 
@@ -63,18 +74,9 @@ export function playStreamWithMSE(
             chunkController.abort()
             cleanup()
         }
-        if (signal.aborted) {
-            onParentAbort()
-            return
-        }
-        signal.addEventListener('abort', onParentAbort, { once: true })
 
-        hooks.onRegisterCleanup?.(cleanup)
-
-        audio.onended = cleanup
-        audio.onerror = cleanup
-
-        mediaSource.addEventListener('sourceopen', () => {
+        const onSourceOpen = () => {
+            clearSourceOpenTimer()
             if (cleaned || chunkController.signal.aborted || !hooks.isActive()) {
                 cleanup()
                 return
@@ -84,6 +86,7 @@ export function playStreamWithMSE(
                 const sb = mediaSource.addSourceBuffer('audio/mpeg')
                 sourceBuffer = sb
                 const queue: Uint8Array[] = []
+                let queueHead = 0
                 let updating = false
                 let streamEnded = false
                 let playRequested = false
@@ -124,7 +127,7 @@ export function playStreamWithMSE(
 
                 const maybeEndStream = () => {
                     if (cleaned) return
-                    if (streamEnded && mediaSource.readyState === 'open' && !sb.updating && queue.length === 0) {
+                    if (streamEnded && mediaSource.readyState === 'open' && !sb.updating && queueHead >= queue.length) {
                         try {
                             mediaSource.endOfStream()
                         } catch { }
@@ -138,13 +141,22 @@ export function playStreamWithMSE(
 
                 const processQueue = () => {
                     if (cleaned || updating || sb.updating) return
-                    if (queue.length === 0) {
+                    if (queueHead >= queue.length) {
                         maybeEndStream()
                         return
                     }
                     updating = true
+                    const nextChunk = queue[queueHead++]!
+                    // 队空或游标过阈时释放已消费分片引用，避免长音频流保留已播放切片
+                    if (queueHead >= queue.length) {
+                        queue.length = 0
+                        queueHead = 0
+                    } else if (queueHead >= 64) {
+                        queue.splice(0, queueHead)
+                        queueHead = 0
+                    }
                     try {
-                        sb.appendBuffer(queue.shift()! as unknown as BufferSource)
+                        sb.appendBuffer(nextChunk as unknown as BufferSource)
                     } catch (err) {
                         updating = false
                         console.error('MSE appendBuffer failed:', err)
@@ -200,7 +212,28 @@ export function playStreamWithMSE(
                 // SourceBuffer creation failed
                 cleanup()
             }
-        }, { once: true })
+        }
+
+        if (signal.aborted) {
+            onParentAbort()
+            return
+        }
+        signal.addEventListener('abort', onParentAbort, { once: true })
+
+        hooks.onRegisterCleanup?.(cleanup)
+
+        audio.onended = cleanup
+        audio.onerror = cleanup
+
+        mediaSource.addEventListener('sourceopen', onSourceOpen, { once: true })
+        // 在 audio.src / audio.load() 之前挂起超时定时器：若 load() 同步触发 sourceopen，
+        // onSourceOpen 首行会立即 clearTimeout，避免同步/异步任一路径残留悬空定时器
+        sourceOpenTimer = setTimeout(() => {
+            sourceOpenTimer = null
+            if (cleaned) return
+            hooks.onError?.(new Error('MediaSource sourceopen timeout'))
+            cleanup()
+        }, SOURCE_OPEN_TIMEOUT_MS)
 
         // 先挂 sourceopen 再赋值 src + load()，避免同步/极快触发 sourceopen 时丢事件
         audio.src = url

@@ -3,7 +3,7 @@
  * A2UI AudioPlayer 组件
  */
 import { computed } from 'vue'
-import type { A2UIComponent } from './types'
+import type { A2UIComponent } from '../../types/a2ui'
 import { useA2UIContext } from './context'
 
 const props = defineProps<{ comp: A2UIComponent }>()

@@ -9,30 +9,30 @@
  * 4. 管理全局宿主弹层（openDrawer / openModal / openTraceDrawer）。
  */
 import { computed, effectScope, nextTick, reactive, ref, watch, type Component, type EffectScope } from 'vue'
-import router from '../router'
-import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiPut, getAuthToken } from '../composables/api-client'
-import { clearExtensionEventCache, clearExtensionEventsForExtension, isExtensionEvent, onExtensionEvent, recordExtensionEventSubscription } from '../composables/extension-events'
-import { onServerMessage } from '../composables/notify-server-connection'
-import { attachToSessionIfNeeded, useChatState } from '../composables/useChatState'
-import { useCommandState } from '../composables/useCommandState'
-import { getSessionCapabilities, useSessionsState } from '../composables/useSessionsState'
-import { useAgentsState } from '../composables/useAgentsState'
-import { useModelsState } from '../composables/useModelsState'
-import { useUiSettingsStore } from '../stores/setting'
-import { useToast } from '../composables/useToast'
-import { useConfirm } from '../composables/useConfirm'
-import { useMediaPreview } from '../composables/useMediaPreview'
-import { useWorkspaceViewer } from '../composables/useWorkspaceViewer'
-import { makeExtensionWorkspaceTabId, useWorkspacePanel } from '../composables/useWorkspacePanel'
-import { isAbsolutePath, isAssetUrl, toSlash } from '../utils/tool-file-paths'
-import { clearWorkspacePathCaches, openWorkspacePathWithDiff } from '../utils/open-workspace-path'
-import { useChatInput } from '../composables/useChatInput'
-import { effectiveGatewayMode, isLocalServerBooting, waitForLocalServerReady } from '../composables/local-server'
-import { resolveMediaUrl } from '../utils/media-url'
-import { openExternalLink } from '../utils/external-link'
-import { writeClipboard } from '../utils/clipboard'
-import { pauseOtherChatMedia, registerExclusiveChatMedia } from '../utils/chat-media'
-import { isMobile as isMobileUa, isTauri } from '../utils/environment'
+import { navigateTo } from '../../utils/navigation-bridge'
+import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiPut, getAuthToken } from '../api-client'
+import { clearExtensionEventCache, clearExtensionEventsForExtension, isExtensionEvent, onExtensionEvent, recordExtensionEventSubscription } from '../extension-events'
+import { onServerMessage } from '../notify-server-connection'
+import { attachToSessionIfNeeded, useChatState } from '../useChatState'
+import { useCommandState } from '../useCommandState'
+import { getSessionCapabilities, useSessionsState } from '../useSessionsState'
+import { useAgentsState } from '../useAgentsState'
+import { useModelsState } from '../useModelsState'
+import { useUiSettingsStore } from '../../stores/setting'
+import { useToast } from '../useToast'
+import { useConfirm } from '../useConfirm'
+import { useMediaPreview } from '../useMediaPreview'
+import { useWorkspaceViewer } from '../useWorkspaceViewer'
+import { makeExtensionWorkspaceTabId, useWorkspacePanel } from '../useWorkspacePanel'
+import { isAbsolutePath, isAssetUrl, toSlash } from '../../utils/tool-file-paths'
+import { clearWorkspacePathCaches, openWorkspacePathWithDiff } from '../open-workspace-path'
+import { useChatInput } from '../useChatInput'
+import { effectiveGatewayMode, isLocalServerBooting, waitForLocalServerReady } from '../local-server'
+import { resolveMediaUrl } from '../../utils/media-url'
+import { openExternalLink } from '../../utils/external-link'
+import { writeClipboard } from '../../utils/clipboard'
+import { pauseOtherChatMedia, registerExclusiveChatMedia } from '../../utils/chat-media'
+import { isMobile as isMobileUa, isTauri } from '../../utils/environment'
 import {
     clearAllBundleCache,
     evictExtensionModuleCache,
@@ -41,7 +41,7 @@ import {
     pruneStaleGatewayBundles,
     resolveGatewayCacheKey,
 } from './bundle-cache'
-import { hasHostRouteActionsSlot, hasOpenNativeDialog } from './host-capabilities'
+import { hasHostRouteActionsSlot, hasOpenNativeDialog } from '../../extensions/host-capabilities'
 import {
     areManifestViewsEqual,
     clearAllCachedManifests,
@@ -57,13 +57,13 @@ import {
     validateManifestSdkVersion,
     writeCachedManifest,
     writeCachedManifestPair,
-} from './manifest-cache'
+} from '../../extensions/manifest-cache'
 import { mountVueWithHostContext } from './shared-runtime'
 import {
     ensureLayeredExtensionCss,
     resolveExtensionApiPath as checkResolveExtensionApiPath,
     type ResolvedExtensionApiPath,
-} from './extension-guards'
+} from '../../extensions/extension-guards'
 import {
     activeDrawer,
     activeModal,
@@ -88,7 +88,7 @@ import {
     promptOptionsProviders,
     registeredExtensionCommands,
     registeredTriggerProviders,
-} from './extension-registry'
+} from '../../extensions/extension-registry'
 export {
     activeDrawer,
     activeModal,
@@ -114,7 +114,7 @@ import {
     type HostEnvSnapshot,
     type HostPlatform,
     type HostStateSnapshot,
-} from './types'
+} from '../../extensions/types'
 
 const PRELOAD_SLOTS = new Set<ExtensionViewSlot>([
     'chat-dock',
@@ -682,7 +682,7 @@ export function createHostContext(
                 if (!isExtensionEvent(eventName)) {
                     throw new Error(`Extension "${extensionId}" cannot subscribe to non-extension event "${eventName}"`)
                 }
-                recordExtensionEventSubscription(extensionId, eventName)
+                const releaseSubscription = recordExtensionEventSubscription(extensionId, eventName)
                 const unsub = onExtensionEvent(
                     eventName,
                     (data, key) => {
@@ -690,7 +690,10 @@ export function createHostContext(
                     },
                     options,
                 )
-                return trackDisposer(unsub, true)
+                return trackDisposer(() => {
+                    releaseSubscription()
+                    unsub()
+                }, true)
             },
             onSessionChange: (fn) => {
                 if (scope.disposed) return () => {}
@@ -741,7 +744,7 @@ export function createHostContext(
             },
             navigate: (path) => {
                 if (scope.disposed) return
-                void router.push(path)
+                navigateTo(path)
             },
             attachToSession: (key) => {
                 if (scope.disposed) return
@@ -1692,9 +1695,9 @@ onServerMessage((msg: any) => {
         const evAgentId = typeof payload.agentId === 'string' && payload.agentId ? payload.agentId : undefined
         if (extId && action === 'uninstalled') {
             evictExtensionModuleCache(extId, { includeMemory: true })
-        }
-        if (extId && !evAgentId && (action === 'uninstalled' || action === 'updated' || action === 'disabled')) {
-            clearExtensionEventsForExtension(extId, { dropSubscriptions: action === 'uninstalled' })
+            if (!evAgentId) {
+                clearExtensionEventsForExtension(extId, { dropSubscriptions: true })
+            }
         }
         const cmdState = useCommandState()
         let manifestRefreshPromise: Promise<void> | null = null
@@ -1720,6 +1723,9 @@ onServerMessage((msg: any) => {
         void (async () => {
             if (manifestRefreshPromise) {
                 await manifestRefreshPromise
+            }
+            if (extId && !evAgentId && (action === 'disabled' || action === 'updated')) {
+                clearExtensionEventsForExtension(extId, { dropSubscriptions: false })
             }
             const sessionsState = useSessionsState()
             void sessionsState.loadSessions({ silent: true }).catch(() => {})

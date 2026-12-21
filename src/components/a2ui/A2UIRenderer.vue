@@ -5,7 +5,7 @@
  * 不包含任何业务逻辑，Action 事件向上冒泡由使用方处理
  */
 import { computed, provide, type Component as VueComponent } from 'vue'
-import type { A2UIComponent, Action } from './types'
+import type { A2UIComponent, Action } from '../../types/a2ui'
 import { A2UI_CONTEXT_KEY } from './context'
 import {
   resolveDynamicString,

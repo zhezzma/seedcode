@@ -147,18 +147,30 @@ test('useFileActions: 在终端中打开 i18n 双侧补齐', () => {
     assert.match(zh, /openInTerminal: '在终端中打开'/, 'zh must define openInTerminal')
 })
 
-test('capabilities: opener open-path 授权必须带 scope 条目（空 scope 运行时全拒）', () => {
-    const cap = read('src-tauri/capabilities/default.json')
+test('capabilities: opener open-path 授权必须带 scope 条目并限定桌面平台（空 scope 运行时全拒）', () => {
+    const cap = read('src-tauri/capabilities/desktop.json')
+    const defaultCap = read('src-tauri/capabilities/default.json')
     // open_path 运行时经 tauri::fs::Scope（glob 匹配）检查：裸 allow-open-path 无 scope 条目
     // → allow 集合为空 → is_allowed 恒 false → ForbiddenPath，功能完全不可用。
     // 必须显式给 path 条目。范围只能放宽到 **：workspaceDir 由用户绑定（任意盘符/目录），
     // 静态窄范围会打断功能；本地模式下 bundled agent 本就全权执行命令，无边际风险。
     // revealItemInDir 无需单列：opener:default 已含 allow-reveal-item-in-dir，
-    // 且该命令不做运行时 scope 检查。
+    // 且该命令不做运行时 scope 检查；opener:default 留在 default.json 供全平台 <a target="_blank"> 外链使用。
+    const parsed = JSON.parse(cap) as { platforms?: string[]; windows?: string[] }
+    assert.deepEqual(
+        parsed.platforms,
+        ['linux', 'macOS', 'windows'],
+        'desktop capability must scope platforms to linux/macOS/windows so mobile builds do not pull desktop plugins',
+    )
+    assert.deepEqual(parsed.windows, ['main'], 'desktop capability must target the main window')
     assert.match(
         cap,
         /"identifier": "opener:allow-open-path",\s*"allow": \[\s*\{\s*"path": "\*\*"\s*\}\s*\]/,
         'allow-open-path must carry a scope allow entry (path: **) or open_path is denied at runtime',
     )
-    assert.match(cap, /"opener:default"/, 'existing opener:default must be kept (covers revealItemInDir)')
+    assert.match(
+        defaultCap,
+        /"opener:default"/,
+        'default capability must keep opener:default (covers external links on all platforms and revealItemInDir)',
+    )
 })

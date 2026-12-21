@@ -4,7 +4,7 @@
  * 使用 DaisyUI tabs
  */
 import { computed, ref } from 'vue'
-import type { A2UIComponent } from './types'
+import type { A2UIComponent } from '../../types/a2ui'
 import { useA2UIContext } from './context'
 import A2UINode from './A2UINode.vue'
 

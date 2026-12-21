@@ -4,7 +4,7 @@
  * 渲染文本内容，支持 h1-h5/caption/body 变体
  */
 import { computed } from 'vue'
-import type { A2UIComponent } from './types'
+import type { A2UIComponent } from '../../types/a2ui'
 import { useA2UIContext } from './context'
 import MarkdownRenderer from '../chat/MarkdownRenderer.vue'
 

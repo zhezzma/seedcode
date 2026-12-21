@@ -54,9 +54,9 @@ test('isExtensionViewActive tracks manifest presence and hash version', () => {
 })
 
 test('extension-runtime, ExtensionViewHost, and bundle-cache enforce async resurrection and eviction guards', () => {
-    const runtimeSrc = readFileSync(resolve('src/extensions/extension-runtime.ts'), 'utf-8')
+    const runtimeSrc = readFileSync(resolve('src/composables/extensions/extension-runtime.ts'), 'utf-8')
     const hostSrc = readFileSync(resolve('src/components/extensions/ExtensionViewHost.vue'), 'utf-8')
-    const cacheSrc = readFileSync(resolve('src/extensions/bundle-cache.ts'), 'utf-8')
+    const cacheSrc = readFileSync(resolve('src/composables/extensions/bundle-cache.ts'), 'utf-8')
 
     assert.match(runtimeSrc, /seq !== manifestRequestSeq \|\| !isExtensionViewActive\(v\)/)
     assert.match(runtimeSrc, /invokeCreateActionView[\s\S]*await loadExtensionViewModule\(entry\)[\s\S]*if \(!isExtensionViewActive\(entry\)\) return/)
@@ -498,12 +498,12 @@ test('sanitizeExtensionSvg fails closed without DOMParser and strips active/exte
 })
 
 test('extsToClearAgentEffects clears agent effects while preserving global overlays', () => {
-    const runtimeSrc = readFileSync(resolve('src/extensions/extension-runtime.ts'), 'utf-8')
+    const runtimeSrc = readFileSync(resolve('src/composables/extensions/extension-runtime.ts'), 'utf-8')
     assert.match(runtimeSrc, /extsToClearAgentEffects[\s\S]*clearExtensionRegistrySideEffects\(extId,\s*\{\s*preserveGlobalOverlays:\s*true\s*\}/)
 })
 
 test('shared env/state fan-out watches run in detached effectScope(true) so subscriber teardown cannot kill global fan-out', () => {
-    const runtimeSrc = readFileSync(resolve('src/extensions/extension-runtime.ts'), 'utf-8')
+    const runtimeSrc = readFileSync(resolve('src/composables/extensions/extension-runtime.ts'), 'utf-8')
     assert.match(runtimeSrc, /function subscribeSharedEnvChange[\s\S]*const sharedEnvScope = effectScope\(true\)[\s\S]*sharedEnvScope\.run\([\s\S]*sharedEnvScope\.stop\(\)/)
     assert.match(runtimeSrc, /function subscribeSharedStateChange[\s\S]*const sharedStateScope = effectScope\(true\)[\s\S]*sharedStateScope\.run\([\s\S]*sharedStateScope\.stop\(\)/)
 })
@@ -613,7 +613,7 @@ test('verifyBundleContentHash enforces fail-closed byte-for-byte SHA-256 verific
 })
 
 test('extensions_ui_changed requires msg.payload and preserves memory cache when keepHashes is empty', () => {
-    const runtimeSrc = readFileSync(resolve('src/extensions/extension-runtime.ts'), 'utf-8')
+    const runtimeSrc = readFileSync(resolve('src/composables/extensions/extension-runtime.ts'), 'utf-8')
     assert.match(
         runtimeSrc,
         /msg\.event === 'extensions_ui_changed'[\s\S]*const payload = msg\.payload\s*if \(!payload \|\| typeof payload !== 'object'\) return[\s\S]*payload\.extensionId[\s\S]*payload\.action[\s\S]*payload\.agentId[\s\S]*evictExtensionModuleCache\(extId, \{ includeMemory: true \}\)[\s\S]*clearExtensionEventsForExtension\(/,

@@ -1,14 +1,13 @@
-import { reactive, shallowRef, computed, type ComputedRef } from 'vue'
+import { reactive, shallowRef, computed, markRaw, type ComputedRef } from 'vue'
 
 import { SessionRow, getSessionCapabilities, useSessionsState, registerSessionCacheEvictor } from './useSessionsState'
 import { apiGet, apiPost, apiDelete } from './api-client'
 import { startChatSSE, attachSessionSSE, startRetrySSE, startEditSSE, type ChatPromptBody, type SSEConnection, type SSEEventHandler } from './sse-client'
 import { AgentInfo, useAgentsState } from './useAgentsState'
-import { applyAttachMessageState, getLastMessageEntryId, markActiveStreamBlock, markContentIndex, markLiveStreamBlock, replayPartialBlocks, remountLocalReceipts, shouldAttachSession, type LocalReceipt } from '../utils/chat-attach'
+import { applyAttachMessageState, getLastMessageEntryId, markActiveStreamBlock, markContentIndex, markLiveStreamBlock, replayPartialBlocks, remountLocalReceipts, shouldAttachSession } from '../utils/chat-attach'
 import {
     buildPromptAttachmentRefs,
     buildPromptImageBlocks,
-    type PromptImageBlock,
 } from '../utils/prompt-images'
 import {
     buildAttachmentMarkerLine,
@@ -18,7 +17,6 @@ import {
 } from '../utils/attachment-markers'
 import { blocksTextSignature, hasAssistantTextContent, hasAssistantToolCalls, solidifyAssistantContent } from '../utils/chat-solidify'
 import { findToolBlockInMessages } from '../utils/tool-event-target'
-import { type KnownApi } from './useModelsState'
 import { useToast } from './useToast'
 import { clearSurfacesExceptPrefix } from './useA2UISurfaces'
 import { createRuntimeId } from '../utils/runtime-id.ts'
@@ -32,87 +30,22 @@ import {
     consumeInFlightSend,
     extractUserImageCount,
     extractUserText,
-    type PendingItem,
-    type PendingSendMode,
     type ServerQueueEntry,
 } from '../utils/pending-queue'
-import router from '../router'
+import { navigateTo } from '../utils/navigation-bridge'
+import type {
+    ChatAttachment,
+    ChatMessage,
+    ChatSessionData,
+    LiveToolPatch,
+    LocalReceipt,
+    PendingItem,
+    PendingSendMode,
+    PromptImageBlock,
+    SessionTreeEntry,
+} from '../types/chat'
 
 // ==================== Types ====================
-export interface ChatMessage {
-    id?: string
-    role: 'user' | 'assistant' | 'system' | 'toolResult'
-    sender?: { key?: string; name: string; avatar?: string }
-    content: any
-    timestamp?: number
-    model?: string
-    provider?: string
-    api?: KnownApi | (string & {})
-    stopReason?: string
-    errorMessage?: string
-    toolCallId?: string
-    isError?: boolean
-    details?: any
-    entryId?: string
-    parentEntryId?: string | null
-    toolName?: string // 历史 /messages 与流式 tool_execution_end 的 toolResult 均携带（tasklist 提取器两条路径都依赖）
-    /** pi 消息通用字段：display=false 面向模型（扩展注入的隐性提醒等），不进用户聊天记录 */
-    display?: boolean
-    /** 展示类 custom（面板/图片卡/命令回执）：服务端 /messages 投影与 SSE live
-     *  统一为 type==='custom_message' + role==='assistant' + customType ——
-     *  展示层按 customType 决定并入前一条 assistant 气泡或独立成泡 */
-    type?: string
-    customType?: string
-}
-
-export interface ChatAttachment {
-    id: string
-    name: string
-    mimeType: string
-    size: number
-    url?: string
-    path?: string
-    previewUrl?: string
-    pendingFile?: File
-    uploading?: boolean
-}
-
-export interface LiveToolPatch {
-    arguments?: any
-    toolResult?: any
-    toolDetails?: any
-    toolState?: 'calling' | 'success' | 'error'
-    toolError?: string
-}
-
-export interface ChatSessionData {
-    chatMessages: ChatMessage[]
-    /** 仅在 SSE 活跃期存活的历史工具卡增量补丁（避免高频 tool_execution_update 原地改写 chatMessages 击穿 settledResult） */
-    liveToolPatches: Record<string, LiveToolPatch>
-    /** busy 期间 steer/follow-up 的排队队列（服务端权威，快照整体替换） */
-    pendingQueue: PendingItem[]
-    /** 队列快照版本号：applyQueueSnapshot 乱序防护门禁 */
-    queueRev?: number
-    /** 当前 run 的在途本地发送文本（sendMessage / retry / edit 启动时登记）：user 回显与
-     * 排队条目同文本或本机发送回显到达时凭此跳过回显处理（乐观气泡/乐观分支已覆盖，
-     * 避免重复 append 第二个气泡）。随 run 生命周期在 resetStreamState 兑底清零 */
-    inFlightSendTexts?: string[]
-    /** 会话内本地回执（!! bash-receipt：服务端不存档）：chatMessages 被服务端
-     * 权威数据整体替换后由 remountLocalReceipts 重挂（见 utils/chat-attach.ts） */
-    localReceipts?: LocalReceipt[]
-    // Branch navigation uses a flat entry list, not a nested tree payload.
-    sessionTree: SessionTreeEntry[] | null
-    /** 已确认不支持 branching 或显式拉取过仍无树（防止空闲缓存切回对 sessionTree === null 反复重打 /entries） */
-    sessionTreeUnavailable?: boolean
-    sessionLeafId: string | null
-    chatStream: any[] | null
-    chatSending: boolean
-    chatRunId: string | null
-    chatLoading: boolean
-    /** 上下文压缩进行中（compaction_start/end 事件驱动；手动 /compact、阈值自动压缩、
-     * 扩展触发的在线压缩均适用）。瞬态：随 resetStreamState 兑底清零防断连残留 */
-    compacting?: boolean
-}
 
 export interface ChatState {
     sessionKey: string
@@ -137,6 +70,12 @@ const state = reactive<ChatState>({
 
 function generateUUID(): string {
     return createRuntimeId('chat')
+}
+
+/** 标记大载荷对象（toolResult / toolDetails / arguments）为非响应式原始值，
+ *  避免写入 chatStream / liveToolPatches 后被 Vue 深层 Proxy 递归包裹。 */
+function markRawPayload<T>(value: T): T {
+    return value !== null && typeof value === 'object' ? markRaw(value as object) as T : value
 }
 
 // ── 高频 text_delta / thinking_delta 单帧 rAF 合帧缓冲 ────────────────────────
@@ -823,7 +762,7 @@ const handleCommandDelta = (data: any, targetKey: string) => {
                 sessionsState.loadSessions()
                 // 仅通过路由跳转：由 HomeView 路由 watcher 统一执行 setSessionKey + 草稿/agent/命令刷新
                 // （前置 setSessionKey 会触发 watcher `chatState.sessionKey === sessionkey` 早退而跳过它们）
-                router.push({ name: 'chat', params: { sessionkey: newSessionId } })
+                navigateTo({ name: 'chat', params: { sessionkey: newSessionId } })
             }
             break
         }
@@ -1031,7 +970,7 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
                 id: data.toolCallId,
                 name: data.toolName,
                 toolState: 'calling',
-                arguments: data.args
+                arguments: markRawPayload(data.args)
             }
             stream.push(toolBlock)
             // 思考结束于工具调用开始：活跃权转移到工具卡（非 thinking 块，无三点消费方）
@@ -1063,7 +1002,7 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
                             const patchId = toolCallItem.id || data.toolCallId
                             const patches = sessionData.liveToolPatches || (sessionData.liveToolPatches = {})
                             if (!patches[patchId]) {
-                                patches[patchId] = { arguments: toolCallItem.arguments }
+                                patches[patchId] = { arguments: markRawPayload(toolCallItem.arguments) }
                             }
                             return patches[patchId]
                         })()
@@ -1074,16 +1013,16 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
                         if (typeof data.args === 'string') {
                             target.arguments = (target.arguments || '') + data.args
                         } else {
-                            target.arguments = { ...target.arguments, ...data.args }
+                            target.arguments = markRawPayload({ ...target.arguments, ...data.args })
                         }
                     }
 
                     // Update partial result (e.g. streaming output)
                     if (data.partialResult) {
-                        target.toolResult = data.partialResult.content
+                        target.toolResult = markRawPayload(data.partialResult.content)
                         // 存储 details（subagent 工具的进度数据）
                         if (data.partialResult.details) {
-                            target.toolDetails = data.partialResult.details
+                            target.toolDetails = markRawPayload(data.partialResult.details)
                         }
                     }
                 }
@@ -1110,23 +1049,23 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
                 if (patchId && sessionData.liveToolPatches && patchId in sessionData.liveToolPatches) {
                     const prevPatch = sessionData.liveToolPatches[patchId]
                     if (prevPatch?.arguments !== undefined) {
-                        toolCallItem.arguments = prevPatch.arguments
+                        toolCallItem.arguments = markRawPayload(prevPatch.arguments)
                     }
                     if (!data.result?.details && prevPatch?.toolDetails !== undefined) {
-                        toolCallItem.toolDetails = prevPatch.toolDetails
+                        toolCallItem.toolDetails = markRawPayload(prevPatch.toolDetails)
                     }
                     delete sessionData.liveToolPatches[patchId]
                 }
                 // Update final result and status（对齐 useChatMessages.ts toolResult 错误口径）
                 const isDetailError = !data.isError && data.result?.details?.status === 'error'
-                toolCallItem.toolResult = data.result?.content
+                toolCallItem.toolResult = markRawPayload(data.result?.content)
                 toolCallItem.toolError = data.isError
                     ? (typeof data.result?.content === 'string' ? data.result.content : JSON.stringify(data.result?.content))
                     : (isDetailError ? (data.result?.details?.error || 'Unknown error') : undefined)
                 toolCallItem.toolState = (data.isError || isDetailError) ? 'error' : 'success'
                 // 保存 details（最终结果详情）
                 if (data.result?.details) {
-                    toolCallItem.toolDetails = data.result.details
+                    toolCallItem.toolDetails = markRawPayload(data.result.details)
                 }
                 if (origHistoryBlock) {
                     replaceHistoryToolBlock(sessionData, origHistoryBlock, toolCallItem)
@@ -1819,7 +1758,7 @@ const forkFromEntry = async (entryId: string, sessionKey?: string) => {
         const sessionsState = useSessionsState()
         sessionsState.loadSessions()
         // 仅通过路由跳转：由 HomeView 路由 watcher 统一执行 setSessionKey + 草稿/agent/命令刷新
-        router.push({ name: 'chat', params: { sessionkey: newSessionId } })
+        navigateTo({ name: 'chat', params: { sessionkey: newSessionId } })
     } catch (err: any) {
         console.error('[useChatState] forkFromEntry failed:', err)
         // 404/409 在 api-client 的 SILENT_CODES 中不弹全局 toast，这里显式提示，避免按钮静默失败
@@ -1836,15 +1775,6 @@ const forkFromEntry = async (entryId: string, sessionKey?: string) => {
 const isForkingEntry = (entryId: string, sessionKey?: string): boolean => {
     const targetKey = sessionKey || state.sessionKey
     return !!targetKey && forkInFlight.has(`${targetKey}:${entryId}`)
-}
-
-export interface SessionTreeEntry {
-    id: string
-    parentId: string | null
-    type: string
-    role?: string
-    timestamp?: string
-    preview?: string
 }
 
 /**

@@ -216,11 +216,18 @@ test('菜单项按 enabled/state 门控（禁用不显示连接/授权，未连�
     assert.match(view, /v-if="item\.state === 'connected' && item\.capabilities\?\.prompts"/, 'prompts need connection')
 })
 
-test('编辑弹窗 PC 端加宽，回调端口/超时各占 1/2', () => {
+test('编辑弹窗 PC 端加宽，回调端口/超时与高级参数均走等分网格防溢出', () => {
     // 弹窗移动端维持 max-w-lg，sm+ 加宽到 2xl
     assert.match(view, /mcp-editor"[\s\S]*?modal-box w-full max-w-lg sm:max-w-2xl/)
-    // 回调端口不再固定 w-40，与回调超时同为 flex-1 各占一半
-    assert.match(view, /<div class="form-control w-full sm:flex-1">\s*\n\s*<label class="label"><span class="label-text">\{\{ t\('mcp\.form\.callbackPort'\)/)
+    // 表单滚动容器全局放开 DaisyUI .label 自动换行并禁止横向撑破
+    assert.match(view, /max-h-\[70vh\] overflow-y-auto overflow-x-hidden px-1 \[&_\.label\]:whitespace-normal/)
+    // 回调端口不再固定 w-40，走 sm:grid-cols-2 + min-w-0 各占一半不撑破
+    assert.match(view, /<div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">\s*\n\s*<div class="form-control w-full min-w-0">\s*\n\s*<label class="label"><span class="label-text">\{\{ t\('mcp\.form\.callbackPort'\)/)
+    // 继承服务端环境变量：提示独立成行换行，不与开关同行挤爆宽度
+    assert.match(view, /data-testid="mcp-form-inherit-env"[\s\S]*?<\/label>\s*\n\s*<label class="label pt-0">\s*\n\s*<span class="label-text-alt opacity-50 leading-4 break-words">\{\{ t\('mcp\.form\.inheritEnvHint'\)/)
+    // 高级参数卡片 min-w-0 overflow-hidden，内部双列使用 sm:grid-cols-2 + min-w-0
+    assert.match(view, /<details class="rounded-lg border border-base-300 p-3 min-w-0 overflow-hidden" data-testid="mcp-form-advanced">/)
+    assert.match(view, /data-testid="mcp-form-advanced"[\s\S]*?<div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">\s*\n\s*<div class="form-control w-full min-w-0">/)
 })
 
 test('启停切换后单点轮询收敛（不冗余全量拉表；未收敛或跳过刷新时条件起表跟进）', () => {

@@ -18,8 +18,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
-tauri-plugin-opener = "2"
+tauri = { version = "2" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
@@ -40,8 +39,9 @@ tauri-plugin-sharekit = "0.4.0-rc.7" # crates.io 0.4 线仅预发布，裸 "0.4"
 # 分享文件落盘命令用：base64 解码（与 tauri 依赖树同版本，零额外编译成本）
 base64 = "0.22"
 tauri-plugin-log = "2"
-tauri-plugin-dialog = "2"
 log = "0.4"
+# 外链拉起系统浏览器（全平台含 Android 的 <a target="_blank"> 均依赖 opener 插件）
+tauri-plugin-opener = "2"
 
 
 # WebSocket 使用 native-tls (在 Windows/Linux 上使用系统 SSL，Android 上我们需要手动编译 OpenSSL)
@@ -52,6 +52,9 @@ tauri-plugin-websocket = { version = "2", default-features = false, features = [
 # lib.rs 的 write_clipboard_text / write_clipboard_image（前端封装见 src/utils/clipboard.ts）。
 # 仅桌面平台依赖（arboard 不支持移动端 target，lib.rs 中引用也已用 cfg(desktop) 隔离）。
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+# 托盘图标与系统文件夹选择器仅桌面端使用，移出移动端依赖面
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-dialog = "2"
 arboard = "3"
 # seedui:// 协议 handler 路径 percent 解码（仅桌面构建编译，web-static.ts 对齐）
 percent-encoding = "2"

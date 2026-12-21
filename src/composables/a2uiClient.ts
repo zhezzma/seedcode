@@ -7,10 +7,7 @@
  */
 
 import { apiPost } from './api-client'
-import { A2UI_VERSION, type CallRendererFunctionMessage } from '../components/a2ui/types'
-
-// 纯谓词（版本硬切 / catalog 解析）实现在零依赖的 types.ts，便于 node 原生测试
-export { isSupportedA2uiMessage, isSurfaceCatalogAllowed, isComponentCatalogAllowed } from '../components/a2ui/types'
+import { A2UI_VERSION, type CallRendererFunctionMessage } from '../types/a2ui'
 
 /** renderer→agent 上行端点（seedagent 核心路由） */
 const A2UI_EVENTS_ENDPOINT = '/api/a2ui/events'

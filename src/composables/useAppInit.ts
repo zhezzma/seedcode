@@ -9,7 +9,7 @@ import { connectServer, disconnectNotifyServer } from './notify-server-connectio
 import { ensureLocalServerLoaded, waitForLocalServerReady, isLocalServerBootFailed, effectiveGatewayMode } from './local-server'
 import { useCommandState } from './useCommandState'
 import { isNewSession } from '../utils/route-helpers'
-import { hydrateExtensionUiManifestFromCache, refreshExtensionUiManifest, resetExtensionUiManifestState } from '../extensions/extension-runtime'
+import { hydrateExtensionUiManifestFromCache, refreshExtensionUiManifest, resetExtensionUiManifestState } from './extensions/extension-runtime'
 import { effectScope, watch, type EffectScope } from 'vue'
 
 let initPromise: Promise<void> | null = null

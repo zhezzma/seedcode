@@ -10,10 +10,11 @@
  * （本会话关压缩/调保留窗口）不需要它；与 agent 级 UI（AgentOverview）口径一致。
  * 打开时 GET 回显；保存 POST，服务端 400 校验文案直接 toast（宁拒不吞同源）。
  */
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useToast } from '../../composables/useToast'
 import { apiGet, apiPost } from '../../composables/api-client'
+import { hasOpenNativeDialog } from '../../extensions/host-capabilities'
 
 /** 服务端 CompactionSettings 的 UI 暴露子集（pi-durable 1.5.1；modelOverrides 首版不进 UI）。 */
 interface SessionCompaction {
@@ -88,6 +89,33 @@ watch([() => props.open, () => props.sessionId], async ([open], [prevOpen]) => {
     }
 })
 
+const onKeydown = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || hasOpenNativeDialog()) return
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    emit('close')
+}
+
+let escBound = false
+const syncEscListener = (active: boolean) => {
+    if (typeof document === 'undefined') return
+    if (active && !escBound) {
+        document.addEventListener('keydown', onKeydown)
+        escBound = true
+    } else if (!active && escBound) {
+        document.removeEventListener('keydown', onKeydown)
+        escBound = false
+    }
+}
+
+watch(() => props.open, (open) => {
+    syncEscListener(open)
+}, { immediate: true })
+
+onBeforeUnmount(() => {
+    syncEscListener(false)
+})
+
 async function save() {
     if (saving.value || hasInvalid()) return
     saving.value = true
@@ -111,74 +139,74 @@ async function save() {
 </script>
 
 <template>
-    <div :class="{ 'modal modal-open': open, modal: !open }" @keydown.esc.prevent="emit('close')">
-        <div class="modal-box w-11/12 max-w-md">
-            <h3 class="font-bold text-lg mb-1">{{ t('chat.compaction.title') }}</h3>
-            <p class="text-sm text-base-content/70 mb-4">{{ t('chat.compaction.desc') }}</p>
+    <Teleport to="body">
+        <div v-if="open" class="modal modal-open">
+            <div class="modal-box w-11/12 max-w-md">
+                <h3 class="font-bold text-lg mb-1">{{ t('chat.compaction.title') }}</h3>
+                <p class="text-sm text-base-content/70 mb-4">{{ t('chat.compaction.desc') }}</p>
 
-            <div v-if="loading" class="text-sm opacity-60 py-4">{{ t('common.loading') }}…</div>
-            <template v-else>
-                <!-- 模式选择：跟随智能体 / 本会话覆盖 -->
-                <div class="flex flex-col gap-2 mb-4">
-                    <label class="label cursor-pointer justify-start gap-3 rounded-lg border px-3 py-2"
-                        :class="mode === 'follow' ? 'border-primary/40 bg-primary/5' : 'border-base-300'">
-                        <input type="radio" v-model="mode" value="follow" class="radio radio-primary radio-sm" />
-                        <span>
-                            <span class="label-text font-medium">{{ t('chat.compaction.followAgent') }}</span>
-                            <span class="block text-xs text-base-content/60">{{ t('chat.compaction.followAgentHint') }}</span>
-                        </span>
-                    </label>
-                    <label class="label cursor-pointer justify-start gap-3 rounded-lg border px-3 py-2"
-                        :class="mode === 'override' ? 'border-primary/40 bg-primary/5' : 'border-base-300'">
-                        <input type="radio" v-model="mode" value="override" class="radio radio-primary radio-sm" />
-                        <span>
-                            <span class="label-text font-medium">{{ t('chat.compaction.override') }}</span>
-                            <span class="block text-xs text-base-content/60">{{ t('chat.compaction.overrideHint') }}</span>
-                        </span>
-                    </label>
-                </div>
-
-                <template v-if="mode === 'override'">
-                    <div class="form-control w-full mb-3">
-                        <label class="label cursor-pointer justify-start gap-4">
-                            <input type="checkbox" v-model="enabled" class="toggle toggle-primary" />
-                            <span class="label-text">{{ t('chat.compaction.enabled') }}</span>
+                <div v-if="loading" class="text-sm opacity-60 py-4">{{ t('common.loading') }}…</div>
+                <template v-else>
+                    <!-- 模式选择：跟随智能体 / 本会话覆盖 -->
+                    <div class="flex flex-col gap-2 mb-4">
+                        <label class="label cursor-pointer justify-start gap-3 rounded-lg border px-3 py-2"
+                            :class="mode === 'follow' ? 'border-primary/40 bg-primary/5' : 'border-base-300'">
+                            <input type="radio" v-model="mode" value="follow" class="radio radio-primary radio-sm" />
+                            <span>
+                                <span class="label-text font-medium">{{ t('chat.compaction.followAgent') }}</span>
+                                <span class="block text-xs text-base-content/60">{{ t('chat.compaction.followAgentHint') }}</span>
+                            </span>
+                        </label>
+                        <label class="label cursor-pointer justify-start gap-3 rounded-lg border px-3 py-2"
+                            :class="mode === 'override' ? 'border-primary/40 bg-primary/5' : 'border-base-300'">
+                            <input type="radio" v-model="mode" value="override" class="radio radio-primary radio-sm" />
+                            <span>
+                                <span class="label-text font-medium">{{ t('chat.compaction.override') }}</span>
+                                <span class="block text-xs text-base-content/60">{{ t('chat.compaction.overrideHint') }}</span>
+                            </span>
                         </label>
                     </div>
 
-                    <div class="grid grid-cols-1 gap-3">
-                        <div class="form-control w-full">
-                            <label class="label"><span class="label-text">{{ t('chat.compaction.reserveTokens') }}</span></label>
-                            <input type="number" min="0" step="1" v-model.number="reserveTokens"
-                                class="input input-bordered w-full" :class="{ 'input-error': tokenInvalid(reserveTokens) }"
-                                :placeholder="t('chat.compaction.tokenPlaceholder')" />
+                    <template v-if="mode === 'override'">
+                        <div class="form-control w-full mb-3">
+                            <label class="label cursor-pointer justify-start gap-4">
+                                <input type="checkbox" v-model="enabled" class="toggle toggle-primary" />
+                                <span class="label-text">{{ t('chat.compaction.enabled') }}</span>
+                            </label>
                         </div>
-                        <div class="form-control w-full">
-                            <label class="label"><span class="label-text">{{ t('chat.compaction.keepRecentTokens') }}</span></label>
-                            <input type="number" min="0" step="1" v-model.number="keepRecentTokens"
-                                class="input input-bordered w-full" :class="{ 'input-error': tokenInvalid(keepRecentTokens) }"
-                                :placeholder="t('chat.compaction.tokenPlaceholder')" />
+
+                        <div class="grid grid-cols-1 gap-3">
+                            <div class="form-control w-full">
+                                <label class="label"><span class="label-text">{{ t('chat.compaction.reserveTokens') }}</span></label>
+                                <input type="number" min="0" step="1" v-model.number="reserveTokens"
+                                    class="input input-bordered w-full" :class="{ 'input-error': tokenInvalid(reserveTokens) }"
+                                    :placeholder="t('chat.compaction.tokenPlaceholder')" />
+                            </div>
+                            <div class="form-control w-full">
+                                <label class="label"><span class="label-text">{{ t('chat.compaction.keepRecentTokens') }}</span></label>
+                                <input type="number" min="0" step="1" v-model.number="keepRecentTokens"
+                                    class="input input-bordered w-full" :class="{ 'input-error': tokenInvalid(keepRecentTokens) }"
+                                    :placeholder="t('chat.compaction.tokenPlaceholder')" />
+                            </div>
+                            <div class="form-control w-full">
+                                <label class="label"><span class="label-text">{{ t('chat.compaction.backgroundTokens') }}</span></label>
+                                <input type="number" min="0" step="1" v-model.number="backgroundTokens"
+                                    class="input input-bordered w-full" :class="{ 'input-error': tokenInvalid(backgroundTokens) }"
+                                    :placeholder="t('chat.compaction.tokenPlaceholder')" />
+                                <span class="label-text-alt text-base-content/60 mt-1">{{ t('chat.compaction.backgroundHint') }}</span>
+                            </div>
                         </div>
-                        <div class="form-control w-full">
-                            <label class="label"><span class="label-text">{{ t('chat.compaction.backgroundTokens') }}</span></label>
-                            <input type="number" min="0" step="1" v-model.number="backgroundTokens"
-                                class="input input-bordered w-full" :class="{ 'input-error': tokenInvalid(backgroundTokens) }"
-                                :placeholder="t('chat.compaction.tokenPlaceholder')" />
-                            <span class="label-text-alt text-base-content/60 mt-1">{{ t('chat.compaction.backgroundHint') }}</span>
-                        </div>
+                    </template>
+
+                    <div class="modal-action mt-6">
+                        <button class="btn btn-ghost" @click="emit('close')">{{ t('common.cancel') }}</button>
+                        <button class="btn btn-primary px-8" :disabled="saving || hasInvalid()" @click="save">
+                            {{ saving ? t('common.saving') : t('common.save') }}
+                        </button>
                     </div>
                 </template>
-
-                <div class="modal-action mt-6">
-                    <button class="btn btn-ghost" @click="emit('close')">{{ t('common.cancel') }}</button>
-                    <button class="btn btn-primary px-8" :disabled="saving || hasInvalid()" @click="save">
-                        {{ saving ? t('common.saving') : t('common.save') }}
-                    </button>
-                </div>
-            </template>
+            </div>
+            <div class="modal-backdrop" @click="emit('close')"></div>
         </div>
-        <form method="dialog" class="modal-backdrop" @click="emit('close')">
-            <button>close</button>
-        </form>
-    </div>
+    </Teleport>
 </template>

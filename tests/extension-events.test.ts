@@ -106,7 +106,7 @@ test('E-04: onExtensionEvent filters replay by sessionKey, caps outer latestEven
         o64()
 
         // ctx.events.on forwards options to onExtensionEvent
-        const runtimeSrc = readFileSync(resolve('src/extensions/extension-runtime.ts'), 'utf-8')
+        const runtimeSrc = readFileSync(resolve('src/composables/extensions/extension-runtime.ts'), 'utf-8')
         assert.match(runtimeSrc, /events:\s*\{\s*on:\s*\(eventName, fn, options\)[\s\S]*onExtensionEvent\(\s*eventName,[\s\S]*options,\s*\)/)
 
         // Symbol-keyed global cache never collides with a literal "__global__" sessionKey

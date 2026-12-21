@@ -12,9 +12,16 @@ import { useWorkspaceTree } from './useWorkspaceTree'
 import { useWorkspaceGit } from './useWorkspaceGit'
 import { useAgentFiles } from './useAgentFiles'
 import { useWorkspaceViewer } from './useWorkspaceViewer'
-import { clearWorkspacePathCaches } from '../utils/open-workspace-path'
+import { clearWorkspacePathCaches } from './open-workspace-path'
 
 const REFRESH_CONCURRENCY = 6
+
+// isRefreshing 仅作 UI 状态（移动端 🔄 转圈）：模块级共享，确保面板菜单 / Files 空白区 / 文件行菜单
+// 任一入口触发刷新时均同步反映到 spinner；不去重、不拦截 ——
+// 连点即连发，并发安全由各 store 的 seq「后发者胜」保证（旧响应丢弃）；
+// 引用计数保证并发两次 refreshAll 时先结束者不提前把 spinner 复位。
+let inFlightCount = 0
+const isRefreshing = ref(false)
 
 /**
  * 改绑工作区后的共享清理入口（供 AgentOverview 等调用方复用）：
@@ -67,17 +74,6 @@ async function runWithConcurrency<T>(
 }
 
 export function useWorkspaceRefresh() {
-    const panel = useWorkspacePanel()
-    const tree = useWorkspaceTree()
-    const git = useWorkspaceGit()
-    const agentFiles = useAgentFiles()
-
-    // isRefreshing 仅作 UI 状态（移动端 🔄 转圈）：不去重、不拦截 ——
-    // 连点即连发，并发安全由各 store 的 seq「后发者胜」保证（旧响应丢弃）；
-    // 引用计数保证并发两次 refreshAll 时先结束者不提前把 spinner 复位。
-    let inFlightCount = 0
-    const isRefreshing = ref(false)
-
     /**
      * 全量刷新。spec §6.4:
      * - Files tab 下：保留 expanded 路径，采用 SWR（force 重拉）原地更新已展开目录并清理已折叠缓存，
@@ -89,6 +85,11 @@ export function useWorkspaceRefresh() {
      *                       （loadPath 自带归属守护兜底，这里只是提前止损）
      */
     async function refreshAll(agentId: string, getLiveAgentId?: () => string) {
+        // 按需获取 panel（兼容测试中跨 setActivePinia 生命周期）与各 workspace store
+        const panel = useWorkspacePanel()
+        const tree = useWorkspaceTree()
+        const git = useWorkspaceGit()
+        const agentFiles = useAgentFiles()
         const activeTab = panel.activeTab.value
         if (activeTab !== 'files' && activeTab !== 'git') return
         inFlightCount++

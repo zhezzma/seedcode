@@ -1,15 +1,9 @@
 import { ref } from 'vue'
 import { useUiSettingsStore } from '../stores/setting'
 import { isTauri as detectTauri } from '../utils/environment.ts'
-import { connectBrowserWs, disconnectBrowserWs, getWsUrl } from './notify-client'
+import { connectBrowserWs, disconnectBrowserWs, getWsUrl, type WsMessage } from './notify-client'
 
 // ==================== Types ====================
-
-export interface WsMessage {
-    type: string
-    event?: string
-    payload: any
-}
 
 type MessageHandler = (msg: WsMessage) => void
 
@@ -28,6 +22,9 @@ let tauriUnlisteners: (() => void)[] = []
 let tauriConnSeq = 0
 let authFailedKey: string | null = null
 let manuallyDisconnected = false
+const BROWSER_WS_CONNECTING_TIMEOUT_MS = 15_000
+/** 浏览器 WS 建连启动时间戳（0 表示非建连中），防止 checkConnection 误杀在途套接字，超时则破除黑洞假死 */
+let browserWsConnectingSince = 0
 
 
 // ==================== Public API ====================
@@ -59,6 +56,7 @@ export function connectServer() {
 export async function disconnectNotifyServer() {
     manuallyDisconnected = true
     authFailedKey = null
+    browserWsConnectingSince = 0
     isConnected.value = false
     if (isTauri) {
         const seq = ++tauriConnSeq
@@ -93,7 +91,11 @@ export function checkConnection() {
         return
     }
 
-    if (isConnected.value) {
+    const isBrowserWsConnecting =
+        browserWsConnectingSince > 0 &&
+        now >= browserWsConnectingSince &&
+        now - browserWsConnectingSince < BROWSER_WS_CONNECTING_TIMEOUT_MS
+    if (isConnected.value || isBrowserWsConnecting) {
         return
     }
     if (authFailedKey !== null && authFailedKey === getAuthKey()) {
@@ -138,6 +140,7 @@ async function checkTauriConnection() {
 
 function dispatchMessage(msg: WsMessage) {
     if (msg.type === 'event' && msg.event === 'hello_ok') {
+        browserWsConnectingSince = 0
         isConnected.value = true
         // Fall through to notify other listeners (e.g. for logging)
     }
@@ -155,17 +158,22 @@ function dispatchMessage(msg: WsMessage) {
 
 function initBrowserConnection() {
     const connAuthKey = getAuthKey()
+    browserWsConnectingSince = 0
     connectBrowserWs((msg) => {
         dispatchMessage(msg)
     }, (connected) => {
         if (connected) {
             authFailedKey = null
         } else {
+            browserWsConnectingSince = 0
             isConnected.value = false
         }
     }, () => {
+        browserWsConnectingSince = 0
         isConnected.value = false
         authFailedKey = connAuthKey
+    }, () => {
+        browserWsConnectingSince = Date.now()
     })
 }
 

@@ -1,4 +1,4 @@
-import type { DisplayBlock } from '../composables/useChatMessages'
+import type { DisplayBlock } from '../types/chat.ts'
 
 export interface RenderableMessageLike {
     role: 'user' | 'assistant' | 'system' | 'toolResult'

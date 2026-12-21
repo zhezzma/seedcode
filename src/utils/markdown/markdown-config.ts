@@ -11,6 +11,43 @@ const katexPlugin = typeof mk === 'function'
     ? mk
     : (mk as unknown as { default: typeof mk }).default
 
+const MAX_HIGHLIGHT_CACHE_ENTRIES = 256
+const MAX_HIGHLIGHT_CACHE_CHARS = 2 * 1024 * 1024
+const highlightCache = new Map<string, string>()
+let highlightCacheChars = 0
+
+/** 代码高亮有界 LRU 包装：流式输出前序代码块与虚拟列表重挂载命中 O(1)，避免重复跑 highlight.js */
+function wrapHighlightWithLru(
+    baseHighlight: NonNullable<MarkdownIt['options']['highlight']>,
+): NonNullable<MarkdownIt['options']['highlight']> {
+    return (code: string, lang: string, attrs: string): string => {
+        const key = `${lang}\0${code}`
+        const cached = highlightCache.get(key)
+        if (cached !== undefined) {
+            highlightCache.delete(key)
+            highlightCache.set(key, cached)
+            return cached
+        }
+        const highlighted = baseHighlight(code, lang, attrs)
+        const entryChars = key.length + highlighted.length
+        // 单块超预算不写入缓存，防止单条大块代码挤空整个 LRU
+        if (entryChars <= MAX_HIGHLIGHT_CACHE_CHARS / 4) {
+            highlightCache.set(key, highlighted)
+            highlightCacheChars += entryChars
+            while (
+                highlightCache.size > MAX_HIGHLIGHT_CACHE_ENTRIES ||
+                highlightCacheChars > MAX_HIGHLIGHT_CACHE_CHARS
+            ) {
+                const oldest = highlightCache.entries().next().value
+                if (!oldest) break
+                highlightCache.delete(oldest[0])
+                highlightCacheChars -= oldest[0].length + oldest[1].length
+            }
+        }
+        return highlighted
+    }
+}
+
 
 
 export interface MarkdownConfigOptions {
@@ -30,6 +67,9 @@ export function createMarkdownItInstance(options: MarkdownConfigOptions = {}): M
         onFullscreen: options.onFullscreen,
     })
     md.use(mdhljs, { hljs, auto: false, ignoreIllegals: true })
+    if (md.options.highlight) {
+        md.options.highlight = wrapHighlightWithLru(md.options.highlight)
+    }
     md.use(mila, { attrs: { target: '_blank', rel: 'noopener' } })
     md.use(katexPlugin, { throwOnError: false, errorColor: " #cc0000", enableBareBlocks: true, enableMathBlockInHtml: false, enableMathInlineInHtml: false, enableFencedBlocks: true });
     md.use(markdownItMermaid)

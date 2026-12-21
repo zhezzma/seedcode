@@ -684,7 +684,7 @@ pub fn run() {
         show_main_window(app);
     }));
 
-    builder
+    let builder = builder
         .plugin(
             tauri_plugin_log::Builder::new()
                 .level(tauri_plugin_log::log::LevelFilter::Info)
@@ -692,11 +692,16 @@ pub fn run() {
                 .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(2))
                 .build(),
         )
-        .plugin(tauri_plugin_websocket::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_websocket::init())
         .plugin(tauri_plugin_notifications::init())
-        .plugin(tauri_plugin_sharekit::init())
-        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_sharekit::init());
+
+    // 原生文件夹选择器仅桌面端编译与注册，避免拖入移动端包体与权限面
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_dialog::init());
+
+    builder
         .setup(|app| {
             // 便携版/dev 无安装器：启动时自愈 Windows Toast 身份与激活链路——
             // ① 开始菜单 AUMID 快捷方式（否则系统通知被 Windows 静默拒绝）；

@@ -452,7 +452,7 @@ test('monaco-languages & monaco-setup: 导出 resolveLanguageId（代码块语�
 })
 
 test('markdown: 代码块全屏读取 fence 语言并透传给 openText', () => {
-    const src = read('src/utils/markdown/markdown.ts')
+    const src = read('src/composables/markdown.ts')
     // 必须从代码块头部 .code-language 取语言（否则全屏丢失高亮）
     assert.match(src, /code-language/, 'onFullscreen must read the language from the .code-language span')
     // 仍走统一的 openText（现在带语言参数）

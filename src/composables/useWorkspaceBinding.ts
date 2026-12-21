@@ -1,5 +1,6 @@
 import { computed, getCurrentScope, onScopeDispose, ref } from "vue";
 import { ApiError, apiGet } from "./api-client";
+import type { WorkspacePathError } from "../utils/workspace-binding";
 
 export interface WorkspaceResolvePayload {
     resolved: { path: string; basename: string; isGit: boolean };
@@ -10,14 +11,6 @@ export interface WorkspaceResolvePayload {
     boundAgents: Array<{ id: string; name: string }>;
     warnings: string[];
 }
-
-/**
- * 校验失败分类：
- * - not_exists / not_dir / invalid：服务端明确返回的路径错误码；
- * - server：服务端可达但处理失败（500、未知 errorCode、非法信封等），与路径本身无关；
- * - network：请求根本没到业务处理（断网/DNS/CORS/abort，或 0 / 502 / 503 / 504 网关断连）。
- */
-export type WorkspacePathError = "not_exists" | "not_dir" | "invalid" | "server" | "network";
 
 type WorkspacePathErrorCode = Exclude<WorkspacePathError, "server" | "network">;
 

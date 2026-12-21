@@ -1,4 +1,3 @@
-import { useUiSettingsStore } from '../../stores/setting.ts'
 import { createRuntimeId } from '../runtime-id.ts'
 import type { PcmTTSEngine } from './types.ts'
 
@@ -31,17 +30,19 @@ interface VoiceGatewayTtsConfig {
 
 export class VoiceGatewayTTS implements PcmTTSEngine {
     readonly streamFormat = 'pcm' as const
+    private readonly config: { baseUrl: string; token: string; model?: string; language?: 'zh' | 'en' }
+
+    constructor(config: { baseUrl: string; token: string; model?: string; language?: 'zh' | 'en' }) {
+        this.config = config
+    }
 
     private getConfig(): VoiceGatewayTtsConfig {
-        const store = useUiSettingsStore()
-        const config = store.getTtsConfig('voice-gateway')
-
         return {
-            token: resolveVoiceGatewayTtsToken(config.token),
-            model: config.model.trim() || DEFAULT_VOICE_GATEWAY_TTS_MODEL,
+            token: resolveVoiceGatewayTtsToken(this.config.token),
+            model: (this.config.model ?? '').trim() || DEFAULT_VOICE_GATEWAY_TTS_MODEL,
             voice: DEFAULT_VOICE_GATEWAY_TTS_VOICE,
-            baseUrl: config.baseUrl.trim(),
-            language: store.language,
+            baseUrl: this.config.baseUrl.trim(),
+            language: this.config.language ?? 'zh',
         }
     }
 
