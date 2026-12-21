@@ -164,10 +164,10 @@ test('轮询定时器在 onUnmounted 全清（无泄漏），到达 15 分钟上
     // 到达 15 分钟上限时做最后一次单点拉取（不重启定时器）后再收场；且在飞期间跳过 deadline tick 避免反向复活新 15 分钟轮询
     assert.match(view, /if \(document\.hidden \|\| pollingInFlight\.has\(serverId\)\) return/)
     assert.match(view, /if \(deadline !== undefined && Date\.now\(\) >= deadline\) \{[\s\S]*?stopPolling\(serverId\)[\s\S]*?void pollServerOnce\(serverId, \{ restartTimer: false \}\)/)
-    // OAuthModal 同样在到达 15 分钟上限时先做最后一次 pollOAuthStatus 再决定是否判过期
-    const oauthModal = read('src/components/models/OAuthModal.vue')
-    assert.match(oauthModal, /const timedOut = Date\.now\(\) >= deadline[\s\S]*?if \(timedOut\) \{\s*stopPolling\(\)\s*\}[\s\S]*?const res = await pollOAuthStatus\(sessionId\.value\)/)
-    assert.match(oauthModal, /else if \(timedOut\) \{\s*status\.value = 'failed'/)
+    // OAuthFlowPanel 同样在到达 15 分钟上限时先做最后一次 pollOAuthStatus 再决定是否判过期
+    const oauthPanel = read('src/components/models/OAuthFlowPanel.vue')
+    assert.match(oauthPanel, /const timedOut = Date\.now\(\) >= deadline[\s\S]*?if \(timedOut\) \{\s*stopPolling\(\)\s*\}[\s\S]*?const res = await pollOAuthStatus\(sessionId\.value\)/)
+    assert.match(oauthPanel, /else if \(timedOut\) \{\s*status\.value = 'failed'/)
 })
 
 test('工具抽屉请求有代次保护（后到覆盖先到）', () => {

@@ -5,6 +5,7 @@ import type { KnownApi } from '../../types/chat'
 import { useToast } from '../../composables/useToast'
 import { useI18n } from 'vue-i18n'
 import { EyeIcon, EyeSlashIcon } from '@heroicons/vue/24/outline'
+import OAuthFlowPanel from './OAuthFlowPanel.vue'
 
 const props = defineProps<{
     show: boolean
@@ -33,7 +34,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const toast = useToast()
-const { saveProvider } = useModelsState()
+const { saveProvider, loadModels } = useModelsState()
 
 const formData = reactive({
     id: '',
@@ -41,11 +42,12 @@ const formData = reactive({
     // none = 无鉴权自定义网关（服务端 authMode: "none"，keyless）：不发 apiKey / oauthCredentials
     authMode: 'apiKey' as 'apiKey' | 'oauth' | 'none',
     apiKey: '',
-    oauthCredentials: '',
     api: 'openai-completions' as KnownApi,
     headers: '',
     compat: {} as Record<string, unknown>,
 })
+const hasOAuthCredentials = ref(false)
+const isClearingOAuth = ref(false)
 const showApiKey = ref(false)
 const isSubmitting = ref(false)
 const hasAttemptedSubmit = ref(false)
@@ -168,9 +170,7 @@ watch(() => props.show, (newVal) => {
             formData.authMode = initialAuthMode || (props.initialData.supportsOAuth ? 'oauth' : 'apiKey')
             formData.api = props.initialData.api as KnownApi
             formData.apiKey = props.initialData.apiKey || ''
-            formData.oauthCredentials = props.initialData.oauthCredentials
-                ? JSON.stringify(props.initialData.oauthCredentials, null, 2)
-                : ''
+            hasOAuthCredentials.value = Boolean(props.initialData.oauthCredentials)
             formData.headers = props.initialData.headers ? JSON.stringify(props.initialData.headers, null, 2) : ''
             // 深拷避免表单编辑直接窜改到 state.providers 里的原始对象
             //（含 chatTemplateKwargs / routing 等嵌套字段）。
@@ -183,13 +183,14 @@ watch(() => props.show, (newVal) => {
             formData.baseUrl = ''
             formData.authMode = 'apiKey'
             formData.apiKey = ''
-            formData.oauthCredentials = ''
+            hasOAuthCredentials.value = false
             formData.api = 'openai-completions'
             formData.headers = ''
             formData.compat = {}
         }
         // 重开弹窗统一回到密文态（避免上一个 provider 的明文展示状态残留）
         showApiKey.value = false
+        isClearingOAuth.value = false
         hasAttemptedSubmit.value = false
     }
 }, { immediate: true })
@@ -213,30 +214,6 @@ const headersError = computed(() => {
     }
 })
 
-// 校验 OAuth 凭据 JSON：非空时必须为含非空 access / refresh 与有限 expires 的对象
-const oauthCredentialsError = computed(() => {
-    if (formData.authMode !== 'oauth' || !formData.oauthCredentials.trim()) return ''
-    try {
-        const parsed = JSON.parse(formData.oauthCredentials)
-        if (
-            parsed === null
-            || typeof parsed !== 'object'
-            || Array.isArray(parsed)
-            || typeof parsed.access !== 'string'
-            || !parsed.access.trim()
-            || typeof parsed.refresh !== 'string'
-            || !parsed.refresh.trim()
-            || typeof parsed.expires !== 'number'
-            || !Number.isFinite(parsed.expires)
-        ) {
-            return t('provider.invalidJson')
-        }
-        return ''
-    } catch {
-        return t('provider.invalidJson')
-    }
-})
-
 const validationErrors = computed(() => {
     const errors: Record<string, string> = {}
     if (!formData.id.trim()) {
@@ -249,15 +226,12 @@ const validationErrors = computed(() => {
     if (headersError.value) {
         errors.headers = headersError.value
     }
-    if (oauthCredentialsError.value) {
-        errors.oauthCredentials = oauthCredentialsError.value
-    }
     return errors
 })
 
 const isFormValid = computed(() => Object.keys(validationErrors.value).length === 0)
 
-type ValidationField = 'id' | 'baseUrl' | 'headers' | 'oauthCredentials'
+type ValidationField = 'id' | 'baseUrl' | 'headers'
 
 function shouldShowError(field: ValidationField): boolean {
     return !!validationErrors.value[field] && (hasAttemptedSubmit.value || formData[field] !== '')
@@ -275,6 +249,36 @@ const handleClose = () => {
     emit('close')
 }
 
+const handleOAuthCompleted = async () => {
+    hasOAuthCredentials.value = true
+    try {
+        await loadModels()
+    } catch {
+        // loadModels 失败不阻断弹窗内已完成的 OAuth 状态展示
+    }
+}
+
+const handleClearOAuth = async () => {
+    if (!formData.id || isClearingOAuth.value) return
+    isClearingOAuth.value = true
+    try {
+        await saveProvider({
+            id: formData.id,
+            baseUrl: props.initialData?.baseUrl,
+            authMode: 'oauth',
+            oauthCredentials: null,
+            api: props.initialData?.api ?? formData.api,
+            headers: props.initialData?.headers,
+            compat: props.initialData?.compat,
+        })
+        hasOAuthCredentials.value = false
+    } catch (err: any) {
+        toast.error(err?.message || t('provider.saveFailed'))
+    } finally {
+        isClearingOAuth.value = false
+    }
+}
+
 const handleSubmit = async () => {
     hasAttemptedSubmit.value = true
     if (!isFormValid.value) return
@@ -288,15 +292,8 @@ const handleSubmit = async () => {
             parsedHeaders = JSON.parse(formData.headers)
         }
 
-        const trimmedOAuthCredentials = formData.oauthCredentials.trim()
-        const shouldSendOAuthCredentials = formData.authMode === 'oauth'
-            && (!!trimmedOAuthCredentials || props.initialData?.oauthCredentials !== undefined)
-        const oauthCredentialsPayload: OAuthCredentials | null | undefined = shouldSendOAuthCredentials
-            ? (trimmedOAuthCredentials ? (JSON.parse(trimmedOAuthCredentials) as OAuthCredentials) : null)
-            : undefined
-
         const shouldSendApiKey = formData.authMode === 'apiKey'
-            && (!!formData.apiKey.trim() || props.mode === 'add' || props.initialData?.apiKey !== undefined || props.initialData?.oauthCredentials !== undefined)
+            && (!!formData.apiKey.trim() || props.mode === 'add' || props.initialData?.apiKey !== undefined || hasOAuthCredentials.value)
         const apiKeyPayload = shouldSendApiKey ? formData.apiKey : undefined
 
         // compat 只保留当前 api 类型下的字段，避免切换 api 后残留无关项；
@@ -315,12 +312,13 @@ const handleSubmit = async () => {
             if (allowedNames.has(k)) compat[k] = v
         }
 
-        // 自定义/新增 provider：显式声明 authMode（none / apiKey）；非自定义内置 provider 仅在
-        // 发送 oauthCredentials 时透传 authMode: 'oauth'（不改凭据只改其他字段时省略 authMode，对齐服务端校验），不发 none。
+        // 自定义/新增 provider：显式声明 authMode（none / apiKey / oauth）；
+        // 非自定义内置 provider 在 oauth 模式下凭据由内嵌 OAuthFlowPanel 直接写入 auth.json，
+        // 点击保存仅同步其他字段时省略 authMode，避免服务端 400 要求重传 oauthCredentials。
         const isCustomProviderForm = props.custom || props.mode === 'add'
         const explicitAuthMode = isCustomProviderForm
             ? formData.authMode
-            : (formData.authMode === 'oauth' && !shouldSendOAuthCredentials ? undefined : formData.authMode)
+            : (formData.authMode === 'oauth' ? undefined : formData.authMode)
 
         const oauthPayload: 'radius' | null | undefined =
             props.initialData?.oauth === 'radius' && formData.authMode !== 'oauth'
@@ -338,7 +336,6 @@ const handleSubmit = async () => {
             authMode: explicitAuthMode,
             oauth: oauthPayload,
             apiKey: apiKeyPayload,
-            oauthCredentials: oauthCredentialsPayload,
             api: formData.api,
             headers: parsedHeaders,
             compat: Object.keys(compat).length > 0
@@ -410,7 +407,7 @@ const handleSubmit = async () => {
                     </select>
                 </div>
 
-                <!-- 认证凭据区：apiKey 与 oauthCredentials 彻底分离，none 模式不渲染 -->
+                <!-- 认证凭据区：apiKey 走密钥输入；oauth 直接内嵌交互式 OAuth 流程（同弹窗处理）；none 不渲染 -->
                 <div v-if="formData.authMode === 'apiKey'" class="form-control">
                     <label class="label"><span class="label-text">{{ $t('settings.apiKey') }}</span></label>
                     <div class="join w-full">
@@ -425,13 +422,14 @@ const handleSubmit = async () => {
                 </div>
                 <div v-else-if="formData.authMode === 'oauth'" class="form-control md:col-span-2">
                     <label class="label"><span class="label-text">{{ $t('provider.authTypeOAuth') }}</span></label>
-                    <textarea v-model="formData.oauthCredentials" rows="4"
-                        class="textarea textarea-bordered w-full font-mono text-sm"
-                        :class="{ 'textarea-error': shouldShowError('oauthCredentials') }"
-                        placeholder='{"access":"...","refresh":"...","expires":1893456000000}'></textarea>
-                    <p v-if="shouldShowError('oauthCredentials')" class="text-error text-xs mt-1">
-                        {{ validationErrors.oauthCredentials }}
-                    </p>
+                    <OAuthFlowPanel
+                        :active="show && formData.authMode === 'oauth'"
+                        :provider-id="formData.id"
+                        :has-credentials="hasOAuthCredentials"
+                        :clearing="isClearingOAuth"
+                        @completed="handleOAuthCompleted"
+                        @clear="handleClearOAuth"
+                    />
                 </div>
 
                 <div class="form-control md:col-span-2">
@@ -480,7 +478,7 @@ const handleSubmit = async () => {
 
             <div class="modal-action">
                 <button @click="handleClose" class="btn">{{ $t('common.cancel') }}</button>
-                <button @click="handleSubmit" class="btn btn-primary" :disabled="isSubmitting">{{
+                <button @click="handleSubmit" class="btn btn-primary" :disabled="isSubmitting || isClearingOAuth">{{
                     submitLabel
                     }}</button>
             </div>

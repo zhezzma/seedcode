@@ -440,20 +440,41 @@ const syncModels = async (providerId: string) => {
  * OAuth 认证相关动作 
  */
 
-// 启动 OAuth 流程，返回会话 ID 和 授权 URL
+export interface OAuthPromptOption {
+    id: string
+    label: string
+    description?: string
+}
+
+export interface OAuthPrompt {
+    type: 'select' | 'text' | 'secret' | 'manual_code' | string
+    message: string
+    placeholder?: string
+    options?: OAuthPromptOption[]
+}
+
+// 启动 OAuth 流程，返回会话 ID 和 授权 URL / 首步交互提示
 const startOAuth = async (provider: string) => {
-    return await apiPost<{ sessionId: string, url: string, instructions?: string, status: string }>(`/api/auth/oauth/${encodeURIComponent(provider)}`)
+    return await apiPost<{
+        sessionId: string,
+        url?: string,
+        instructions?: string,
+        status: 'pending' | 'waiting_for_input' | 'completed' | 'failed',
+        prompt?: OAuthPrompt,
+        signedInLabel?: string,
+    }>(`/api/auth/oauth/${encodeURIComponent(provider)}`)
 }
 
 // 轮询 OAuth 状态（silent = true：避免 2s 轮询在短暂断网时重复弹全局 toast）
 const pollOAuthStatus = async (sessionId: string) => {
     return await apiGet<{
         id: string,
-        status: "pending" | "waiting_for_input" | "completed" | "failed",
+        status: 'pending' | 'waiting_for_input' | 'completed' | 'failed',
         url?: string,
         instructions?: string,
-        prompt?: { message: string, placeholder?: string },
-        error?: string
+        prompt?: OAuthPrompt,
+        error?: string,
+        signedInLabel?: string,
     }>(`/api/auth/oauth/${encodeURIComponent(sessionId)}`, true)
 }
 

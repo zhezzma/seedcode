@@ -4,11 +4,10 @@ import { useModelsState, type AvailableModel } from '../../composables/useModels
 import { useToast } from '../../composables/useToast'
 import { useConfirm } from '../../composables/useConfirm'
 import { useI18n } from 'vue-i18n'
-import { ArrowLeftIcon, ArrowPathIcon, PencilIcon, TrashIcon, PlusIcon, ArrowTopRightOnSquareIcon } from '@heroicons/vue/24/outline' // Explicit import just in case
+import { ArrowLeftIcon, ArrowPathIcon, PencilIcon, TrashIcon, PlusIcon } from '@heroicons/vue/24/outline' // Explicit import just in case
 import ViewHeader from '../ViewHeader.vue'
 import ProviderFormModal from './ProviderFormModal.vue'
 import ModelFormModal from './ModelFormModal.vue'
-import OAuthModal from './OAuthModal.vue'
 
 const props = defineProps<{
     providerId: string
@@ -25,7 +24,6 @@ const toast = useToast()
 const { confirm } = useConfirm()
 const {
     providers,
-    loadModels,
     deleteProvider: deleteProviderAction,
     syncModels: syncModelsAction,
     saveModel,
@@ -73,18 +71,14 @@ const syncModels = async () => {
     }
 }
 
-// Edit Provider Modal
+// Edit Provider Modal（含内嵌 OAuth 交互流，统一单弹窗）
 const showEditProviderModal = ref(false)
-const showOAuthModal = ref(false)
 const openEditProvider = () => {
     showEditProviderModal.value = true
 }
 
 const handleProviderSaved = async (_id: string) => {
     // saveProvider 已在本地更新了 state.providers，无需重新加载
-}
-const handleOAuthCompleted = () => {
-    loadModels()
 }
 
 // Delete Provider
@@ -166,11 +160,6 @@ const handleClearModels = async () => {
                         <button v-if="provider.custom" @click="syncModels" class="btn btn-ghost btn-circle btn-xs"
                             :disabled="syncing" :title="$t('common.sync')">
                             <ArrowPathIcon class="h-5 w-5" :class="syncing ? 'animate-spin' : ''" />
-                        </button>
-                        <button v-if="provider.supportsOAuth"
-                            @click="showOAuthModal = true" class="btn btn-ghost btn-circle btn-xs"
-                            :title="$t('provider.login', 'Login')">
-                            <ArrowTopRightOnSquareIcon class="h-5 w-5" />
                         </button>
                         <button @click="openEditProvider" class="btn btn-ghost btn-circle btn-xs"
                             :title="$t('common.edit')">
@@ -294,8 +283,5 @@ const handleClearModels = async () => {
         <ModelFormModal v-if="showModelModal" :show="showModelModal" :mode="modelModalMode" :provider-id="providerId"
             :initial-data="selectedModel" :custom="provider?.custom" @close="showModelModal = false"
             @save="handleModelSaved" />
-
-        <OAuthModal v-if="showOAuthModal" :show="showOAuthModal" :provider-id="providerId" @close="showOAuthModal = false"
-            @completed="handleOAuthCompleted" />
     </div>
 </template>

@@ -27,14 +27,13 @@ test('Models/Prompts/WorkspaceBindDialog 弹窗按需挂载 v-if + open 属性 +
     const detailSource = readFileSync(detailPath, 'utf8')
     const providerFormSource = readFileSync(path.resolve(testDir, '../src/components/models/ProviderFormModal.vue'), 'utf8')
     const modelFormSource = readFileSync(path.resolve(testDir, '../src/components/models/ModelFormModal.vue'), 'utf8')
-    const oauthModalSource = readFileSync(path.resolve(testDir, '../src/components/models/OAuthModal.vue'), 'utf8')
+    const oauthPanelSource = readFileSync(path.resolve(testDir, '../src/components/models/OAuthFlowPanel.vue'), 'utf8')
     const promptModalSource = readFileSync(path.resolve(testDir, '../src/components/prompts/PromptEditorModal.vue'), 'utf8')
     const bindDialogSource = readFileSync(path.resolve(testDir, '../src/components/workspace/WorkspaceBindDialog.vue'), 'utf8')
 
     for (const [name, src] of [
         ['ProviderFormModal', providerFormSource],
         ['ModelFormModal', modelFormSource],
-        ['OAuthModal', oauthModalSource],
         ['PromptEditorModal', promptModalSource],
         ['WorkspaceBindDialog', bindDialogSource],
     ]) {
@@ -46,12 +45,14 @@ test('Models/Prompts/WorkspaceBindDialog 弹窗按需挂载 v-if + open 属性 +
     const showWatchIdx = providerFormSource.indexOf('watch(() => props.show')
     assert.ok(hasAttemptedIdx !== -1 && showWatchIdx !== -1 && hasAttemptedIdx < showWatchIdx,
         'ProviderFormModal must declare hasAttemptedSubmit before immediate watch on props.show to avoid TDZ ReferenceError')
-    assert.match(oauthModalSource, /<button type="button" @click="handleClose">/,
-        'OAuthModal backdrop button must be type="button" and allow closing during pending OAuth flow')
-    assert.doesNotMatch(oauthModalSource, /if \(status\.value === 'pending'\) return/,
-        'OAuthModal handleClose must not block closing while waiting for browser OAuth authorization')
-    assert.doesNotMatch(oauthModalSource, /:disabled="status === 'pending'"/,
-        'OAuthModal close/backdrop buttons must not be disabled during pending OAuth authorization')
+    // 单弹窗约束：ModelDetail 不再挂独立 OAuthModal / 额外登录按钮，OAuth 交互流内嵌在 ProviderFormModal 中
+    assert.doesNotMatch(detailSource, /\bOAuthModal\b/, 'ModelDetail must not mount a separate OAuthModal')
+    assert.doesNotMatch(detailSource, /ArrowTopRightOnSquareIcon/, 'ModelDetail must not render a redundant OAuth login button next to Edit')
+    assert.match(providerFormSource, /<OAuthFlowPanel\b/, 'ProviderFormModal must embed OAuthFlowPanel inline when authMode === oauth')
+    assert.match(oauthPanelSource, /prompt\.type === 'select' && prompt\.options && prompt\.options\.length > 0/,
+        'OAuthFlowPanel must render selectable options for select prompts (e.g. openai-codex / anthropic)')
+    assert.match(oauthPanelSource, /handleSelectOption\(option\.id\)/,
+        'OAuthFlowPanel must submit option.id when user picks a select option')
     assert.equal(detailSource.split("t('common.confirm'), { danger: true }").length - 1, 3,
         'ModelDetail destructive confirms must pass title and { danger: true }')
     assert.doesNotMatch(detailSource, /\balert\(/, 'ModelDetail must use toast instead of alert')

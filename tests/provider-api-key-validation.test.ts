@@ -38,7 +38,8 @@ test('Models authMode + supportsOAuth contract: removes OAuthProviders, resolveP
 
     assert.doesNotMatch(modelDetailSource, /\bOAuthProviders\b/)
     assert.doesNotMatch(modelDetailSource, /\bprovider\.type\b/)
-    assert.match(modelDetailSource, /v-if="provider\.supportsOAuth"/)
+    assert.doesNotMatch(modelDetailSource, /\bOAuthModal\b/)
+    assert.match(modelDetailSource, /supportsOAuth:\s*provider\.supportsOAuth/)
     assert.match(modelDetailSource, /authMode:\s*provider\.authMode/)
 
     assert.doesNotMatch(providerFormSource, /\bOAuthProviders\b/)
@@ -67,25 +68,20 @@ test('OAuth credentials are strictly separated from apiKey across state, detail,
     assert.match(modelDetailSource, /oauthCredentials:\s*provider\.oauthCredentials/)
 
     assert.match(providerFormSource, /oauthCredentials\?:\s*OAuthCredentials/)
-    assert.match(providerFormSource, /oauthCredentials:\s*''/)
-    assert.match(providerFormSource, /JSON\.stringify\(props\.initialData\.oauthCredentials, null, 2\)/)
-    assert.match(providerFormSource, /const oauthCredentialsError = computed\(/)
-    assert.match(providerFormSource, /errors\.oauthCredentials = oauthCredentialsError\.value/)
-    assert.match(providerFormSource, /type ValidationField = 'id' \| 'baseUrl' \| 'headers' \| 'oauthCredentials'/)
+    assert.match(providerFormSource, /hasOAuthCredentials\.value = Boolean\(props\.initialData\.oauthCredentials\)/)
     assert.match(providerFormSource, /<div v-if="formData\.authMode === 'apiKey'" class="form-control">/)
     assert.match(providerFormSource, /<div v-else-if="formData\.authMode === 'oauth'" class="form-control md:col-span-2">/)
-    assert.match(providerFormSource, /<textarea v-model="formData\.oauthCredentials" rows="4"/)
+    assert.match(providerFormSource, /<OAuthFlowPanel\b/)
     assert.doesNotMatch(
         providerFormSource,
         /const shouldSendApiKey = formData\.authMode !== 'none'/,
         'oauth mode must never send credentials via apiKey',
     )
     assert.match(providerFormSource, /const shouldSendApiKey = formData\.authMode === 'apiKey'/)
-    assert.match(providerFormSource, /const shouldSendOAuthCredentials = formData\.authMode === 'oauth'/)
     assert.match(
         providerFormSource,
-        /formData\.authMode === 'oauth' && !shouldSendOAuthCredentials \? undefined : formData\.authMode/,
+        /formData\.authMode === 'oauth' \? undefined : formData\.authMode/,
     )
+    assert.match(providerFormSource, /oauthCredentials:\s*null,/)
     assert.match(providerFormSource, /apiKey:\s*apiKeyPayload,/)
-    assert.match(providerFormSource, /oauthCredentials:\s*oauthCredentialsPayload,/)
 })
