@@ -192,12 +192,12 @@ test('persists and normalizes general ASR settings (language, silence timeout, a
     const { normalizeAsrSilenceTimeout } = await import('../src/stores/setting.ts')
     assert.equal(normalizeAsrSilenceTimeout(-5), 0)
     assert.equal(normalizeAsrSilenceTimeout(120), 60)
-    assert.equal(normalizeAsrSilenceTimeout('bad'), 3)
+    assert.equal(normalizeAsrSilenceTimeout('bad'), 1.5)
     assert.equal(normalizeAsrSilenceTimeout(2.56), 2.6)
 
     const store = await createStore()
     assert.equal(store.asrLanguage, 'auto')
-    assert.equal(store.asrSilenceTimeout, 3)
+    assert.equal(store.asrSilenceTimeout, 1.5)
     assert.equal(store.asrAutoSend, false)
 
     store.save({
@@ -220,4 +220,22 @@ test('persists and normalizes general ASR settings (language, silence timeout, a
     assert.equal(normalized.asrLanguage, 'auto')
     assert.equal(normalized.asrSilenceTimeout, 60)
     assert.equal(normalized.asrAutoSend, false)
+})
+
+test('migrates deprecated @cf/myshell-ai/melotts config to @cf/deepgram/aura-1', async () => {
+    storage.setItem('openclaw_config', JSON.stringify({
+        ttsEngine: 'cloudflare',
+        ttsConfigs: [
+            {
+                engine: 'cloudflare',
+                baseUrl: 'https://api.cloudflare.com',
+                accountId: 'acc-1',
+                token: 'cf-tok',
+                model: '@cf/myshell-ai/melotts',
+            },
+        ],
+    }))
+
+    const store = await createStore()
+    assert.equal(store.getTtsConfig('cloudflare').model, '@cf/deepgram/aura-1')
 })

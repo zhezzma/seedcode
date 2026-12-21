@@ -208,6 +208,15 @@ const focusTextareaAt = (caret: number) => {
     el.setSelectionRange(caret, caret)
 }
 
+/** 聚焦输入框并把光标落到末尾（语音识别完成/外部追加文本后使用） */
+const focusTextareaAtEnd = () => {
+    const el = textareaResolver?.() ?? null
+    if (!el || el.disabled) return
+    el.focus({ preventScroll: true })
+    const end = el.value.length
+    el.setSelectionRange(end, end)
+}
+
 /** 确认一条文件补全：替换 [start, end) 为 '#'+entry.path；目录补 '/' 续探下一层，
  *  文件补空格并收起。替换区间是解析时的光标段，光标后的木选文本保留。 */
 const confirmPathMention = (entry: TreeEntry) => {
@@ -290,7 +299,10 @@ const confirmTriggerCompletion = (item: TriggerCompletionItem) => {
 }
 
 // ——— 其他 UI 状态 ———
-const isRecording = ref(false)
+export type VoiceInputState = 'idle' | 'recording' | 'transcribing'
+const voiceState = ref<VoiceInputState>('idle')
+const isRecording = computed(() => voiceState.value === 'recording')
+const isTranscribing = computed(() => voiceState.value === 'transcribing')
 const commandDropdownOpen = ref(false)
 const modelDropdownOpen = ref(false)
 
@@ -441,8 +453,11 @@ const closeSuggestions = () => {
 let speechService: SpeechRecognitionService | null = null
 let silenceTimer: number | null = null
 let recordingSessionSeq = 0
+let hasSpokenInSegment = false
 let hasSpokenInSession = false
 let recognizedTextInSession = ''
+let inFlightFlushes = 0
+let micOpen = false
 let activeAutoSendCallback: (() => void) | null = null
 
 const clearSilenceTimer = () => {
@@ -452,21 +467,97 @@ const clearSilenceTimer = () => {
     }
 }
 
+const resetVoiceSessionState = () => {
+    voiceState.value = 'idle'
+    hasSpokenInSegment = false
+    hasSpokenInSession = false
+    inFlightFlushes = 0
+    micOpen = false
+    clearSilenceTimer()
+    activeAutoSendCallback = null
+    releaseAudioControl(stopRecording)
+}
+
+const appendRecognizedText = (text: string) => {
+    const trimmed = text.trim()
+    if (!trimmed) {
+        return
+    }
+    recognizedTextInSession = recognizedTextInSession
+        ? `${recognizedTextInSession} ${trimmed}`
+        : trimmed
+    const cur = inputText.value
+    const separator = (cur && !cur.endsWith('\n') && !cur.endsWith(' ')) ? ' ' : ''
+    inputText.value = cur + separator + trimmed
+}
+
+const cancelRecordingSession = async () => {
+    recordingSessionSeq++
+    resetVoiceSessionState()
+    if (speechService) {
+        await speechService.cancel()
+    }
+}
+
 const armSilenceTimer = (delayMs: number, sessionSeq: number) => {
     clearSilenceTimer()
     if (delayMs <= 0) {
         return
     }
     silenceTimer = window.setTimeout(() => {
-        if (isRecording.value && recordingSessionSeq === sessionSeq) {
-            console.log('Silence timeout, stopping recording')
-            void finishRecording('silence')
+        if (recordingSessionSeq === sessionSeq && voiceState.value !== 'idle') {
+            console.log('Silence timeout triggered')
+            void handleSilenceTimeout(sessionSeq)
         }
     }, delayMs)
 }
 
+const handleSilenceTimeout = async (sessionSeq: number) => {
+    if (recordingSessionSeq !== sessionSeq || voiceState.value === 'idle') {
+        return
+    }
+    if (!hasSpokenInSegment) {
+        if (inFlightFlushes === 0) {
+            await cancelRecordingSession()
+            nextTick(() => focusTextareaAtEnd())
+        }
+        return
+    }
+
+    const settingsStore = useUiSettingsStore()
+    if (settingsStore.asrAutoSend) {
+        await finishRecording('silence')
+        return
+    }
+
+    // Hot-mic continuation: keep mic open while transcribing the current segment
+    hasSpokenInSegment = false
+    voiceState.value = 'transcribing'
+    inFlightFlushes++
+    try {
+        await speechService?.flush()
+    } finally {
+        if (recordingSessionSeq === sessionSeq) {
+            inFlightFlushes = Math.max(0, inFlightFlushes - 1)
+        }
+    }
+
+    if (recordingSessionSeq !== sessionSeq || !micOpen) {
+        return
+    }
+
+    if (!hasSpokenInSegment && inFlightFlushes === 0) {
+        await cancelRecordingSession()
+        nextTick(() => focusTextareaAtEnd())
+    }
+}
+
 const cancelPendingTranscription = () => {
-    if (isRecording.value) {
+    if (voiceState.value === 'recording') {
+        return
+    }
+    if (voiceState.value === 'transcribing') {
+        void cancelRecordingSession()
         return
     }
     recordingSessionSeq++
@@ -475,38 +566,55 @@ const cancelPendingTranscription = () => {
 }
 
 const finishRecording = async (reason: 'manual' | 'silence') => {
-    if (!isRecording.value) {
+    if (voiceState.value === 'idle') {
         return
     }
     const sessionSeq = recordingSessionSeq
     const autoSendCb = activeAutoSendCallback
-    const hadSpeech = hasSpokenInSession
-    isRecording.value = false
+    const hasUnflushedSpeech = hasSpokenInSegment
+    if (!hasUnflushedSpeech && inFlightFlushes === 0) {
+        await cancelRecordingSession()
+        nextTick(() => focusTextareaAtEnd())
+        return
+    }
+    const shouldStopMic = micOpen
+    micOpen = false
+    hasSpokenInSegment = false
+    voiceState.value = 'transcribing'
     clearSilenceTimer()
-    if (speechService) {
-        await speechService.stop()
+
+    if (shouldStopMic && speechService) {
+        await speechService.stop({ discardBuffered: !hasUnflushedSpeech })
     }
 
-    if (recordingSessionSeq === sessionSeq) {
-        activeAutoSendCallback = null
-        releaseAudioControl(stopRecording)
-        const settingsStore = useUiSettingsStore()
-        if (
-            reason === 'silence'
-            && hadSpeech
-            && settingsStore.asrAutoSend
-            && settingsStore.asrSilenceTimeout > 0
-            && recognizedTextInSession.trim() !== ''
-            && inputText.value.trim() !== ''
-        ) {
-            autoSendCb?.()
-        }
+    if (recordingSessionSeq !== sessionSeq) {
+        return
+    }
+
+    const hadSpeech = hasSpokenInSession
+    const recognized = recognizedTextInSession.trim()
+    resetVoiceSessionState()
+
+    const settingsStore = useUiSettingsStore()
+    if (
+        reason === 'silence'
+        && hadSpeech
+        && settingsStore.asrAutoSend
+        && settingsStore.asrSilenceTimeout > 0
+        && recognized !== ''
+        && inputText.value.trim() !== ''
+    ) {
+        autoSendCb?.()
+    } else {
+        nextTick(() => focusTextareaAtEnd())
     }
 }
 
 const stopRecording = async () => {
-    if (isRecording.value) {
+    if (voiceState.value === 'recording' || (voiceState.value === 'transcribing' && micOpen)) {
         await finishRecording('manual')
+    } else if (voiceState.value === 'transcribing') {
+        await cancelRecordingSession()
     }
 }
 
@@ -514,7 +622,7 @@ const handleMicClick = async (options?: { onAutoSend?: () => void }) => {
     const settingsStore = useUiSettingsStore()
     if (!settingsStore.isCurrentAsrConfigured) {
         const toast = useToast()
-        toast.error('请先在设置中完整配置语音识别')
+        toast.error(i18n.global.t('asr.notConfigured'))
         return
     }
 
@@ -529,69 +637,81 @@ const handleMicClick = async (options?: { onAutoSend?: () => void }) => {
         })
     }
 
-    if (isRecording.value) {
-        await finishRecording('manual')
+    if (voiceState.value === 'recording') {
+        if (!hasSpokenInSegment && inFlightFlushes === 0) {
+            await cancelRecordingSession()
+            nextTick(() => focusTextareaAtEnd())
+        } else {
+            await finishRecording('manual')
+        }
+        return
+    }
+
+    if (voiceState.value === 'transcribing') {
+        if (micOpen) {
+            await finishRecording('manual')
+        } else {
+            await cancelRecordingSession()
+            nextTick(() => focusTextareaAtEnd())
+        }
         return
     }
 
     // START RECORDING
     const sessionSeq = ++recordingSessionSeq
+    hasSpokenInSegment = false
     hasSpokenInSession = false
     recognizedTextInSession = ''
+    inFlightFlushes = 0
+    micOpen = true
     activeAutoSendCallback = options?.onAutoSend ?? null
     takeAudioControl('ChatInput', stopRecording)
-    isRecording.value = true
+    voiceState.value = 'recording'
 
     const timeoutMs = settingsStore.asrSilenceTimeout > 0
         ? Math.round(settingsStore.asrSilenceTimeout * 1000)
         : 0
 
     try {
-        const currentBaseText = inputText.value
         await speechService.start(
             (text: string, _isFinal: boolean) => {
                 if (recordingSessionSeq !== sessionSeq) {
                     return
                 }
-                if (text.trim()) {
-                    recognizedTextInSession = text
-                }
-                if (isRecording.value && timeoutMs > 0) {
-                    armSilenceTimer(timeoutMs, sessionSeq)
-                }
-                const separator = (currentBaseText && !currentBaseText.endsWith('\n') && !currentBaseText.endsWith(' ')) ? ' ' : ''
-                inputText.value = currentBaseText + separator + text
+                appendRecognizedText(text)
             },
             (runtimeError: Error) => {
                 console.error('ASR runtime error:', runtimeError)
                 if (recordingSessionSeq === sessionSeq) {
-                    isRecording.value = false
-                    clearSilenceTimer()
-                    activeAutoSendCallback = null
-                    releaseAudioControl(stopRecording)
+                    recordingSessionSeq++
+                    resetVoiceSessionState()
                 }
-                useToast().error(getMicrophoneErrorMessage(runtimeError))
+                useToast().error(runtimeError.message || i18n.global.t('asr.recognitionFailed'))
             },
             (rms: number) => {
-                if (!isRecording.value || recordingSessionSeq !== sessionSeq || timeoutMs <= 0) {
+                if (recordingSessionSeq !== sessionSeq || voiceState.value === 'idle') {
                     return
                 }
                 if (rms >= VOICE_ACTIVITY_RMS_THRESHOLD) {
+                    hasSpokenInSegment = true
                     hasSpokenInSession = true
-                    armSilenceTimer(timeoutMs, sessionSeq)
+                    if (voiceState.value === 'transcribing') {
+                        voiceState.value = 'recording'
+                    }
+                    if (timeoutMs > 0) {
+                        armSilenceTimer(timeoutMs, sessionSeq)
+                    }
                 }
             },
         )
-        if (isRecording.value && recordingSessionSeq === sessionSeq && timeoutMs > 0) {
+        if (voiceState.value === 'recording' && recordingSessionSeq === sessionSeq && timeoutMs > 0) {
             armSilenceTimer(Math.max(timeoutMs, 10000), sessionSeq)
         }
     } catch (error: any) {
         console.error('Failed to start recording:', error)
         if (recordingSessionSeq === sessionSeq) {
-            isRecording.value = false
-            clearSilenceTimer()
-            activeAutoSendCallback = null
-            releaseAudioControl(stopRecording)
+            recordingSessionSeq++
+            resetVoiceSessionState()
         }
 
         const toast = useToast()
@@ -600,8 +720,8 @@ const handleMicClick = async (options?: { onAutoSend?: () => void }) => {
 }
 
 const handleInputFocus = () => {
-    if (isRecording.value) {
-        handleMicClick()
+    if (voiceState.value === 'recording' || (voiceState.value === 'transcribing' && micOpen)) {
+        void finishRecording('manual')
     }
 }
 
@@ -641,10 +761,8 @@ const pushInputHistory = (text: string, sessionKey?: string) => {
 /** 会话切换时调用：把该 session 的草稿恢复到输入框（无草稿则清空），附件草稿同步恢复 */
 const restoreSessionDraft = () => {
     // 切换会话时中止进行中的录音或丢弃在飞转写结果，避免写进新会话输入框或误触发跨会话发送
-    if (isRecording.value) {
-        recordingSessionSeq++
-        activeAutoSendCallback = null
-        void finishRecording('manual')
+    if (voiceState.value !== 'idle') {
+        void cancelRecordingSession()
     } else {
         cancelPendingTranscription()
     }
@@ -838,7 +956,6 @@ const handleKeydown = (e: KeyboardEvent, onSend: () => void) => {
     // Enter 是「确认选中项」而不是发送
     if (isSendShortcut(e, useUiSettingsStore().sendShortcut)) {
         e.preventDefault()
-        stopRecording()
         onSend()
     }
 }
@@ -999,11 +1116,12 @@ const appendText = (text: string) => {
     const current = inputText.value
     if (!current) {
         inputText.value = text
-        return
+    } else {
+        const needsSep = !current.endsWith(' ') && !current.endsWith('\n')
+            && !text.startsWith(' ') && !text.startsWith('\n')
+        inputText.value = current + (needsSep ? ' ' : '') + text
     }
-    const needsSep = !current.endsWith(' ') && !current.endsWith('\n')
-        && !text.startsWith(' ') && !text.startsWith('\n')
-    inputText.value = current + (needsSep ? ' ' : '') + text
+    nextTick(() => focusTextareaAtEnd())
 }
 
 // ==================== Export ====================
@@ -1012,7 +1130,9 @@ const clientCommands = computed(() => getAllClientCommands())
 
 const _chatInputState = {
     inputText,
+    voiceState,
     isRecording,
+    isTranscribing,
     commandDropdownOpen,
     modelDropdownOpen,
     attachments,
@@ -1023,6 +1143,7 @@ const _chatInputState = {
     handleCompositionEnd,
     closeDropdowns,
     stopRecording,
+    cancelRecording: cancelRecordingSession,
     cancelPendingTranscription,
     addAttachment,
     removeAttachment,
@@ -1049,6 +1170,7 @@ const _chatInputState = {
     confirmTriggerCompletion,
     closeTriggerCompletion,
     setTextareaResolver,
+    focusTextareaAtEnd,
     pushInputHistory,
     restoreSessionDraft,
     setSessionKeyResolver,

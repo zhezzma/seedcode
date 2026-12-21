@@ -984,7 +984,7 @@ async function applyDefaultSessionBehavior() {
                         <div class="flex-1 min-h-4" aria-hidden="true"></div>
 
                         <ChatInput ref="chatInputRef" centered class="welcome-fade welcome-delay" :is-busy="isBusy"
-                            :disabled="isCreatingSession" @send="handleSend">
+                            :disabled="isCreatingSession" :overlay-active="showWorkspaceViewer" @send="handleSend">
                             <template #top>
                                 <details ref="welcomeAgentDropdownRef" class="dropdown px-2 pt-1.5">
                                     <summary class="btn btn-ghost btn-sm gap-1.5 list-none px-2 h-auto min-h-0 font-normal">
@@ -1064,7 +1064,7 @@ async function applyDefaultSessionBehavior() {
 
             <!-- ChatInput：非新会话页固定在底部（新会话页的输入框居中展示在欢迎区）。viewer 打开时被覆盖 -->
             <ChatInput v-if="!isNewSessionPage && !isCreatingSession" ref="chatInputRef" :is-busy="isBusy"
-                :disabled="isOwnerExtensionDisabled" @send="handleSend" />
+                :disabled="isOwnerExtensionDisabled" :overlay-active="showWorkspaceViewer" @send="handleSend" />
 
             <!-- Workspace Viewer：全屏覆盖层（盖住 header/主区/输入框）。挂在 Chat Area 列上，
                  聊天区保持挂载、scrollTop 天然保留——从文件/diff 返回时不会卸载重建导致滚动跳动。

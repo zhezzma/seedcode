@@ -156,3 +156,91 @@ test('SpeechRecognitionService guards stop+restart races during startup and swal
     assert.match(receivedErrors[0].message, /HTTP 401/)
   }
 })
+
+test('SpeechRecognitionService.flush keeps microphone live and cancel stops mic without calling stop()', async () => {
+  const { SpeechRecognitionService } = await import('../src/utils/asr/speechRecognition.ts')
+  const defaultSelection = () => ({
+    engine: 'cloudflare',
+    config: { baseUrl: 'https://proxy.example.com', token: 'test-token', model: '@cf/openai/whisper-large-v3-turbo' },
+  })
+
+  const svc = new SpeechRecognitionService(defaultSelection)
+  let audioStopCalls = 0
+  let flushCalls = 0
+  let cancelCalls = 0
+  let stopCalls = 0
+  let audioCallback: ((pcm: Int16Array) => void) | null = null
+  const receivedAudio: Int16Array[] = []
+
+  ;(svc as any).audioProcessor = {
+    start: async (cb: (pcm: Int16Array) => void) => { audioCallback = cb },
+    stop: () => { audioStopCalls++ },
+  }
+  ;(svc as any).createEngine = () => ({
+    start: async () => {},
+    sendAudio: (pcm: Int16Array) => { receivedAudio.push(pcm) },
+    flush: async () => { flushCalls++ },
+    cancel: async () => { cancelCalls++ },
+    stop: async () => { stopCalls++ },
+  })
+
+  await svc.start(() => {})
+  await svc.flush()
+  assert.equal(flushCalls, 1)
+  assert.equal(audioStopCalls, 0, 'flush() must keep the microphone live')
+
+  const seg2 = new Int16Array([42, -42])
+  audioCallback?.(seg2)
+  assert.equal(receivedAudio.length, 1)
+  assert.equal(receivedAudio[0], seg2)
+
+  await svc.cancel()
+  assert.equal(audioStopCalls, 1, 'cancel() must stop the microphone')
+  assert.equal(cancelCalls, 1, 'cancel() must invoke engine.cancel()')
+  assert.equal(stopCalls, 0, 'cancel() must not fall back to engine.stop() when cancel() is implemented')
+})
+
+test('SpeechRecognitionService.cancel aborts stoppingEngine during stop() and forwards stop options', async () => {
+  const { SpeechRecognitionService } = await import('../src/utils/asr/speechRecognition.ts')
+  const defaultSelection = () => ({
+    engine: 'cloudflare',
+    config: { baseUrl: 'https://proxy.example.com', token: 'test-token', model: '@cf/openai/whisper-large-v3-turbo' },
+  })
+
+  const svc = new SpeechRecognitionService(defaultSelection)
+  let savedOnError: ((err: Error) => void) | undefined
+  let resolveStop!: () => void
+  let cancelCalls = 0
+  let receivedStopOptions: unknown
+
+  ;(svc as any).audioProcessor = {
+    start: async () => {},
+    stop: () => {},
+  }
+  ;(svc as any).createEngine = () => ({
+    start: async (_onResult: any, onError?: (err: Error) => void) => {
+      savedOnError = onError
+    },
+    sendAudio: () => {},
+    cancel: async () => {
+      cancelCalls++
+      savedOnError?.(new Error('late error after cancel'))
+      resolveStop()
+    },
+    stop: async (options?: unknown) => {
+      receivedStopOptions = options
+      await new Promise<void>((resolve) => { resolveStop = resolve })
+    },
+  })
+
+  const errors: Error[] = []
+  await svc.start(() => {}, (err) => errors.push(err))
+  const stopP = svc.stop({ discardBuffered: true })
+  await new Promise((r) => setTimeout(r, 0))
+  await svc.cancel()
+  await stopP
+
+  assert.deepEqual(receivedStopOptions, { discardBuffered: true })
+  assert.equal(cancelCalls, 1, 'cancel() must still abort engine while stop() is awaiting')
+  assert.equal(errors.length, 0, 'late errors emitted after cancel() must be suppressed')
+})

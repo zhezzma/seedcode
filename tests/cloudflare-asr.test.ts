@@ -152,3 +152,183 @@ test('CloudflareASRService posts base64 WAV for turbo model and handles subarray
         globalThis.fetch = origFetch
     }
 })
+
+test('CloudflareASRService.flush buffers segment 2 while segment 1 transcribes and delivers results in order', async () => {
+    const origFetch = globalThis.fetch
+    let callIndex = 0
+    const resolvers: Array<() => void> = []
+    const capturedBodies: string[] = []
+
+    globalThis.fetch = (async (_input: URL | RequestInfo, init?: RequestInit) => {
+        const idx = ++callIndex
+        capturedBodies.push(String(init?.body ?? ''))
+        await new Promise<void>((resolve) => { resolvers.push(resolve) })
+        return new Response(JSON.stringify({
+            result: { text: idx === 1 ? '第一句' : '第二句' },
+            success: true,
+        }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+        })
+    }) as typeof fetch
+
+    try {
+        const svc = new CloudflareASRService({
+            baseUrl: 'https://proxy.example.com',
+            token: 'proxy-token',
+            model: '@cf/openai/whisper-large-v3-turbo',
+            language: 'zh',
+        })
+        const results: string[] = []
+        await svc.start((text) => results.push(text))
+
+        svc.sendAudio(new Int16Array([100, -100]))
+        const flush1 = svc.flush()
+        await new Promise((r) => setTimeout(r, 0))
+        assert.equal(callIndex, 1)
+
+        // Segment 2 arrives while segment 1 HTTP request is still in flight
+        svc.sendAudio(new Int16Array([200, -200, 300]))
+        const flush2 = svc.flush()
+
+        resolvers[0]()
+        await flush1
+        assert.deepEqual(results, ['第一句'])
+
+        await new Promise((r) => setTimeout(r, 0))
+        assert.equal(callIndex, 2)
+        resolvers[1]()
+        await flush2
+
+        assert.deepEqual(results, ['第一句', '第二句'])
+        assert.notEqual(capturedBodies[0], capturedBodies[1])
+        await svc.stop()
+    } finally {
+        globalThis.fetch = origFetch
+    }
+})
+
+test('CloudflareASRService.cancel discards buffered audio and sends zero HTTP requests', async () => {
+    const origFetch = globalThis.fetch
+    let fetchCalls = 0
+    globalThis.fetch = (async () => {
+        fetchCalls++
+        return new Response(JSON.stringify({ result: { text: 'should not happen' }, success: true }), { status: 200 })
+    }) as typeof fetch
+
+    try {
+        const svc = new CloudflareASRService({
+            baseUrl: 'https://proxy.example.com',
+            token: 'proxy-token',
+        })
+        const results: string[] = []
+        await svc.start((text) => results.push(text))
+        svc.sendAudio(new Int16Array([1, 2, 3, 4]))
+        await svc.cancel()
+        await svc.stop()
+        assert.equal(fetchCalls, 0)
+        assert.deepEqual(results, [])
+    } finally {
+        globalThis.fetch = origFetch
+    }
+})
+
+test('CloudflareASRService.stop({ discardBuffered: true }) keeps in-flight flush but discards trailing silence PCM', async () => {
+    const origFetch = globalThis.fetch
+    let fetchCalls = 0
+    let resolveFirst!: () => void
+
+    globalThis.fetch = (async () => {
+        fetchCalls++
+        await new Promise<void>((resolve) => { resolveFirst = resolve })
+        return new Response(JSON.stringify({ result: { text: '有效语音' }, success: true }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+        })
+    }) as typeof fetch
+
+    try {
+        const svc = new CloudflareASRService({
+            baseUrl: 'https://proxy.example.com',
+            token: 'proxy-token',
+        })
+        const results: string[] = []
+        await svc.start((text) => results.push(text))
+
+        svc.sendAudio(new Int16Array([100, -100]))
+        const flushP = svc.flush()
+        await new Promise((r) => setTimeout(r, 0))
+        assert.equal(fetchCalls, 1)
+
+        // Trailing silence collected while mic stays open during flush
+        svc.sendAudio(new Int16Array([0, 0, 0, 0]))
+        const stopP = svc.stop({ discardBuffered: true })
+
+        resolveFirst()
+        await Promise.all([flushP, stopP])
+
+        assert.equal(fetchCalls, 1, 'trailing silence must not trigger a second Whisper request')
+        assert.deepEqual(results, ['有效语音'])
+    } finally {
+        globalThis.fetch = origFetch
+    }
+})
+
+test('CloudflareASRService.cancel aborts in-flight flush HTTP request and suppresses late callbacks', async () => {
+    const origFetch = globalThis.fetch
+    let capturedSignal: AbortSignal | undefined
+
+    globalThis.fetch = (async (_input: URL | RequestInfo, init?: RequestInit) => {
+        capturedSignal = init?.signal ?? undefined
+        return await new Promise<Response>((resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+                reject(new DOMException('Aborted', 'AbortError'))
+            })
+            setTimeout(() => {
+                resolve(new Response(JSON.stringify({ result: { text: 'late' }, success: true }), { status: 200 }))
+            }, 50)
+        })
+    }) as typeof fetch
+
+    try {
+        const svc = new CloudflareASRService({
+            baseUrl: 'https://proxy.example.com',
+            token: 'proxy-token',
+        })
+        const results: string[] = []
+        const errors: Error[] = []
+        await svc.start((text) => results.push(text), (err) => errors.push(err))
+        svc.sendAudio(new Int16Array([10, 20]))
+        const flushP = svc.flush()
+        await new Promise((r) => setTimeout(r, 0))
+        await svc.cancel()
+        await flushP
+
+        assert.equal(capturedSignal?.aborted, true)
+        assert.deepEqual(results, [])
+        assert.deepEqual(errors, [])
+    } finally {
+        globalThis.fetch = origFetch
+    }
+})
+
+test('postHttp aborts stalled request on timeout', async () => {
+    const { postHttp } = await import('../src/utils/http-client.ts')
+    const origFetch = globalThis.fetch
+    globalThis.fetch = (async (_input: URL | RequestInfo, init?: RequestInit) => {
+        return await new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+                reject(new DOMException('Aborted', 'AbortError'))
+            })
+        })
+    }) as typeof fetch
+
+    try {
+        await assert.rejects(
+            () => postHttp('https://proxy.example.com/test', {}, '{}', undefined, 25),
+            /timed out/i,
+        )
+    } finally {
+        globalThis.fetch = origFetch
+    }
+})

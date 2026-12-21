@@ -186,7 +186,7 @@ const playWithMSE = (
     return playStreamWithMSE(tts, text, signal, {
         isActive: () => playbackSessionId === sessionId,
         onError: (err) => {
-            if (isEdgeTtsTauriOnlyError(err)) {
+            if (!signal.aborted && !fatalError) {
                 fatalError = err
             }
         },

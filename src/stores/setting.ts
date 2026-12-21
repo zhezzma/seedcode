@@ -22,7 +22,7 @@ export type TTSEngineType = 'edge' | 'cloudflare' | 'gemini'
 export type AsrLanguageSetting = 'auto' | 'zh' | 'en'
 export type BusySendBehavior = 'steer' | 'follow'
 
-export const DEFAULT_ASR_SILENCE_TIMEOUT = 3
+export const DEFAULT_ASR_SILENCE_TIMEOUT = 1.5
 export const MAX_ASR_SILENCE_TIMEOUT = 60
 
 export const normalizeAsrLanguage = (value: unknown): AsrLanguageSetting => {
@@ -334,6 +334,12 @@ const migrateLegacyVoiceSettings = (parsed: any, next: UiSettings): UiSettings =
             }, fallback))
             migratedLegacyGemini = true
         }
+    }
+
+    // Upgrade deprecated @cf/myshell-ai/melotts (HTTP 410) saved between transitional commits.
+    const cfTtsIdx = ttsConfigs.findIndex((item) => item.engine === 'cloudflare')
+    if (cfTtsIdx >= 0 && ttsConfigs[cfTtsIdx].model.trim() === '@cf/myshell-ai/melotts') {
+        ttsConfigs[cfTtsIdx] = { ...ttsConfigs[cfTtsIdx], model: DEFAULT_CLOUDFLARE_TTS_MODEL }
     }
 
     const asrEngine: ASREngineType = 'cloudflare'

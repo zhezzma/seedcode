@@ -19,6 +19,14 @@
         {
           "url": "http://**"
         }
+      ],
+      "deny": [
+        {
+          "url": "http://169.254.169.254/**"
+        },
+        {
+          "url": "http://metadata.google.internal/**"
+        }
       ]
     },
     "notifications:default",

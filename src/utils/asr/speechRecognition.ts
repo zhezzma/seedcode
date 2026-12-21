@@ -1,5 +1,5 @@
 import { AudioProcessor, computePcmRms } from './audioProcessor.ts';
-import type { ASREngine } from './types.ts';
+import type { ASREngine, ASRStopOptions } from './types.ts';
 import { CloudflareASRService } from './cloudflare-asr.ts';
 
 export interface AsrSelection {
@@ -10,6 +10,7 @@ export interface AsrSelection {
 export class SpeechRecognitionService {
     private audioProcessor: AudioProcessor;
     private currentEngine: ASREngine | null = null;
+    private stoppingEngine: ASREngine | null = null;
     private isStarting: boolean = false;
     private isRunning: boolean = false;
     private startSeq: number = 0;
@@ -71,7 +72,7 @@ export class SpeechRecognitionService {
                     return;
                 }
                 if (this.currentEngine === engine) {
-                    void this.stop();
+                    void this.cancel();
                 }
                 onError?.(error);
             };
@@ -96,7 +97,43 @@ export class SpeechRecognitionService {
         }
     }
 
-    async stop(): Promise<void> {
+    async flush(): Promise<void> {
+        if (!this.isRunning || !this.currentEngine?.flush) {
+            return;
+        }
+        await this.currentEngine.flush();
+    }
+
+    async cancel(): Promise<void> {
+        this.startSeq++;
+        this.isStarting = false;
+        this.isRunning = false;
+        this.audioProcessor.stop();
+
+        const engines: ASREngine[] = [];
+        if (this.currentEngine) {
+            engines.push(this.currentEngine);
+            this.currentEngine = null;
+        }
+        if (this.stoppingEngine && !engines.includes(this.stoppingEngine)) {
+            engines.push(this.stoppingEngine);
+            this.stoppingEngine = null;
+        }
+
+        for (const engine of engines) {
+            try {
+                if (engine.cancel) {
+                    await engine.cancel();
+                } else {
+                    await engine.stop({ discardBuffered: true });
+                }
+            } catch (error) {
+                console.error('Error cancelling ASR engine:', error);
+            }
+        }
+    }
+
+    async stop(options?: ASRStopOptions): Promise<void> {
         if (!this.isRunning && !this.isStarting && !this.currentEngine) return;
 
         const wasStarting = this.isStarting;
@@ -105,19 +142,24 @@ export class SpeechRecognitionService {
         if (wasStarting) {
             this.startSeq++;
         }
-        await this.cleanupResources();
+        await this.cleanupResources(options);
     }
 
-    private async cleanupResources(): Promise<void> {
+    private async cleanupResources(options?: ASRStopOptions): Promise<void> {
         this.audioProcessor.stop();
 
         const engine = this.currentEngine;
         this.currentEngine = null;
         if (engine) {
+            this.stoppingEngine = engine;
             try {
-                await engine.stop();
+                await engine.stop(options);
             } catch (error) {
                 console.error('Error stopping ASR engine:', error);
+            } finally {
+                if (this.stoppingEngine === engine) {
+                    this.stoppingEngine = null;
+                }
             }
         }
     }

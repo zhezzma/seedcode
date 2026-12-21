@@ -709,6 +709,36 @@ const logout = async () => {
         <div class="modal-box">
             <h3 class="font-bold text-lg mb-4">{{ $t('settings.asr') }}</h3>
             <div class="form-control w-full space-y-4">
+                <div class="divider my-1 text-xs text-base-content/50">{{ $t('settings.asrGeneralSettings') }}</div>
+                <div>
+                    <label class="label">
+                        <span class="label-text">{{ $t('settings.asrLanguage') }}</span>
+                    </label>
+                    <select v-model="editForm.asrLanguage" class="select select-bordered w-full">
+                        <option value="auto">{{ $t('settings.asrLanguageAuto') }}</option>
+                        <option value="zh">{{ $t('settings.asrLanguageZh') }}</option>
+                        <option value="en">{{ $t('settings.asrLanguageEn') }}</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="label">
+                        <span class="label-text">{{ $t('settings.asrSilenceTimeout') }}</span>
+                    </label>
+                    <input type="number" min="0" :max="MAX_ASR_SILENCE_TIMEOUT" step="0.5"
+                        v-model.number="editForm.asrSilenceTimeout"
+                        class="input input-bordered w-full" />
+                    <p class="text-xs text-base-content/50 mt-1">{{ $t('settings.asrSilenceTimeoutHint') }}</p>
+                </div>
+                <div class="flex items-center justify-between gap-4 pt-1">
+                    <div>
+                        <span class="label-text">{{ $t('settings.asrAutoSend') }}</span>
+                        <p class="text-xs text-base-content/50">{{ $t('settings.asrAutoSendHint') }}</p>
+                    </div>
+                    <input type="checkbox" class="toggle toggle-primary shrink-0"
+                        v-model="editForm.asrAutoSend"
+                        :disabled="!(Number(editForm.asrSilenceTimeout) > 0)" />
+                </div>
+                <div class="divider my-1 text-xs text-base-content/50">{{ $t('settings.asrModelSelection') }}</div>
                 <div>
                     <label class="label">
                         <span class="label-text">{{ $t('settings.asrEngine') }}</span>
@@ -747,35 +777,6 @@ const logout = async () => {
                     </label>
                     <input type="text" v-model="editForm.asrConfig.model" :placeholder="$t('settings.asrModelPlaceholder')"
                         class="input input-bordered w-full" />
-                </div>
-                <div class="divider my-1 text-xs text-base-content/50">{{ $t('settings.asrGeneralSettings') }}</div>
-                <div>
-                    <label class="label">
-                        <span class="label-text">{{ $t('settings.asrLanguage') }}</span>
-                    </label>
-                    <select v-model="editForm.asrLanguage" class="select select-bordered w-full">
-                        <option value="auto">{{ $t('settings.asrLanguageAuto') }}</option>
-                        <option value="zh">{{ $t('settings.asrLanguageZh') }}</option>
-                        <option value="en">{{ $t('settings.asrLanguageEn') }}</option>
-                    </select>
-                </div>
-                <div>
-                    <label class="label">
-                        <span class="label-text">{{ $t('settings.asrSilenceTimeout') }}</span>
-                    </label>
-                    <input type="number" min="0" :max="MAX_ASR_SILENCE_TIMEOUT" step="0.5"
-                        v-model.number="editForm.asrSilenceTimeout"
-                        class="input input-bordered w-full" />
-                    <p class="text-xs text-base-content/50 mt-1">{{ $t('settings.asrSilenceTimeoutHint') }}</p>
-                </div>
-                <div class="flex items-center justify-between gap-4 pt-1">
-                    <div>
-                        <span class="label-text">{{ $t('settings.asrAutoSend') }}</span>
-                        <p class="text-xs text-base-content/50">{{ $t('settings.asrAutoSendHint') }}</p>
-                    </div>
-                    <input type="checkbox" class="toggle toggle-primary shrink-0"
-                        v-model="editForm.asrAutoSend"
-                        :disabled="!(Number(editForm.asrSilenceTimeout) > 0)" />
                 </div>
             </div>
             <div class="modal-action">

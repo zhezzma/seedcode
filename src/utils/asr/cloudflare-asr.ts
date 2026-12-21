@@ -1,4 +1,4 @@
-import type { ASREngine } from './types.ts'
+import type { ASREngine, ASRStopOptions } from './types.ts'
 import { postHttp } from '../http-client.ts'
 
 export const DEFAULT_CLOUDFLARE_BASE_URL = 'https://api.cloudflare.com'
@@ -114,7 +114,8 @@ export class CloudflareASRService implements ASREngine {
     private onResultCallback: ((text: string, isFinal: boolean) => void) | null = null
     private onErrorCallback: ((error: Error) => void) | null = null
     private sessionConfig: CloudflareAsrConfig | null = null
-    private abortController: AbortController | null = null
+    private sessionAbortController: AbortController | null = null
+    private transcribeChain: Promise<void> = Promise.resolve()
 
     constructor(config: {
         baseUrl: string
@@ -151,15 +152,17 @@ export class CloudflareASRService implements ASREngine {
             throw new Error('Cloudflare Account ID is required for the official API.')
         }
 
-        if (this.abortController) {
-            this.abortController.abort()
-            this.abortController = null
+        if (this.sessionAbortController) {
+            this.sessionAbortController.abort()
+            this.sessionAbortController = null
         }
 
         this.pcmChunks = []
         this.onResultCallback = onResult
         this.onErrorCallback = onError ?? null
         this.sessionConfig = config
+        this.sessionAbortController = new AbortController()
+        this.transcribeChain = Promise.resolve()
         this.active = true
     }
 
@@ -172,26 +175,18 @@ export class CloudflareASRService implements ASREngine {
         this.pcmChunks.push(copy)
     }
 
-    async stop(): Promise<void> {
-        const wasActive = this.active
-        this.active = false
-
-        const chunks = this.pcmChunks
-        this.pcmChunks = []
+    private enqueueTranscription(chunks: Uint8Array[]): Promise<void> {
         const config = this.sessionConfig
         const onResult = this.onResultCallback
         const onError = this.onErrorCallback
-        this.sessionConfig = null
-        this.onResultCallback = null
-        this.onErrorCallback = null
-
-        if (!wasActive || !config || chunks.length === 0) {
-            return
+        const controller = this.sessionAbortController
+        if (!config || !controller || controller.signal.aborted || chunks.length === 0) {
+            return this.transcribeChain
         }
 
         const totalLen = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0)
         if (totalLen === 0) {
-            return
+            return this.transcribeChain
         }
 
         const rawPcm = new Uint8Array(totalLen)
@@ -208,60 +203,117 @@ export class CloudflareASRService implements ASREngine {
             : { audio: Array.from(wav) }
 
         const url = buildCloudflareAiRunUrl(config.baseUrl, config.accountId, config.model)
-        const controller = new AbortController()
-        this.abortController = controller
+        const payload = JSON.stringify(body)
 
-        try {
-            const response = await postHttp(
-                url,
-                {
-                    Authorization: `Bearer ${config.token}`,
-                    'Content-Type': 'application/json',
-                },
-                JSON.stringify(body),
-                controller.signal,
-            )
-
-            const rawText = response.text()
-            let data: CloudflareAiResponse | null = null
-            if (rawText.trim()) {
-                try {
-                    data = JSON.parse(rawText) as CloudflareAiResponse
-                } catch {
-                    data = null
-                }
-            }
-
-            if (!response.ok || data?.success === false) {
-                const detail = data?.errors?.map((e) => e.message).filter(Boolean).join('; ')
-                const fallback = rawText.trim().slice(0, 200)
-                throw new Error(detail || `Cloudflare ASR API error: HTTP ${response.status}${fallback ? ` ${fallback}` : ''}`)
-            }
-
-            if (!data) {
-                throw new Error('Cloudflare ASR API returned non-JSON response')
-            }
-
-            const text = String(
-                data.result?.text
-                ?? data.result?.transcription_info?.text
-                ?? data.text
-                ?? '',
-            ).trim()
-
-            if (text) {
-                onResult?.(text, true)
-            }
-        } catch (err: unknown) {
+        const run = async () => {
             if (controller.signal.aborted) {
                 return
             }
-            const error = err instanceof Error ? err : new Error(String(err))
-            onError?.(error)
-        } finally {
-            if (this.abortController === controller) {
-                this.abortController = null
+            try {
+                const response = await postHttp(
+                    url,
+                    {
+                        Authorization: `Bearer ${config.token}`,
+                        'Content-Type': 'application/json',
+                    },
+                    payload,
+                    controller.signal,
+                )
+
+                if (controller.signal.aborted) {
+                    return
+                }
+
+                const rawText = response.text()
+                let data: CloudflareAiResponse | null = null
+                if (rawText.trim()) {
+                    try {
+                        data = JSON.parse(rawText) as CloudflareAiResponse
+                    } catch {
+                        data = null
+                    }
+                }
+
+                if (!response.ok || data?.success === false) {
+                    const detail = data?.errors?.map((e) => e.message).filter(Boolean).join('; ')
+                    const fallback = rawText.trim().slice(0, 200)
+                    throw new Error(detail || `Cloudflare ASR API error: HTTP ${response.status}${fallback ? ` ${fallback}` : ''}`)
+                }
+
+                if (!data) {
+                    throw new Error('Cloudflare ASR API returned non-JSON response')
+                }
+
+                const text = String(
+                    data.result?.text
+                    ?? data.result?.transcription_info?.text
+                    ?? data.text
+                    ?? '',
+                ).trim()
+
+                if (text && !controller.signal.aborted) {
+                    onResult?.(text, true)
+                }
+            } catch (err: unknown) {
+                if (controller.signal.aborted) {
+                    return
+                }
+                const error = err instanceof Error ? err : new Error(String(err))
+                onError?.(error)
             }
+        }
+
+        const next = this.transcribeChain.then(run, run)
+        this.transcribeChain = next
+        return next
+    }
+
+    async flush(): Promise<void> {
+        if (!this.active) {
+            return
+        }
+        const chunks = this.pcmChunks
+        this.pcmChunks = []
+        if (chunks.length === 0) {
+            await this.transcribeChain
+            return
+        }
+        await this.enqueueTranscription(chunks)
+    }
+
+    async cancel(): Promise<void> {
+        this.active = false
+        this.pcmChunks = []
+        if (this.sessionAbortController) {
+            this.sessionAbortController.abort()
+            this.sessionAbortController = null
+        }
+        this.sessionConfig = null
+        this.onResultCallback = null
+        this.onErrorCallback = null
+        this.transcribeChain = Promise.resolve()
+    }
+
+    async stop(options?: ASRStopOptions): Promise<void> {
+        const wasActive = this.active
+        this.active = false
+
+        const chunks = this.pcmChunks
+        this.pcmChunks = []
+        const controller = this.sessionAbortController
+
+        let waitPromise = this.transcribeChain
+        if (wasActive && !options?.discardBuffered && chunks.length > 0) {
+            waitPromise = this.enqueueTranscription(chunks)
+        }
+
+        await waitPromise
+
+        if (this.sessionAbortController === controller) {
+            this.sessionConfig = null
+            this.onResultCallback = null
+            this.onErrorCallback = null
+            this.sessionAbortController = null
         }
     }
 }

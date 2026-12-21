@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, nextTick, onUnmounted } from 'vue'
+import { ref, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 
@@ -46,12 +46,20 @@ import { isNewSession } from '../../utils/route-helpers'
 import { formatAttachmentSize, isSendableImageAttachment } from '../../utils/attachment-markers'
 import { resolveMediaUrl } from '../../utils/media-url'
 import { useToast } from '../../composables/useToast'
+import {
+    hasOpenModalDialog,
+    isInteractiveClickTarget,
+    shouldAutoFocusChatInput,
+    shouldRefocusOnWindowKeydown,
+} from '../../utils/chat-input-focus'
 
 const props = defineProps<{
     isBusy: boolean
     disabled: boolean
     /** 新会话页居中布局：去掉外层 padding/border，顶部预留 agent 选择插槽 */
     centered?: boolean
+    /** 被全屏覆盖层（如 WorkspaceViewer）遮挡时暂停自动回焦与按键捕获 */
+    overlayActive?: boolean
 }>()
 
 const route = useRoute()
@@ -73,7 +81,9 @@ const { allCommands, isLoaded: commandsLoaded } = useCommandState()
 
 const {
     inputText,
+    voiceState,
     isRecording,
+    isTranscribing,
     commandDropdownOpen,
     modelDropdownOpen,
     attachments,
@@ -81,6 +91,7 @@ const {
     handleMicClick,
     handleInputFocus,
     stopRecording,
+    cancelRecording,
     cancelPendingTranscription,
     handleKeydown,
     handleCompositionEnd,
@@ -264,10 +275,12 @@ const selectThinkingLevel = (level: ThinkingLevel) => {
     // 新会话：仅本地记录，等首条消息一起提交（服务端在 /chat 时应用）
     if (isPendingMode.value) {
         pendingThinkingLevel.value = level
+        focusInput(true)
         return
     }
     // 既有会话：直接请求服务端切换（不产生命令消息、不开 SSE），失败由 setter 回滚乐观更新
     chatState.setSessionThinkingLevel(level)
+    focusInput(true)
 }
 
 const getThinkingLabel = () => t(`chat.thinkingLevels.${thinkingLevel.value}`)
@@ -352,6 +365,72 @@ const hasUploadingAttachments = computed(() => attachments.value.some((att) => a
 const attachmentPreviewSrc = (att: { previewUrl?: string; url?: string }): string =>
     att.previewUrl || (att.url ? resolveMediaUrl(att.url, settingsStore.apiBaseUrl) : '') || ''
 
+const isCoarsePointer = () =>
+    typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(pointer: coarse)').matches
+
+const focusInput = (force = false) => {
+    nextTick(() => {
+        const el = textareaRef.value
+        if (!el || props.disabled || props.overlayActive || voiceState.value !== 'idle') return
+        const hasSelection = typeof window !== 'undefined' && Boolean(window.getSelection()?.toString())
+        if (!force && !shouldAutoFocusChatInput({
+            disabled: props.disabled,
+            isRecording: voiceState.value !== 'idle',
+            activeElement: document.activeElement,
+            textarea: el,
+            hasOpenDialog: hasOpenModalDialog(document),
+            hasTextSelection: hasSelection,
+        })) {
+            return
+        }
+        el.focus({ preventScroll: true })
+        if (force) {
+            const end = el.value.length
+            el.setSelectionRange(end, end)
+        }
+    })
+}
+
+const handleWindowKeydown = (e: KeyboardEvent) => {
+    if (props.overlayActive || voiceState.value !== 'idle') return
+    const el = textareaRef.value
+    if (!shouldRefocusOnWindowKeydown(e, el, document.activeElement, hasOpenModalDialog(document))) {
+        return
+    }
+    el?.focus({ preventScroll: true })
+}
+
+const handleContainerClick = (event: MouseEvent) => {
+    if (isInteractiveClickTarget(event.target)) return
+    const hasSelection = typeof window !== 'undefined' && Boolean(window.getSelection()?.toString())
+    if (hasSelection) return
+    focusInput(true)
+}
+
+const handleRemoveAttachment = (id: string) => {
+    removeAttachment(id)
+    focusInput(true)
+}
+
+watch(() => chatState.sessionKey, () => {
+    if (!isCoarsePointer()) focusInput()
+})
+
+watch(() => props.disabled, (disabled) => {
+    if (!disabled && !isCoarsePointer()) focusInput()
+})
+
+watch(() => props.overlayActive, (active) => {
+    if (!active && !isCoarsePointer()) focusInput()
+})
+
+onMounted(() => {
+    if (!isCoarsePointer()) focusInput()
+    window.addEventListener('keydown', handleWindowKeydown)
+})
+
 const handleFileChange = (e: Event) => {
     const target = e.target as HTMLInputElement
     if (target.files && target.files.length > 0) {
@@ -364,23 +443,32 @@ const handleFileChange = (e: Event) => {
         // Reset input so same file can be selected again if needed
         target.value = ''
     }
+    focusInput(true)
 }
 
 const onSend = (mode?: BusySendBehavior) => {
-    if (isRecording.value) {
-        void stopRecording()
+    if (voiceState.value !== 'idle') {
+        void cancelRecording()
     } else {
         cancelPendingTranscription()
     }
     emit('send', mode)
+    focusInput(true)
 }
 
 onUnmounted(() => {
-    if (isRecording.value) {
-        void stopRecording()
+    window.removeEventListener('keydown', handleWindowKeydown)
+    if (voiceState.value !== 'idle') {
+        void cancelRecording()
     } else {
         cancelPendingTranscription()
     }
+})
+
+const micButtonTitle = computed(() => {
+    if (isTranscribing.value) return t('chat.voiceTranscribing')
+    if (isRecording.value) return t('chat.voiceRecording')
+    return t('chat.voiceInput')
 })
 
 const handleMicButtonClick = () => {
@@ -388,6 +476,7 @@ const handleMicButtonClick = () => {
         onAutoSend: () => {
             if (!props.disabled && !hasUploadingAttachments.value && inputText.value.trim()) {
                 emit('send')
+                if (!isCoarsePointer()) focusInput(true)
             }
         },
     })
@@ -399,7 +488,9 @@ const handleCommandSelect = (cmd: CommandItem) => {
         nextTick(() => {
             onSend()
         })
+        return
     }
+    focusInput(true)
 }
 
 /** 取走新会话页暂存的模型/思考选择并清空（仅在发送首条消息时调用） */
@@ -418,10 +509,12 @@ const handleModelSelect = (modelId: string) => {
     // 新会话：仅本地记录，等首条消息一起提交（服务端在 /chat 时应用）
     if (isPendingMode.value) {
         pendingModel.value = modelId
+        focusInput(true)
         return
     }
     // 既有会话：直接请求服务端切换（不产生命令消息、不开 SSE），失败由 setter 回滚乐观更新
     chatState.setSessionModel(modelId)
+    focusInput(true)
 }
 
 // Persist setting when toggled
@@ -502,6 +595,9 @@ const handleToolbarClickOutside = (event: MouseEvent) => {
         closePathMention()
         closeTriggerCompletion()
     }
+    if (!isCoarsePointer() && !isInteractiveClickTarget(target)) {
+        focusInput()
+    }
 }
 
 defineExpose({
@@ -514,7 +610,7 @@ defineExpose({
 
 <template>
     <div :class="centered ? 'p-0 bg-transparent' : 'p-4 border-t border-base-300 bg-base-100/40'">
-        <div
+        <div @click="handleContainerClick"
             class="bg-base-200/50 rounded-[2rem] p-2 pr-2 shadow-sm border border-base-300 flex flex-col gap-1 relative focus-within:ring-2 focus-within:ring-primary/20 focus-within:border-primary/50 transition-all duration-300">
             <!-- Preview Area -->
             <div v-if="attachments.length > 0"
@@ -547,7 +643,7 @@ defineExpose({
                         </div>
                     </div>
 
-                    <button @click="removeAttachment(att.id)"
+                    <button @click="handleRemoveAttachment(att.id)"
                         class="absolute -top-1.5 -right-1.5 btn btn-circle btn-xs bg-base-100 hover:bg-base-200 border-base-300 shadow-sm text-base-content/70 z-10 transition-transform hover:scale-110">
                         <XMarkIcon class="h-3 w-3" />
                     </button>
@@ -762,11 +858,18 @@ defineExpose({
                 <!-- Right Actions -->
                 <div class="flex items-center gap-2">
                     <!-- Mic -->
-                    <button v-if="settingsStore.isCurrentAsrConfigured" @click="handleMicButtonClick"
+                    <button v-if="settingsStore.isCurrentAsrConfigured" type="button" @click="handleMicButtonClick"
                         class="btn btn-circle btn-sm transition-all duration-300 relative overflow-hidden"
-                        :class="isRecording ? 'btn-success text-success-content scale-110 shadow-[0_0_15px_rgba(var(--sc),0.5)] border-success' : 'btn-ghost bg-base-300/50 hover:bg-base-300'"
-                        :title="$t('chat.voiceInput')">
-                        <MicrophoneIcon class="h-5 w-5 relative z-10" />
+                        :class="{
+                            'btn-success text-success-content scale-110 shadow-md shadow-success/40 border-success': voiceState === 'recording',
+                            'bg-success/20 text-success border border-success/50': voiceState === 'transcribing',
+                            'btn-ghost bg-base-300/50 hover:bg-base-300': voiceState === 'idle',
+                        }"
+                        :title="micButtonTitle"
+                        :aria-label="micButtonTitle"
+                        :aria-busy="isTranscribing">
+                        <span v-if="isTranscribing" class="loading loading-spinner loading-xs relative z-10"></span>
+                        <MicrophoneIcon v-else class="h-5 w-5 relative z-10" />
                         <span v-if="isRecording" class="absolute inset-0 bg-white/20 animate-ping rounded-full"></span>
                     </button>
                     <!-- 回复预测填入：随 ghost 建议显隐，发送键左侧，与 Tab 同一填入动作；
@@ -783,14 +886,14 @@ defineExpose({
                          小屏（<sm）退化为纯图标。发送键（由设置决定）不携带 mode，默认通道由设置决定。
                          命令文本（/xxx）走既有命令分支，mode 不被消费 → 回退下方原发送按钮 -->
                     <template v-if="isBusy && (inputText.trim() || attachments.length > 0) && !busyCommandText">
-                        <button v-if="sessionCapabilities.steer" @click="onSend('steer')"
+                        <button v-if="sessionCapabilities.steer" @mousedown.prevent @click="onSend('steer')"
                             class="btn btn-sm rounded-full gap-1 font-normal transition-all hover:scale-105 active:scale-95 w-8 p-0 sm:w-auto sm:px-3"
                             :class="busySteerEmphasized ? 'btn-warning shadow-md hover:shadow-lg' : 'btn-ghost border border-base-content/20 hover:border-base-content/40 hover:bg-base-300'"
                             :disabled="disabled || hasUploadingAttachments" :title="$t('chat.busySend.steerTitle')" :aria-label="$t('chat.busySend.steerTitle')">
                             <BoltIcon class="h-4 w-4" />
                             <span class="hidden sm:inline">{{ $t('chat.busySend.steer') }}</span>
                         </button>
-                        <button @click="onSend('follow')"
+                        <button @mousedown.prevent @click="onSend('follow')"
                             class="btn btn-sm rounded-full gap-1 font-normal transition-all hover:scale-105 active:scale-95 w-8 p-0 sm:w-auto sm:px-3"
                             :class="(!busySteerEmphasized || !sessionCapabilities.steer) ? 'btn-primary shadow-md hover:shadow-lg' : 'btn-ghost border border-base-content/20 hover:border-base-content/40 hover:bg-base-300'"
                             :disabled="disabled || hasUploadingAttachments" :title="$t('chat.busySend.followTitle')" :aria-label="$t('chat.busySend.followTitle')">
@@ -799,7 +902,7 @@ defineExpose({
                         </button>
                     </template>
                     <!-- idle 发送 / busy+空输入停止：保持原单按钮（v-else 分支） -->
-                    <button v-else @click="onSend()"
+                    <button v-else @mousedown.prevent @click="onSend()"
                         class="btn btn-circle btn-sm btn-primary shadow-md hover:shadow-lg transition-all hover:scale-105 active:scale-95"
                         :disabled="disabled || hasUploadingAttachments || ((!inputText.trim() && attachments.length === 0) && !isBusy)">
                         <StopIcon v-if="isBusy && !inputText.trim() && attachments.length === 0" class="h-5 w-5" />

@@ -555,8 +555,8 @@ test('useTTS surfaces EdgeTtsTauriOnlyError from MSE/Blob playback as bilingual 
   )
   assert.match(
     ttsSource,
-    /const playWithMSE =[\s\S]*?isEdgeTtsTauriOnlyError\(err\)[\s\S]*?if \(fatalError\) throw fatalError/,
-    'playWithMSE must rethrow EdgeTtsTauriOnlyError so readAloud catch can toast it',
+    /const playWithMSE =[\s\S]*?if \(!signal\.aborted && !fatalError\) \{\s*fatalError = err\s*\}[\s\S]*?if \(fatalError\) throw fatalError/,
+    'playWithMSE must rethrow non-abort stream errors so readAloud catch can toast them',
   )
   assert.match(
     ttsSource,
