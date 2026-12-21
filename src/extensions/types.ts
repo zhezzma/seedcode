@@ -294,6 +294,7 @@ export interface ExtensionHostContext {
         openExternalLink(url: string): void
         writeClipboard(text: string): Promise<boolean>
         bindExclusiveMedia(el: HTMLMediaElement): () => void
+        takeAudioControl?(onStop: () => void): () => void
         setConnectionTooltipLines(sessionKey: string | undefined, lines: string[]): void
         /** 探测宿主扩展路由页头部操作条是否存在（顶栏动作区 Teleport 目标）；代替扩展自行 getElementById 探测宿主内部 DOM */
         hasHeaderSlot(): boolean

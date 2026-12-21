@@ -12,8 +12,8 @@ export function registerExclusiveChatMedia(el: HTMLMediaElement): () => void {
     }
 }
 
-/** 暂停除 except 外所有正在播放的聊天媒体（全局单播的「新播放」侧调用）。 */
-export function pauseOtherChatMedia(except: HTMLMediaElement): void {
+/** 暂停除 except 外所有正在播放的聊天媒体（全局单播的「新播放」侧调用；传 null 时暂停全部）。 */
+export function pauseOtherChatMedia(except: HTMLMediaElement | null): void {
     document.querySelectorAll<HTMLMediaElement>(CHAT_MEDIA_SELECTOR).forEach(el => {
         if (el !== except && !el.paused) el.pause()
     })

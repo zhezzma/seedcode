@@ -32,6 +32,7 @@ import { resolveMediaUrl } from '../../utils/media-url'
 import { openExternalLink } from '../../utils/external-link'
 import { writeClipboard } from '../../utils/clipboard'
 import { pauseOtherChatMedia, registerExclusiveChatMedia } from '../../utils/chat-media'
+import { releaseAudioControl, takeAudioControl } from '../../utils/audioManager'
 import { isMobile as isMobileUa, isTauri } from '../../utils/environment'
 import {
     clearAllBundleCache,
@@ -929,6 +930,26 @@ export function createHostContext(
                     unregisterMedia()
                     onStop()
                 }, true)
+            },
+            takeAudioControl: (onStop) => {
+                if (scope.disposed) return () => {}
+                const stopWrapper = () => {
+                    onStop()
+                }
+                // 同时暂停正在播放的聊天内嵌 <audio>/<video>，避免媒体声回灌麦克风
+                pauseOtherChatMedia(null)
+                takeAudioControl(`ext:${extensionId}`, stopWrapper)
+                // 直接登记在扩展级 scope.disposers（而非单视图 activationDisposers），
+                // 确保切会话/重激活视图后调用仍可随扩展卸载正确回收
+                let released = false
+                const release = () => {
+                    if (released) return
+                    released = true
+                    scope.disposers.delete(release)
+                    releaseAudioControl(stopWrapper)
+                }
+                scope.disposers.add(release)
+                return release
             },
             setConnectionTooltipLines: (sessionKey, lines) => {
                 if (scope.disposed) return
