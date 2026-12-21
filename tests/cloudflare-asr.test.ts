@@ -31,6 +31,14 @@ test('buildCloudflareAiRunUrl supports official, proxy, and explicit ai/run base
         buildCloudflareAiRunUrl('https://api.cloudflare.com/client/v4/accounts/acc-1/ai/run/', '', '@cf/openai/whisper'),
         'https://api.cloudflare.com/client/v4/accounts/acc-1/ai/run/@cf/openai/whisper',
     )
+    assert.equal(
+        buildCloudflareAiRunUrl('api.cloudflare.com', 'acc-2', '@cf/openai/whisper-large-v3-turbo'),
+        'https://api.cloudflare.com/client/v4/accounts/acc-2/ai/run/@cf/openai/whisper-large-v3-turbo',
+    )
+    assert.equal(
+        buildCloudflareAiRunUrl('https://api.cloudflare.com/client/v4/', 'acc-3', '@cf/openai/whisper'),
+        'https://api.cloudflare.com/client/v4/accounts/acc-3/ai/run/@cf/openai/whisper',
+    )
 })
 
 test('pcmToWav wraps raw 16kHz PCM16 mono bytes in a valid 44-byte RIFF/WAVE header', () => {
@@ -128,6 +136,18 @@ test('CloudflareASRService posts base64 WAV for turbo model and handles subarray
         await svc.stop()
         assert.equal(errs.length, 1)
         assert.match(errs[0].message, /Invalid API token/)
+
+        // Non-JSON error response (e.g. CDN 502 HTML) preserves HTTP status and snippet
+        globalThis.fetch = (async () => new Response('<html>Bad Gateway</html>', {
+            status: 502,
+            headers: { 'Content-Type': 'text/html' },
+        })) as typeof fetch
+        const nonJsonErrs: Error[] = []
+        await svc.start(() => {}, (err) => nonJsonErrs.push(err))
+        svc.sendAudio(new Int16Array([1, 2]))
+        await svc.stop()
+        assert.equal(nonJsonErrs.length, 1)
+        assert.match(nonJsonErrs[0].message, /HTTP 502.*Bad Gateway/)
     } finally {
         globalThis.fetch = origFetch
     }

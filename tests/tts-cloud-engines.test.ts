@@ -17,6 +17,7 @@ test('createTTSEngine routes edge, cloudflare, and gemini engines', () => {
 
     const cf = createTTSEngine('cloudflare', { baseUrl: 'https://api.cloudflare.com', accountId: 'acc', token: 'tok', model: DEFAULT_CLOUDFLARE_TTS_MODEL })
     assert.ok(cf instanceof CloudflareTTS)
+    assert.equal(DEFAULT_CLOUDFLARE_TTS_MODEL, '@cf/deepgram/aura-1')
     assert.equal(cf.streamFormat, 'blob')
 
     const gemini = createTTSEngine('gemini', { baseUrl: DEFAULT_GEMINI_TTS_BASE_URL, token: 'key', model: DEFAULT_GEMINI_TTS_MODEL })
@@ -30,7 +31,11 @@ test('CloudflareTTS handles MeloTTS JSON base64 WAV and Aura binary MP3 response
     let capturedBody: Record<string, unknown> = {}
 
     try {
-        const fakeWav = new Uint8Array([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4])
+        const fakeWav = new Uint8Array([
+            0x52, 0x49, 0x46, 0x46,
+            0x04, 0x00, 0x00, 0x00,
+            0x57, 0x41, 0x56, 0x45,
+        ])
         const b64Wav = btoa(String.fromCharCode(...fakeWav))
         globalThis.fetch = (async (input: URL | RequestInfo, init?: RequestInit) => {
             capturedUrl = String(input)
@@ -75,6 +80,13 @@ test('CloudflareTTS handles MeloTTS JSON base64 WAV and Aura binary MP3 response
         assert.deepEqual(capturedBody, { text: 'Hello', speaker: 'asteria', encoding: 'mp3' })
         assert.equal(mp3Blob.type, 'audio/mpeg')
         assert.deepEqual(Array.from(new Uint8Array(await mp3Blob.arrayBuffer())), Array.from(fakeMp3))
+
+        // 0-byte binary response is rejected
+        globalThis.fetch = (async () => new Response(new Uint8Array(0), {
+            status: 200,
+            headers: { 'Content-Type': 'audio/mpeg' },
+        })) as typeof fetch
+        await assert.rejects(() => aura.ttsPromise('Empty'), /Empty audio data/)
     } finally {
         globalThis.fetch = origFetch
     }
@@ -93,14 +105,24 @@ test('buildGeminiTtsUrl and GeminiTTS call native generateContent and emit PCM c
         buildGeminiTtsUrl('https://proxy.example.com/v1beta/models/', 'gemini-test'),
         'https://proxy.example.com/v1beta/models/gemini-test:generateContent',
     )
+    assert.equal(
+        buildGeminiTtsUrl('https://generativelanguage.googleapis.com/v1beta', 'gemini-test'),
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-test:generateContent',
+    )
+    assert.equal(
+        buildGeminiTtsUrl('proxy.example.com', 'gemini-test'),
+        'https://proxy.example.com/v1beta/models/gemini-test:generateContent',
+    )
 
     const origFetch = globalThis.fetch
     let capturedUrl = ''
     let capturedHeaders: Record<string, string> = {}
     let capturedBody: Record<string, any> = {}
 
-    const pcmBytes = new Uint8Array([10, 0, 20, 0, 30, 0])
-    const b64Pcm = btoa(String.fromCharCode(...pcmBytes))
+    const pcmBytes1 = new Uint8Array([10, 0, 20, 0])
+    const pcmBytes2 = new Uint8Array([30, 0])
+    const b64Pcm1 = btoa(String.fromCharCode(...pcmBytes1))
+    const b64Pcm2 = btoa(String.fromCharCode(...pcmBytes2))
 
     globalThis.fetch = (async (input: URL | RequestInfo, init?: RequestInit) => {
         capturedUrl = String(input)
@@ -111,7 +133,10 @@ test('buildGeminiTtsUrl and GeminiTTS call native generateContent and emit PCM c
                 candidates: [
                     {
                         content: {
-                            parts: [{ inlineData: { mimeType: 'audio/L16;rate=24000', data: b64Pcm } }],
+                            parts: [
+                                { inlineData: { mimeType: 'audio/L16;rate=24000', data: b64Pcm1 } },
+                                { inlineData: { mimeType: 'audio/L16;rate=24000', data: b64Pcm2 } },
+                            ],
                         },
                     },
                 ],
@@ -142,9 +167,20 @@ test('buildGeminiTtsUrl and GeminiTTS call native generateContent and emit PCM c
         assert.deepEqual(capturedBody.generationConfig.responseModalities, ['AUDIO'])
         assert.equal(capturedBody.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Aoede')
         assert.equal(chunks.length, 1)
-        assert.deepEqual(Array.from(chunks[0]), Array.from(pcmBytes))
+        assert.deepEqual(Array.from(chunks[0]), [10, 0, 20, 0, 30, 0])
         assert.equal(ended, true)
         assert.equal(errors.length, 0)
+
+        // HTTP error surfaces via onError
+        globalThis.fetch = (async () => new Response('quota exceeded', { status: 429 })) as typeof fetch
+        const httpErrors: Error[] = []
+        await tts.stream('fail', {
+            onChunk: () => {},
+            onEnd: () => {},
+            onError: (e) => httpErrors.push(e),
+        })
+        assert.equal(httpErrors.length, 1)
+        assert.match(httpErrors[0].message, /HTTP 429.*quota exceeded/)
 
         // Pre-aborted signal suppresses fetch and callbacks
         const controller = new AbortController()

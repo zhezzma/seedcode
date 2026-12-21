@@ -1,4 +1,5 @@
 import type { PcmTTSEngine, TTSStreamCallbacks } from './types.ts'
+import { postHttp } from '../http-client.ts'
 
 export const DEFAULT_GEMINI_TTS_BASE_URL = 'https://generativelanguage.googleapis.com'
 export const DEFAULT_GEMINI_TTS_MODEL = 'gemini-3.1-flash-tts-preview'
@@ -6,13 +7,18 @@ export const DEFAULT_GEMINI_TTS_VOICE = 'Aoede'
 
 export function buildGeminiTtsUrl(baseUrl: string, model: string): string {
     const trimmedBase = baseUrl.trim().replace(/\/+$/, '') || DEFAULT_GEMINI_TTS_BASE_URL
+    const normalizedBase = /^https?:\/\//i.test(trimmedBase) ? trimmedBase : `https://${trimmedBase}`
     const trimmedModel = (model.trim() || DEFAULT_GEMINI_TTS_MODEL).replace(/^models\//i, '')
 
-    if (/\/v1beta\/models$/i.test(trimmedBase)) {
-        return `${trimmedBase}/${encodeURIComponent(trimmedModel)}:generateContent`
+    if (/\/v1beta\/models$/i.test(normalizedBase)) {
+        return `${normalizedBase}/${encodeURIComponent(trimmedModel)}:generateContent`
     }
 
-    return `${trimmedBase}/v1beta/models/${encodeURIComponent(trimmedModel)}:generateContent`
+    if (/\/v1beta$/i.test(normalizedBase)) {
+        return `${normalizedBase}/models/${encodeURIComponent(trimmedModel)}:generateContent`
+    }
+
+    return `${normalizedBase}/v1beta/models/${encodeURIComponent(trimmedModel)}:generateContent`
 }
 
 function base64ToBytes(b64: string): Uint8Array {
@@ -69,13 +75,13 @@ export class GeminiTTS implements PcmTTSEngine {
         const url = buildGeminiTtsUrl(baseUrl, model)
 
         try {
-            const response = await fetch(url, {
-                method: 'POST',
-                headers: {
+            const response = await postHttp(
+                url,
+                {
                     'Content-Type': 'application/json',
                     'x-goog-api-key': token,
                 },
-                body: JSON.stringify({
+                JSON.stringify({
                     contents: [
                         {
                             parts: [
@@ -97,18 +103,18 @@ export class GeminiTTS implements PcmTTSEngine {
                     },
                 }),
                 signal,
-            })
+            )
 
             if (signal?.aborted) {
                 return
             }
 
             if (!response.ok) {
-                const errText = await response.text().catch(() => '')
+                const errText = response.text().trim()
                 throw new Error(`Gemini TTS API error: HTTP ${response.status}${errText ? ` ${errText.slice(0, 200)}` : ''}`)
             }
 
-            const data = (await response.json()) as {
+            const data = response.json<{
                 candidates?: Array<{
                     content?: {
                         parts?: Array<{
@@ -116,19 +122,31 @@ export class GeminiTTS implements PcmTTSEngine {
                         }>
                     }
                 }>
-            }
+            }>()
 
             if (signal?.aborted) {
                 return
             }
 
-            const audioPart = data.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data)
-            const b64 = audioPart?.inlineData?.data
-            if (!b64) {
+            const parts = data.candidates?.[0]?.content?.parts ?? []
+            const chunks: Uint8Array[] = []
+            for (const part of parts) {
+                const b64 = part.inlineData?.data
+                if (b64) {
+                    chunks.push(base64ToBytes(b64))
+                }
+            }
+            const totalLen = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0)
+            if (totalLen === 0) {
                 throw new Error('No audio data in Gemini TTS response')
             }
 
-            const bytes = base64ToBytes(b64)
+            const bytes = new Uint8Array(totalLen)
+            let offset = 0
+            for (const chunk of chunks) {
+                bytes.set(chunk, offset)
+                offset += chunk.byteLength
+            }
             callbacks.onChunk(bytes)
             callbacks.onEnd()
         } catch (err: unknown) {

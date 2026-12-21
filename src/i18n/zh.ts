@@ -561,6 +561,7 @@ export default {
     },
     tts: {
         edgeTauriOnly: '浏览器端不支持 Edge TTS，请在语音设置中切换为 Cloudflare Workers AI 或 Gemini TTS',
+        notConfigured: '请先在设置中完整配置语音合成',
     },
     tool: {
         calling: '正在调用 {toolName}...',
@@ -799,7 +800,7 @@ export default {
         accountIdPlaceholder: '官方 API 必填，自建转发代理可留空',
         engineTokenPlaceholder: '请输入当前引擎的 Token',
         asrModelPlaceholder: "默认: {'@'}cf/openai/whisper-large-v3-turbo",
-        cloudflareTtsModelPlaceholder: "默认: {'@'}cf/myshell-ai/melotts",
+        cloudflareTtsModelPlaceholder: "默认: {'@'}cf/deepgram/aura-1",
         geminiTtsModelPlaceholder: '默认: gemini-3.1-flash-tts-preview',
         asrEngineCloudflare: 'Cloudflare Workers AI',
         ttsEngineEdge: 'Edge TTS (流式MSE/免费)',

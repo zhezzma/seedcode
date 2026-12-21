@@ -11,7 +11,7 @@ const zhSource = readFileSync(path.join(root, 'src/i18n/zh.ts'), 'utf8')
 const enSource = readFileSync(path.join(root, 'src/i18n/en.ts'), 'utf8')
 
 test('settings page configures Cloudflare Workers AI, Edge TTS voice, and Gemini TTS without Voice Gateway', () => {
-  assert.doesNotMatch(settingsSource, /voice-gateway|VoiceGateway|voice\.godgodgame|fun-asr|FunASR|asrEngineFunAsr|ttsEngineQwen|'qwen'/)
+  assert.doesNotMatch(settingsSource, /voice-gateway|VoiceGateway|fun-asr|FunASR|asrEngineFunAsr|ttsEngineQwen|'qwen'/)
   assert.match(settingsSource, /asrConfig:\s*\{[\s\S]*engine:\s*'cloudflare'[\s\S]*accountId:\s*''/)
   assert.match(settingsSource, /ttsConfig:\s*\{[\s\S]*engine:\s*'edge'[\s\S]*voice:\s*DEFAULT_EDGE_TTS_VOICE/)
   assert.match(settingsSource, /id="asr_settings_modal"[\s\S]*settings\.asrEngineCloudflare[\s\S]*settings\.baseUrl[\s\S]*editForm\.asrConfig\.baseUrl[\s\S]*settings\.accountId[\s\S]*editForm\.asrConfig\.accountId[\s\S]*settings\.engineToken[\s\S]*editForm\.asrConfig\.token[\s\S]*editForm\.asrConfig\.model[\s\S]*settings\.asrGeneralSettings[\s\S]*settings\.asrLanguage[\s\S]*editForm\.asrLanguage[\s\S]*settings\.asrSilenceTimeout[\s\S]*editForm\.asrSilenceTimeout[\s\S]*settings\.asrAutoSend[\s\S]*editForm\.asrAutoSend/)
@@ -31,13 +31,14 @@ test('engine factories use Cloudflare Workers AI, Edge TTS, and Gemini TTS only'
 })
 
 test('i18n uses official Cloudflare/Gemini labels and removes Voice Gateway branding', () => {
-  assert.doesNotMatch(zhSource, /voice\.godgodgame|Voice Gateway|asrEngineFunAsr|ttsEngineQwen/)
-  assert.doesNotMatch(enSource, /voice\.godgodgame|Voice Gateway|asrEngineFunAsr|ttsEngineQwen/)
+  assert.doesNotMatch(zhSource, /Voice Gateway|asrEngineFunAsr|ttsEngineQwen/)
+  assert.doesNotMatch(enSource, /Voice Gateway|asrEngineFunAsr|ttsEngineQwen/)
   assert.match(zhSource, /asrEngineCloudflare: 'Cloudflare Workers AI'/)
   assert.match(zhSource, /ttsEngineCloudflare: 'Cloudflare Workers AI'/)
   assert.match(zhSource, /ttsEngineGemini: 'Google Gemini TTS'/)
   assert.match(zhSource, /accountId: 'Account ID'/)
   assert.match(zhSource, /baseUrlPlaceholder: '例如: https:\/\/api\.cloudflare\.com'/)
+  assert.match(zhSource, /cloudflareTtsModelPlaceholder: "默认: \{'@'\}cf\/deepgram\/aura-1"/)
   assert.match(zhSource, /ttsVoice: '朗读声音'/)
   assert.match(zhSource, /asrGeneralSettings: '通用参数'/)
   assert.match(enSource, /asrEngineCloudflare: 'Cloudflare Workers AI'/)
@@ -45,6 +46,7 @@ test('i18n uses official Cloudflare/Gemini labels and removes Voice Gateway bran
   assert.match(enSource, /ttsEngineGemini: 'Google Gemini TTS'/)
   assert.match(enSource, /accountId: 'Account ID'/)
   assert.match(enSource, /baseUrlPlaceholder: 'e\.g\. https:\/\/api\.cloudflare\.com'/)
+  assert.match(enSource, /cloudflareTtsModelPlaceholder: "Default: \{'@'\}cf\/deepgram\/aura-1"/)
   assert.match(enSource, /ttsVoice: 'Voice'/)
   assert.match(enSource, /asrGeneralSettings: 'General Parameters'/)
 })

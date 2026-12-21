@@ -1,4 +1,5 @@
 import type { ASREngine } from './types.ts'
+import { postHttp } from '../http-client.ts'
 
 export const DEFAULT_CLOUDFLARE_BASE_URL = 'https://api.cloudflare.com'
 export const DEFAULT_CLOUDFLARE_ASR_MODEL = '@cf/openai/whisper-large-v3-turbo'
@@ -20,7 +21,8 @@ export function isOfficialCloudflareBaseUrl(baseUrl: string): boolean {
 }
 
 export function buildCloudflareAiRunUrl(baseUrl: string, accountId: string, model: string): string {
-    const normalizedBase = baseUrl.trim().replace(/\/+$/, '')
+    const trimmedBase = baseUrl.trim().replace(/\/+$/, '') || DEFAULT_CLOUDFLARE_BASE_URL
+    const normalizedBase = /^https?:\/\//i.test(trimmedBase) ? trimmedBase : `https://${trimmedBase}`
     const normalizedModel = model.trim().replace(/^\/+/, '')
 
     if (/\/ai\/run$/i.test(normalizedBase)) {
@@ -28,6 +30,10 @@ export function buildCloudflareAiRunUrl(baseUrl: string, accountId: string, mode
     }
 
     const effectiveAccountId = accountId.trim() || 'proxy'
+    if (/\/client\/v4$/i.test(normalizedBase)) {
+        return `${normalizedBase}/accounts/${encodeURIComponent(effectiveAccountId)}/ai/run/${normalizedModel}`
+    }
+
     return `${normalizedBase}/client/v4/accounts/${encodeURIComponent(effectiveAccountId)}/ai/run/${normalizedModel}`
 }
 
@@ -206,26 +212,40 @@ export class CloudflareASRService implements ASREngine {
         this.abortController = controller
 
         try {
-            const response = await fetch(url, {
-                method: 'POST',
-                headers: {
+            const response = await postHttp(
+                url,
+                {
                     Authorization: `Bearer ${config.token}`,
                     'Content-Type': 'application/json',
                 },
-                body: JSON.stringify(body),
-                signal: controller.signal,
-            })
+                JSON.stringify(body),
+                controller.signal,
+            )
 
-            const data = (await response.json()) as CloudflareAiResponse
+            const rawText = response.text()
+            let data: CloudflareAiResponse | null = null
+            if (rawText.trim()) {
+                try {
+                    data = JSON.parse(rawText) as CloudflareAiResponse
+                } catch {
+                    data = null
+                }
+            }
+
             if (!response.ok || data?.success === false) {
                 const detail = data?.errors?.map((e) => e.message).filter(Boolean).join('; ')
-                throw new Error(detail || `Cloudflare ASR API error: HTTP ${response.status}`)
+                const fallback = rawText.trim().slice(0, 200)
+                throw new Error(detail || `Cloudflare ASR API error: HTTP ${response.status}${fallback ? ` ${fallback}` : ''}`)
+            }
+
+            if (!data) {
+                throw new Error('Cloudflare ASR API returned non-JSON response')
             }
 
             const text = String(
-                data?.result?.text
-                ?? data?.result?.transcription_info?.text
-                ?? data?.text
+                data.result?.text
+                ?? data.result?.transcription_info?.text
+                ?? data.text
                 ?? '',
             ).trim()
 

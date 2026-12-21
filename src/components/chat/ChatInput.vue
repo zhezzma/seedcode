@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, nextTick } from 'vue'
+import { ref, watch, nextTick, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 
@@ -81,6 +81,7 @@ const {
     handleMicClick,
     handleInputFocus,
     stopRecording,
+    cancelPendingTranscription,
     handleKeydown,
     handleCompositionEnd,
     closeDropdowns,
@@ -366,9 +367,21 @@ const handleFileChange = (e: Event) => {
 }
 
 const onSend = (mode?: BusySendBehavior) => {
-    stopRecording();
+    if (isRecording.value) {
+        void stopRecording()
+    } else {
+        cancelPendingTranscription()
+    }
     emit('send', mode)
 }
+
+onUnmounted(() => {
+    if (isRecording.value) {
+        void stopRecording()
+    } else {
+        cancelPendingTranscription()
+    }
+})
 
 const handleMicButtonClick = () => {
     void handleMicClick({

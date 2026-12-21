@@ -102,6 +102,12 @@ const readAloud = async (msgId: string, text: string) => {
         const cleaned = cleanTextForTTS(text)
         if (!cleaned) return
 
+        const store = useUiSettingsStore()
+        if (!store.isCurrentTtsConfigured) {
+            useToast().error(i18n.global.t('tts.notConfigured'))
+            return
+        }
+
         // Take control of audio
         takeAudioControl('TTS', stopPlayback)
 
@@ -113,7 +119,6 @@ const readAloud = async (msgId: string, text: string) => {
 
         // Split text if too long
         const chunks = splitText(cleaned)
-        const store = useUiSettingsStore()
         const tts: TTSEngine = createTTSEngine(store.ttsEngine, {
             ...store.currentTtsConfig,
             language: store.language,
@@ -151,6 +156,9 @@ const readAloud = async (msgId: string, text: string) => {
         console.error('TTS Error:', error)
         if (isEdgeTtsTauriOnlyError(error) && (sessionId === -1 || playbackSessionId === sessionId)) {
             useToast().error(i18n.global.t('tts.edgeTauriOnly'))
+        } else if ((sessionId === -1 || playbackSessionId === sessionId) && !abortController?.signal.aborted) {
+            const message = error instanceof Error ? error.message : String(error)
+            useToast().error(message)
         }
         if (sessionId === -1 || playbackSessionId === sessionId) {
             currentReadingMsgId.value = null
@@ -206,12 +214,13 @@ const playWithPCM = (
     signal: AbortSignal,
     ctx: AudioContext
 ): Promise<void> => {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
         if (signal.aborted || playbackSessionId !== sessionId || ctx.state === 'closed') {
             resolve()
             return
         }
         let cleaned = false
+        let fatalError: unknown = null
         const chunkController = new AbortController()
         const onParentAbort = () => chunkController.abort()
         if (signal.aborted) {
@@ -251,7 +260,11 @@ const playWithPCM = (
             if (activeCleanup === cleanup) {
                 activeCleanup = null
             }
-            resolve()
+            if (fatalError) {
+                reject(fatalError)
+            } else {
+                resolve()
+            }
         }
 
         activeCleanup = cleanup
@@ -311,12 +324,14 @@ const playWithPCM = (
             onError: (err) => {
                 if (!cleaned && !signal.aborted) {
                     console.error('PCM Stream Error', err)
+                    fatalError = err
                 }
                 cleanup()
             }
         }, chunkController.signal).catch((err) => {
             if (!cleaned && !signal.aborted) {
                 console.error('PCM Stream Error', err)
+                fatalError = err
             }
             cleanup()
         })
@@ -412,6 +427,7 @@ const playWithBlob = (
                 fatalError = e
             } else if (!cleaned && !signal.aborted) {
                 console.error('Blob TTS Error', e)
+                fatalError = e
             }
             cleanup()
         }

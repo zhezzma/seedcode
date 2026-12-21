@@ -1,11 +1,12 @@
 import type { BlobTTSEngine } from './types.ts'
+import { postHttp } from '../http-client.ts'
 import {
     buildCloudflareAiRunUrl,
     DEFAULT_CLOUDFLARE_BASE_URL,
     isOfficialCloudflareBaseUrl,
 } from '../asr/cloudflare-asr.ts'
 
-export const DEFAULT_CLOUDFLARE_TTS_MODEL = '@cf/myshell-ai/melotts'
+export const DEFAULT_CLOUDFLARE_TTS_MODEL = '@cf/deepgram/aura-1'
 export const DEFAULT_CLOUDFLARE_TTS_SPEAKER = 'asteria'
 
 function base64ToBytes(b64: string): Uint8Array {
@@ -19,11 +20,15 @@ function base64ToBytes(b64: string): Uint8Array {
 
 function isWavBytes(bytes: Uint8Array): boolean {
     return (
-        bytes.length >= 4
+        bytes.length >= 12
         && bytes[0] === 0x52 // R
         && bytes[1] === 0x49 // I
         && bytes[2] === 0x46 // F
         && bytes[3] === 0x46 // F
+        && bytes[8] === 0x57 // W
+        && bytes[9] === 0x41 // A
+        && bytes[10] === 0x56 // V
+        && bytes[11] === 0x45 // E
     )
 }
 
@@ -75,29 +80,29 @@ export class CloudflareTTS implements BlobTTSEngine {
             : { text: trimmedText, speaker: voice, encoding: 'mp3' }
 
         const url = buildCloudflareAiRunUrl(baseUrl, accountId, model)
-        const response = await fetch(url, {
-            method: 'POST',
-            headers: {
+        const response = await postHttp(
+            url,
+            {
                 Authorization: `Bearer ${token}`,
                 'Content-Type': 'application/json',
             },
-            body: JSON.stringify(payload),
+            JSON.stringify(payload),
             signal,
-        })
+        )
 
         if (!response.ok) {
-            const errText = await response.text().catch(() => '')
+            const errText = response.text().trim()
             throw new Error(`Cloudflare TTS API error: HTTP ${response.status}${errText ? ` ${errText.slice(0, 200)}` : ''}`)
         }
 
-        const contentType = (response.headers.get('content-type') ?? '').toLowerCase()
+        const contentType = response.contentType.toLowerCase()
         if (contentType.includes('application/json')) {
-            const data = (await response.json()) as {
+            const data = response.json<{
                 result?: { audio?: string }
                 audio?: string
                 success?: boolean
                 errors?: Array<{ message?: string }>
-            }
+            }>()
             if (data?.success === false) {
                 const detail = data.errors?.map((e) => e.message).filter(Boolean).join('; ')
                 throw new Error(detail || 'Cloudflare TTS API error')
@@ -107,15 +112,20 @@ export class CloudflareTTS implements BlobTTSEngine {
                 throw new Error('No audio data in Cloudflare TTS response')
             }
             const bytes = base64ToBytes(b64)
+            if (bytes.byteLength === 0) {
+                throw new Error('Empty audio data in Cloudflare TTS response')
+            }
             const mime = isWavBytes(bytes) ? 'audio/wav' : 'audio/mpeg'
             return new Blob([bytes as unknown as BufferSource], { type: mime })
         }
 
-        const buffer = await response.arrayBuffer()
-        const bytes = new Uint8Array(buffer)
+        const bytes = response.bytes
+        if (bytes.byteLength === 0) {
+            throw new Error('Empty audio data in Cloudflare TTS response')
+        }
         const mime = isWavBytes(bytes)
             ? 'audio/wav'
             : (contentType.startsWith('audio/') ? contentType.split(';')[0] : 'audio/mpeg')
-        return new Blob([buffer], { type: mime })
+        return new Blob([bytes as unknown as BufferSource], { type: mime })
     }
 }

@@ -465,6 +465,15 @@ const armSilenceTimer = (delayMs: number, sessionSeq: number) => {
     }, delayMs)
 }
 
+const cancelPendingTranscription = () => {
+    if (isRecording.value) {
+        return
+    }
+    recordingSessionSeq++
+    clearSilenceTimer()
+    activeAutoSendCallback = null
+}
+
 const finishRecording = async (reason: 'manual' | 'silence') => {
     if (!isRecording.value) {
         return
@@ -477,10 +486,10 @@ const finishRecording = async (reason: 'manual' | 'silence') => {
     if (speechService) {
         await speechService.stop()
     }
-    releaseAudioControl(stopRecording)
 
     if (recordingSessionSeq === sessionSeq) {
         activeAutoSendCallback = null
+        releaseAudioControl(stopRecording)
         const settingsStore = useUiSettingsStore()
         if (
             reason === 'silence'
@@ -536,9 +545,6 @@ const handleMicClick = async (options?: { onAutoSend?: () => void }) => {
     const timeoutMs = settingsStore.asrSilenceTimeout > 0
         ? Math.round(settingsStore.asrSilenceTimeout * 1000)
         : 0
-    if (timeoutMs > 0) {
-        armSilenceTimer(Math.max(timeoutMs, 10000), sessionSeq)
-    }
 
     try {
         const currentBaseText = inputText.value
@@ -548,7 +554,6 @@ const handleMicClick = async (options?: { onAutoSend?: () => void }) => {
                     return
                 }
                 if (text.trim()) {
-                    hasSpokenInSession = true
                     recognizedTextInSession = text
                 }
                 if (isRecording.value && timeoutMs > 0) {
@@ -577,6 +582,9 @@ const handleMicClick = async (options?: { onAutoSend?: () => void }) => {
                 }
             },
         )
+        if (isRecording.value && recordingSessionSeq === sessionSeq && timeoutMs > 0) {
+            armSilenceTimer(Math.max(timeoutMs, 10000), sessionSeq)
+        }
     } catch (error: any) {
         console.error('Failed to start recording:', error)
         if (recordingSessionSeq === sessionSeq) {
@@ -632,6 +640,14 @@ const pushInputHistory = (text: string, sessionKey?: string) => {
 
 /** 会话切换时调用：把该 session 的草稿恢复到输入框（无草稿则清空），附件草稿同步恢复 */
 const restoreSessionDraft = () => {
+    // 切换会话时中止进行中的录音或丢弃在飞转写结果，避免写进新会话输入框或误触发跨会话发送
+    if (isRecording.value) {
+        recordingSessionSeq++
+        activeAutoSendCallback = null
+        void finishRecording('manual')
+    } else {
+        cancelPendingTranscription()
+    }
     // 切会话前先落盘上一个会话尚未触发防抖的草稿（pendingDraft 捕获了切换前的 sessionKey）
     flushPendingDraft()
     const key = _sessionKeyResolver?.() || newSessionDraftKeyFor(useUiSettingsStore().activeGatewayId)
@@ -1007,6 +1023,7 @@ const _chatInputState = {
     handleCompositionEnd,
     closeDropdowns,
     stopRecording,
+    cancelPendingTranscription,
     addAttachment,
     removeAttachment,
     appendText,

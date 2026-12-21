@@ -10,6 +10,17 @@
     "opener:default",
     "sharekit:default",
     "websocket:default",
+    {
+      "identifier": "http:default",
+      "allow": [
+        {
+          "url": "https://**"
+        },
+        {
+          "url": "http://**"
+        }
+      ]
+    },
     "notifications:default",
     "log:default",
     "core:window:allow-show",

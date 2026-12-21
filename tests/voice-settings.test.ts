@@ -75,7 +75,7 @@ test('defaults voice settings to official Cloudflare Workers AI, Edge TTS, and G
             baseUrl: 'https://api.cloudflare.com',
             accountId: '',
             token: '',
-            model: '@cf/myshell-ai/melotts',
+            model: '@cf/deepgram/aura-1',
         },
         {
             engine: 'gemini',
@@ -165,6 +165,27 @@ test('migrates legacy voice-gateway, fun-asr, and qwen configs to cloudflare, ed
         model: '',
         voice: 'zh-CN-XiaoyiNeural',
     })
+})
+
+test('does NOT migrate unconfigured legacy voice-gateway entries with empty token', async () => {
+    storage.setItem('openclaw_config', JSON.stringify({
+        asrEngine: 'voice-gateway',
+        ttsEngine: 'voice-gateway',
+        asrConfigs: [
+            { engine: 'voice-gateway', baseUrl: 'https://legacy.example.com', token: '', model: 'whisper-old' },
+        ],
+        ttsConfigs: [
+            { engine: 'voice-gateway', baseUrl: 'https://legacy.example.com', token: '   ', model: 'gemini-old' },
+        ],
+    }))
+
+    const store = await createStore()
+    assert.equal(store.asrEngine, 'cloudflare')
+    assert.equal(store.ttsEngine, 'edge')
+    assert.equal(store.getAsrConfig('cloudflare').baseUrl, 'https://api.cloudflare.com')
+    assert.equal(store.getAsrConfig('cloudflare').token, '')
+    assert.equal(store.getTtsConfig('gemini').baseUrl, 'https://generativelanguage.googleapis.com')
+    assert.equal(store.getTtsConfig('gemini').token, '')
 })
 
 test('persists and normalizes general ASR settings (language, silence timeout, auto-send)', async () => {

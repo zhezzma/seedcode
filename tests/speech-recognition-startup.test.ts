@@ -78,7 +78,7 @@ test('SpeechRecognitionService guards stop+restart races during startup and swal
           sendAudio: async () => {},
           stop: async () => {
             engine1Stops++
-            rejectEngine1(new Error('Voice Gateway ASR connection aborted'))
+            rejectEngine1(new Error('Cloudflare ASR connection aborted'))
           },
         }
       }
@@ -129,5 +129,30 @@ test('SpeechRecognitionService guards stop+restart races during startup and swal
     await assert.rejects(() => svc.start(() => {}), /connect timeout/)
     assert.equal(audioStopCalls, 1)
     assert.equal(engineStops, 1)
+  }
+
+  // Case 4: HTTP/API errors emitted from engine.stop() must still reach onError (not swallowed)
+  {
+    const svc = new SpeechRecognitionService(defaultSelection)
+    let savedOnError: ((err: Error) => void) | undefined
+    ;(svc as any).audioProcessor = {
+      start: async () => {},
+      stop: () => {},
+    }
+    ;(svc as any).createEngine = () => ({
+      start: async (_onResult: any, onError?: (err: Error) => void) => {
+        savedOnError = onError
+      },
+      sendAudio: async () => {},
+      stop: async () => {
+        savedOnError?.(new Error('Cloudflare ASR API error: HTTP 401'))
+      },
+    })
+
+    const receivedErrors: Error[] = []
+    await svc.start(() => {}, (err) => receivedErrors.push(err))
+    await svc.stop()
+    assert.equal(receivedErrors.length, 1, 'stop() must not swallow errors emitted during engine finalization')
+    assert.match(receivedErrors[0].message, /HTTP 401/)
   }
 })

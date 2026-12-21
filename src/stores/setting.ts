@@ -301,28 +301,38 @@ const migrateLegacyVoiceSettings = (parsed: any, next: UiSettings): UiSettings =
     if (Array.isArray(parsed?.asrConfigs)) {
         const hasCloudflare = parsed.asrConfigs.some((item: any) => item?.engine === 'cloudflare')
         const legacyVg = parsed.asrConfigs.find((item: any) => item?.engine === 'voice-gateway')
-        if (!hasCloudflare && legacyVg && typeof legacyVg === 'object') {
+        const legacyToken = typeof legacyVg?.token === 'string' ? legacyVg.token.trim() : ''
+        if (!hasCloudflare && legacyVg && typeof legacyVg === 'object' && legacyToken !== '') {
             const fallback = asrConfigs.find((item) => item.engine === 'cloudflare')!
+            const legacyBaseUrl = typeof legacyVg.baseUrl === 'string' && legacyVg.baseUrl.trim() !== ''
+                ? legacyVg.baseUrl
+                : fallback.baseUrl
             asrConfigs = upsertConfigInList(asrConfigs, normalizeEngineConfig({
                 engine: 'cloudflare',
-                baseUrl: legacyVg.baseUrl,
+                baseUrl: legacyBaseUrl,
                 token: legacyVg.token,
                 model: legacyVg.model,
             }, fallback))
         }
     }
 
+    let migratedLegacyGemini = false
     if (Array.isArray(parsed?.ttsConfigs)) {
         const hasGemini = parsed.ttsConfigs.some((item: any) => item?.engine === 'gemini')
         const legacyVg = parsed.ttsConfigs.find((item: any) => item?.engine === 'voice-gateway')
-        if (!hasGemini && legacyVg && typeof legacyVg === 'object') {
+        const legacyToken = typeof legacyVg?.token === 'string' ? legacyVg.token.trim() : ''
+        if (!hasGemini && legacyVg && typeof legacyVg === 'object' && legacyToken !== '') {
             const fallback = ttsConfigs.find((item) => item.engine === 'gemini')!
+            const legacyBaseUrl = typeof legacyVg.baseUrl === 'string' && legacyVg.baseUrl.trim() !== ''
+                ? legacyVg.baseUrl
+                : fallback.baseUrl
             ttsConfigs = upsertConfigInList(ttsConfigs, normalizeEngineConfig({
                 engine: 'gemini',
-                baseUrl: legacyVg.baseUrl,
+                baseUrl: legacyBaseUrl,
                 token: legacyVg.token,
                 model: legacyVg.model,
             }, fallback))
+            migratedLegacyGemini = true
         }
     }
 
@@ -330,7 +340,7 @@ const migrateLegacyVoiceSettings = (parsed: any, next: UiSettings): UiSettings =
     const rawTtsEngine = parsed?.ttsEngine
     const ttsEngine: TTSEngineType = rawTtsEngine === 'cloudflare' || rawTtsEngine === 'gemini'
         ? rawTtsEngine
-        : rawTtsEngine === 'voice-gateway'
+        : rawTtsEngine === 'voice-gateway' && migratedLegacyGemini
             ? 'gemini'
             : 'edge'
 

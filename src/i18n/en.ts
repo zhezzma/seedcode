@@ -561,6 +561,7 @@ export default {
     },
     tts: {
         edgeTauriOnly: 'Edge TTS is only supported in the desktop/mobile app. Please switch to Cloudflare Workers AI or Gemini TTS in Voice Settings.',
+        notConfigured: 'Please configure Text-to-Speech in settings first',
     },
     tool: {
         calling: 'Calling {toolName}...',
@@ -799,7 +800,7 @@ export default {
         accountIdPlaceholder: 'Required for official API, optional for proxy',
         engineTokenPlaceholder: 'Enter the token for the current engine',
         asrModelPlaceholder: "Default: {'@'}cf/openai/whisper-large-v3-turbo",
-        cloudflareTtsModelPlaceholder: "Default: {'@'}cf/myshell-ai/melotts",
+        cloudflareTtsModelPlaceholder: "Default: {'@'}cf/deepgram/aura-1",
         geminiTtsModelPlaceholder: 'Default: gemini-3.1-flash-tts-preview',
         asrEngineCloudflare: 'Cloudflare Workers AI',
         ttsEngineEdge: 'Edge TTS (Streaming MSE/Free)',

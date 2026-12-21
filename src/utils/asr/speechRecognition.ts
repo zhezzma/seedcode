@@ -58,7 +58,6 @@ export class SpeechRecognitionService {
             });
 
             if (this.startSeq !== seq) {
-                this.audioProcessor.stop();
                 return;
             }
 
@@ -68,10 +67,12 @@ export class SpeechRecognitionService {
 
             // Start Engine after microphone is ready.
             const runtimeErrorHandler = (error: Error) => {
-                if (this.startSeq !== seq || this.currentEngine !== engine) {
+                if (this.startSeq !== seq) {
                     return;
                 }
-                void this.stop();
+                if (this.currentEngine === engine) {
+                    void this.stop();
+                }
                 onError?.(error);
             };
             await engine.start(onResult, runtimeErrorHandler);
@@ -96,11 +97,14 @@ export class SpeechRecognitionService {
     }
 
     async stop(): Promise<void> {
-        this.startSeq++;
         if (!this.isRunning && !this.isStarting && !this.currentEngine) return;
 
+        const wasStarting = this.isStarting;
         this.isStarting = false;
         this.isRunning = false;
+        if (wasStarting) {
+            this.startSeq++;
+        }
         await this.cleanupResources();
     }
 
