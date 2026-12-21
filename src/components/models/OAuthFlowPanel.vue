@@ -223,7 +223,10 @@ const openAuthUrl = () => {
     openExternalLink(url.value)
 }
 
-watch(
+// 显式类型实参必不可少：未标注的解构参数带默认值时，TS 会在泛型签名实例化之前就拿
+// MaybeUndefined<T, Immediate>（未解析的条件类型）去检查默认值，任何默认值都无法通过（TS2322）。
+// 给出类型实参后签名先行实例化，旧值类型落为 readonly [boolean, string] | undefined，默认值才能正常通过检查。
+watch<readonly [boolean, string], true>(
     () => [props.active, props.providerId] as const,
     ([isActive, providerId], [prevActive, prevProviderId] = [false, '']) => {
         if (!isActive || !providerId) {
