@@ -1,6 +1,23 @@
 
 const TARGET_SAMPLE_RATE = 16000
 
+export const VOICE_ACTIVITY_RMS_THRESHOLD = 0.015
+
+/**
+ * 计算 16-bit signed PCM 分片的归一化均方根音量（0 ~ 1）。
+ */
+export function computePcmRms(pcmData: Int16Array): number {
+    if (pcmData.length === 0) {
+        return 0
+    }
+    let sumSq = 0
+    for (let i = 0; i < pcmData.length; i++) {
+        const sample = pcmData[i] / 0x8000
+        sumSq += sample * sample
+    }
+    return Math.sqrt(sumSq / pcmData.length)
+}
+
 /**
  * 将任意采样率的 Float32 PCM 线性重采样为 16kHz 并量化为 16-bit signed PCM。
  * 当 inputSampleRate === 16000 时直接零重采样量化。

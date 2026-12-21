@@ -1,20 +1,20 @@
-import type { TTSEngine } from './types'
-import { QwenTTS } from './qwen-tts'
-import { EdgeTTS } from './edge-tts'
-import { VoiceGatewayTTS } from './voice-gateway'
+import type { TTSEngine } from './types.ts'
+import { EdgeTTS } from './edge-tts.ts'
+import { CloudflareTTS } from './cloudflare-tts.ts'
+import { GeminiTTS } from './gemini-tts.ts'
 
 export function createTTSEngine(
     type: string,
-    config: { baseUrl: string; token: string; model: string; language?: 'zh' | 'en' },
+    config: { baseUrl: string; accountId?: string; token: string; model: string; voice?: string; language?: 'zh' | 'en' },
 ): TTSEngine {
-    if (type === 'qwen') {
-        return new QwenTTS(config)
+    if (type === 'cloudflare') {
+        return new CloudflareTTS(config)
     }
 
-    if (type === 'voice-gateway') {
-        return new VoiceGatewayTTS(config)
+    if (type === 'gemini') {
+        return new GeminiTTS(config)
     }
 
     // Default to EdgeTTS
-    return new EdgeTTS()
+    return new EdgeTTS({ voice: config.voice })
 }

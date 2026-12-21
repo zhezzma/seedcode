@@ -4,10 +4,43 @@ import { i18n } from '../i18n/index.ts'
 import { gatewayHostLabel } from '../utils/gateway-url.ts'
 import { createRuntimeId } from '../utils/runtime-id.ts'
 import { type SendShortcut, DEFAULT_SEND_SHORTCUT, normalizeSendShortcut } from '../utils/send-shortcut.ts'
+import { DEFAULT_EDGE_TTS_VOICE } from '../utils/tts/edge-tts.ts'
+import {
+    DEFAULT_CLOUDFLARE_ASR_MODEL,
+    DEFAULT_CLOUDFLARE_BASE_URL,
+    isOfficialCloudflareBaseUrl,
+} from '../utils/asr/cloudflare-asr.ts'
+import { DEFAULT_CLOUDFLARE_TTS_MODEL } from '../utils/tts/cloudflare-tts.ts'
+import {
+    DEFAULT_GEMINI_TTS_BASE_URL,
+    DEFAULT_GEMINI_TTS_MODEL,
+    DEFAULT_GEMINI_TTS_VOICE,
+} from '../utils/tts/gemini-tts.ts'
 
-export type ASREngineType = 'fun-asr' | 'voice-gateway'
-export type TTSEngineType = 'edge' | 'qwen' | 'voice-gateway'
+export type ASREngineType = 'cloudflare'
+export type TTSEngineType = 'edge' | 'cloudflare' | 'gemini'
+export type AsrLanguageSetting = 'auto' | 'zh' | 'en'
 export type BusySendBehavior = 'steer' | 'follow'
+
+export const DEFAULT_ASR_SILENCE_TIMEOUT = 3
+export const MAX_ASR_SILENCE_TIMEOUT = 60
+
+export const normalizeAsrLanguage = (value: unknown): AsrLanguageSetting => {
+    return value === 'zh' || value === 'en' ? value : 'auto'
+}
+
+export const normalizeAsrSilenceTimeout = (value: unknown): number => {
+    const num = typeof value === 'number'
+        ? value
+        : typeof value === 'string' && value.trim() !== ''
+            ? Number(value)
+            : Number.NaN
+    if (!Number.isFinite(num)) {
+        return DEFAULT_ASR_SILENCE_TIMEOUT
+    }
+    const clamped = Math.max(0, Math.min(MAX_ASR_SILENCE_TIMEOUT, num))
+    return Math.round(clamped * 10) / 10
+}
 
 export type GatewayType = 'local' | 'remote'
 
@@ -38,8 +71,10 @@ export const LOCAL_GATEWAY_ID = 'local'
 export interface EngineConfig<T extends string> {
     engine: T
     baseUrl: string
+    accountId?: string
     token: string
     model: string
+    voice?: string
 }
 
 export interface UiSettings {
@@ -64,6 +99,9 @@ export interface UiSettings {
     ttsEngine: TTSEngineType
     asrConfigs: EngineConfig<ASREngineType>[]
     ttsConfigs: EngineConfig<TTSEngineType>[]
+    asrLanguage: AsrLanguageSetting
+    asrSilenceTimeout: number
+    asrAutoSend: boolean
     autoSendCommands: boolean
     busySendBehavior: BusySendBehavior
     sendShortcut: SendShortcut  // 输入框发送键（设置 › 输入框 › 发送快捷键），默认 Ctrl+Enter
@@ -94,7 +132,6 @@ export interface UiSettings {
 }
 
 const CONFIG_KEY = 'openclaw_config'
-const DEFAULT_VOICE_GATEWAY_URL = 'https://voice.godgodgame.com'
 const DEFAULT_LOCAL_GATEWAY_NAME = '本地服务'
 
 /** Git 提交历史区高度常量：单一来源（store 持久化形状的归属），
@@ -116,14 +153,13 @@ const resolveGatewayName = (type: GatewayType, name: string, apiBaseUrl: string)
 const generateGatewayId = (): string => createRuntimeId('gw')
 
 const defaultAsrConfigs = (): EngineConfig<ASREngineType>[] => ([
-    { engine: 'fun-asr', baseUrl: '', token: '', model: '' },
-    { engine: 'voice-gateway', baseUrl: DEFAULT_VOICE_GATEWAY_URL, token: '', model: '@cf/openai/whisper-large-v3-turbo' },
+    { engine: 'cloudflare', baseUrl: DEFAULT_CLOUDFLARE_BASE_URL, accountId: '', token: '', model: DEFAULT_CLOUDFLARE_ASR_MODEL },
 ])
 
 const defaultTtsConfigs = (): EngineConfig<TTSEngineType>[] => ([
-    { engine: 'edge', baseUrl: '', token: '', model: '' },
-    { engine: 'qwen', baseUrl: '', token: '', model: '' },
-    { engine: 'voice-gateway', baseUrl: DEFAULT_VOICE_GATEWAY_URL, token: '', model: 'gemini-3.1-flash-tts-preview' },
+    { engine: 'edge', baseUrl: '', token: '', model: '', voice: DEFAULT_EDGE_TTS_VOICE },
+    { engine: 'cloudflare', baseUrl: DEFAULT_CLOUDFLARE_BASE_URL, accountId: '', token: '', model: DEFAULT_CLOUDFLARE_TTS_MODEL },
+    { engine: 'gemini', baseUrl: DEFAULT_GEMINI_TTS_BASE_URL, token: '', model: DEFAULT_GEMINI_TTS_MODEL, voice: DEFAULT_GEMINI_TTS_VOICE },
 ])
 
 const getDefaultEngineConfig = <T extends string>(
@@ -137,12 +173,27 @@ const getDefaultEngineConfig = <T extends string>(
 const normalizeEngineConfig = <T extends string>(
     config: Partial<EngineConfig<T>> | null | undefined,
     fallback: EngineConfig<T>,
-): EngineConfig<T> => ({
-    engine: (config?.engine ?? fallback.engine) as T,
-    baseUrl: typeof config?.baseUrl === 'string' ? config.baseUrl : fallback.baseUrl,
-    token: typeof config?.token === 'string' ? config.token : fallback.token,
-    model: typeof config?.model === 'string' ? config.model : fallback.model,
-})
+): EngineConfig<T> => {
+    const normalized: EngineConfig<T> = {
+        engine: (config?.engine ?? fallback.engine) as T,
+        baseUrl: typeof config?.baseUrl === 'string' ? config.baseUrl : fallback.baseUrl,
+        token: typeof config?.token === 'string' ? config.token : fallback.token,
+        model: typeof config?.model === 'string' ? config.model : fallback.model,
+    }
+    const voice = typeof config?.voice === 'string' && config.voice.trim() !== ''
+        ? config.voice.trim()
+        : fallback.voice
+    if (voice !== undefined) {
+        normalized.voice = voice
+    }
+    const accountId = typeof config?.accountId === 'string'
+        ? config.accountId
+        : fallback.accountId
+    if (accountId !== undefined) {
+        normalized.accountId = accountId
+    }
+    return normalized
+}
 
 const mergeEngineConfigs = <T extends string>(
     defaults: EngineConfig<T>[],
@@ -244,13 +295,44 @@ const migrateGateways = (parsed: any): {
 }
 
 const migrateLegacyVoiceSettings = (parsed: any, next: UiSettings): UiSettings => {
-    const asrConfigs = mergeEngineConfigs(defaultAsrConfigs(), parsed?.asrConfigs)
-    const ttsConfigs = mergeEngineConfigs(defaultTtsConfigs(), parsed?.ttsConfigs)
+    let asrConfigs = mergeEngineConfigs(defaultAsrConfigs(), parsed?.asrConfigs)
+    let ttsConfigs = mergeEngineConfigs(defaultTtsConfigs(), parsed?.ttsConfigs)
 
-    const asrEngine: ASREngineType = parsed?.asrEngine === 'voice-gateway' ? 'voice-gateway' : 'fun-asr'
-    const ttsEngine: TTSEngineType = parsed?.ttsEngine === 'qwen' || parsed?.ttsEngine === 'voice-gateway'
-        ? parsed.ttsEngine
-        : 'edge'
+    if (Array.isArray(parsed?.asrConfigs)) {
+        const hasCloudflare = parsed.asrConfigs.some((item: any) => item?.engine === 'cloudflare')
+        const legacyVg = parsed.asrConfigs.find((item: any) => item?.engine === 'voice-gateway')
+        if (!hasCloudflare && legacyVg && typeof legacyVg === 'object') {
+            const fallback = asrConfigs.find((item) => item.engine === 'cloudflare')!
+            asrConfigs = upsertConfigInList(asrConfigs, normalizeEngineConfig({
+                engine: 'cloudflare',
+                baseUrl: legacyVg.baseUrl,
+                token: legacyVg.token,
+                model: legacyVg.model,
+            }, fallback))
+        }
+    }
+
+    if (Array.isArray(parsed?.ttsConfigs)) {
+        const hasGemini = parsed.ttsConfigs.some((item: any) => item?.engine === 'gemini')
+        const legacyVg = parsed.ttsConfigs.find((item: any) => item?.engine === 'voice-gateway')
+        if (!hasGemini && legacyVg && typeof legacyVg === 'object') {
+            const fallback = ttsConfigs.find((item) => item.engine === 'gemini')!
+            ttsConfigs = upsertConfigInList(ttsConfigs, normalizeEngineConfig({
+                engine: 'gemini',
+                baseUrl: legacyVg.baseUrl,
+                token: legacyVg.token,
+                model: legacyVg.model,
+            }, fallback))
+        }
+    }
+
+    const asrEngine: ASREngineType = 'cloudflare'
+    const rawTtsEngine = parsed?.ttsEngine
+    const ttsEngine: TTSEngineType = rawTtsEngine === 'cloudflare' || rawTtsEngine === 'gemini'
+        ? rawTtsEngine
+        : rawTtsEngine === 'voice-gateway'
+            ? 'gemini'
+            : 'edge'
 
     return {
         ...next,
@@ -258,6 +340,9 @@ const migrateLegacyVoiceSettings = (parsed: any, next: UiSettings): UiSettings =
         ttsEngine,
         asrConfigs,
         ttsConfigs,
+        asrLanguage: normalizeAsrLanguage(parsed?.asrLanguage),
+        asrSilenceTimeout: normalizeAsrSilenceTimeout(parsed?.asrSilenceTimeout),
+        asrAutoSend: typeof parsed?.asrAutoSend === 'boolean' ? parsed.asrAutoSend : false,
         busySendBehavior: normalizeBusySendBehavior(next.busySendBehavior),
     }
 }
@@ -272,10 +357,13 @@ const getDefaultSettings = (): UiSettings => ({
     isSidebarCollapsed: false,
     isSidebarGrouped: false,
     isSessionTreeRailVisible: true,
-    asrEngine: 'fun-asr',
+    asrEngine: 'cloudflare',
     ttsEngine: 'edge',
     asrConfigs: defaultAsrConfigs(),
     ttsConfigs: defaultTtsConfigs(),
+    asrLanguage: 'auto',
+    asrSilenceTimeout: DEFAULT_ASR_SILENCE_TIMEOUT,
+    asrAutoSend: false,
     autoSendCommands: true,
     busySendBehavior: 'follow',
     sendShortcut: DEFAULT_SEND_SHORTCUT,
@@ -399,14 +487,13 @@ export const useUiSettingsStore = defineStore('ui-settings', {
             return this.getTtsConfig(this.ttsEngine)
         },
         isCurrentAsrConfigured(): boolean {
-            if (!this.currentAsrConfig.token.trim()) {
+            const baseUrl = this.currentAsrConfig.baseUrl.trim()
+            if (!this.currentAsrConfig.token.trim() || !baseUrl) {
                 return false
             }
-
-            if (this.asrEngine === 'voice-gateway') {
-                return this.currentAsrConfig.baseUrl.trim() !== ''
+            if (isOfficialCloudflareBaseUrl(baseUrl) && !(this.currentAsrConfig.accountId ?? '').trim()) {
+                return false
             }
-
             return true
         },
         isCurrentTtsConfigured(): boolean {
@@ -414,14 +501,13 @@ export const useUiSettingsStore = defineStore('ui-settings', {
                 return true
             }
 
-            if (!this.currentTtsConfig.token.trim()) {
+            const baseUrl = this.currentTtsConfig.baseUrl.trim()
+            if (!this.currentTtsConfig.token.trim() || !baseUrl) {
                 return false
             }
-
-            if (this.ttsEngine === 'voice-gateway') {
-                return this.currentTtsConfig.baseUrl.trim() !== ''
+            if (this.ttsEngine === 'cloudflare' && isOfficialCloudflareBaseUrl(baseUrl) && !(this.currentTtsConfig.accountId ?? '').trim()) {
+                return false
             }
-
             return true
         },
     },

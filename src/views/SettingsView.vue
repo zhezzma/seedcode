@@ -5,8 +5,13 @@ import { useRouter, useRoute } from 'vue-router'
 import {
     type ASREngineType,
     type TTSEngineType,
+    type AsrLanguageSetting,
     type EngineConfig,
     type BusySendBehavior,
+    DEFAULT_ASR_SILENCE_TIMEOUT,
+    MAX_ASR_SILENCE_TIMEOUT,
+    normalizeAsrLanguage,
+    normalizeAsrSilenceTimeout,
     useUiSettingsStore,
 } from '../stores/setting'
 import {
@@ -35,6 +40,7 @@ import { clearExtensionEventCache } from '../composables/extension-events'
 import { clearAllExtensionCaches } from '../composables/extensions/extension-runtime'
 import { parseGatewayShareQr } from '../utils/gateway-qr'
 import { normalizeSendShortcut } from '../utils/send-shortcut.ts'
+import { DEFAULT_EDGE_TTS_VOICE, EDGE_TTS_VOICES } from '../utils/tts/edge-tts'
 import QrScannerModal from '../components/QrScannerModal.vue'
 import type { GatewayProfile } from '../stores/setting'
 
@@ -52,20 +58,26 @@ const editForm = ref({
     name: '',
     apiBaseUrl: '',
     token: '',
-    asrEngine: 'fun-asr' as ASREngineType,
+    asrEngine: 'cloudflare' as ASREngineType,
     ttsEngine: 'edge' as TTSEngineType,
+    asrLanguage: 'auto' as AsrLanguageSetting,
+    asrSilenceTimeout: DEFAULT_ASR_SILENCE_TIMEOUT,
+    asrAutoSend: false,
     asrConfig: {
-        engine: 'fun-asr' as ASREngineType,
+        engine: 'cloudflare' as ASREngineType,
         baseUrl: '',
+        accountId: '',
         token: '',
         model: '',
-    },
+    } as EngineConfig<ASREngineType>,
     ttsConfig: {
         engine: 'edge' as TTSEngineType,
         baseUrl: '',
+        accountId: '',
         token: '',
         model: '',
-    },
+        voice: DEFAULT_EDGE_TTS_VOICE,
+    } as EngineConfig<TTSEngineType>,
 })
 
 const editingEntry = computed<GatewayProfile | null>(() =>
@@ -89,12 +101,21 @@ const cloneConfig = <T extends string>(config: EngineConfig<T>): EngineConfig<T>
 
 const loadAsrFormForEngine = (engine: ASREngineType) => {
     editForm.value.asrEngine = engine
-    editForm.value.asrConfig = cloneConfig(configStore.getAsrConfig(engine))
+    const loaded = cloneConfig(configStore.getAsrConfig(engine))
+    editForm.value.asrConfig = {
+        ...loaded,
+        accountId: loaded.accountId ?? '',
+    }
 }
 
 const loadTtsFormForEngine = (engine: TTSEngineType) => {
     editForm.value.ttsEngine = engine
-    editForm.value.ttsConfig = cloneConfig(configStore.getTtsConfig(engine))
+    const loaded = cloneConfig(configStore.getTtsConfig(engine))
+    editForm.value.ttsConfig = {
+        ...loaded,
+        accountId: loaded.accountId ?? '',
+        voice: loaded.voice ?? DEFAULT_EDGE_TTS_VOICE,
+    }
 }
 
 const basicSettingsModalRef = ref<HTMLDialogElement | null>(null)
@@ -252,7 +273,10 @@ const removeGatewayEntry = async (entry: GatewayProfile) => {
 }
 
 const openAsrModal = () => {
-    loadAsrFormForEngine(configStore.asrEngine || 'fun-asr')
+    loadAsrFormForEngine(configStore.asrEngine || 'cloudflare')
+    editForm.value.asrLanguage = configStore.asrLanguage
+    editForm.value.asrSilenceTimeout = configStore.asrSilenceTimeout
+    editForm.value.asrAutoSend = configStore.asrAutoSend
     asrSettingsModalRef.value?.showModal()
 }
 
@@ -291,11 +315,16 @@ const setBusySendBehavior = (value: string) => configStore.save({ busySendBehavi
 const setSendShortcut = (value: string) => configStore.save({ sendShortcut: normalizeSendShortcut(value) })
 
 const saveAsr = () => {
+    const silenceTimeout = normalizeAsrSilenceTimeout(editForm.value.asrSilenceTimeout)
     configStore.save({
         asrEngine: editForm.value.asrEngine,
+        asrLanguage: normalizeAsrLanguage(editForm.value.asrLanguage),
+        asrSilenceTimeout: silenceTimeout,
+        asrAutoSend: Boolean(editForm.value.asrAutoSend),
     })
     configStore.saveAsrEngineConfig(editForm.value.asrEngine, {
         baseUrl: editForm.value.asrConfig.baseUrl,
+        accountId: editForm.value.asrConfig.accountId ?? '',
         token: editForm.value.asrConfig.token,
         model: editForm.value.asrConfig.model,
     })
@@ -305,7 +334,22 @@ const saveTts = () => {
     configStore.save({
         ttsEngine: editForm.value.ttsEngine,
     })
-    configStore.saveTtsEngineConfig(editForm.value.ttsEngine, {
+    if (editForm.value.ttsEngine === 'edge') {
+        configStore.saveTtsEngineConfig('edge', {
+            voice: editForm.value.ttsConfig.voice || DEFAULT_EDGE_TTS_VOICE,
+        })
+        return
+    }
+    if (editForm.value.ttsEngine === 'cloudflare') {
+        configStore.saveTtsEngineConfig('cloudflare', {
+            baseUrl: editForm.value.ttsConfig.baseUrl,
+            accountId: editForm.value.ttsConfig.accountId ?? '',
+            token: editForm.value.ttsConfig.token,
+            model: editForm.value.ttsConfig.model,
+        })
+        return
+    }
+    configStore.saveTtsEngineConfig('gemini', {
         baseUrl: editForm.value.ttsConfig.baseUrl,
         token: editForm.value.ttsConfig.token,
         model: editForm.value.ttsConfig.model,
@@ -318,10 +362,8 @@ const navigateToLogs = () => {
 
 const getAsrEngineLabel = (engine?: string) => {
     switch (engine) {
-        case 'fun-asr':
-            return t('settings.asrEngineFunAsr')
-        case 'voice-gateway':
-            return t('settings.asrEngineVoiceGateway')
+        case 'cloudflare':
+            return t('settings.asrEngineCloudflare')
         default:
             return t('settings.notConfigured')
     }
@@ -329,12 +371,12 @@ const getAsrEngineLabel = (engine?: string) => {
 
 const getTtsEngineLabel = (engine?: string) => {
     switch (engine) {
-        case 'qwen':
-            return t('settings.ttsEngineQwen')
         case 'edge':
             return t('settings.ttsEngineEdge')
-        case 'voice-gateway':
-            return t('settings.ttsEngineVoiceGateway')
+        case 'cloudflare':
+            return t('settings.ttsEngineCloudflare')
+        case 'gemini':
+            return t('settings.ttsEngineGemini')
         default:
             return t('settings.notConfigured')
     }
@@ -672,8 +714,7 @@ const logout = async () => {
                         <span class="label-text">{{ $t('settings.asrEngine') }}</span>
                     </label>
                     <select v-model="editForm.asrEngine" class="select select-bordered w-full" @change="onAsrEngineChange">
-                        <option value="fun-asr">{{ $t('settings.asrEngineFunAsr') }}</option>
-                        <option value="voice-gateway">{{ $t('settings.asrEngineVoiceGateway') }}</option>
+                        <option value="cloudflare">{{ $t('settings.asrEngineCloudflare') }}</option>
                     </select>
                 </div>
                 <div>
@@ -682,6 +723,14 @@ const logout = async () => {
                     </label>
                     <input type="text" v-model="editForm.asrConfig.baseUrl"
                         :placeholder="$t('settings.baseUrlPlaceholder')"
+                        class="input input-bordered w-full" />
+                </div>
+                <div>
+                    <label class="label">
+                        <span class="label-text">{{ $t('settings.accountId') }}</span>
+                    </label>
+                    <input type="text" v-model="editForm.asrConfig.accountId"
+                        :placeholder="$t('settings.accountIdPlaceholder')"
                         class="input input-bordered w-full" />
                 </div>
                 <div>
@@ -698,6 +747,35 @@ const logout = async () => {
                     </label>
                     <input type="text" v-model="editForm.asrConfig.model" :placeholder="$t('settings.asrModelPlaceholder')"
                         class="input input-bordered w-full" />
+                </div>
+                <div class="divider my-1 text-xs text-base-content/50">{{ $t('settings.asrGeneralSettings') }}</div>
+                <div>
+                    <label class="label">
+                        <span class="label-text">{{ $t('settings.asrLanguage') }}</span>
+                    </label>
+                    <select v-model="editForm.asrLanguage" class="select select-bordered w-full">
+                        <option value="auto">{{ $t('settings.asrLanguageAuto') }}</option>
+                        <option value="zh">{{ $t('settings.asrLanguageZh') }}</option>
+                        <option value="en">{{ $t('settings.asrLanguageEn') }}</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="label">
+                        <span class="label-text">{{ $t('settings.asrSilenceTimeout') }}</span>
+                    </label>
+                    <input type="number" min="0" :max="MAX_ASR_SILENCE_TIMEOUT" step="0.5"
+                        v-model.number="editForm.asrSilenceTimeout"
+                        class="input input-bordered w-full" />
+                    <p class="text-xs text-base-content/50 mt-1">{{ $t('settings.asrSilenceTimeoutHint') }}</p>
+                </div>
+                <div class="flex items-center justify-between gap-4 pt-1">
+                    <div>
+                        <span class="label-text">{{ $t('settings.asrAutoSend') }}</span>
+                        <p class="text-xs text-base-content/50">{{ $t('settings.asrAutoSendHint') }}</p>
+                    </div>
+                    <input type="checkbox" class="toggle toggle-primary shrink-0"
+                        v-model="editForm.asrAutoSend"
+                        :disabled="!(Number(editForm.asrSilenceTimeout) > 0)" />
                 </div>
             </div>
             <div class="modal-action">
@@ -721,34 +799,57 @@ const logout = async () => {
                         <span class="label-text">{{ $t('settings.ttsEngine') }}</span>
                     </label>
                     <select v-model="editForm.ttsEngine" class="select select-bordered w-full" @change="onTtsEngineChange">
-                        <option value="qwen">{{ $t('settings.ttsEngineQwen') }}</option>
                         <option value="edge">{{ $t('settings.ttsEngineEdge') }}</option>
-                        <option value="voice-gateway">{{ $t('settings.ttsEngineVoiceGateway') }}</option>
+                        <option value="cloudflare">{{ $t('settings.ttsEngineCloudflare') }}</option>
+                        <option value="gemini">{{ $t('settings.ttsEngineGemini') }}</option>
                     </select>
                 </div>
-                <div>
-                    <label class="label">
-                        <span class="label-text">{{ $t('settings.baseUrl') }}</span>
-                    </label>
-                    <input type="text" v-model="editForm.ttsConfig.baseUrl"
-                        :placeholder="$t('settings.baseUrlPlaceholder')"
-                        class="input input-bordered w-full" />
-                </div>
-                <div>
-                    <label class="label">
-                        <span class="label-text">{{ $t('settings.engineToken') }}</span>
-                    </label>
-                    <input type="password" v-model="editForm.ttsConfig.token"
-                        :placeholder="$t('settings.engineTokenPlaceholder')"
-                        class="input input-bordered w-full" />
-                </div>
-                <div>
-                    <label class="label">
-                        <span class="label-text">{{ $t('settings.modelId') }}</span>
-                    </label>
-                    <input type="text" v-model="editForm.ttsConfig.model" :placeholder="$t('settings.ttsModelPlaceholder')"
-                        class="input input-bordered w-full" />
-                </div>
+                <template v-if="editForm.ttsEngine === 'edge'">
+                    <div>
+                        <label class="label">
+                            <span class="label-text">{{ $t('settings.ttsVoice') }}</span>
+                        </label>
+                        <select v-model="editForm.ttsConfig.voice" class="select select-bordered w-full">
+                            <option v-for="voice in EDGE_TTS_VOICES" :key="voice.value" :value="voice.value">
+                                {{ configStore.language === 'en' ? voice.labelEn : voice.labelZh }}
+                            </option>
+                        </select>
+                    </div>
+                </template>
+                <template v-else>
+                    <div>
+                        <label class="label">
+                            <span class="label-text">{{ $t('settings.baseUrl') }}</span>
+                        </label>
+                        <input type="text" v-model="editForm.ttsConfig.baseUrl"
+                            :placeholder="editForm.ttsEngine === 'gemini' ? $t('settings.geminiBaseUrlPlaceholder') : $t('settings.baseUrlPlaceholder')"
+                            class="input input-bordered w-full" />
+                    </div>
+                    <div v-if="editForm.ttsEngine === 'cloudflare'">
+                        <label class="label">
+                            <span class="label-text">{{ $t('settings.accountId') }}</span>
+                        </label>
+                        <input type="text" v-model="editForm.ttsConfig.accountId"
+                            :placeholder="$t('settings.accountIdPlaceholder')"
+                            class="input input-bordered w-full" />
+                    </div>
+                    <div>
+                        <label class="label">
+                            <span class="label-text">{{ $t('settings.engineToken') }}</span>
+                        </label>
+                        <input type="password" v-model="editForm.ttsConfig.token"
+                            :placeholder="$t('settings.engineTokenPlaceholder')"
+                            class="input input-bordered w-full" />
+                    </div>
+                    <div>
+                        <label class="label">
+                            <span class="label-text">{{ $t('settings.modelId') }}</span>
+                        </label>
+                        <input type="text" v-model="editForm.ttsConfig.model"
+                            :placeholder="editForm.ttsEngine === 'gemini' ? $t('settings.geminiTtsModelPlaceholder') : $t('settings.cloudflareTtsModelPlaceholder')"
+                            class="input input-bordered w-full" />
+                    </div>
+                </template>
             </div>
             <div class="modal-action">
                 <form method="dialog">

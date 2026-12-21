@@ -18,4 +18,10 @@ export interface CompressedTTSEngine {
     ttsPromise(text: string, signal?: AbortSignal): Promise<Blob>
 }
 
-export type TTSEngine = PcmTTSEngine | CompressedTTSEngine
+export interface BlobTTSEngine {
+    readonly streamFormat: 'blob'
+
+    ttsPromise(text: string, signal?: AbortSignal): Promise<Blob>
+}
+
+export type TTSEngine = PcmTTSEngine | CompressedTTSEngine | BlobTTSEngine

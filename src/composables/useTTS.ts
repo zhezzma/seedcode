@@ -1,7 +1,7 @@
 /**
  * 音频概念与在此实现中的用法：
  * 
- * 1. PCM (原始数据) -> Qwen TTS 使用
+ * 1. PCM (原始数据) -> Gemini TTS 使用
  *    - 最低延迟（实时）。
  *    - 原始音频采样通过 AudioContext 立即播放。
  *    - 实现：playWithPCM
@@ -11,13 +11,13 @@
  *    - 压缩音频块（MP3）被送入 SourceBuffer。
  *    - 实现：playWithMSE
  * 
- * 3. Blob (二进制大对象) -> 兜底方案
+ * 3. Blob (二进制大对象) -> Cloudflare Workers AI TTS / 兜底方案
  *    - 高延迟。
  *    - 播放开始前必须下载完整文件。
  *    - 实现：playWithBlob
  */
 import { ref } from 'vue'
-import type { CompressedTTSEngine, PcmTTSEngine, TTSEngine } from '../utils/tts/types'
+import type { BlobTTSEngine, CompressedTTSEngine, PcmTTSEngine, TTSEngine } from '../utils/tts/types'
 import { createTTSEngine } from '../utils/tts'
 import { decodePcm16LeChunk } from '../utils/tts/pcm.ts'
 import { playStreamWithMSE } from '../utils/tts/mse.ts'
@@ -129,6 +129,8 @@ const readAloud = async (msgId: string, text: string) => {
                     activeAudioContext = sessionAudioContext
                 }
                 await playWithPCM(tts, chunk, msgId, sessionId, abortController.signal, sessionAudioContext)
+            } else if (tts.streamFormat === 'blob') {
+                await playWithBlob(tts, chunk, msgId, sessionId, abortController.signal)
             } else {
                 if (window.MediaSource && MediaSource.isTypeSupported('audio/mpeg')) {
                     await playWithMSE(tts, chunk, msgId, sessionId, abortController.signal)
@@ -325,7 +327,7 @@ const playWithPCM = (
  * Play audio using Blob (download then play)
  */
 const playWithBlob = (
-    tts: CompressedTTSEngine,
+    tts: CompressedTTSEngine | BlobTTSEngine,
     text: string,
     msgId: string,
     sessionId: number,

@@ -1,12 +1,49 @@
 import {
   generateSecMsGecToken,
+  generateMuid,
   TRUSTED_CLIENT_TOKEN,
-  CHROMIUM_FULL_VERSION,
+  SEC_MS_GEC_VERSION,
   EDGE_TTS_ORIGIN,
   EDGE_TTS_USER_AGENT
 } from './drm.ts'
 import { isTauri } from '../environment.ts'
 import type { CompressedTTSEngine } from './types'
+
+export const DEFAULT_EDGE_TTS_VOICE = 'zh-CN-XiaoyiNeural'
+
+export interface EdgeTtsVoiceOption {
+  value: string
+  lang: string
+  labelZh: string
+  labelEn: string
+}
+
+export const EDGE_TTS_VOICES: readonly EdgeTtsVoiceOption[] = [
+  { value: 'zh-CN-XiaoyiNeural', lang: 'zh-CN', labelZh: '晓伊 · 女声（普通话）', labelEn: 'Xiaoyi · Female (Mandarin)' },
+  { value: 'zh-CN-XiaoxiaoNeural', lang: 'zh-CN', labelZh: '晓晓 · 女声（普通话）', labelEn: 'Xiaoxiao · Female (Mandarin)' },
+  { value: 'zh-CN-YunxiNeural', lang: 'zh-CN', labelZh: '云希 · 男声（普通话）', labelEn: 'Yunxi · Male (Mandarin)' },
+  { value: 'zh-CN-YunyangNeural', lang: 'zh-CN', labelZh: '云扬 · 男声（新闻播音）', labelEn: 'Yunyang · Male (News)' },
+  { value: 'zh-CN-YunjianNeural', lang: 'zh-CN', labelZh: '云健 · 男声（沉稳）', labelEn: 'Yunjian · Male (Steady)' },
+  { value: 'zh-CN-YunxiaNeural', lang: 'zh-CN', labelZh: '云夏 · 男童声（普通话）', labelEn: 'Yunxia · Boy (Mandarin)' },
+  { value: 'zh-CN-liaoning-XiaobeiNeural', lang: 'zh-CN', labelZh: '晓北 · 女声（东北话）', labelEn: 'Xiaobei · Female (Liaoning)' },
+  { value: 'zh-CN-shaanxi-XiaoniNeural', lang: 'zh-CN', labelZh: '晓妮 · 女声（陕西话）', labelEn: 'Xiaoni · Female (Shaanxi)' },
+  { value: 'zh-TW-HsiaoChenNeural', lang: 'zh-TW', labelZh: '晓臻 · 女声（台湾）', labelEn: 'HsiaoChen · Female (Taiwan)' },
+  { value: 'zh-TW-YunJheNeural', lang: 'zh-TW', labelZh: '云哲 · 男声（台湾）', labelEn: 'YunJhe · Male (Taiwan)' },
+  { value: 'zh-HK-HiuMaanNeural', lang: 'zh-HK', labelZh: '晓曼 · 女声（粤语）', labelEn: 'HiuMaan · Female (Cantonese)' },
+  { value: 'zh-HK-WanLungNeural', lang: 'zh-HK', labelZh: '云龙 · 男声（粤语）', labelEn: 'WanLung · Male (Cantonese)' },
+  { value: 'en-US-EmmaMultilingualNeural', lang: 'en-US', labelZh: 'Emma · 女声（多语言/美式英语）', labelEn: 'Emma · Female (Multilingual US)' },
+  { value: 'en-US-AndrewMultilingualNeural', lang: 'en-US', labelZh: 'Andrew · 男声（多语言/美式英语）', labelEn: 'Andrew · Male (Multilingual US)' },
+  { value: 'en-US-AvaMultilingualNeural', lang: 'en-US', labelZh: 'Ava · 女声（多语言/美式英语）', labelEn: 'Ava · Female (Multilingual US)' },
+  { value: 'en-US-BrianMultilingualNeural', lang: 'en-US', labelZh: 'Brian · 男声（多语言/美式英语）', labelEn: 'Brian · Male (Multilingual US)' },
+  { value: 'en-US-AriaNeural', lang: 'en-US', labelZh: 'Aria · 女声（美式英语）', labelEn: 'Aria · Female (US English)' },
+  { value: 'en-GB-HollieNeural', lang: 'en-GB', labelZh: 'Hollie · 女声（英式英语）', labelEn: 'Hollie · Female (UK English)' },
+  { value: 'en-GB-OliverNeural', lang: 'en-GB', labelZh: 'Oliver · 男声（英式英语）', labelEn: 'Oliver · Male (UK English)' },
+]
+
+export function resolveEdgeVoiceLang(voice?: string): string {
+  const match = (voice ?? '').trim().match(/^([a-z]{2,3}-[A-Z]{2})\b/)
+  return match ? match[1] : 'zh-CN'
+}
 
 export const EDGE_TTS_TAURI_ONLY_CODE = 'EDGE_TTS_TAURI_ONLY' as const
 
@@ -14,7 +51,7 @@ export class EdgeTtsTauriOnlyError extends Error {
   readonly code = EDGE_TTS_TAURI_ONLY_CODE
 
   constructor() {
-    super('Edge TTS is only supported in the Tauri desktop/mobile app because browsers block custom WebSocket headers. Please switch TTS engine to Voice Gateway in settings.')
+    super('Edge TTS is only supported in the Tauri desktop/mobile app because browsers block custom WebSocket headers. Please switch TTS engine to Cloudflare Workers AI or Gemini TTS in settings.')
     this.name = 'EdgeTtsTauriOnlyError'
   }
 }
@@ -68,16 +105,17 @@ class EdgeTTS implements CompressedTTSEngine {
   private timeout: number
 
   constructor({
-    voice = 'zh-CN-XiaoyiNeural',
-    lang = 'zh-CN',
+    voice = DEFAULT_EDGE_TTS_VOICE,
+    lang,
     outputFormat = 'audio-24khz-48kbitrate-mono-mp3',
     rate = 'default',
     pitch = 'default',
     volume = 'default',
     timeout = 30000
   }: configure = {}) {
-    this.voice = voice
-    this.lang = lang
+    const resolvedVoice = voice.trim() || DEFAULT_EDGE_TTS_VOICE
+    this.voice = resolvedVoice
+    this.lang = (lang && lang.trim()) || resolveEdgeVoiceLang(resolvedVoice)
     this.outputFormat = outputFormat
     this.rate = rate
     this.pitch = pitch
@@ -109,7 +147,7 @@ class EdgeTTS implements CompressedTTSEngine {
       return null
     }
 
-    const url = `wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=${TRUSTED_CLIENT_TOKEN}&Sec-MS-GEC=${secToken}&Sec-MS-GEC-Version=1-${CHROMIUM_FULL_VERSION}`
+    const url = `wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=${TRUSTED_CLIENT_TOKEN}&Sec-MS-GEC=${secToken}&Sec-MS-GEC-Version=${SEC_MS_GEC_VERSION}`
 
     // Tauri WebSocket Plugin - allows setting custom headers including User-Agent & Origin
     const { default: TauriWebSocket } = await import('@tauri-apps/plugin-websocket')
@@ -123,6 +161,7 @@ class EdgeTTS implements CompressedTTSEngine {
         "Cache-Control": "no-cache",
         "User-Agent": EDGE_TTS_USER_AGENT,
         "Origin": EDGE_TTS_ORIGIN,
+        "Cookie": `muid=${generateMuid()};`,
         "Accept-Encoding": "gzip, deflate, br, zstd",
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"
       }

@@ -1,5 +1,6 @@
 import { computed, ref, watch, nextTick, toRaw } from 'vue'
 import { SpeechRecognitionService } from '../utils/asr/speechRecognition'
+import { VOICE_ACTIVITY_RMS_THRESHOLD } from '../utils/asr/audioProcessor'
 import { takeAudioControl, releaseAudioControl } from '../utils/audioManager'
 import { useUiSettingsStore } from '../stores/setting'
 import { isSendShortcut, isImeCommitEnter } from '../utils/send-shortcut.ts'
@@ -439,24 +440,68 @@ const closeSuggestions = () => {
 // ——— 语音识别（模块级单例）———
 let speechService: SpeechRecognitionService | null = null
 let silenceTimer: number | null = null
+let recordingSessionSeq = 0
+let hasSpokenInSession = false
+let recognizedTextInSession = ''
+let activeAutoSendCallback: (() => void) | null = null
 
-const resetSilenceTimer = () => {
-    if (silenceTimer) clearTimeout(silenceTimer)
+const clearSilenceTimer = () => {
+    if (silenceTimer) {
+        clearTimeout(silenceTimer)
+        silenceTimer = null
+    }
+}
+
+const armSilenceTimer = (delayMs: number, sessionSeq: number) => {
+    clearSilenceTimer()
+    if (delayMs <= 0) {
+        return
+    }
     silenceTimer = window.setTimeout(() => {
-        if (isRecording.value) {
+        if (isRecording.value && recordingSessionSeq === sessionSeq) {
             console.log('Silence timeout, stopping recording')
-            handleMicClick()
+            void finishRecording('silence')
         }
-    }, 10000)
+    }, delayMs)
+}
+
+const finishRecording = async (reason: 'manual' | 'silence') => {
+    if (!isRecording.value) {
+        return
+    }
+    const sessionSeq = recordingSessionSeq
+    const autoSendCb = activeAutoSendCallback
+    const hadSpeech = hasSpokenInSession
+    isRecording.value = false
+    clearSilenceTimer()
+    if (speechService) {
+        await speechService.stop()
+    }
+    releaseAudioControl(stopRecording)
+
+    if (recordingSessionSeq === sessionSeq) {
+        activeAutoSendCallback = null
+        const settingsStore = useUiSettingsStore()
+        if (
+            reason === 'silence'
+            && hadSpeech
+            && settingsStore.asrAutoSend
+            && settingsStore.asrSilenceTimeout > 0
+            && recognizedTextInSession.trim() !== ''
+            && inputText.value.trim() !== ''
+        ) {
+            autoSendCb?.()
+        }
+    }
 }
 
 const stopRecording = async () => {
     if (isRecording.value) {
-        await handleMicClick()
+        await finishRecording('manual')
     }
 }
 
-const handleMicClick = async () => {
+const handleMicClick = async (options?: { onAutoSend?: () => void }) => {
     const settingsStore = useUiSettingsStore()
     if (!settingsStore.isCurrentAsrConfigured) {
         const toast = useToast()
@@ -467,61 +512,79 @@ const handleMicClick = async () => {
     if (!speechService) {
         speechService = new SpeechRecognitionService(() => {
             const store = useUiSettingsStore()
+            const language = store.asrLanguage === 'auto' ? store.language : store.asrLanguage
             return {
                 engine: store.asrEngine,
-                config: { ...store.currentAsrConfig, language: store.language },
+                config: { ...store.currentAsrConfig, language },
             }
         })
     }
 
     if (isRecording.value) {
-        isRecording.value = false
-        if (silenceTimer) {
-            clearTimeout(silenceTimer)
-            silenceTimer = null
-        }
-        if (speechService) {
-            await speechService.stop()
-        }
-        releaseAudioControl(stopRecording)
+        await finishRecording('manual')
         return
     }
 
     // START RECORDING
+    const sessionSeq = ++recordingSessionSeq
+    hasSpokenInSession = false
+    recognizedTextInSession = ''
+    activeAutoSendCallback = options?.onAutoSend ?? null
     takeAudioControl('ChatInput', stopRecording)
     isRecording.value = true
-    resetSilenceTimer()
+
+    const timeoutMs = settingsStore.asrSilenceTimeout > 0
+        ? Math.round(settingsStore.asrSilenceTimeout * 1000)
+        : 0
+    if (timeoutMs > 0) {
+        armSilenceTimer(Math.max(timeoutMs, 10000), sessionSeq)
+    }
 
     try {
         const currentBaseText = inputText.value
         await speechService.start(
             (text: string, _isFinal: boolean) => {
-                resetSilenceTimer()
+                if (recordingSessionSeq !== sessionSeq) {
+                    return
+                }
+                if (text.trim()) {
+                    hasSpokenInSession = true
+                    recognizedTextInSession = text
+                }
+                if (isRecording.value && timeoutMs > 0) {
+                    armSilenceTimer(timeoutMs, sessionSeq)
+                }
                 const separator = (currentBaseText && !currentBaseText.endsWith('\n') && !currentBaseText.endsWith(' ')) ? ' ' : ''
                 inputText.value = currentBaseText + separator + text
             },
             (runtimeError: Error) => {
                 console.error('ASR runtime error:', runtimeError)
-                if (isRecording.value) {
+                if (recordingSessionSeq === sessionSeq) {
                     isRecording.value = false
-                    if (silenceTimer) {
-                        clearTimeout(silenceTimer)
-                        silenceTimer = null
-                    }
+                    clearSilenceTimer()
+                    activeAutoSendCallback = null
                     releaseAudioControl(stopRecording)
                 }
                 useToast().error(getMicrophoneErrorMessage(runtimeError))
             },
+            (rms: number) => {
+                if (!isRecording.value || recordingSessionSeq !== sessionSeq || timeoutMs <= 0) {
+                    return
+                }
+                if (rms >= VOICE_ACTIVITY_RMS_THRESHOLD) {
+                    hasSpokenInSession = true
+                    armSilenceTimer(timeoutMs, sessionSeq)
+                }
+            },
         )
     } catch (error: any) {
         console.error('Failed to start recording:', error)
-        isRecording.value = false
-        if (silenceTimer) {
-            clearTimeout(silenceTimer)
-            silenceTimer = null
+        if (recordingSessionSeq === sessionSeq) {
+            isRecording.value = false
+            clearSilenceTimer()
+            activeAutoSendCallback = null
+            releaseAudioControl(stopRecording)
         }
-
-        releaseAudioControl(stopRecording)
 
         const toast = useToast()
         toast.error(getMicrophoneErrorMessage(error))

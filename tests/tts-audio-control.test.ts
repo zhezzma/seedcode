@@ -478,8 +478,10 @@ test('EdgeTTS derives User-Agent from CHROMIUM_FULL_VERSION, uses official Origi
   const {
     CHROMIUM_FULL_VERSION,
     CHROMIUM_MAJOR_VERSION,
+    SEC_MS_GEC_VERSION,
     EDGE_TTS_ORIGIN,
     EDGE_TTS_USER_AGENT,
+    generateMuid,
     generateSecMsGecToken,
   } = await import('../src/utils/tts/drm.ts')
   const {
@@ -491,15 +493,24 @@ test('EdgeTTS derives User-Agent from CHROMIUM_FULL_VERSION, uses official Origi
   const edgeSource = readFileSync(path.join(root, 'src/utils/tts/edge-tts.ts'), 'utf8')
 
   assert.equal(CHROMIUM_MAJOR_VERSION, CHROMIUM_FULL_VERSION.split('.')[0])
+  assert.equal(SEC_MS_GEC_VERSION, `2-${CHROMIUM_FULL_VERSION}`)
   assert.match(EDGE_TTS_USER_AGENT, new RegExp(`Chrome/${CHROMIUM_MAJOR_VERSION}\\.0\\.0\\.0`))
   assert.match(EDGE_TTS_USER_AGENT, new RegExp(`Edg/${CHROMIUM_MAJOR_VERSION}\\.0\\.0\\.0`))
   assert.equal(EDGE_TTS_ORIGIN, 'chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold')
+  assert.match(edgeSource, /Sec-MS-GEC-Version=\$\{SEC_MS_GEC_VERSION\}/)
+  assert.doesNotMatch(edgeSource, /Sec-MS-GEC-Version=1-/)
+  assert.match(edgeSource, /"Cookie":\s*`muid=\$\{generateMuid\(\)\};`/)
   assert.doesNotMatch(edgeSource, /localhost:18081/)
   assert.doesNotMatch(edgeSource, /new WebSocket\(/)
   assert.equal(EDGE_TTS_TAURI_ONLY_CODE, 'EDGE_TTS_TAURI_ONLY')
 
-  const token = await generateSecMsGecToken()
-  assert.match(token, /^[0-9A-F]{64}$/)
+  const token = generateSecMsGecToken()
+  assert.match(token, /^[0-9A-F]{16}-[0-9A-F]{64}$/)
+  assert.equal(
+    generateSecMsGecToken(1791888000),
+    '492D7694A183A45E-56E821F95D4579C5B7C7E33DC7303FF379EC36D510213555BBBB9EB17EF15876',
+  )
+  assert.match(generateMuid(), /^[0-9A-F]{32}$/)
 
   await assert.rejects(
     () => new EdgeTTS()._connectWebSocket(),
@@ -507,7 +518,7 @@ test('EdgeTTS derives User-Agent from CHROMIUM_FULL_VERSION, uses official Origi
       err instanceof EdgeTtsTauriOnlyError &&
       err.code === EDGE_TTS_TAURI_ONLY_CODE &&
       isEdgeTtsTauriOnlyError(err) &&
-      /Voice Gateway/i.test(err.message),
+      /Cloudflare Workers AI|Gemini TTS/i.test(err.message),
   )
 
   // ttsPromise (Blob fallback) rejects with typed EdgeTtsTauriOnlyError
@@ -554,11 +565,37 @@ test('useTTS surfaces EdgeTtsTauriOnlyError from MSE/Blob playback as bilingual 
   )
 })
 
-test('FunASR respects Int16Array byteOffset/byteLength and drops dead result-partially-generated case', () => {
-  const funAsrSource = readFileSync(path.join(root, 'src/utils/asr/fun-asr.ts'), 'utf8')
-  assert.match(funAsrSource, /new Uint8Array\(pcmData\.buffer,\s*pcmData\.byteOffset,\s*pcmData\.byteLength\)/)
-  assert.doesNotMatch(funAsrSource, /result-partially-generated/)
-  assert.doesNotMatch(funAsrSource, /^import\s+.*from\s+['"]@tauri-apps\/plugin-websocket['"]/m)
+test('createTTSEngine passes selected Edge voice and resolves locale for SSML', async () => {
+  const { createTTSEngine } = await import('../src/utils/tts/index.ts')
+  const { DEFAULT_EDGE_TTS_VOICE, EDGE_TTS_VOICES, EdgeTTS, resolveEdgeVoiceLang } = await import('../src/utils/tts/edge-tts.ts')
+
+  assert.equal(resolveEdgeVoiceLang('en-US-AriaNeural'), 'en-US')
+  assert.equal(resolveEdgeVoiceLang('zh-TW-HsiaoChenNeural'), 'zh-TW')
+  assert.equal(resolveEdgeVoiceLang('zh-CN-liaoning-XiaobeiNeural'), 'zh-CN')
+  assert.equal(resolveEdgeVoiceLang(''), 'zh-CN')
+  assert.ok(EDGE_TTS_VOICES.some((v) => v.value === DEFAULT_EDGE_TTS_VOICE))
+
+  const customEngine = createTTSEngine('edge', {
+    baseUrl: '',
+    token: '',
+    model: '',
+    voice: 'en-US-AriaNeural',
+  })
+  assert.ok(customEngine instanceof EdgeTTS)
+  const customSsml = customEngine.buildSsml('Hello')
+  assert.match(customSsml, /xml:lang="en-US"/)
+  assert.match(customSsml, /name="en-US-AriaNeural"/)
+
+  const defaultEngine = createTTSEngine('edge', {
+    baseUrl: '',
+    token: '',
+    model: '',
+    voice: '   ',
+  })
+  assert.ok(defaultEngine instanceof EdgeTTS)
+  const defaultSsml = defaultEngine.buildSsml('你好')
+  assert.match(defaultSsml, /xml:lang="zh-CN"/)
+  assert.match(defaultSsml, new RegExp(`name="${DEFAULT_EDGE_TTS_VOICE}"`))
 })
 
 test('EdgeTTS escapes XML special characters at SSML boundary and removes legacy browser WebSocket adapter', async () => {
@@ -667,161 +704,6 @@ test('EdgeTTS stream attaches Tauri listener before sending config/SSML and rene
   assert.equal(timeoutDisconnects, 1)
 })
 
-test('QwenTTS lazy-loads Tauri WebSocket and fails fast outside Tauri', async () => {
-  const qwenSource = readFileSync(path.join(root, 'src/utils/tts/qwen-tts.ts'), 'utf8')
-  assert.doesNotMatch(qwenSource, /^import\s+.*from\s+['"]@tauri-apps\/plugin-websocket['"]/m)
-  assert.match(qwenSource, /await import\('@tauri-apps\/plugin-websocket'\)/)
-
-  const { QwenTTS } = await import('../src/utils/tts/qwen-tts.ts')
-
-  let err: unknown = null
-  await new QwenTTS({ token: 'qwen-key', model: 'qwen3-tts' }).stream('hello', {
-    onChunk: () => {},
-    onEnd: () => {},
-    onError: (e) => { err = e },
-  })
-  assert.ok(err instanceof Error && /Tauri/i.test(err.message))
-})
-
-test('FunASR aborts in-flight connection when stop() is called during start() and enforces bounded audio backpressure', async () => {
-  const { FunASRService, FUN_ASR_MAX_PENDING_AUDIO_CHUNKS } = await import('../src/utils/asr/fun-asr.ts')
-  const funConfig = { token: 'fun-key', model: 'fun-asr-realtime' }
-
-  // 1. Fails fast outside Tauri
-  await assert.rejects(
-    () => new FunASRService(funConfig)._connectWebSocket('fun-key'),
-    /Tauri/i,
-  )
-
-  // 2. stop() called while _connectWebSocket is still pending immediately disconnects on resolution
-  const service1 = new FunASRService(funConfig)
-  let resolveConnect!: (ws: any) => void
-  ;(service1 as any)._connectWebSocket = () => new Promise((resolve) => { resolveConnect = resolve })
-
-  const startPromise = service1.start(() => {})
-  await service1.stop()
-
-  let lateDisconnected = 0
-  let lateSent = 0
-  resolveConnect({
-    addListener: () => () => {},
-    send: async () => { lateSent++ },
-    disconnect: async () => { lateDisconnected++ },
-  })
-  await startPromise
-
-  assert.equal(lateDisconnected, 1, 'late-resolving FunASR socket must disconnect immediately after stop()')
-  assert.equal(lateSent, 0, 'aborted FunASR start must not send run-task')
-
-  // 3. Bounded backpressure queue: max 1 in-flight send, drops oldest chunks beyond cap
-  const service2 = new FunASRService(funConfig)
-  const sentPayloads: Array<string | number[]> = []
-  let activeSends = 0
-  let maxConcurrentSends = 0
-  const pendingSendResolvers: Array<() => void> = []
-  let service2Listener: ((msg: any) => void) | null = null
-
-  ;(service2 as any)._connectWebSocket = async () => ({
-    addListener: (cb: (msg: any) => void) => {
-      service2Listener = cb
-      return () => { service2Listener = null }
-    },
-    send: (msg: string | number[]) => {
-      if (typeof msg === 'string') {
-        sentPayloads.push(msg)
-        return Promise.resolve()
-      }
-      activeSends++
-      maxConcurrentSends = Math.max(maxConcurrentSends, activeSends)
-      sentPayloads.push(msg)
-      return new Promise<void>((resolve) => {
-        pendingSendResolvers.push(() => {
-          activeSends--
-          resolve()
-        })
-      })
-    },
-    disconnect: async () => {},
-  })
-
-  await service2.start(() => {})
-  assert.equal(sentPayloads.length, 1, 'run-task sent on start')
-
-  const totalChunks = FUN_ASR_MAX_PENDING_AUDIO_CHUNKS + 6
-  const sendPromises: Promise<void>[] = []
-  for (let i = 1; i <= totalChunks; i++) {
-    sendPromises.push(service2.sendAudio(new Int16Array([i])))
-  }
-
-  // Drain all queued sends one by one
-  while (pendingSendResolvers.length > 0) {
-    const next = pendingSendResolvers.shift()!
-    next()
-    await new Promise((r) => setTimeout(r, 0))
-  }
-  await Promise.all(sendPromises)
-
-  assert.equal(maxConcurrentSends, 1, 'FunASR must serialize audio ws.send calls (in-flight <= 1)')
-  const audioFrames = sentPayloads.slice(1) as number[][]
-  // First frame started immediately + at most FUN_ASR_MAX_PENDING_AUDIO_CHUNKS retained in queue
-  assert.equal(audioFrames.length, 1 + FUN_ASR_MAX_PENDING_AUDIO_CHUNKS)
-  const sentIds = audioFrames.map((bytes) => bytes[0])
-  assert.equal(sentIds[0], 1, 'first frame was already in-flight')
-  assert.equal(sentIds[sentIds.length - 1], totalChunks, 'newest frame must be preserved under backpressure')
-
-  await service2.stop()
-  service2Listener?.({ type: 'Text', data: JSON.stringify({ header: { event: 'task-finished' } }) })
-
-  // 4. stop() is re-entrancy safe and waits for in-flight audio frame before sending finish-task
-  const service3 = new FunASRService(funConfig)
-  const sendLog: string[] = []
-  let resolveInFlightAudio!: () => void
-  let service3Listener: ((msg: any) => void) | null = null
-
-  ;(service3 as any)._connectWebSocket = async () => ({
-    addListener: (cb: (msg: any) => void) => {
-      service3Listener = cb
-      return () => { service3Listener = null }
-    },
-    send: (msg: string | number[]) => {
-      if (typeof msg === 'string') {
-        const parsed = JSON.parse(msg)
-        sendLog.push(parsed.header.action)
-        return Promise.resolve()
-      }
-      sendLog.push(`audio:${msg[0]}`)
-      return new Promise<void>((resolve) => {
-        resolveInFlightAudio = () => {
-          sendLog.push(`audio:${msg[0]}:done`)
-          resolve()
-        }
-      })
-    },
-    disconnect: async () => {},
-  })
-
-  await service3.start(() => {})
-  const p1 = service3.sendAudio(new Int16Array([7]))
-  const p2 = service3.sendAudio(new Int16Array([8]))
-
-  // Call stop() twice concurrently while audio:7 is in-flight
-  const stopA = service3.stop()
-  const stopB = service3.stop()
-
-  await new Promise((r) => setTimeout(r, 10))
-  assert.deepEqual(sendLog, ['run-task', 'audio:7'], 'finish-task must wait for in-flight audio frame')
-
-  resolveInFlightAudio()
-  await Promise.all([p1, p2, stopA, stopB])
-
-  assert.deepEqual(
-    sendLog,
-    ['run-task', 'audio:7', 'audio:7:done', 'finish-task'],
-    'stop() must drop queued audio:8, send finish-task after audio:7 settles, and ignore re-entrant stop()',
-  )
-  service3Listener?.({ type: 'Text', data: JSON.stringify({ header: { event: 'task-finished' } }) })
-})
-
 test('playStreamWithMSE cleans up and calls onError on appendBuffer throw and aborts updating SourceBuffer in cleanup', async () => {
   const harness = installMockMse({ syncSourceOpenOnLoad: true })
   try {
@@ -887,79 +769,12 @@ test('playStreamWithMSE cleans up and calls onError on appendBuffer throw and ab
   }
 })
 
-test('FunASR propagates sendRunTask failure and surfaces runtime task-failed via onError without useToast', async () => {
-  const funAsrSource = readFileSync(path.join(root, 'src/utils/asr/fun-asr.ts'), 'utf8')
-  assert.doesNotMatch(funAsrSource, /useToast/)
-
-  const { FunASRService } = await import('../src/utils/asr/fun-asr.ts')
-  const funConfig = { token: 'fun-key', model: 'fun-asr-realtime' }
-
-  // 1. sendRunTask failure rejects start() and disconnects ws
-  const service1 = new FunASRService(funConfig)
-  let disconnected1 = 0
-  ;(service1 as any)._connectWebSocket = async () => ({
-    addListener: () => () => {},
-    send: async () => { throw new Error('send run-task failed') },
-    disconnect: async () => { disconnected1++ },
-  })
-  await assert.rejects(() => service1.start(() => {}), /send run-task failed/)
-  assert.equal(disconnected1, 1)
-
-  // 2. runtime task-failed invokes onError and cleans up
-  const service2 = new FunASRService(funConfig)
-  let listener2: ((msg: any) => void) | null = null
-  let disconnected2 = 0
-  ;(service2 as any)._connectWebSocket = async () => ({
-    addListener: (cb: (msg: any) => void) => { listener2 = cb; return () => { listener2 = null } },
-    send: async () => {},
-    disconnect: async () => { disconnected2++ },
-  })
-  const runtimeErrors: Error[] = []
-  await service2.start(() => {}, (err) => runtimeErrors.push(err))
-  listener2?.({ type: 'Text', data: JSON.stringify({ header: { event: 'task-failed', error_message: 'quota exceeded' } }) })
-  assert.equal(runtimeErrors.length, 1)
-  assert.match(runtimeErrors[0].message, /quota exceeded/)
-  assert.equal(disconnected2, 1)
-
-  // 3. startup task-failed arriving before start() resolves rejects start() with real error and does NOT fire runtime onError
-  const service3 = new FunASRService(funConfig)
-  let listener3: ((msg: any) => void) | null = null
-  let disconnected3 = 0
-  ;(service3 as any)._connectWebSocket = async () => ({
-    addListener: (cb: (msg: any) => void) => { listener3 = cb; return () => { listener3 = null } },
-    send: async () => {
-      listener3?.({ type: 'Text', data: JSON.stringify({ header: { event: 'task-failed', error_message: 'invalid model param' } }) })
-    },
-    disconnect: async () => { disconnected3++ },
-  })
-  const startupRuntimeErrors: Error[] = []
-  await assert.rejects(
-    () => service3.start(() => {}, (err) => startupRuntimeErrors.push(err)),
-    /invalid model param/,
-  )
-  assert.equal(startupRuntimeErrors.length, 0, 'startup task-failed must reject start() directly without invoking runtime onError')
-  assert.equal(disconnected3, 1)
-
-  // 4. startup task-failed + different send() error during sendRunTask must still reject with startupError instead of resolving silently
-  const service4 = new FunASRService(funConfig)
-  let listener4: ((msg: any) => void) | null = null
-  let disconnected4 = 0
-  ;(service4 as any)._connectWebSocket = async () => ({
-    addListener: (cb: (msg: any) => void) => { listener4 = cb; return () => { listener4 = null } },
-    send: async () => {
-      listener4?.({ type: 'Text', data: JSON.stringify({ header: { event: 'task-failed', error_message: 'auth rejected' } }) })
-      throw new Error('ws closed while sending run-task')
-    },
-    disconnect: async () => { disconnected4++ },
-  })
-  const startupRuntimeErrors4: Error[] = []
-  await assert.rejects(
-    () => service4.start(() => {}, (err) => startupRuntimeErrors4.push(err)),
-    /auth rejected/,
-  )
-  assert.equal(startupRuntimeErrors4.length, 0, 'startup task-failed followed by send error must reject start() with task-failed error')
-  assert.equal(disconnected4, 1)
-  assert.equal((service4 as any).startupError, null, 'startupError must be cleared after rejection')
+test('computePcmRms returns normalized amplitude for silence and speech', async () => {
+  const { computePcmRms, VOICE_ACTIVITY_RMS_THRESHOLD } = await import('../src/utils/asr/audioProcessor.ts')
+  assert.equal(computePcmRms(new Int16Array(0)), 0)
+  assert.equal(computePcmRms(new Int16Array([0, 0, 0, 0])), 0)
+  assert.ok(computePcmRms(new Int16Array([4000, -4000, 4000, -4000])) > VOICE_ACTIVITY_RMS_THRESHOLD)
+  assert.ok(computePcmRms(new Int16Array([100, -100, 100, -100])) < VOICE_ACTIVITY_RMS_THRESHOLD)
 })
 
 test('downsampleTo16kPcm resamples 48kHz to 16kHz and AudioProcessor guards concurrent start()', async () => {

@@ -1,11 +1,10 @@
-import { AudioProcessor } from './audioProcessor.ts';
+import { AudioProcessor, computePcmRms } from './audioProcessor.ts';
 import type { ASREngine } from './types.ts';
-import { FunASRService } from './fun-asr.ts';
-import { VoiceGatewayASRService } from './voice-gateway.ts';
+import { CloudflareASRService } from './cloudflare-asr.ts';
 
 export interface AsrSelection {
     engine: string;
-    config: { baseUrl: string; token: string; model: string; language?: 'zh' | 'en' };
+    config: { baseUrl: string; accountId?: string; token: string; model: string; language?: 'zh' | 'en' };
 }
 
 export class SpeechRecognitionService {
@@ -25,13 +24,10 @@ export class SpeechRecognitionService {
         engineType: string | null | undefined,
         config: AsrSelection['config'],
     ): ASREngine {
-        if (engineType === 'voice-gateway') {
-            return new VoiceGatewayASRService(config);
+        if (engineType && engineType !== 'cloudflare') {
+            console.warn(`Unknown ASR engine: ${engineType}, defaulting to Cloudflare Workers AI`);
         }
-        if (engineType && engineType !== 'fun-asr') {
-            console.warn(`Unknown ASR engine: ${engineType}, defaulting to FunASR`);
-        }
-        return new FunASRService(config);
+        return new CloudflareASRService(config);
     }
 
     /**
@@ -40,6 +36,7 @@ export class SpeechRecognitionService {
     async start(
         onResult: (text: string, isFinal: boolean) => void,
         onError?: (error: Error) => void,
+        onAudioLevel?: (rms: number) => void,
     ): Promise<void> {
         if (this.isRunning || this.isStarting) {
             console.warn('Speech recognition is already running or starting.');
@@ -53,6 +50,9 @@ export class SpeechRecognitionService {
             // Start Audio capture first so microphone/device errors surface before any remote ASR session is opened.
             await this.audioProcessor.start((pcmData) => {
                 if (this.currentEngine && this.isRunning) {
+                    if (onAudioLevel) {
+                        onAudioLevel(computePcmRms(pcmData));
+                    }
                     this.currentEngine.sendAudio(pcmData);
                 }
             });

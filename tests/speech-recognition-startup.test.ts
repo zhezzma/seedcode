@@ -26,8 +26,8 @@ test('chat input delegates microphone errors to the shared error helper', () => 
 test('SpeechRecognitionService guards stop+restart races during startup and swallows aborted start errors', async () => {
   const { SpeechRecognitionService } = await import('../src/utils/asr/speechRecognition.ts')
   const defaultSelection = () => ({
-    engine: 'fun-asr',
-    config: { baseUrl: '', token: 'test-token', model: 'fun-asr-realtime' },
+    engine: 'cloudflare',
+    config: { baseUrl: 'https://api.cloudflare.com', accountId: 'acc-1', token: 'test-token', model: '@cf/openai/whisper-large-v3-turbo' },
   })
 
   // Case 1: stop() called while audioProcessor.start() is pending -> stops mic on late resolve, never creates engine
