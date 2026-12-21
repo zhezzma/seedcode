@@ -272,7 +272,9 @@ const openAuthUrl = () => {
 
 watch(
     () => [props.active, props.providerId] as const,
-    ([isActive, providerId], [prevActive, prevProviderId] = [false, '']) => {
+    ([isActive, providerId], prev) => {
+        const prevActive = prev?.[0] ?? false
+        const prevProviderId = prev?.[1] ?? ''
         if (!isActive || !providerId) {
             resetFlowState()
             return
@@ -353,7 +355,7 @@ onUnmounted(() => {
             >
                 <div class="min-w-0 flex-1">
                     <!-- 服务端下发的说明 / 提示 / 报错常含 URL：wrap-anywhere 让其在行满处断行 -->
-                    <p v-if="instructions && status !== 'completed'" class="text-xs text-base-content/60 wrap-anywhere">
+                    <p class="text-xs text-base-content/60 wrap-anywhere">
                         {{ parsedDeviceCode ? parsedDeviceCode.label : instructions }}
                     </p>
                     <div

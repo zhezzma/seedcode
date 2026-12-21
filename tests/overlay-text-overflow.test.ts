@@ -52,7 +52,7 @@ const GUARDS: Array<[string, RegExp, RegExp, string]> = [
     ['src/components/models/OAuthFlowPanel.vue',
         /<span class="([^"]*)" style="white-space: pre-line">\{\{ prompt\.message/, /wrap-anywhere/, 'OAuth 服务端提示（.label 是 flex）'],
     ['src/components/models/OAuthFlowPanel.vue',
-        /<p v-if="instructions && status !== 'completed'" class="([^"]*)">/, /wrap-anywhere/, 'OAuth 服务端说明'],
+        /<p class="([^"]*)">\s*\{\{ parsedDeviceCode \? parsedDeviceCode\.label : instructions \}\}/, /wrap-anywhere/, 'OAuth 服务端说明'],
     ['src/components/workspace/git/HistoryList.vue',
         /<div v-else-if="git\.commitsError\.value" class="([^"]*)">/, /wrap-anywhere/, 'git 提交列表加载报错'],
     ['src/components/workspace/WorkspaceTabFiles.vue',
