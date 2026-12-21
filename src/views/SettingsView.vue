@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter, useRoute } from 'vue-router'
 import {
@@ -10,6 +10,8 @@ import {
     type BusySendBehavior,
     DEFAULT_ASR_SILENCE_TIMEOUT,
     MAX_ASR_SILENCE_TIMEOUT,
+    isAsrConfigReady,
+    isTtsConfigReady,
     normalizeAsrLanguage,
     normalizeAsrSilenceTimeout,
     useUiSettingsStore,
@@ -23,6 +25,7 @@ import {
     ArrowRightOnRectangleIcon,
     MicrophoneIcon,
     SpeakerWaveIcon,
+    StopIcon,
     DocumentTextIcon,
     ArrowTopRightOnSquareIcon,
     LanguageIcon,
@@ -33,6 +36,7 @@ import {
 import ViewHeader from '@/components/ViewHeader.vue'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
+import { useTTS } from '../composables/useTTS'
 import { writeClipboard } from '../utils/clipboard'
 import { localServer, restartLocalServer, switchGateway, gatewaySwitchBlockReason } from '../composables/local-server'
 import { disconnectNotifyServer } from '../composables/notify-server-connection'
@@ -41,6 +45,12 @@ import { clearAllExtensionCaches } from '../composables/extensions/extension-run
 import { parseGatewayShareQr } from '../utils/gateway-qr'
 import { normalizeSendShortcut } from '../utils/send-shortcut.ts'
 import { DEFAULT_EDGE_TTS_VOICE, EDGE_TTS_VOICES } from '../utils/tts/edge-tts'
+import { DEFAULT_CLOUDFLARE_TTS_MODEL } from '../utils/tts/cloudflare-tts'
+import { cleanTextForTTS } from '../utils/textUtils'
+import { SpeechRecognitionService } from '../utils/asr/speechRecognition'
+import { VOICE_ACTIVITY_RMS_THRESHOLD } from '../utils/asr/audioProcessor'
+import { getMicrophoneErrorMessage } from '../utils/microphone-errors'
+import { takeAudioControl, releaseAudioControl } from '../utils/audioManager'
 import QrScannerModal from '../components/QrScannerModal.vue'
 import type { GatewayProfile } from '../stores/setting'
 
@@ -114,7 +124,9 @@ const loadTtsFormForEngine = (engine: TTSEngineType) => {
     editForm.value.ttsConfig = {
         ...loaded,
         accountId: loaded.accountId ?? '',
-        voice: loaded.voice ?? DEFAULT_EDGE_TTS_VOICE,
+        ...(engine === 'edge'
+            ? { voice: loaded.voice ?? DEFAULT_EDGE_TTS_VOICE }
+            : {}),
     }
 }
 
@@ -277,21 +289,281 @@ const openAsrModal = () => {
     editForm.value.asrLanguage = configStore.asrLanguage
     editForm.value.asrSilenceTimeout = configStore.asrSilenceTimeout
     editForm.value.asrAutoSend = configStore.asrAutoSend
+    asrTestResult.value = ''
+    asrTestError.value = ''
     asrSettingsModalRef.value?.showModal()
+}
+
+type AsrTestState = 'idle' | 'recording' | 'transcribing'
+const asrTestState = ref<AsrTestState>('idle')
+const asrTestResult = ref('')
+const asrTestError = ref('')
+let asrTestService: SpeechRecognitionService | null = null
+let asrTestSilenceTimer: ReturnType<typeof setTimeout> | null = null
+let asrTestSessionSeq = 0
+let asrTestHasSpoken = false
+
+const clearAsrTestSilenceTimer = () => {
+    if (asrTestSilenceTimer !== null) {
+        clearTimeout(asrTestSilenceTimer)
+        asrTestSilenceTimer = null
+    }
+}
+
+const cancelAsrTest = async () => {
+    asrTestSessionSeq++
+    clearAsrTestSilenceTimer()
+    asrTestState.value = 'idle'
+    asrTestHasSpoken = false
+    releaseAudioControl(cancelAsrTest)
+    await asrTestService?.cancel()
+}
+
+const finishAsrTest = async (_reason: 'manual' | 'silence') => {
+    if (asrTestState.value !== 'recording') {
+        return
+    }
+    if (!asrTestHasSpoken) {
+        const nextSeq = asrTestSessionSeq + 1
+        await cancelAsrTest()
+        if (asrTestSessionSeq === nextSeq) {
+            asrTestError.value = t('settings.asrTestNoSpeech')
+        }
+        return
+    }
+    const sessionSeq = asrTestSessionSeq
+    clearAsrTestSilenceTimer()
+    asrTestState.value = 'transcribing'
+    await asrTestService?.stop({ discardBuffered: false })
+    if (asrTestSessionSeq === sessionSeq) {
+        asrTestState.value = 'idle'
+        asrTestHasSpoken = false
+        releaseAudioControl(cancelAsrTest)
+        if (!asrTestResult.value.trim() && !asrTestError.value) {
+            asrTestError.value = t('settings.asrTestNoSpeech')
+        }
+    }
+}
+
+const armAsrTestSilenceTimer = (delayMs: number, sessionSeq: number) => {
+    clearAsrTestSilenceTimer()
+    if (delayMs <= 0) {
+        return
+    }
+    asrTestSilenceTimer = setTimeout(() => {
+        if (asrTestState.value === 'recording' && asrTestSessionSeq === sessionSeq) {
+            void finishAsrTest('silence')
+        }
+    }, delayMs)
+}
+
+const onAsrModalClose = () => {
+    void cancelAsrTest()
+}
+
+const testAsr = async () => {
+    if (asrTestState.value === 'recording') {
+        await finishAsrTest('manual')
+        return
+    }
+    if (asrTestState.value === 'transcribing') {
+        await cancelAsrTest()
+        return
+    }
+    if (!isAsrConfigReady(editForm.value.asrConfig)) {
+        asrTestResult.value = ''
+        asrTestError.value = t('asr.notConfigured')
+        toast.error(t('asr.notConfigured'))
+        return
+    }
+    if (!asrTestService) {
+        asrTestService = new SpeechRecognitionService(() => ({
+            engine: editForm.value.asrEngine,
+            config: {
+                ...editForm.value.asrConfig,
+                accountId: editForm.value.asrConfig.accountId ?? '',
+                language: editForm.value.asrLanguage === 'auto' ? configStore.language : editForm.value.asrLanguage,
+            },
+        }))
+    }
+    const sessionSeq = ++asrTestSessionSeq
+    asrTestResult.value = ''
+    asrTestError.value = ''
+    asrTestHasSpoken = false
+    takeAudioControl('SettingsAsrTest', cancelAsrTest)
+    asrTestState.value = 'recording'
+
+    const timeoutMs = normalizeAsrSilenceTimeout(editForm.value.asrSilenceTimeout) * 1000
+    try {
+        await asrTestService.start(
+            (text: string) => {
+                if (asrTestSessionSeq !== sessionSeq) return
+                const trimmed = text.trim()
+                if (!trimmed) return
+                asrTestResult.value = asrTestResult.value
+                    ? `${asrTestResult.value} ${trimmed}`
+                    : trimmed
+            },
+            (err: Error) => {
+                if (asrTestSessionSeq !== sessionSeq) return
+                asrTestSessionSeq++
+                clearAsrTestSilenceTimer()
+                asrTestState.value = 'idle'
+                asrTestHasSpoken = false
+                releaseAudioControl(cancelAsrTest)
+                asrTestError.value = err.message || t('asr.recognitionFailed')
+            },
+            (rms: number) => {
+                if (asrTestSessionSeq !== sessionSeq || asrTestState.value !== 'recording') return
+                if (rms >= VOICE_ACTIVITY_RMS_THRESHOLD) {
+                    asrTestHasSpoken = true
+                    if (timeoutMs > 0) {
+                        armAsrTestSilenceTimer(timeoutMs, sessionSeq)
+                    }
+                }
+            },
+        )
+        if (asrTestState.value === 'recording' && asrTestSessionSeq === sessionSeq && timeoutMs > 0 && !asrTestHasSpoken) {
+            armAsrTestSilenceTimer(Math.max(timeoutMs, 10000), sessionSeq)
+        }
+    } catch (error: unknown) {
+        if (asrTestSessionSeq === sessionSeq) {
+            asrTestSessionSeq++
+            clearAsrTestSilenceTimer()
+            asrTestState.value = 'idle'
+            asrTestHasSpoken = false
+            releaseAudioControl(cancelAsrTest)
+            const msg = getMicrophoneErrorMessage(error)
+            asrTestError.value = msg
+            toast.error(msg)
+        }
+    }
 }
 
 const openTtsModal = () => {
     loadTtsFormForEngine(configStore.ttsEngine || 'edge')
+    ttsTestTextTouched.value = false
+    ttsTestError.value = ''
+    syncDefaultTtsTestText()
     ttsSettingsModalRef.value?.showModal()
 }
 
 const onAsrEngineChange = (event: Event) => {
+    void cancelAsrTest()
+    asrTestResult.value = ''
+    asrTestError.value = ''
     loadAsrFormForEngine((event.target as HTMLSelectElement).value as ASREngineType)
 }
 
-const onTtsEngineChange = (event: Event) => {
-    loadTtsFormForEngine((event.target as HTMLSelectElement).value as TTSEngineType)
+const TTS_PREVIEW_MSG_ID = '__tts_settings_preview__'
+const { currentReadingMsgId, readAloud, stopPlayback } = useTTS()
+const isTestingTts = computed(() => currentReadingMsgId.value === TTS_PREVIEW_MSG_ID)
+const ttsTestText = ref('')
+const ttsTestTextTouched = ref(false)
+const ttsTestError = ref('')
+
+const getDefaultTtsSampleText = () => {
+    if (editForm.value.ttsEngine === 'edge') {
+        const voice = (editForm.value.ttsConfig.voice ?? DEFAULT_EDGE_TTS_VOICE).trim()
+        return voice.startsWith('en-') ? t('settings.ttsTestSampleEn') : t('settings.ttsTestSampleZh')
+    }
+    if (editForm.value.ttsEngine === 'cloudflare') {
+        const model = ((editForm.value.ttsConfig.model ?? '').trim() || DEFAULT_CLOUDFLARE_TTS_MODEL).toLowerCase()
+        if (model.includes('aura')) {
+            return t('settings.ttsTestSampleEn')
+        }
+    }
+    return configStore.language === 'en' ? t('settings.ttsTestSampleEn') : t('settings.ttsTestSampleZh')
 }
+
+const syncDefaultTtsTestText = () => {
+    if (!ttsTestTextTouched.value) {
+        ttsTestText.value = getDefaultTtsSampleText()
+    }
+}
+
+const onTtsModelInput = () => {
+    if (editForm.value.ttsEngine === 'cloudflare') {
+        syncDefaultTtsTestText()
+    }
+}
+
+const stopTtsPreview = () => {
+    if (isTestingTts.value) {
+        stopPlayback()
+    }
+}
+
+const onTtsEngineChange = (event: Event) => {
+    stopTtsPreview()
+    ttsTestError.value = ''
+    loadTtsFormForEngine((event.target as HTMLSelectElement).value as TTSEngineType)
+    syncDefaultTtsTestText()
+}
+
+const onEdgeVoiceChange = () => {
+    stopTtsPreview()
+    ttsTestError.value = ''
+    syncDefaultTtsTestText()
+}
+
+const onTtsModalClose = () => {
+    stopTtsPreview()
+}
+
+const testTts = () => {
+    if (isTestingTts.value) {
+        stopPlayback()
+        return
+    }
+    const engine = editForm.value.ttsEngine
+    const previewConfig: EngineConfig<TTSEngineType> = engine === 'edge'
+        ? {
+            engine: 'edge',
+            baseUrl: '',
+            token: '',
+            model: '',
+            voice: editForm.value.ttsConfig.voice || DEFAULT_EDGE_TTS_VOICE,
+        }
+        : engine === 'cloudflare'
+            ? {
+                engine: 'cloudflare',
+                baseUrl: editForm.value.ttsConfig.baseUrl,
+                accountId: editForm.value.ttsConfig.accountId ?? '',
+                token: editForm.value.ttsConfig.token,
+                model: editForm.value.ttsConfig.model,
+                ...(editForm.value.ttsConfig.voice ? { voice: editForm.value.ttsConfig.voice } : {}),
+            }
+            : {
+                engine: 'gemini',
+                baseUrl: editForm.value.ttsConfig.baseUrl,
+                token: editForm.value.ttsConfig.token,
+                model: editForm.value.ttsConfig.model,
+                ...(editForm.value.ttsConfig.voice ? { voice: editForm.value.ttsConfig.voice } : {}),
+            }
+    ttsTestError.value = ''
+    if (!isTtsConfigReady(engine, previewConfig)) {
+        const msg = t('tts.notConfigured')
+        ttsTestError.value = msg
+        toast.error(msg)
+        return
+    }
+    const rawSample = ttsTestText.value.trim()
+    const sample = cleanTextForTTS(rawSample) ? rawSample : getDefaultTtsSampleText()
+    void readAloud(TTS_PREVIEW_MSG_ID, sample, {
+        engine,
+        config: previewConfig,
+        language: configStore.language,
+        onError: (message: string) => {
+            ttsTestError.value = message
+        },
+    })
+}
+
+onUnmounted(() => {
+    stopTtsPreview()
+    void cancelAsrTest()
+})
 
 const localStateText = () => {
     switch (localServer.state) {
@@ -315,6 +587,7 @@ const setBusySendBehavior = (value: string) => configStore.save({ busySendBehavi
 const setSendShortcut = (value: string) => configStore.save({ sendShortcut: normalizeSendShortcut(value) })
 
 const saveAsr = () => {
+    void cancelAsrTest()
     const silenceTimeout = normalizeAsrSilenceTimeout(editForm.value.asrSilenceTimeout)
     configStore.save({
         asrEngine: editForm.value.asrEngine,
@@ -331,6 +604,7 @@ const saveAsr = () => {
 }
 
 const saveTts = () => {
+    stopTtsPreview()
     configStore.save({
         ttsEngine: editForm.value.ttsEngine,
     })
@@ -705,7 +979,7 @@ const logout = async () => {
 
     <QrScannerModal ref="qrScannerRef" @decoded="onQrDecoded" />
 
-    <dialog id="asr_settings_modal" ref="asrSettingsModalRef" class="modal">
+    <dialog id="asr_settings_modal" ref="asrSettingsModalRef" class="modal" @close="onAsrModalClose">
         <div class="modal-box">
             <h3 class="font-bold text-lg mb-4">{{ $t('settings.asr') }}</h3>
             <div class="form-control w-full space-y-4">
@@ -778,6 +1052,24 @@ const logout = async () => {
                     <input type="text" v-model="editForm.asrConfig.model" :placeholder="$t('settings.asrModelPlaceholder')"
                         class="input input-bordered w-full" />
                 </div>
+                <div class="divider my-1 text-xs text-base-content/50">{{ $t('settings.asrTestTitle') }}</div>
+                <div class="flex items-center gap-2">
+                    <input type="text" readonly :value="asrTestResult"
+                        :aria-label="$t('settings.asrTestTitle')"
+                        :placeholder="$t('settings.asrTestPlaceholder')"
+                        class="input input-bordered input-sm flex-1 min-w-0" />
+                    <button type="button" class="btn btn-sm shrink-0 gap-1.5"
+                        :class="asrTestState === 'recording' ? 'btn-success' : asrTestState === 'transcribing' ? 'btn-outline border-success/50 text-success' : 'btn-primary btn-outline'"
+                        :title="asrTestState === 'transcribing' ? $t('common.cancel') : undefined"
+                        :aria-busy="asrTestState === 'transcribing'"
+                        @click="testAsr">
+                        <span v-if="asrTestState === 'transcribing'" class="loading loading-spinner loading-xs"></span>
+                        <StopIcon v-else-if="asrTestState === 'recording'" class="h-4 w-4" />
+                        <MicrophoneIcon v-else class="h-4 w-4" />
+                        <span>{{ asrTestState === 'transcribing' ? $t('settings.asrTestTranscribing') : asrTestState === 'recording' ? $t('settings.asrTestStop') : $t('settings.asrTestStart') }}</span>
+                    </button>
+                </div>
+                <p v-if="asrTestError" role="alert" class="text-xs text-error break-words">{{ asrTestError }}</p>
             </div>
             <div class="modal-action">
                 <form method="dialog">
@@ -791,7 +1083,7 @@ const logout = async () => {
         </form>
     </dialog>
 
-    <dialog id="tts_settings_modal" ref="ttsSettingsModalRef" class="modal">
+    <dialog id="tts_settings_modal" ref="ttsSettingsModalRef" class="modal" @close="onTtsModalClose">
         <div class="modal-box">
             <h3 class="font-bold text-lg mb-4">{{ $t('settings.tts') }}</h3>
             <div class="form-control w-full space-y-4">
@@ -810,7 +1102,7 @@ const logout = async () => {
                         <label class="label">
                             <span class="label-text">{{ $t('settings.ttsVoice') }}</span>
                         </label>
-                        <select v-model="editForm.ttsConfig.voice" class="select select-bordered w-full">
+                        <select v-model="editForm.ttsConfig.voice" class="select select-bordered w-full" @change="onEdgeVoiceChange">
                             <option v-for="voice in EDGE_TTS_VOICES" :key="voice.value" :value="voice.value">
                                 {{ configStore.language === 'en' ? voice.labelEn : voice.labelZh }}
                             </option>
@@ -847,10 +1139,26 @@ const logout = async () => {
                             <span class="label-text">{{ $t('settings.modelId') }}</span>
                         </label>
                         <input type="text" v-model="editForm.ttsConfig.model"
+                            @input="onTtsModelInput"
                             :placeholder="editForm.ttsEngine === 'gemini' ? $t('settings.geminiTtsModelPlaceholder') : $t('settings.cloudflareTtsModelPlaceholder')"
                             class="input input-bordered w-full" />
                     </div>
                 </template>
+                <div class="divider my-1 text-xs text-base-content/50">{{ $t('settings.ttsTestTitle') }}</div>
+                <div class="flex items-center gap-2">
+                    <input type="text" v-model="ttsTestText" @input="ttsTestTextTouched = true"
+                        :aria-label="$t('settings.ttsTestTitle')"
+                        :placeholder="$t('settings.ttsTestPlaceholder')"
+                        class="input input-bordered input-sm flex-1 min-w-0" />
+                    <button type="button" class="btn btn-sm shrink-0 gap-1.5"
+                        :class="isTestingTts ? 'btn-error btn-outline' : 'btn-primary btn-outline'"
+                        @click="testTts">
+                        <StopIcon v-if="isTestingTts" class="h-4 w-4" />
+                        <SpeakerWaveIcon v-else class="h-4 w-4" />
+                        <span>{{ isTestingTts ? $t('settings.ttsTestStop') : $t('settings.ttsTestPlay') }}</span>
+                    </button>
+                </div>
+                <p v-if="ttsTestError" role="alert" class="text-xs text-error break-words">{{ ttsTestError }}</p>
             </div>
             <div class="modal-action">
                 <form method="dialog">

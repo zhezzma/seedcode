@@ -25,7 +25,7 @@ import { isEdgeTtsTauriOnlyError } from '../utils/tts/edge-tts.ts'
 
 import { cleanTextForTTS, splitText } from '../utils/textUtils'
 import { takeAudioControl, releaseAudioControl } from '../utils/audioManager'
-import { useUiSettingsStore } from '../stores/setting'
+import { isTtsConfigReady, useUiSettingsStore, type EngineConfig, type TTSEngineType } from '../stores/setting'
 import { useToast } from './useToast'
 import { i18n } from '../i18n'
 
@@ -79,10 +79,17 @@ const stopPlayback = () => {
     releaseAudioControl(stopPlayback)
 }
 
+export interface TtsReadAloudOverride {
+    engine: TTSEngineType
+    config: EngineConfig<TTSEngineType>
+    language?: 'zh' | 'en'
+    onError?: (message: string) => void
+}
+
 /**
  * Read text aloud using the appropriate TTS engine
  */
-const readAloud = async (msgId: string, text: string) => {
+const readAloud = async (msgId: string, text: string, override?: TtsReadAloudOverride) => {
     console.log('[TTS] readAloud called. Target:', msgId, 'Current:', currentReadingMsgId.value)
     let sessionId = -1
     let abortController: AbortController | null = null
@@ -103,8 +110,13 @@ const readAloud = async (msgId: string, text: string) => {
         if (!cleaned) return
 
         const store = useUiSettingsStore()
-        if (!store.isCurrentTtsConfigured) {
-            useToast().error(i18n.global.t('tts.notConfigured'))
+        const engine = override?.engine ?? store.ttsEngine
+        const config = override?.config ?? store.currentTtsConfig
+        const language = override?.language ?? store.language
+        if (!isTtsConfigReady(engine, config)) {
+            const msg = i18n.global.t('tts.notConfigured')
+            override?.onError?.(msg)
+            useToast().error(msg)
             return
         }
 
@@ -119,9 +131,9 @@ const readAloud = async (msgId: string, text: string) => {
 
         // Split text if too long
         const chunks = splitText(cleaned)
-        const tts: TTSEngine = createTTSEngine(store.ttsEngine, {
-            ...store.currentTtsConfig,
-            language: store.language,
+        const tts: TTSEngine = createTTSEngine(engine, {
+            ...config,
+            language,
         })
 
         for (const chunk of chunks) {
@@ -155,9 +167,12 @@ const readAloud = async (msgId: string, text: string) => {
     } catch (error) {
         console.error('TTS Error:', error)
         if (isEdgeTtsTauriOnlyError(error) && (sessionId === -1 || playbackSessionId === sessionId)) {
-            useToast().error(i18n.global.t('tts.edgeTauriOnly'))
+            const msg = i18n.global.t('tts.edgeTauriOnly')
+            override?.onError?.(msg)
+            useToast().error(msg)
         } else if ((sessionId === -1 || playbackSessionId === sessionId) && !abortController?.signal.aborted) {
             const message = error instanceof Error ? error.message : String(error)
+            override?.onError?.(message)
             useToast().error(message)
         }
         if (sessionId === -1 || playbackSessionId === sessionId) {

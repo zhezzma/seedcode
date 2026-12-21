@@ -29,6 +29,38 @@ export const normalizeAsrLanguage = (value: unknown): AsrLanguageSetting => {
     return value === 'zh' || value === 'en' ? value : 'auto'
 }
 
+export const isAsrConfigReady = (
+    config: Partial<EngineConfig<ASREngineType>> | null | undefined,
+): boolean => {
+    const baseUrl = (config?.baseUrl ?? '').trim()
+    const token = (config?.token ?? '').trim()
+    if (!token || !baseUrl) {
+        return false
+    }
+    if (isOfficialCloudflareBaseUrl(baseUrl) && !(config?.accountId ?? '').trim()) {
+        return false
+    }
+    return true
+}
+
+export const isTtsConfigReady = (
+    engine: TTSEngineType,
+    config: Partial<EngineConfig<TTSEngineType>> | null | undefined,
+): boolean => {
+    if (engine === 'edge') {
+        return true
+    }
+    const baseUrl = (config?.baseUrl ?? '').trim()
+    const token = (config?.token ?? '').trim()
+    if (!token || !baseUrl) {
+        return false
+    }
+    if (engine === 'cloudflare' && isOfficialCloudflareBaseUrl(baseUrl) && !(config?.accountId ?? '').trim()) {
+        return false
+    }
+    return true
+}
+
 export const normalizeAsrSilenceTimeout = (value: unknown): number => {
     const num = typeof value === 'number'
         ? value
@@ -503,28 +535,10 @@ export const useUiSettingsStore = defineStore('ui-settings', {
             return this.getTtsConfig(this.ttsEngine)
         },
         isCurrentAsrConfigured(): boolean {
-            const baseUrl = this.currentAsrConfig.baseUrl.trim()
-            if (!this.currentAsrConfig.token.trim() || !baseUrl) {
-                return false
-            }
-            if (isOfficialCloudflareBaseUrl(baseUrl) && !(this.currentAsrConfig.accountId ?? '').trim()) {
-                return false
-            }
-            return true
+            return isAsrConfigReady(this.currentAsrConfig)
         },
         isCurrentTtsConfigured(): boolean {
-            if (this.ttsEngine === 'edge') {
-                return true
-            }
-
-            const baseUrl = this.currentTtsConfig.baseUrl.trim()
-            if (!this.currentTtsConfig.token.trim() || !baseUrl) {
-                return false
-            }
-            if (this.ttsEngine === 'cloudflare' && isOfficialCloudflareBaseUrl(baseUrl) && !(this.currentTtsConfig.accountId ?? '').trim()) {
-                return false
-            }
-            return true
+            return isTtsConfigReady(this.ttsEngine, this.currentTtsConfig)
         },
     },
 

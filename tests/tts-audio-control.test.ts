@@ -550,8 +550,8 @@ test('useTTS surfaces EdgeTtsTauriOnlyError from MSE/Blob playback as bilingual 
   assert.match(ttsSource, /import \{ i18n \} from '\.\.\/i18n'/)
   assert.match(
     ttsSource,
-    /catch \(error\) \{[\s\S]*?if \(isEdgeTtsTauriOnlyError\(error\)[\s\S]*?useToast\(\)\.error\(i18n\.global\.t\('tts\.edgeTauriOnly'\)\)/,
-    'readAloud catch block must toast i18n tts.edgeTauriOnly when EdgeTtsTauriOnlyError is caught',
+    /catch \(error\) \{[\s\S]*?if \(isEdgeTtsTauriOnlyError\(error\)[\s\S]*?const msg = i18n\.global\.t\('tts\.edgeTauriOnly'\)[\s\S]*?override\?\.onError\?\.\(msg\)[\s\S]*?useToast\(\)\.error\(msg\)/,
+    'readAloud catch block must toast i18n tts.edgeTauriOnly and notify override.onError when EdgeTtsTauriOnlyError is caught',
   )
   assert.match(
     ttsSource,
@@ -563,6 +563,13 @@ test('useTTS surfaces EdgeTtsTauriOnlyError from MSE/Blob playback as bilingual 
     /const playWithBlob =[\s\S]*?reject\(fatalError\)[\s\S]*?isEdgeTtsTauriOnlyError\(e\)/,
     'playWithBlob must reject with EdgeTtsTauriOnlyError so readAloud catch can toast it',
   )
+})
+
+test('useTTS readAloud supports preview override with readiness check and inline onError callback', () => {
+  assert.match(ttsSource, /export interface TtsReadAloudOverride \{[\s\S]*engine:\s*TTSEngineType[\s\S]*config:\s*EngineConfig<TTSEngineType>[\s\S]*language\?:\s*'zh' \| 'en'[\s\S]*onError\?:\s*\(message:\s*string\)\s*=>\s*void/)
+  assert.match(ttsSource, /const readAloud = async \(msgId: string, text: string, override\?: TtsReadAloudOverride\)/)
+  assert.match(ttsSource, /if \(!isTtsConfigReady\(engine, config\)\) \{[\s\S]*override\?\.onError\?\.\(msg\)/)
+  assert.match(ttsSource, /override\?\.onError\?\.\(message\)/)
 })
 
 test('createTTSEngine passes selected Edge voice and resolves locale for SSML', async () => {

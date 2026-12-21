@@ -10,10 +10,10 @@ const chatInputComposableSource = readFileSync(path.join(root, 'src/composables/
 const audioManagerSource = readFileSync(path.join(root, 'src/utils/audioManager.ts'), 'utf8')
 
 test('settings store exposes engine-aware ASR/TTS readiness getters', () => {
-  assert.match(settingsSource, /isCurrentAsrConfigured\(/)
-  assert.match(settingsSource, /isCurrentTtsConfigured\(/)
-  assert.match(settingsSource, /this\.currentAsrConfig\.baseUrl\.trim\(\)/)
-  assert.match(settingsSource, /this\.currentTtsConfig\.baseUrl\.trim\(\)/)
+  assert.match(settingsSource, /export const isAsrConfigReady =/)
+  assert.match(settingsSource, /export const isTtsConfigReady =/)
+  assert.match(settingsSource, /isCurrentAsrConfigured\(\): boolean \{\s*return isAsrConfigReady\(this\.currentAsrConfig\)/)
+  assert.match(settingsSource, /isCurrentTtsConfigured\(\): boolean \{\s*return isTtsConfigReady\(this\.ttsEngine, this\.currentTtsConfig\)/)
 })
 
 test('chat mic button uses engine-aware readiness gating', () => {

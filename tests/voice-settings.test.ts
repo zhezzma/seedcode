@@ -239,3 +239,23 @@ test('migrates deprecated @cf/myshell-ai/melotts config to @cf/deepgram/aura-1',
     const store = await createStore()
     assert.equal(store.getTtsConfig('cloudflare').model, '@cf/deepgram/aura-1')
 })
+
+test('isTtsConfigReady validates edge, cloudflare, and gemini configs independently of store state', async () => {
+    const { isTtsConfigReady } = await import('../src/stores/setting.ts')
+    assert.equal(isTtsConfigReady('edge', {}), true)
+    assert.equal(isTtsConfigReady('cloudflare', { baseUrl: 'https://api.cloudflare.com', accountId: '', token: 'tok' }), false)
+    assert.equal(isTtsConfigReady('cloudflare', { baseUrl: 'https://api.cloudflare.com', accountId: 'acc', token: 'tok' }), true)
+    assert.equal(isTtsConfigReady('cloudflare', { baseUrl: 'https://proxy.example.com', accountId: '', token: 'tok' }), true)
+    assert.equal(isTtsConfigReady('cloudflare', { baseUrl: 'https://proxy.example.com', token: '' }), false)
+    assert.equal(isTtsConfigReady('gemini', { baseUrl: 'https://generativelanguage.googleapis.com', token: '' }), false)
+    assert.equal(isTtsConfigReady('gemini', { baseUrl: 'https://generativelanguage.googleapis.com', token: 'gem-tok' }), true)
+})
+
+test('isAsrConfigReady validates cloudflare official and proxy ASR configs independently of store state', async () => {
+    const { isAsrConfigReady } = await import('../src/stores/setting.ts')
+    assert.equal(isAsrConfigReady({ baseUrl: 'https://api.cloudflare.com', accountId: '', token: 'tok' }), false)
+    assert.equal(isAsrConfigReady({ baseUrl: 'https://api.cloudflare.com', accountId: 'acc', token: 'tok' }), true)
+    assert.equal(isAsrConfigReady({ baseUrl: 'https://proxy.example.com', accountId: '', token: 'tok' }), true)
+    assert.equal(isAsrConfigReady({ baseUrl: 'https://proxy.example.com', token: '' }), false)
+    assert.equal(isAsrConfigReady({ baseUrl: '', token: 'tok' }), false)
+})
