@@ -421,7 +421,6 @@ const handleSubmit = async () => {
                     </div>
                 </div>
                 <div v-else-if="formData.authMode === 'oauth'" class="form-control md:col-span-2">
-                    <label class="label"><span class="label-text">{{ $t('provider.authTypeOAuth') }}</span></label>
                     <OAuthFlowPanel
                         :active="show && formData.authMode === 'oauth'"
                         :provider-id="formData.id"

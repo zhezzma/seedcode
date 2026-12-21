@@ -1,8 +1,17 @@
 <script setup lang="ts">
-import { ref, onUnmounted, watch } from 'vue'
+import { computed, ref, onUnmounted, watch } from 'vue'
 import { useModelsState, type OAuthPrompt } from '../../composables/useModelsState'
 import { useI18n } from 'vue-i18n'
-import { ArrowTopRightOnSquareIcon, InformationCircleIcon, ArrowPathIcon, TrashIcon } from '@heroicons/vue/24/outline'
+import {
+    ArrowTopRightOnSquareIcon,
+    ArrowPathIcon,
+    TrashIcon,
+    ChevronRightIcon,
+    ClipboardDocumentIcon,
+    CheckIcon,
+    CheckCircleIcon,
+    ExclamationCircleIcon,
+} from '@heroicons/vue/24/outline'
 import { openExternalLink } from '../../utils/external-link'
 
 const props = defineProps<{
@@ -29,13 +38,43 @@ const signedInLabel = ref('')
 const userInput = ref('')
 const error = ref('')
 const isSubmittingInput = ref(false)
+const submittingOptionId = ref('')
+const copiedCode = ref(false)
 /** 已登录态默认展示状态卡片，仅在用户主动点「重新登录」时启动新会话，避免编辑 headers/compat 误开登录。 */
 const flowStarted = ref(false)
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
+let copyTimer: ReturnType<typeof setTimeout> | null = null
 let flowSeq = 0
 let pollSeq = 0
 let pollDeadline = 0
+
+/** 识别后端 device_code 通知（如 "Enter user code: CLBK-LRVH"），拆出授权码用于大字展示与一键复制。 */
+const parsedDeviceCode = computed(() => {
+    const raw = instructions.value.trim()
+    const match = raw.match(/^([^:：]+[:：]\s*)([A-Za-z0-9-]{4,32})$/)
+    if (!match) return null
+    return {
+        label: match[1].replace(/[:：]\s*$/, '').trim(),
+        code: match[2].trim(),
+    }
+})
+
+const copyDeviceCode = async () => {
+    const code = parsedDeviceCode.value?.code
+    if (!code) return
+    try {
+        await navigator.clipboard.writeText(code)
+        copiedCode.value = true
+        if (copyTimer !== null) clearTimeout(copyTimer)
+        copyTimer = setTimeout(() => {
+            copiedCode.value = false
+            copyTimer = null
+        }, 2000)
+    } catch {
+        // 无剪贴板权限时仍可通过 select-all 文本手动复制
+    }
+}
 
 const stopPolling = () => {
     if (pollTimer !== null) {
@@ -70,6 +109,8 @@ const resetFlowState = () => {
     userInput.value = ''
     error.value = ''
     isSubmittingInput.value = false
+    submittingOptionId.value = ''
+    copiedCode.value = false
     flowStarted.value = false
 }
 
@@ -89,6 +130,8 @@ const startFlow = async () => {
     userInput.value = ''
     error.value = ''
     isSubmittingInput.value = false
+    submittingOptionId.value = ''
+    copiedCode.value = false
 
     try {
         const res = await startOAuth(props.providerId)
@@ -184,12 +227,13 @@ const startPolling = (seq: number, immediate = false) => {
     }
 }
 
-const submitValue = async (value: string) => {
+const submitValue = async (value: string, optionId = '') => {
     if (!sessionId.value) return
     const seq = flowSeq
     // 提交前先递增 pollSeq 并停表，防止在飞旧轮询晚到把旧 prompt 复活或与新状态互相覆盖
     cancelPolling()
     isSubmittingInput.value = true
+    submittingOptionId.value = optionId
     error.value = ''
     try {
         await submitOAuthInput(sessionId.value, value)
@@ -203,13 +247,16 @@ const submitValue = async (value: string) => {
         error.value = err?.message || t('common.error')
         startPolling(seq)
     } finally {
-        if (seq === flowSeq) isSubmittingInput.value = false
+        if (seq === flowSeq) {
+            isSubmittingInput.value = false
+            submittingOptionId.value = ''
+        }
     }
 }
 
 const handleSelectOption = async (optionId: string) => {
     if (isSubmittingInput.value) return
-    await submitValue(optionId)
+    await submitValue(optionId, optionId)
 }
 
 // 提交用户手动输入（验证码 / 手动粘贴的回调 URL 等）
@@ -223,10 +270,7 @@ const openAuthUrl = () => {
     openExternalLink(url.value)
 }
 
-// 显式类型实参必不可少：未标注的解构参数带默认值时，TS 会在泛型签名实例化之前就拿
-// MaybeUndefined<T, Immediate>（未解析的条件类型）去检查默认值，任何默认值都无法通过（TS2322）。
-// 给出类型实参后签名先行实例化，旧值类型落为 readonly [boolean, string] | undefined，默认值才能正常通过检查。
-watch<readonly [boolean, string], true>(
+watch(
     () => [props.active, props.providerId] as const,
     ([isActive, providerId], [prevActive, prevProviderId] = [false, '']) => {
         if (!isActive || !providerId) {
@@ -244,26 +288,40 @@ watch<readonly [boolean, string], true>(
 )
 
 onUnmounted(() => {
+    if (copyTimer !== null) {
+        clearTimeout(copyTimer)
+        copyTimer = null
+    }
     resetFlowState()
 })
 </script>
 
 <template>
-    <div class="rounded-lg border border-base-300 bg-base-200/30 p-4 space-y-3">
-        <!-- 已登录且未主动发起重登：展示已登录态 + 重新登录 / 清除凭据 -->
+    <div class="rounded-xl border border-base-300/80 bg-base-200/40 p-4 space-y-3.5">
+        <!-- 已登录且未主动发起重登：单行清爽状态条 + 重新登录 / 清除 -->
         <div v-if="hasCredentials && !flowStarted" class="flex flex-wrap items-center justify-between gap-3">
-            <div class="flex items-center gap-2 text-sm">
-                <span class="badge badge-success badge-sm">OAuth</span>
-                <span class="font-medium">{{ $t('provider.authSuccess', 'Login successful!') }}</span>
+            <div class="flex items-center gap-2.5 text-sm">
+                <CheckCircleIcon class="w-5 h-5 text-success shrink-0" />
+                <span class="font-medium text-base-content">{{ $t('provider.authSuccess', 'Login successful!') }}</span>
             </div>
             <div class="flex items-center gap-2">
-                <button type="button" class="btn btn-primary btn-sm gap-1.5" :disabled="clearing" @click="startFlow">
-                    <ArrowPathIcon class="w-4 h-4" />
+                <button
+                    type="button"
+                    class="btn btn-sm bg-base-100 border-base-300 hover:bg-base-200 gap-1.5"
+                    :disabled="clearing"
+                    @click="startFlow"
+                >
+                    <ArrowPathIcon class="w-3.5 h-3.5" />
                     {{ $t('provider.login', 'Login') }}
                 </button>
-                <button type="button" class="btn btn-ghost btn-sm text-error gap-1" :disabled="clearing" @click="emit('clear')">
+                <button
+                    type="button"
+                    class="btn btn-ghost btn-sm text-error hover:bg-error/10 gap-1"
+                    :disabled="clearing"
+                    @click="emit('clear')"
+                >
                     <span v-if="clearing" class="loading loading-spinner loading-xs"></span>
-                    <TrashIcon v-else class="w-4 h-4" />
+                    <TrashIcon v-else class="w-3.5 h-3.5" />
                     {{ $t('common.clear') }}
                 </button>
             </div>
@@ -271,59 +329,101 @@ onUnmounted(() => {
 
         <!-- 未登录且未启动流程（如刚点过「清除凭据」）：提供手动启动按钮，避免空框 -->
         <div v-else-if="!flowStarted" class="flex flex-wrap items-center justify-between gap-3">
-            <span class="text-sm opacity-70">{{ $t('provider.authInstructions', 'Please complete the authorization in the opened browser window.') }}</span>
+            <span class="text-sm text-base-content/70">{{ $t('provider.authInstructions', 'Please complete the authorization in the opened browser window.') }}</span>
             <button type="button" class="btn btn-primary btn-sm gap-1.5" @click="startFlow">
                 <ArrowTopRightOnSquareIcon class="w-4 h-4" />
                 {{ $t('provider.login', 'Login') }}
             </button>
         </div>
 
-        <!-- OAuth 交互流主体 -->
+        <!-- OAuth 交互流主体（单层无套娃设计） -->
         <template v-else>
             <!-- Loading Spinner -->
-            <div v-if="status === 'pending' && !url && !prompt" class="flex flex-col items-center py-4">
-                <span class="loading loading-spinner loading-md text-primary"></span>
-                <p class="mt-2 text-sm opacity-60">{{ $t('common.processing', 'Processing...') }}</p>
+            <div v-if="status === 'pending' && !url && !prompt" class="flex items-center justify-center gap-2.5 py-5 text-sm text-base-content/65">
+                <span class="loading loading-spinner loading-sm text-primary"></span>
+                <span>{{ $t('common.processing', 'Processing...') }}</span>
             </div>
 
-            <!-- Instructions -->
-            <!-- 服务端下发的说明 / 提示 / 报错常含 URL：wrap-anywhere 让其在行满处断行（.alert / .label 是 grid/flex，break-words 不改 min-content 无效） -->
-            <p v-if="instructions && status !== 'completed'" class="text-sm opacity-80 border-l-2 border-primary pl-3 py-1 bg-base-200/60 rounded-r wrap-anywhere">
-                {{ instructions }}
-            </p>
-
-            <!-- Auth URL: Open Browser -->
-            <div v-if="url && status !== 'completed'" class="bg-base-100 p-3.5 rounded-lg border border-base-300">
-                <div class="flex items-start gap-3">
-                    <InformationCircleIcon class="w-5 h-5 text-info shrink-0 mt-0.5" />
-                    <div class="text-sm flex-1 min-w-0">
-                        <p class="font-semibold mb-1">{{ $t('provider.authStep1', 'Step 1: Authorize in Browser') }}</p>
-                        <p class="opacity-70 mb-3">{{ $t('provider.authInstructions', 'Please complete the authorization in the opened browser window.') }}</p>
-                        <button type="button" class="btn btn-primary btn-sm gap-2" @click="openAuthUrl">
-                            {{ $t('provider.openBrowser', 'Open Browser') }}
-                            <ArrowTopRightOnSquareIcon class="w-4 h-4" />
-                        </button>
+            <!-- Device Code 突出展示 + 一键复制（无 device code 时仅展示简洁说明行） -->
+            <div
+                v-if="instructions && status !== 'completed'"
+                :class="parsedDeviceCode
+                    ? 'flex flex-wrap items-center justify-between gap-3 rounded-lg bg-base-100 border border-base-300/80 px-4 py-3'
+                    : ''"
+            >
+                <div class="min-w-0 flex-1">
+                    <!-- 服务端下发的说明 / 提示 / 报错常含 URL：wrap-anywhere 让其在行满处断行 -->
+                    <p v-if="instructions && status !== 'completed'" class="text-xs text-base-content/60 wrap-anywhere">
+                        {{ parsedDeviceCode ? parsedDeviceCode.label : instructions }}
+                    </p>
+                    <div
+                        v-if="parsedDeviceCode"
+                        class="mt-1 font-mono text-xl font-semibold tracking-[0.18em] text-base-content select-all"
+                    >
+                        {{ parsedDeviceCode.code }}
                     </div>
                 </div>
+                <button
+                    v-if="parsedDeviceCode"
+                    type="button"
+                    class="btn btn-sm gap-1.5 shrink-0"
+                    :class="copiedCode ? 'btn-success btn-soft' : 'btn-ghost bg-base-200/70 hover:bg-base-200'"
+                    @click="copyDeviceCode"
+                >
+                    <CheckIcon v-if="copiedCode" class="w-4 h-4" />
+                    <ClipboardDocumentIcon v-else class="w-4 h-4" />
+                    {{ copiedCode ? $t('common.copied') : $t('common.copy') }}
+                </button>
             </div>
 
-            <!-- 交互提示：区分 select 选项列表（如 OpenAI Codex / Anthropic 登录方式选择）与文本/密钥输入 -->
-            <div v-if="status === 'waiting_for_input' && prompt" class="bg-primary/5 p-3.5 rounded-lg border border-primary/20 space-y-2.5">
-                <label class="label py-0">
-                    <span class="label-text font-bold text-primary wrap-anywhere" style="white-space: pre-line">{{ prompt.message || $t('provider.manualCodeHint') }}</span>
-                </label>
+            <!-- Auth URL: 清爽单行引导 + 主操作按钮（无冗余嵌套框） -->
+            <div v-if="url && status !== 'completed'" class="flex flex-wrap items-center justify-between gap-3 pt-0.5">
+                <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-2 text-sm font-medium text-base-content">
+                        <span>{{ $t('provider.authStep1', 'Step 1: Authorize in Browser') }}</span>
+                        <span class="loading loading-dots loading-xs text-primary/70"></span>
+                    </div>
+                    <p class="text-xs text-base-content/60 mt-0.5">
+                        {{ $t('provider.authInstructions', 'Please complete the authorization in the opened browser window.') }}
+                    </p>
+                </div>
+                <button type="button" class="btn btn-primary btn-sm gap-1.5 shrink-0" @click="openAuthUrl">
+                    {{ $t('provider.openBrowser', 'Open Browser') }}
+                    <ArrowTopRightOnSquareIcon class="w-4 h-4" />
+                </button>
+            </div>
+
+            <!-- 交互提示：select 卡片列表 / 文本与密钥输入（无嵌套紫框、无黑框 btn-outline） -->
+            <div v-if="status === 'waiting_for_input' && prompt" class="space-y-2.5">
+                <div class="text-sm font-medium text-base-content">
+                    <span class="wrap-anywhere" style="white-space: pre-line">{{ prompt.message || $t('provider.manualCodeHint') }}</span>
+                </div>
 
                 <div v-if="prompt.type === 'select' && prompt.options && prompt.options.length > 0" class="flex flex-col gap-2">
                     <button
                         v-for="option in prompt.options"
                         :key="option.id"
                         type="button"
-                        class="btn btn-outline btn-sm h-auto py-2.5 px-3 justify-start text-left flex-col items-start gap-0.5 font-normal"
+                        class="group flex w-full items-center justify-between gap-3 rounded-lg border border-base-300/90 bg-base-100 px-3.5 py-2.5 text-left transition-all duration-150 hover:border-primary/60 hover:bg-primary/[0.04] active:scale-[0.995] disabled:opacity-55 disabled:pointer-events-none cursor-pointer"
                         :disabled="isSubmittingInput"
                         @click="handleSelectOption(option.id)"
                     >
-                        <span class="font-medium text-sm wrap-anywhere">{{ option.label }}</span>
-                        <span v-if="option.description" class="text-xs opacity-70 wrap-anywhere">{{ option.description }}</span>
+                        <div class="min-w-0 flex-1">
+                            <div class="text-sm font-medium text-base-content group-hover:text-primary transition-colors wrap-anywhere">
+                                {{ option.label }}
+                            </div>
+                            <div v-if="option.description" class="text-xs text-base-content/60 mt-0.5 wrap-anywhere">
+                                {{ option.description }}
+                            </div>
+                        </div>
+                        <span
+                            v-if="isSubmittingInput && submittingOptionId === option.id"
+                            class="loading loading-spinner loading-xs text-primary shrink-0"
+                        ></span>
+                        <ChevronRightIcon
+                            v-else
+                            class="w-4 h-4 text-base-content/35 group-hover:text-primary group-hover:translate-x-0.5 transition-all shrink-0"
+                        />
                     </button>
                 </div>
 
@@ -332,14 +432,14 @@ onUnmounted(() => {
                         v-model="userInput"
                         :type="prompt.type === 'secret' ? 'password' : 'text'"
                         :placeholder="prompt.placeholder || '...'"
-                        class="input input-bordered flex-1 min-w-0"
+                        class="input input-bordered input-sm bg-base-100 flex-1 min-w-0"
                         @keyup.enter="handleSubmit"
                         :disabled="isSubmittingInput"
                     />
                     <button
                         type="button"
                         @click="handleSubmit"
-                        class="btn btn-primary shrink-0"
+                        class="btn btn-primary btn-sm shrink-0"
                         :disabled="!userInput || isSubmittingInput"
                     >
                         <span v-if="isSubmittingInput" class="loading loading-spinner loading-xs"></span>
@@ -349,16 +449,16 @@ onUnmounted(() => {
             </div>
 
             <!-- Success State -->
-            <div v-if="status === 'completed'" class="alert alert-success text-sm py-2.5">
-                <svg xmlns="http://www.w3.org/2000/svg" class="stroke-current shrink-0 h-5 w-5" fill="none" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
-                <span class="wrap-anywhere">{{ signedInLabel || $t('provider.authSuccess', 'Login successful!') }}</span>
+            <div v-if="status === 'completed'" class="flex items-center gap-2.5 rounded-lg border border-success/30 bg-success/10 px-3.5 py-2.5 text-sm text-success">
+                <CheckCircleIcon class="w-5 h-5 shrink-0" />
+                <span class="wrap-anywhere font-medium">{{ signedInLabel || $t('provider.authSuccess', 'Login successful!') }}</span>
             </div>
 
             <!-- Error State -->
-            <div v-if="error" class="alert alert-error text-sm py-2.5">
-                <svg xmlns="http://www.w3.org/2000/svg" class="stroke-current shrink-0 h-5 w-5" fill="none" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2m7-2a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+            <div v-if="error" class="flex items-center gap-2.5 rounded-lg border border-error/30 bg-error/10 px-3.5 py-2.5 text-sm text-error">
+                <ExclamationCircleIcon class="w-5 h-5 shrink-0" />
                 <span class="wrap-anywhere flex-1">{{ error }}</span>
-                <button type="button" class="btn btn-ghost btn-xs shrink-0" @click="startFlow">
+                <button type="button" class="btn btn-ghost btn-xs text-error hover:bg-error/15 shrink-0 gap-1" @click="startFlow">
                     <ArrowPathIcon class="w-3.5 h-3.5" />
                     {{ $t('provider.login', 'Login') }}
                 </button>
