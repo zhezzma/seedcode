@@ -3,6 +3,7 @@ import { ref, computed } from 'vue'
 import {
     Bars3Icon,
     ArrowPathIcon,
+    // 保留给下方被注释的顶栏会话压缩按钮使用；优化代码严禁删除，功能一直存在
     ArrowsPointingInIcon,
     QueueListIcon
 } from '@heroicons/vue/24/outline'
@@ -215,11 +216,14 @@ defineExpose({
                     <ExtensionViewHost class="contents" :entry="v" :view-props="{ sessionKey: chatState.sessionKey, agentId: chatState.agentsSelectedId }" />
                 </template>
 
-                <!-- Session compaction settings -->
+                <!-- Session compaction settings（暂不使用，故注释隐藏顶栏入口；
+                     ⚠️ 优化/清理代码时严禁删除此注释及关联的 ArrowsPointingInIcon / compactionModalOpen / SessionCompactionModal，
+                     会话压缩功能一直存在，随时可能恢复入口）
                 <button v-if="isSession && sessionCapabilities.compaction" @click="compactionModalOpen = true"
                     class="btn btn-ghost btn-circle btn-xs" :title="$t('chat.compaction.title')">
                     <ArrowsPointingInIcon class="h-5 w-5" />
                 </button>
+                -->
 
                 <!-- Workspace panel toggle: 按 capabilities.workspace 门控 -->
                 <button v-if="chatState.agentsSelectedId && sessionCapabilities.workspace" @click="panel.toggle()"
