@@ -9,6 +9,7 @@ import {
 import SidebarToggleIcon from '../icons/SidebarToggleIcon.vue'
 import { isConnected } from '../../composables/notify-server-connection'
 import { useWorkspacePanel } from '../../composables/useWorkspacePanel'
+import { isDesktopTauri } from '../../utils/environment'
 
 import ViewHeader from '../ViewHeader.vue'
 import SessionCompactionModal from './SessionCompactionModal.vue'
@@ -18,7 +19,7 @@ import { getExtensionConnectionTooltipLines, getExtensionViewsBySlot } from '../
 import { sanitizeExtensionSvg } from '../../extensions/extension-guards'
 import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
 
-defineProps<{
+const props = defineProps<{
     sessionName?: string
     /** Workspace 面板可见时（占据窗口右侧全高），悬浮窗口键压在面板上而非顶栏，无需预留 */
     panelVisible?: boolean
@@ -36,6 +37,20 @@ const panel = useWorkspacePanel()
 const showStatusTip = ref(false)
 /** 会话名 tooltip：点击 agent icon/name 切换（移动端顶栏不显示会话名，靠这里看 title） */
 const showTitleTip = ref(false)
+/** 状态 tooltip 的 PC 悬停态：触屏忽略 pointer 事件（无 hover 语义，走点击开关），
+ *  避免触屏 tap 合成 mouse 事件留下永不失效的 hover 态 */
+const statusTipHover = ref(false)
+const statusTipVisible = computed(() => showStatusTip.value || statusTipHover.value)
+const onStatusPointerEnter = (e: PointerEvent) => { if (e.pointerType !== 'touch') statusTipHover.value = true }
+const onStatusPointerLeave = (e: PointerEvent) => { if (e.pointerType !== 'touch') statusTipHover.value = false }
+/** 状态 tooltip 对齐与限宽（包含块为 ViewHeader 的全宽 .navbar）：
+ *  - 默认靠右留 0.5rem，限宽取 24rem 与顶栏宽减 1rem 的较小值（移动端不溢屏、桌面窄 ChatArea 不被 MainLayout overflow-hidden 裁切）
+ *  - Desktop Tauri 且右侧未开面板时，ViewHeader 预留了 pr-[144px] 给悬浮窗口键，tooltip 同步左移 144px 对齐 actions 且扣除右侧预留避免左溢 */
+const statusTipAlignClass = computed(() =>
+    !props.panelVisible && isDesktopTauri
+        ? 'right-[144px] max-w-[min(24rem,calc(100%-144px-0.5rem))]'
+        : 'right-2 max-w-[min(24rem,calc(100%-1rem))]',
+)
 /** 会话级压缩设置弹窗（pi-durable 1.5.1；仅既有会话可开——新会话页无 sessionId）。 */
 const compactionModalOpen = ref(false)
 
@@ -51,6 +66,7 @@ const refreshPage = () => {
 // Close tooltip when clicking outside
 const handleClickOutside = (event: MouseEvent) => {
     showStatusTip.value = false
+    statusTipHover.value = false
     showTitleTip.value = false
 }
 
@@ -144,22 +160,36 @@ defineExpose({
         <template #actions>
             <div class="flex items-center lg:gap-5">
                 <!-- Connection Status Indicator -->
-                <div class="relative group flex items-center" @click.stop="showTitleTip = false; showStatusTip = !showStatusTip" role="button"
-                    tabindex="0" :aria-expanded="showStatusTip"
+                <div class="flex items-center" @click.stop="showTitleTip = false; showStatusTip = !showStatusTip" role="button"
+                    tabindex="0" :aria-expanded="statusTipVisible"
+                    aria-describedby="chat-status-tooltip"
                     :aria-label="isConnected ? $t('common.connected') : $t('common.disconnected')"
+                    @pointerenter="onStatusPointerEnter" @pointerleave="onStatusPointerLeave"
                     @keydown.enter.prevent.stop="showTitleTip = false; showStatusTip = !showStatusTip"
-                    @keydown.space.prevent.stop="showTitleTip = false; showStatusTip = !showStatusTip" @keydown.escape="showStatusTip = false">
+                    @keydown.space.prevent.stop="showTitleTip = false; showStatusTip = !showStatusTip"
+                    @keydown.escape="showStatusTip = false; statusTipHover = false">
                     <div class="w-3 h-3 rounded-full transition-colors duration-300 cursor-pointer" aria-hidden="true"
                         :class="isConnected ? 'bg-success' : 'bg-error/50'"></div>
-                    <!-- Multi-line tooltip: hover (PC) + click (mobile) -->
-                    <div role="tooltip" class="absolute top-full mt-2 right-0
-                                transition-opacity duration-200
-                                bg-base-300 text-base-content border border-base-content/15 text-xs rounded-lg px-3 py-2
-                                shadow-xl whitespace-nowrap z-50"
-                        :class="showStatusTip ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 pointer-events-none'">
-                        <div class="font-medium">{{ isConnected ? $t('common.connected') : $t('common.disconnected') }}</div>
-                        <div v-for="(line, i) in statusTipLines" :key="i" class="text-base-content/75">{{ line }}
-                        </div>
+                </div>
+                <!-- Multi-line tooltip: hover (PC) + click (mobile)。
+                     包含块为 ViewHeader 全宽 .navbar（而非绿点或窄 actions 容器）：
+                     w-max 保证短文本按自然宽度单行展开、不塌缩成窄列；
+                     max-w 基于顶栏 100% 宽度钳制 + wrap-anywhere，长行/超长 token 均在容器内安全断行 -->
+                <div id="chat-status-tooltip" role="tooltip" :aria-hidden="!statusTipVisible" @click.stop
+                    class="absolute top-full mt-1 w-max
+                            transition-opacity duration-200
+                            bg-base-300 text-base-content border border-base-content/15 text-xs rounded-lg px-3 py-2
+                            shadow-xl wrap-anywhere z-50"
+                    :class="[
+                        statusTipAlignClass,
+                        showStatusTip
+                            ? 'opacity-100'
+                            : statusTipHover
+                                ? 'opacity-100 pointer-events-none'
+                                : 'opacity-0 pointer-events-none',
+                    ]">
+                    <div class="font-medium">{{ isConnected ? $t('common.connected') : $t('common.disconnected') }}</div>
+                    <div v-for="(line, i) in statusTipLines" :key="i" class="text-base-content/75">{{ line }}
                     </div>
                 </div>
 

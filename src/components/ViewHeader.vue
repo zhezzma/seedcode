@@ -31,8 +31,9 @@ const goBack = () => {
 </script>
 
 <template>
-    <!-- 桌面端 Tauri：顶栏即标题栏（deep 拖拽，双击最大化由 Tauri 内置脚本处理） -->
-    <div class="shrink-0 navbar min-h-[3rem]"
+    <!-- 桌面端 Tauri：顶栏即标题栏（deep 拖拽，双击最大化由 Tauri 内置脚本处理）；
+         显式声明 relative，作为顶栏浮层（如 ChatHeader 状态 tooltip）的全宽包含块 -->
+    <div class="relative shrink-0 navbar min-h-[3rem]"
         :class="[{ 'border-b border-base-300': showBorder }, wcPad && isDesktopTauri && 'pr-[144px]']"
         :data-tauri-drag-region="isDesktopTauri ? 'deep' : undefined">
         <!-- min-w-0：允许左区被压缩，标题 truncate 生效，不把 actions 挤出视口 -->
