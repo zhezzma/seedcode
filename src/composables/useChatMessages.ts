@@ -665,7 +665,10 @@ export function useChatMessages(state: ChatStateShape) {
 
                     // 合并气泡的操作锚点跟随组内最后一条 entry：
                     // fork「从此处分叉」应分叉到最后一轮回复，而不是停留在第一条的 entryId
-                    if (msg.entryId) lastMsg.lastEntryId = msg.entryId
+                    if (msg.entryId) {
+                        lastMsg.lastEntryId = msg.entryId
+                        ;(lastMsg.mergedEntryIds ??= []).push(msg.entryId)
+                    }
 
                     // 注册合并后的 Tool Call
                     blocks.forEach((b, idx) => {

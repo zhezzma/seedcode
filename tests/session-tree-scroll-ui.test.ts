@@ -66,7 +66,7 @@ test('home view opens tree from button or /tree and scrolls selected nodes', () 
 
     assert.match(source, /SessionTreeModal/)
     assert.match(source, /const virtualMessageListRef = ref<InstanceType<typeof VirtualMessageList> \| null>\(null\)/)
-    assert.match(source, /const handleJumpToTreeEntry = async \(entryId: string\)/)
+    assert.match(source, /const handleJumpToTreeEntry = async \(entryId: string, searchCurrent\?: \(\) => boolean\)/)
     // 分支判定以消息列表为准（chatMessages 恒为当前分支权威视图）：树只在
     // load/done/abort/navigate 刷新，运行中 attach 增量补进的 entryId 会领先于树，
     // 用 leaf→root 路径判定会把当前分支新条目误判为「别的分支」，busy 时误弹
@@ -80,6 +80,7 @@ test('home view opens tree from button or /tree and scrolls selected nodes', () 
     assert.match(source, /if \(!navigated\)/)
     // 向上找最近可见祖先（合并 / 空内容节点友好跳转）
     assert.match(source, /while \(target && !visibleIds\.has\(target\)\)/)
+    assert.match(source, /if \(searchCurrent\) \{[\s\S]*?target = findSearchMessageBubble\(entryId, processedMessages\.value\)[\s\S]*?if \(!matched \|\| !target\) \{[\s\S]*?searchJumpUnavailable/)
     assert.match(source, /await virtualMessageListRef\.value\?\.scrollToEntry\(target\)/)
     assert.match(source, /const isTreeCommand = inputText\.trim\(\)\.toLowerCase\(\) === '\/tree'/)
     assert.match(source, /@open-session-tree="openSessionTree"/)

@@ -194,6 +194,8 @@ export interface DisplayMessage {
      *  fork 等以「气泡末尾」为锚点的操作应优先用它，entryId 保持指向组内第一条
      *  （会话树跳转的反向定位依赖该语义，不可改动） */
     lastEntryId?: string
+    /** Actual assistant entries merged into this bubble, for exact content-search navigation. */
+    mergedEntryIds?: string[]
     /** steer / follow-up 排队中标识：气泡半透明 + 徽标，无 entryId 时操作按钮自动隐藏 */
     pending?: PendingSendMode
 }

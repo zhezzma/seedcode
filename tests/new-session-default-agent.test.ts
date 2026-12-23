@@ -68,7 +68,7 @@ test('new-session route honors ?agent=<id> from the sidebar group + button', () 
     // watcher 需监听 query.agent：已在 /new 页时点击其他 agent 的 + 也能正确切换
     assert.match(
         source,
-        /watch\(\(\) => \[route\.params\.sessionkey, route\.path, route\.query\.agent\]/,
+        /watch\(\(\) => \[route\.params\.sessionkey, route\.path, route\.query\.agent(?:, route\.query\.[a-zA-Z]+)*\]/,
         'route watcher should include route.query.agent as a source',
     )
 })

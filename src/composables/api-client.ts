@@ -136,10 +136,11 @@ async function handleResponse<T>(response: Response, silent = false): Promise<T>
 // ==================== Public API ====================
 
 /** silent=true 时错误不弹全局 toast（轮询场景由调用方内联处理） */
-export async function apiGet<T = any>(path: string, silent = false): Promise<T> {
+export async function apiGet<T = any>(path: string, silent = false, signal?: AbortSignal): Promise<T> {
     const { url, sameOrigin } = resolveRequestUrl(path)
     const response = await fetchWithToast(url, {
         method: 'GET',
+        signal,
         headers: getHeaders(undefined, sameOrigin),
     }, silent)
     return handleResponse<T>(response, silent)

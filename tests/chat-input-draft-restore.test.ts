@@ -26,7 +26,7 @@ test('session switch restores the draft in the existing route watcher', () => {
     )
     assert.match(
         homeViewSource,
-        /await chatState\.setSessionKey\(sessionkey\)\s*\n(?:\s*if \([^)]*chatState\.sessionKey !== sessionkey\) return\s*\n)?\s*\/\/ 恢复该会话的输入草稿\s*\n\s*restoreSessionDraft\(\)/,
+        /if \(sameSession && pending\) \{\s*await pending\s*\} else \{[\s\S]*?await chatState\.setSessionKey\(sessionkey\)[\s\S]*?if \(pending\) await pending[\s\S]*?try \{ await promise \}[\s\S]*?if \(!stillCurrent\(\)\) return\s*\/\/ 恢复该会话的输入草稿\s*restoreSessionDraft\(\)/,
         'the session-switch branch should restore that session draft',
     )
 })

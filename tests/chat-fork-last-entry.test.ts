@@ -44,7 +44,7 @@ test('useChatMessages 合并分支维护 lastEntryId 为组内最后一条 entry
     const mergeSection = source.slice(mergeStart, mergeStart + 800)
     assert.match(
         mergeSection,
-        /if \(msg\.entryId\) lastMsg\.lastEntryId = msg\.entryId/,
+        /if \(msg\.entryId\) \{\s*lastMsg\.lastEntryId = msg\.entryId\s*;?\(lastMsg\.mergedEntryIds \?\?= \[\]\)\.push\(msg\.entryId\)\s*\}/,
         '合并分支应维护 lastEntryId = 组内最后一条 entry 的 entryId',
     )
 })

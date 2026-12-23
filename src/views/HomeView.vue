@@ -26,6 +26,7 @@ import AgentFormModal from '../components/agents/AgentFormModal.vue'
 import { isNewSession, NEW_SESSION_PATH } from '../utils/route-helpers'
 import { tryExecuteExtensionCommand } from '../composables/clientCommands'
 import { collectExtensionPromptOptions, getExtensionViewsBySlot } from '../extensions/extension-registry'
+import { gatewayEpoch } from '../composables/extensions/extension-runtime'
 import ExtensionViewHost from '../components/extensions/ExtensionViewHost.vue'
 import { writeClipboard } from '../utils/clipboard.ts'
 import { useChatState, splitModelId, type ChatSendOverrides } from '../composables/useChatState'
@@ -39,6 +40,7 @@ import { useWorkspaceViewer } from '../composables/useWorkspaceViewer'
 import { collectSessionImageSources } from '../utils/session-image-gallery'
 import { buildBranchIndexes, findLeafId as findBranchLeafId, getBranchInfo as resolveBranchInfo } from '../utils/chatBranchNavigation'
 import { buildSessionTreeItems } from '../utils/sessionTreeItems'
+import { findSearchMessageBubble } from '../utils/session-message-search'
 import { isCommandInvocation, isResourceCommand, DELIVERY_COMMANDS } from '../utils/command-invocation'
 import { extractAttachmentsFromText, isSendableImageAttachment } from '../utils/attachment-markers'
 
@@ -239,11 +241,18 @@ const openSessionTree = async () => {
     showSessionTreeModal.value = true
 }
 
-const handleJumpToTreeEntry = async (entryId: string) => {
-    if (sessionTreeBusy.value) return
+const handleJumpToTreeEntry = async (entryId: string, searchCurrent?: () => boolean) => {
+    if (sessionTreeBusy.value) {
+        if (searchCurrent?.()) useToast().warning(t('chat.waitMessage'))
+        return
+    }
 
     sessionTreeBusy.value = true
     try {
+        if (searchCurrent && !chatState.chatMessages.some(message => message.entryId === entryId)) {
+            await chatState.fetchSessionTree()
+            if (!searchCurrent()) return
+        }
         const entries = chatState.sessionTree ?? []
         const entryById = new Map(entries.map(entry => [entry.id, entry]))
 
@@ -264,12 +273,17 @@ const handleJumpToTreeEntry = async (entryId: string) => {
 
         // 2. 不在当前分支 → 先切到目标所在分支的叶子，让虚拟列表真正渲染出这条消息。
         if (!currentBranchIds.has(entryId)) {
+            if (searchCurrent && !entryById.has(entryId)) {
+                useToast().error(t('chat.searchJumpUnavailable'))
+                return
+            }
             if (isBusy.value) {
                 useToast().warning(t('chat.waitMessage'))
                 return
             }
             const leafId = findBranchLeafId(entryId, branchIndexes.value)
             const navigated = await chatState.navigateBranch(leafId)
+            if (searchCurrent && !searchCurrent()) return
             // 切分支失败（网络错误 / 后端未返回 messages）时早退：保留弹窗与提示，避免「弹窗关了但没切也没滚」的静默失败。
             if (!navigated) {
                 useToast().error(t('chat.treeJumpFailed'))
@@ -278,6 +292,7 @@ const handleJumpToTreeEntry = async (entryId: string) => {
             await nextTick()
         }
 
+        if (searchCurrent && !searchCurrent()) return
         showSessionTreeModal.value = false
         await nextTick()
 
@@ -292,9 +307,21 @@ const handleJumpToTreeEntry = async (entryId: string) => {
         while (target && !visibleIds.has(target)) {
             target = entryById.get(target)?.parentId ?? null
         }
+        if (searchCurrent) {
+            if (!searchCurrent()) return
+            const matched = chatState.chatMessages.some(message => message.entryId === entryId)
+            // Only the rendering projection knows which entries actually share a bubble.
+            target = findSearchMessageBubble(entryId, processedMessages.value)
+            if (!matched || !target) {
+                useToast().error(t('chat.searchJumpUnavailable'))
+                return
+            }
+        }
         if (target) {
-            await virtualMessageListRef.value?.scrollToEntry(target)
-            flashEntry(target)
+            const located = await virtualMessageListRef.value?.scrollToEntry(target)
+            if (searchCurrent && !searchCurrent()) return
+            if (located) flashEntry(target)
+            else if (searchCurrent) useToast().error(t('chat.searchJumpUnavailable'))
         }
     } finally {
         sessionTreeBusy.value = false
@@ -877,11 +904,26 @@ onUnmounted(() => {
 
 
 let routeWatchSeq = 0
+const routeSessionLoads = new Map<string, { gateway: string; promise: Promise<void> }>()
 
 // 路由变化 → 切换会话（核心路由处理逻辑）；query.agent 入 watch 源：
 // 已在 /new 页时点击其他 agent 的分组「+」按钮也能重新选中目标 agent
-watch(() => [route.params.sessionkey, route.path, route.query.agent], async ([sessionkey]) => {
+watch(() => [route.params.sessionkey, route.path, route.query.agent, route.query.entry, route.query.searchJump], async ([sessionkey]) => {
     const seq = ++routeWatchSeq
+    const entry = typeof route.query.entry === 'string' && /^\d+$/.test(route.query.entry) ? route.query.entry : null
+    const gatewayKey = () => JSON.stringify([gatewayEpoch.value, settingsStore.activeGatewayId, settingsStore.apiBaseUrl])
+    const gateway = gatewayKey()
+    const stillCurrent = () => seq === routeWatchSeq && chatState.sessionKey === sessionkey && gatewayKey() === gateway
+    const jumpSearch = async () => {
+        if (!entry || !stillCurrent()) return
+        await nextTick()
+        if (sessionTreeBusy.value) {
+            await new Promise<void>(resolve => {
+                const stop = watch(sessionTreeBusy, busy => { if (!busy) { stop(); resolve() } })
+            })
+        }
+        if (stillCurrent()) await handleJumpToTreeEntry(entry, stillCurrent)
+    }
     // 路由切换（离开 /new、变更 query.agent 或切走会话）立即作废未发送成功的复用会话引用
     reusableNewSession = null
 
@@ -914,17 +956,37 @@ watch(() => [route.params.sessionkey, route.path, route.query.agent], async ([se
     if (sessionkey && typeof sessionkey === 'string') {
         // 优化：如果 sessionKey 未变则跳过加载，但恢复滚动位置
         // （从首页/消息等路由返回时，HomeView 不会卸载，scrollTop 可能已重置）
-        if (chatState.sessionKey === sessionkey) {
+        const previousLoad = routeSessionLoads.get(sessionkey)
+        const pending = previousLoad?.gateway === gateway ? previousLoad.promise : undefined
+        const sameSession = chatState.sessionKey === sessionkey
+        if (sameSession && !pending) {
             applyPendingPrefillForSession(sessionkey)
-            restoreIfSaved()
+            if (entry) await jumpSearch()
+            else restoreIfSaved()
             return
         }
-        await chatState.setSessionKey(sessionkey)
-        if (seq !== routeWatchSeq || chatState.sessionKey !== sessionkey) return
+        // setSessionKey synchronously updates sessionKey before history is loaded. A second
+        // result in the same session must await that load instead of navigating an empty branch.
+        if (sameSession && pending) {
+            await pending
+        } else {
+            const promise = (async () => {
+                await chatState.setSessionKey(sessionkey)
+                if (pending) await pending
+            })()
+            const load = { gateway, promise }
+            routeSessionLoads.set(sessionkey, load)
+            try { await promise }
+            finally {
+                if (routeSessionLoads.get(sessionkey) === load) routeSessionLoads.delete(sessionkey)
+            }
+        }
+        if (!stillCurrent()) return
         // 恢复该会话的输入草稿
         restoreSessionDraft()
         setCurrentAgent(chatState.agentsSelectedId || undefined)
         await loadCommands(chatState.agentsSelectedId || undefined)
+        await jumpSearch()
         return
     }
 

@@ -9,12 +9,15 @@ import {
     HashtagIcon,
     FolderOpenIcon,
     SparklesIcon,
+    MagnifyingGlassIcon,
 } from '@heroicons/vue/24/outline'
 import SidebarToggleIcon from './icons/SidebarToggleIcon.vue'
 import { FolderIcon } from '@heroicons/vue/24/solid'
 import { SIDEBAR_ITEMS, type NavItem } from '../config/navigation'
 import { isDesktopTauri } from '../utils/environment'
 import SessionInfoModal from './chat/SessionInfoModal.vue'
+import SessionMessageSearch from './chat/SessionMessageSearch.vue'
+import type { SessionMessageHit } from '../utils/session-message-search'
 import GatewaySwitcher from './GatewaySwitcher.vue'
 import ExtensionViewHost from './extensions/ExtensionViewHost.vue'
 
@@ -22,6 +25,7 @@ import { useConfirm } from '../composables/useConfirm'
 import { useWorkspaceViewer } from '../composables/useWorkspaceViewer'
 import { useFloatingMenuDismiss } from '../composables/useFloatingMenuDismiss'
 import { useToast } from '../composables/useToast'
+import { apiGet } from '../composables/api-client'
 import { NEW_SESSION_ROUTE_NAME } from '../utils/route-helpers'
 
 
@@ -665,6 +669,56 @@ const selectSession = async (key: string) => {
     closeSidebarDrawer()
 }
 
+const messageSearchOpen = ref(false)
+const openingSearchHit = ref(false)
+const searchOpeningError = ref('')
+let searchModalVersion = 0
+let searchSelectionController: AbortController | undefined
+const openMessageSearch = () => {
+    searchModalVersion++
+    searchOpeningError.value = ''
+    messageSearchOpen.value = true
+}
+const closeMessageSearch = () => {
+    searchModalVersion++
+    searchSelectionController?.abort()
+    searchSelectionController = undefined
+    openingSearchHit.value = false
+    messageSearchOpen.value = false
+}
+watch([gatewayEpoch, () => configStore.activeGatewayId, () => configStore.apiBaseUrl], closeMessageSearch)
+const selectSearchHit = async (hit: SessionMessageHit) => {
+    if (openingSearchHit.value) return
+    openingSearchHit.value = true
+    searchOpeningError.value = ''
+    const version = searchModalVersion
+    const controller = searchSelectionController = new AbortController()
+    const gateway = JSON.stringify([gatewayEpoch.value, configStore.activeGatewayId, configStore.apiBaseUrl])
+    const current = () => version === searchModalVersion && messageSearchOpen.value &&
+        gateway === JSON.stringify([gatewayEpoch.value, configStore.activeGatewayId, configStore.apiBaseUrl])
+    try {
+        const row = await apiGet<SessionRow>(`/api/sessions/${encodeURIComponent(hit.sessionId)}/info`, true, controller.signal)
+        if (!current()) return
+        if (!row || row.deleted || row.hiddenFromListings || row.ownerDisabled) {
+            searchOpeningError.value = t('chat.searchJumpUnavailable')
+            return
+        }
+        if (!await useWorkspaceViewer().requestClose()) return
+        if (!current()) return
+        await router.push({ name: 'chat', params: { sessionkey: hit.sessionId },
+            query: { entry: String(hit.entryId), searchJump: String(Date.now()) } })
+        if (!current()) return
+        closeMessageSearch()
+        closeSidebarDrawer()
+    } catch {
+        if (current()) searchOpeningError.value = t('chat.searchJumpUnavailable')
+    } finally {
+        if (version === searchModalVersion) {
+            searchSelectionController = undefined
+            openingSearchHit.value = false
+        }
+    }
+}
 const createActionViews = computed(() => getExtensionViewsBySlot('create-action'))
 const singleCreateAction = computed(() =>
     createActionViews.value.length === 1 ? createActionViews.value[0] : null,
@@ -1026,8 +1080,12 @@ const handleExtPageClick = (entry: ExtensionUiManifestEntry) => {
                         ]" />
                 </button>
             </div>
+            <button type="button" class="btn btn-ghost btn-sm btn-square shrink-0" :title="$t('sidebar.searchMessages')" :aria-label="$t('sidebar.searchMessages')" @click="openMessageSearch">
+                <MagnifyingGlassIcon class="h-5 w-5" />
+            </button>
         </div>
 
+        <SessionMessageSearch v-if="messageSearchOpen" :agents="agentsState.agentsList" :opening="openingSearchHit" :opening-error="searchOpeningError" @close="closeMessageSearch" @select="selectSearchHit" />
         <Teleport to="body">
             <div v-if="createMenuOpen && hasMultipleCreateActions"
                 ref="createMenuPanelRef"
