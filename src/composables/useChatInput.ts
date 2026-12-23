@@ -358,6 +358,10 @@ if (typeof window !== 'undefined') {
 // ——— 命令补全 watch（模块级，只注册一次）———
 const { filterCommands } = useCommandState()
 watch(inputText, (val) => {
+    // 用户编辑、发送清空或任何非本次预填写入的变更，立即失效待消费预填，避免残留污染后续会话切换
+    if (pendingPrefill !== null && val !== pendingPrefill.text) {
+        pendingPrefill = null
+    }
     // 发送后 HomeView 乐观清空输入框等外部置空：补全面板随之收起（历史浏览/命令
     // 选择等同文件内的程序化修改各自显式关闭，这里兑底一切非 DOM 输入路径）
     // 按当前 session 记录输入框内容（草稿）：切换会话时恢复，发送时输入被清空、草稿随之清除。
@@ -749,6 +753,7 @@ const _getSessionHistory = (): string[] => {
 
 /** 将输入文本追加到指定 session 的历史记录；未传时回退到当前 session */
 const pushInputHistory = (text: string, sessionKey?: string) => {
+    pendingPrefill = null
     flushPendingDraft()
     const key = sessionKey?.trim() || _sessionKeyResolver?.() || ''
     if (!key) return
@@ -756,6 +761,58 @@ const pushInputHistory = (text: string, sessionKey?: string) => {
     historyStore.pushHistory(key, text)
     // 重置浏览指针
     historyIndex.value = -1
+}
+
+let pendingPrefill: { text: string; targetKey: string } | null = null
+
+/** 将聊天路由路径解析为对应的草稿/会话键；非聊天路由返回 null */
+export function resolveChatDraftKeyFromPath(path: string, gatewayId: string): string | null {
+    if (typeof path !== 'string') return null
+    const clean = path.split(/[?#]/)[0].replace(/\/+$/, '') || '/'
+    if (clean === '/' || clean.toLowerCase() === '/new' || clean.toLowerCase() === '/chat') {
+        return newSessionDraftKeyFor(gatewayId)
+    }
+    const m = /^\/chat\/([^/]+)$/i.exec(clean)
+    if (!m) return null
+    try {
+        const decoded = decodeURIComponent(m[1])
+        return decoded || null
+    } catch {
+        return null
+    }
+}
+
+/** 在目标会话路由就绪（含同会话早退）时消费匹配该会话键的跨路由预填；键不匹配则丢弃防串会话 */
+const consumePendingPrefill = (targetKey: string): string | null => {
+    const current = pendingPrefill
+    pendingPrefill = null
+    if (!current) return null
+    if (current.targetKey !== targetKey) return null
+    return current.text
+}
+
+/** 回到已激活会话早退时调用：若存在绑定该会话的待消费预填则应用，否则仅清理过期/其他会话预填 */
+const applyPendingPrefillForSession = (sessionKey: string) => {
+    const prefill = consumePendingPrefill(sessionKey)
+    if (prefill !== null) {
+        cancelPendingDraft()
+        inputText.value = prefill
+        nextTick(() => focusTextareaAtEnd())
+    }
+}
+
+/** 供扩展预填输入框：跨路由预填严格绑定目标 targetKey，绝不落为全局通配预填；同页直接写入当前输入框 */
+const fillInput = (text: string, opts?: { targetKey?: string | null }) => {
+    const currentKey = _sessionKeyResolver?.() || newSessionDraftKeyFor(useUiSettingsStore().activeGatewayId)
+    const textareaMounted = Boolean(textareaResolver?.())
+    const targetKey = opts?.targetKey ?? null
+    if (targetKey && (!textareaMounted || targetKey !== currentKey)) {
+        pendingPrefill = { text, targetKey }
+        return
+    }
+    pendingPrefill = null
+    inputText.value = text
+    nextTick(() => focusTextareaAtEnd())
 }
 
 /** 会话切换时调用：把该 session 的草稿恢复到输入框（无草稿则清空），附件草稿同步恢复 */
@@ -766,11 +823,17 @@ const restoreSessionDraft = () => {
     } else {
         cancelPendingTranscription()
     }
-    // 切会话前先落盘上一个会话尚未触发防抖的草稿（pendingDraft 捕获了切换前的 sessionKey）
-    flushPendingDraft()
     const key = _sessionKeyResolver?.() || newSessionDraftKeyFor(useUiSettingsStore().activeGatewayId)
+    const prefill = consumePendingPrefill(key)
+    // 切会话前先落盘上一个会话尚未触发防抖的草稿（pendingDraft 捕获了切换前的 sessionKey；跨路由预填未改 inputText，不会误污染旧会话）
+    flushPendingDraft()
     const historyStore = useInputHistoryStore()
-    inputText.value = historyStore.getDraft(key)
+    if (prefill !== null) {
+        inputText.value = prefill
+        nextTick(() => focusTextareaAtEnd())
+    } else {
+        inputText.value = historyStore.getDraft(key)
+    }
     // 附件草稿恢复：id 是运行时标识，重新生成；释放旧本地 previewUrl 防内存泄漏
     for (const old of attachments.value) {
         if (old.previewUrl?.startsWith('blob:')) {
@@ -1148,6 +1211,8 @@ const _chatInputState = {
     addAttachment,
     removeAttachment,
     appendText,
+    fillInput,
+    applyPendingPrefillForSession,
     commands: COMMANDS,
     clientCommands,
     commandSuggestionsVisible,

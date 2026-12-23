@@ -783,6 +783,58 @@ function closeOpenDropdowns(event: Event) {
     })
 }
 
+/** 滚动或窗口尺寸变更时收起所有打开的溢出菜单，避免 fixed 菜单与卡片脱离。 */
+function closeAllDropdowns() {
+    rootRef.value?.querySelectorAll('details.dropdown[open]').forEach((details) => {
+        ;(details as HTMLDetailsElement).open = false
+    })
+}
+
+/** 溢出菜单打开时以 fixed 脱离滚动容器裁切，并按视口上下可用空间自动向下或向上展开。 */
+function onDropdownToggle(event: Event) {
+    const details = event.currentTarget as HTMLDetailsElement | null
+    if (!details) return
+    const menu = details.querySelector<HTMLElement>('.dropdown-content')
+    if (!details.open) {
+        if (menu) menu.removeAttribute('style')
+        return
+    }
+    rootRef.value?.querySelectorAll('details.dropdown[open]').forEach((other) => {
+        if (other !== details) (other as HTMLDetailsElement).open = false
+    })
+    if (!menu) return
+    const summary = details.querySelector<HTMLElement>('summary')
+    const anchor = (summary ?? details).getBoundingClientRect()
+    const gap = 4
+    const margin = 8
+    const viewportW = window.innerWidth
+    const viewportH = window.innerHeight
+    menu.style.position = 'fixed'
+    menu.style.inset = 'auto'
+    menu.style.margin = '0'
+    // DaisyUI menu starts with column wrap and an opening scale animation.
+    // Use untransformed layout dimensions and force vertical scrolling.
+    const viewportMaxH = Math.max(1, viewportH - margin * 2)
+    menu.style.flexWrap = 'nowrap'
+    menu.style.maxWidth = `${Math.max(1, viewportW - margin * 2)}px`
+    menu.style.maxHeight = 'none'
+    menu.style.overflowX = 'hidden'
+    menu.style.overflowY = 'auto'
+    const menuW = menu.offsetWidth || 176
+    const menuH = menu.scrollHeight + Math.max(0, menu.offsetHeight - menu.clientHeight)
+    const spaceBelow = viewportH - anchor.bottom - margin
+    const spaceAbove = anchor.top - margin
+    const openUp = spaceBelow < menuH + gap && spaceAbove > spaceBelow
+    const maxH = Math.min(viewportMaxH, Math.max(120, (openUp ? spaceAbove : spaceBelow) - gap))
+    const clampedH = Math.min(menuH, maxH)
+    const preferredTop = openUp ? anchor.top - clampedH - gap : anchor.bottom + gap
+    const top = Math.max(margin, Math.min(preferredTop, viewportH - clampedH - margin))
+    const left = Math.max(margin, Math.min(anchor.right - menuW, viewportW - menuW - margin))
+    menu.style.maxHeight = `${maxH}px`
+    menu.style.top = `${top}px`
+    menu.style.left = `${left}px`
+}
+
 // ─── 展示辅助 ────────────────────────────────────────────────────
 
 /** 能力位 → 展示名列表（tools 隐含不展示；undefined 能力返回空）。 */
@@ -836,6 +888,7 @@ let alive = true
 
 onMounted(async () => {
     document.addEventListener('click', closeOpenDropdowns)
+    window.addEventListener('resize', closeAllDropdowns)
     await Promise.all([loadServers(), ensureAgentsLoaded()])
     if (!alive) return // 挂载后已卸载：不起定时器
     for (const item of servers.value) {
@@ -851,6 +904,7 @@ onUnmounted(() => {
     completionCache.clear()
     stderrParseCache.clear()
     document.removeEventListener('click', closeOpenDropdowns)
+    window.removeEventListener('resize', closeAllDropdowns)
 })
 </script>
 
@@ -865,37 +919,175 @@ onUnmounted(() => {
             </template>
         </ViewHeader>
 
-        <div class="flex-1 overflow-y-auto p-4 space-y-3">
-            <div v-if="loading" class="text-sm opacity-60">{{ t('common.loading') }}…</div>
+        <div class="flex-1 overflow-y-auto p-4 space-y-4" @scroll="closeAllDropdowns">
+            <div v-if="loading" class="flex justify-center p-8">
+                <span class="loading loading-spinner loading-lg text-primary"></span>
+            </div>
             <div v-else-if="loadError" class="alert alert-error py-2 text-sm" data-testid="mcp-load-error">
                 <ExclamationTriangleIcon class="w-4 h-4" />
                 <span>{{ loadError }}</span>
                 <button class="btn btn-ghost btn-xs" @click="loadServers()">{{ t('common.refresh') }}</button>
             </div>
-            <div v-else-if="servers.length === 0" class="text-sm opacity-60">
-                {{ t('mcp.empty') }}
+            <div v-else-if="servers.length === 0" class="text-center py-8 text-base-content/50">
+                <ServerStackIcon class="w-10 h-10 mx-auto mb-2 opacity-40" />
+                <p class="text-sm">{{ t('mcp.empty') }}</p>
             </div>
 
-            <div v-for="item in servers" :key="item.id" class="card bg-base-100 border border-base-300 shadow-sm"
-                :data-testid="`mcp-server-${item.id}`">
-                <div class="card-body p-4 gap-3">
-                    <!-- 卡片头：名称与操作行同一行排布（justify-between）；操作行放不下时
-                         整组换到第二行（flex-wrap），行内不会出现单个孤按钮 -->
-                    <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-                        <div class="flex items-center gap-2 min-w-0">
-                            <span class="w-2.5 h-2.5 rounded-full shrink-0" :class="toneClass[stateTone(item.state)]"
-                                :title="stateLabel(item.state)" data-testid="mcp-state-dot" />
-                            <ServerStackIcon class="w-5 h-5 opacity-70 shrink-0" />
-                            <div class="min-w-0">
-                                <div class="font-medium truncate">{{ item.displayName }}</div>
-                                <div class="text-xs opacity-50 font-mono truncate">{{ item.id }}</div>
+            <div v-if="servers.length > 0" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div v-for="item in servers" :key="item.id"
+                    class="card bg-base-200 border border-base-300 shadow-sm hover:border-primary hover:shadow-md transition-colors h-full min-w-0"
+                    :data-testid="`mcp-server-${item.id}`">
+                    <div class="card-body p-4 gap-2 min-w-0">
+                        <div class="flex items-start justify-between gap-2 mb-2">
+                            <div class="flex items-center gap-2 min-w-0">
+                                <div class="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                                    <ServerStackIcon class="w-4 h-4" />
+                                </div>
+                                <div class="min-w-0">
+                                    <h3 class="font-bold text-sm truncate">{{ item.displayName }}</h3>
+                                    <p class="text-xs text-base-content/50 font-mono truncate">{{ item.id }}</p>
+                                </div>
+                            </div>
+                            <span class="badge badge-ghost badge-sm shrink-0 gap-1">
+                                <span class="w-2 h-2 rounded-full shrink-0" :class="toneClass[stateTone(item.state)]"
+                                    :title="stateLabel(item.state)" data-testid="mcp-state-dot" />
+                                {{ stateLabel(item.state) }}
+                            </span>
+                        </div>
+
+                        <div class="text-xs text-base-content/60 font-mono break-all">{{ transportSummary(item) }}</div>
+
+                        <div class="flex flex-wrap gap-2 text-xs">
+                            <span class="badge badge-outline badge-sm">
+                                {{ item.agents === '*' ? t('mcp.allAgents') : t('mcp.agentsCount', { n: item.agents.length }) }}
+                            </span>
+                            <span v-for="agentId in (item.agents === '*' ? [] : item.agents)" :key="agentId"
+                                class="badge badge-ghost badge-sm">
+                                {{ agentLabel(agentId) }}
+                            </span>
+                            <span v-if="item.serverInfo" class="badge badge-outline badge-sm">
+                                {{ item.serverInfo.name }} {{ item.serverInfo.version }}
+                            </span>
+                            <span v-if="item.protocolVersion" class="badge badge-outline badge-sm">
+                                MCP {{ item.protocolVersion }}
+                            </span>
+                            <!-- 工具入口：工具数徽标本身即按钮（扳手图标提示可点），点开工具抽屉 -->
+                            <button class="badge badge-outline badge-sm gap-1 cursor-pointer hover:bg-base-200"
+                                :title="t('mcp.tools')" data-testid="mcp-tools" @click="openTools(item)">
+                                <WrenchScrewdriverIcon class="w-3 h-3" />
+                                {{ t('mcp.toolCount', { n: item.toolCount }) }}
+                            </button>
+                            <span v-if="item.resourceCount !== undefined" class="badge badge-ghost badge-sm">
+                                {{ t('mcp.resourceCount', { n: item.resourceCount }) }}
+                            </span>
+                            <span v-if="item.promptCount !== undefined" class="badge badge-ghost badge-sm">
+                                {{ t('mcp.promptCount', { n: item.promptCount }) }}
+                            </span>
+                            <!-- 能力位徽标：tools 隐含不展示，其余按声明展示 -->
+                            <span v-for="cap in capabilityChips(item.capabilities)" :key="cap"
+                                class="badge badge-ghost badge-sm opacity-70">
+                                {{ t(`mcp.cap.${cap}`) }}
+                            </span>
+                        </div>
+
+                        <!-- 服务器自述说明（instructions）：可折叠，默认收起 -->
+                        <details v-if="item.instructions" class="text-xs" data-testid="mcp-instructions">
+                            <summary class="cursor-pointer flex items-center gap-1 opacity-70 hover:opacity-100">
+                                <InformationCircleIcon class="w-4 h-4" />
+                                <span>{{ t('mcp.instructions') }}</span>
+                            </summary>
+                            <div class="mt-1 max-h-40 overflow-auto rounded bg-base-300/60 p-2 whitespace-pre-wrap">{{ item.instructions }}</div>
+                        </details>
+
+                        <div v-if="item.state === 'auth_required'" class="space-y-2">
+                            <div class="alert alert-warning flex flex-wrap items-center gap-2 py-2 text-xs">
+                                <KeyIcon class="w-4 h-4" />
+                                <span>{{ t('mcp.authRequired') }}</span>
+                                <button class="btn btn-warning btn-xs" data-testid="mcp-oauth-open"
+                                    :disabled="authStarting !== null" @click="openAuthorization(item)">
+                                    <span v-if="authStarting === item.id" class="loading loading-spinner loading-xs"></span>
+                                    {{ authStarting === item.id ? t('mcp.authStarting') : t('mcp.openAuth') }}
+                                </button>
+                            </div>
+                            <!-- 远程浏览器场景：127.0.0.1 回调在用户设备打不开——展示应到的回调地址，
+                                 粘贴浏览器最终跳转 URL 由后端代为重放。
+                                 注意不能用 daisyUI alert：它是 grid-auto-flow:column，多块内容会被排成竖排列 -->
+                            <div v-if="item.oauthRedirectUrl" class="rounded-lg border border-warning/40 bg-warning/10 p-3 space-y-2 text-xs"
+                                data-testid="mcp-oauth-paste">
+                                <div class="break-all opacity-80">
+                                    {{ t('mcp.authRedirectHint') }} <span class="font-mono">{{ item.oauthRedirectUrl }}</span>
+                                </div>
+                                <div class="opacity-70">{{ t('mcp.authPasteHint') }}</div>
+                                <div class="flex gap-2">
+                                    <input v-model="callbackInputs[item.id]" type="text"
+                                        class="input input-bordered input-sm flex-1 min-w-0 font-mono text-xs"
+                                        :placeholder="t('mcp.authPastePlaceholder')" data-testid="mcp-oauth-paste-input"
+                                        @keyup.enter="submitCallbackUrl(item)" />
+                                    <button class="btn btn-warning btn-sm shrink-0" data-testid="mcp-oauth-paste-submit"
+                                        :disabled="submittingCallback !== null || (callbackInputs[item.id] ?? '').trim() === ''"
+                                        @click="submitCallbackUrl(item)">
+                                        <span v-if="submittingCallback === item.id" class="loading loading-spinner loading-xs"></span>
+                                        {{ t('mcp.authPasteSubmit') }}
+                                    </button>
+                                </div>
                             </div>
                         </div>
-                        <!-- 操作行：编辑是唯一常驻文字按钮，低频/状态相关/破坏性操作收进 ⋮ 溢出菜单；
-                             工具入口在下方「x 个工具」徽标上；整行放不下时随卡片头整体换行 -->
-                        <div class="flex flex-wrap items-center gap-1 justify-end shrink-0">
-                            <!-- 状态文字徽标仅 sm+ 屏显示：移动端卡片头部空间不足会把中文挤成竖排；状态由左侧彩色圆点承载 -->
-                            <span class="badge badge-ghost badge-sm mr-1 hidden sm:inline-flex">{{ stateLabel(item.state) }}</span>
+
+                        <div v-if="item.lastError" class="alert flex items-start gap-2 py-2 text-xs"
+                            :class="item.state === 'connected' ? 'alert-warning' : 'alert-error'"
+                            data-testid="mcp-last-error">
+                            <ExclamationTriangleIcon class="w-4 h-4" />
+                            <span class="break-all">{{ item.lastError }}</span>
+                        </div>
+
+                        <details v-if="item.stderrTail || (item.capabilities?.logging && item.state === 'connected')"
+                            class="text-xs" data-testid="mcp-stderr" @toggle="onLogsToggle(item, $event)">
+                            <summary
+                                class="cursor-pointer flex items-center gap-1 opacity-70 hover:opacity-100"
+                                :title="t('mcp.logsHint')"
+                            >
+                                <InformationCircleIcon class="w-4 h-4" />
+                                <span>{{ t('mcp.logs') }}</span>
+                                <span v-if="item.stderrTail" class="badge badge-ghost badge-xs">{{ parsedStderrByServer.get(item.id)?.length ?? 0 }}</span>
+                                <span v-if="serverLogs[item.id]?.length" class="badge badge-ghost badge-xs">
+                                    {{ serverLogs[item.id].length }}
+                                </span>
+                            </summary>
+                            <div class="mt-1 space-y-2">
+                                <!-- 服务器协议日志（notifications/message；logging 能力）+ 级别控制 -->
+                                <div v-if="item.capabilities?.logging && item.state === 'connected'" class="space-y-1">
+                                    <div class="flex items-center gap-2 flex-wrap">
+                                        <select class="select select-bordered select-xs"
+                                            :aria-label="t('mcp.logsLevel')"
+                                            @change="setServerLogLevel(item, ($event.target as HTMLSelectElement).value)">
+                                            <option v-for="level in MCP_LOG_LEVELS" :key="level" :value="level">{{ level }}</option>
+                                        </select>
+                                        <span class="opacity-50">{{ t('mcp.logsLevelHint') }}</span>
+                                    </div>
+                                    <div v-if="serverLogs[item.id]?.length"
+                                        class="max-h-40 overflow-auto rounded bg-base-300/60 p-2 font-mono leading-5">
+                                        <div v-for="(message, i) in serverLogs[item.id]" :key="i"
+                                            :class="serverLogTone(message.level)">
+                                            <span class="opacity-50">[{{ message.timestamp }}] {{ message.level }}{{ message.logger ? `(${message.logger})` : '' }}</span>
+                                            {{ message.formattedData }}
+                                        </div>
+                                    </div>
+                                    <div v-else class="opacity-50">{{ t('mcp.noServerLogs') }}</div>
+                                </div>
+                                <!-- stdio stderr 尾部 -->
+                                <div v-if="item.stderrTail"
+                                    class="max-h-40 overflow-auto rounded bg-base-300/60 p-2 font-mono leading-5 whitespace-pre-wrap break-all">
+                                    <div
+                                        v-for="(line, i) in parsedStderrByServer.get(item.id)"
+                                        :key="i"
+                                        :class="logLineClass(line.level)"
+                                    >{{ line.text || ' ' }}</div>
+                                </div>
+                            </div>
+                        </details>
+
+                        <!-- Operations follow the shared card-footer layout. -->
+                        <div class="flex flex-wrap items-center justify-end gap-1 mt-auto pt-2 border-t border-base-300">
                             <label class="cursor-pointer label gap-1 mr-1" :title="t('mcp.enabledHint')">
                                 <input type="checkbox" class="toggle toggle-success toggle-sm" :checked="item.enabled"
                                     @change="toggleEnabled(item)" />
@@ -905,11 +1097,11 @@ onUnmounted(() => {
                                 <span>{{ t('common.edit') }}</span>
                             </button>
                             <!-- 溢出菜单：details 型 dropdown 点选后不会自动收起，菜单项统一走 withMenuClose -->
-                            <details class="dropdown dropdown-end" data-testid="mcp-more">
+                            <details class="dropdown dropdown-end" data-testid="mcp-more" @toggle="onDropdownToggle">
                                 <summary class="btn btn-ghost btn-xs btn-circle list-none" :title="t('mcp.moreActions')">
                                     <EllipsisVerticalIcon class="w-4 h-4" />
                                 </summary>
-                                <ul class="dropdown-content menu z-20 mt-1 w-44 rounded-lg border border-base-300 bg-base-100 p-2 shadow-lg">
+                                <ul class="dropdown-content menu z-50 w-44 rounded-lg border border-base-300 bg-base-100 p-2 shadow-lg">
                                     <li v-if="item.enabled && item.state !== 'connected'">
                                         <button @click="withMenuClose($event, () => connect(item))">
                                             <LinkIcon class="w-4 h-4" />
@@ -973,137 +1165,6 @@ onUnmounted(() => {
                             </details>
                         </div>
                     </div>
-
-                    <div class="text-xs opacity-70 font-mono break-all">{{ transportSummary(item) }}</div>
-
-                    <div class="flex flex-wrap gap-2 text-xs">
-                        <span class="badge badge-outline badge-sm">
-                            {{ item.agents === '*' ? t('mcp.allAgents') : t('mcp.agentsCount', { n: item.agents.length }) }}
-                        </span>
-                        <span v-for="agentId in (item.agents === '*' ? [] : item.agents)" :key="agentId"
-                            class="badge badge-ghost badge-sm">
-                            {{ agentLabel(agentId) }}
-                        </span>
-                        <span v-if="item.serverInfo" class="badge badge-outline badge-sm">
-                            {{ item.serverInfo.name }} {{ item.serverInfo.version }}
-                        </span>
-                        <span v-if="item.protocolVersion" class="badge badge-outline badge-sm">
-                            MCP {{ item.protocolVersion }}
-                        </span>
-                        <!-- 工具入口：工具数徽标本身即按钮（扳手图标提示可点），点开工具抽屉 -->
-                        <button class="badge badge-outline badge-sm gap-1 cursor-pointer hover:bg-base-200"
-                            :title="t('mcp.tools')" data-testid="mcp-tools" @click="openTools(item)">
-                            <WrenchScrewdriverIcon class="w-3 h-3" />
-                            {{ t('mcp.toolCount', { n: item.toolCount }) }}
-                        </button>
-                        <span v-if="item.resourceCount !== undefined" class="badge badge-ghost badge-sm">
-                            {{ t('mcp.resourceCount', { n: item.resourceCount }) }}
-                        </span>
-                        <span v-if="item.promptCount !== undefined" class="badge badge-ghost badge-sm">
-                            {{ t('mcp.promptCount', { n: item.promptCount }) }}
-                        </span>
-                        <!-- 能力位徽标：tools 隐含不展示，其余按声明展示 -->
-                        <span v-for="cap in capabilityChips(item.capabilities)" :key="cap"
-                            class="badge badge-ghost badge-sm opacity-70">
-                            {{ t(`mcp.cap.${cap}`) }}
-                        </span>
-                    </div>
-
-                    <!-- 服务器自述说明（instructions）：可折叠，默认收起 -->
-                    <details v-if="item.instructions" class="text-xs" data-testid="mcp-instructions">
-                        <summary class="cursor-pointer flex items-center gap-1 opacity-70 hover:opacity-100">
-                            <InformationCircleIcon class="w-4 h-4" />
-                            <span>{{ t('mcp.instructions') }}</span>
-                        </summary>
-                        <div class="mt-1 max-h-40 overflow-auto rounded bg-base-200/60 p-2 whitespace-pre-wrap">{{ item.instructions }}</div>
-                    </details>
-
-                    <div v-if="item.state === 'auth_required'" class="space-y-2">
-                        <div class="alert alert-warning py-2 text-xs">
-                            <KeyIcon class="w-4 h-4" />
-                            <span>{{ t('mcp.authRequired') }}</span>
-                            <button class="btn btn-warning btn-xs" data-testid="mcp-oauth-open"
-                                :disabled="authStarting !== null" @click="openAuthorization(item)">
-                                <span v-if="authStarting === item.id" class="loading loading-spinner loading-xs"></span>
-                                {{ authStarting === item.id ? t('mcp.authStarting') : t('mcp.openAuth') }}
-                            </button>
-                        </div>
-                        <!-- 远程浏览器场景：127.0.0.1 回调在用户设备打不开——展示应到的回调地址，
-                             粘贴浏览器最终跳转 URL 由后端代为重放。
-                             注意不能用 daisyUI alert：它是 grid-auto-flow:column，多块内容会被排成竖排列 -->
-                        <div v-if="item.oauthRedirectUrl" class="rounded-lg border border-warning/40 bg-warning/10 p-3 space-y-2 text-xs"
-                            data-testid="mcp-oauth-paste">
-                            <div class="break-all opacity-80">
-                                {{ t('mcp.authRedirectHint') }} <span class="font-mono">{{ item.oauthRedirectUrl }}</span>
-                            </div>
-                            <div class="opacity-70">{{ t('mcp.authPasteHint') }}</div>
-                            <div class="flex gap-2">
-                                <input v-model="callbackInputs[item.id]" type="text"
-                                    class="input input-bordered input-sm flex-1 min-w-0 font-mono text-xs"
-                                    :placeholder="t('mcp.authPastePlaceholder')" data-testid="mcp-oauth-paste-input"
-                                    @keyup.enter="submitCallbackUrl(item)" />
-                                <button class="btn btn-warning btn-sm shrink-0" data-testid="mcp-oauth-paste-submit"
-                                    :disabled="submittingCallback !== null || (callbackInputs[item.id] ?? '').trim() === ''"
-                                    @click="submitCallbackUrl(item)">
-                                    <span v-if="submittingCallback === item.id" class="loading loading-spinner loading-xs"></span>
-                                    {{ t('mcp.authPasteSubmit') }}
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div v-if="item.lastError" class="alert py-2 text-xs"
-                        :class="item.state === 'connected' ? 'alert-warning' : 'alert-error'"
-                        data-testid="mcp-last-error">
-                        <ExclamationTriangleIcon class="w-4 h-4" />
-                        <span class="break-all">{{ item.lastError }}</span>
-                    </div>
-
-                    <details v-if="item.stderrTail || (item.capabilities?.logging && item.state === 'connected')"
-                        class="text-xs" data-testid="mcp-stderr" @toggle="onLogsToggle(item, $event)">
-                        <summary
-                            class="cursor-pointer flex items-center gap-1 opacity-70 hover:opacity-100"
-                            :title="t('mcp.logsHint')"
-                        >
-                            <InformationCircleIcon class="w-4 h-4" />
-                            <span>{{ t('mcp.logs') }}</span>
-                            <span v-if="item.stderrTail" class="badge badge-ghost badge-xs">{{ parsedStderrByServer.get(item.id)?.length ?? 0 }}</span>
-                            <span v-if="serverLogs[item.id]?.length" class="badge badge-ghost badge-xs">
-                                {{ serverLogs[item.id].length }}
-                            </span>
-                        </summary>
-                        <div class="mt-1 space-y-2">
-                            <!-- 服务器协议日志（notifications/message；logging 能力）+ 级别控制 -->
-                            <div v-if="item.capabilities?.logging && item.state === 'connected'" class="space-y-1">
-                                <div class="flex items-center gap-2 flex-wrap">
-                                    <select class="select select-bordered select-xs"
-                                        :aria-label="t('mcp.logsLevel')"
-                                        @change="setServerLogLevel(item, ($event.target as HTMLSelectElement).value)">
-                                        <option v-for="level in MCP_LOG_LEVELS" :key="level" :value="level">{{ level }}</option>
-                                    </select>
-                                    <span class="opacity-50">{{ t('mcp.logsLevelHint') }}</span>
-                                </div>
-                                <div v-if="serverLogs[item.id]?.length"
-                                    class="max-h-40 overflow-auto rounded bg-base-200/60 p-2 font-mono leading-5">
-                                    <div v-for="(message, i) in serverLogs[item.id]" :key="i"
-                                        :class="serverLogTone(message.level)">
-                                        <span class="opacity-50">[{{ message.timestamp }}] {{ message.level }}{{ message.logger ? `(${message.logger})` : '' }}</span>
-                                        {{ message.formattedData }}
-                                    </div>
-                                </div>
-                                <div v-else class="opacity-50">{{ t('mcp.noServerLogs') }}</div>
-                            </div>
-                            <!-- stdio stderr 尾部 -->
-                            <div v-if="item.stderrTail"
-                                class="max-h-40 overflow-auto rounded bg-base-200/60 p-2 font-mono leading-5 whitespace-pre-wrap break-all">
-                                <div
-                                    v-for="(line, i) in parsedStderrByServer.get(item.id)"
-                                    :key="i"
-                                    :class="logLineClass(line.level)"
-                                >{{ line.text || ' ' }}</div>
-                            </div>
-                        </div>
-                    </details>
                 </div>
             </div>
         </div>

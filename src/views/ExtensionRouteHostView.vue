@@ -5,7 +5,7 @@
  * 静态预注册在 vue-router 中，解决桌面端冷启动 1~5s 窗口、冷刷新、Android 切后台
  * >60s reload() 与切网关时动态路由尚未就绪导致的白屏问题。
  */
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
     manifestError,
@@ -27,7 +27,7 @@ const chatState = useChatState()
 
 const retrying = ref(false)
 
-const ROUTABLE_SLOTS = new Set(['sidebar-page', 'create-action'])
+const ROUTABLE_SLOTS = new Set(['sidebar-page', 'create-action', 'page'])
 
 const extId = computed(() => String(route.params.extId ?? ''))
 const viewId = computed(() => String(route.params.viewId ?? ''))
@@ -37,11 +37,39 @@ const entry = computed(() => {
     return found
 })
 const ready = computed(() => Boolean(entry.value) || manifestLoaded.value)
-const pageTitle = computed(() =>
-    entry.value
-        ? resolveLocalizedLabel(entry.value.label, configStore.language || 'zh-CN', entry.value.id)
-        : '',
+const normalizedQuery = computed<Record<string, string>>(() => {
+    const q: Record<string, string> = {}
+    for (const [k, v] of Object.entries(route.query)) {
+        if (typeof v === 'string') q[k] = v
+        else if (Array.isArray(v) && typeof v[0] === 'string') q[k] = v[0]
+    }
+    return q
+})
+const canonicalQueryKey = computed(() =>
+    Object.keys(normalizedQuery.value)
+        .sort()
+        .map((k) => `${k}=${normalizedQuery.value[k]}`)
+        .join('&'),
 )
+// Bind dynamic titles to current route path, canonical query, and bundle hash (ignore #fragment changes).
+const titleContextKey = computed(() => `${route.path}\0${canonicalQueryKey.value}\0${entry.value?.hash ?? ''}`)
+const dynamicTitle = shallowRef<{ key: string; text: string } | null>(null)
+const pageTitle = computed(() => {
+    if (dynamicTitle.value?.key === titleContextKey.value && dynamicTitle.value.text) return dynamicTitle.value.text
+    return entry.value
+        ? resolveLocalizedLabel(entry.value.label, configStore.language || 'zh-CN', entry.value.id)
+        : ''
+})
+const routeViewProps = computed(() => {
+    const key = titleContextKey.value
+    return {
+        routeQuery: entry.value?.slot === 'page' ? normalizedQuery.value : route.query,
+        setTitle: (title: string) => {
+            if (key !== titleContextKey.value) return
+            dynamicTitle.value = { key, text: typeof title === 'string' ? title.trim() : '' }
+        },
+    }
+})
 
 async function retryLoad() {
     retrying.value = true
@@ -85,7 +113,7 @@ watch(
             v-else-if="entry"
             :key="`${entry.extensionId}:${entry.id}:${entry.hash ?? ''}`"
             :entry="entry"
-            :view-props="{ routeQuery: route.query }"
+            :view-props="routeViewProps"
             class="flex-1 min-h-0 flex flex-col"
         />
     </div>

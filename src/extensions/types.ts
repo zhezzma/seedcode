@@ -11,7 +11,9 @@ export type ExtensionViewSlot =
     | 'extension-panel'
     | 'extension-settings'
     | 'sidebar-page'
+    | 'sidebar-section'
     | 'sidebar-session-bucket'
+    | 'page'
     | 'agent-tab'
     | 'workspace-tab'
     | 'gateway-menu'
@@ -309,7 +311,8 @@ export interface ExtensionHostContext {
         registerTriggerProvider(provider: TriggerCompletionProvider): () => void
         registerPromptOptionsProvider(provider: () => Record<string, unknown> | undefined): () => void
         setGhostSuggestion(sessionKey: string | undefined, text: string | null): void
-        fillInput(text: string): void
+        /** Fill current input, or specify targetKey for a different draft. Implicit navigate→fill pairing only applies in the same synchronous call. */
+        fillInput(text: string, opts?: { targetKey?: string | null }): void
     }
     mountVue<P extends Record<string, unknown> = Record<string, unknown>>(
         component: Component,

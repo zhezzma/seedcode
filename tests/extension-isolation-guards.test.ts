@@ -9,7 +9,6 @@ import {
     resolveExtensionApiPath,
     sanitizeExtensionSvg,
     verifyBundleContentHash,
-    verifyBundleEtag,
 } from '../src/extensions/extension-guards.ts'
 import { sha256BytesHex, sha256Hex } from '../src/utils/sha256.ts'
 import {
@@ -75,17 +74,15 @@ test('extension-runtime, ExtensionViewHost, and bundle-cache enforce async resur
     assert.match(cacheSrc, /const mod = await importCodeAsEsm\(code, entry\.extensionId, entry\.id\)\s*if \(isStillCurrent\(\)\) \{\s*memoryModuleCache\.set\(modKey, mod\)\s*return mod\s*\}/)
     assert.doesNotMatch(cacheSrc, /function isSameOriginAsGateway/)
     assert.doesNotMatch(cacheSrc, /export \{ matchesExtensionCacheKey \}/)
-    // E-09 + Decision 1: verifyBundleEtag -> verifyBundleContentHash(fetched.bytes) -> idbPut -> importCodeAsEsm
-    const verifyEtagIdx = cacheSrc.indexOf('verifyBundleEtag(fetched.etag,')
+    // Verify actual content before cache or import, independent of proxy-specific HTTP ETags.
+    assert.doesNotMatch(cacheSrc, /verifyBundleEtag/)
     const verifyContentIdx = cacheSrc.indexOf('verifyBundleContentHash(fetched.bytes,')
     const idbPutIdx = cacheSrc.indexOf('void idbPut(', verifyContentIdx)
     const importIdx = cacheSrc.indexOf('importCodeAsEsm(code,')
     assert.ok(
-        verifyEtagIdx !== -1 &&
-            verifyContentIdx !== -1 &&
+        verifyContentIdx !== -1 &&
             idbPutIdx !== -1 &&
             importIdx !== -1 &&
-            verifyEtagIdx < verifyContentIdx &&
             verifyContentIdx < idbPutIdx &&
             idbPutIdx < importIdx,
     )
@@ -506,32 +503,6 @@ test('shared env/state fan-out watches run in detached effectScope(true) so subs
     const runtimeSrc = readFileSync(resolve('src/composables/extensions/extension-runtime.ts'), 'utf-8')
     assert.match(runtimeSrc, /function subscribeSharedEnvChange[\s\S]*const sharedEnvScope = effectScope\(true\)[\s\S]*sharedEnvScope\.run\([\s\S]*sharedEnvScope\.stop\(\)/)
     assert.match(runtimeSrc, /function subscribeSharedStateChange[\s\S]*const sharedStateScope = effectScope\(true\)[\s\S]*sharedStateScope\.run\([\s\S]*sharedStateScope\.stop\(\)/)
-})
-
-test('E-09: verifyBundleEtag throws on malformed/mismatched ETag and returns false only when ETag is absent', () => {
-    // Exact, quoted, and weak ETag matches allow persistent IDB caching
-    assert.equal(verifyBundleEtag('abc123', 'abc123', 'ext/view'), true)
-    assert.equal(verifyBundleEtag('"abc123"', 'abc123', 'ext/view'), true)
-    assert.equal(verifyBundleEtag('W/"abc123"', 'abc123', 'ext/view'), true)
-
-    // Missing / blank ETag returns false (prevents persisting unverified remote code to IDB)
-    assert.equal(verifyBundleEtag(null, 'abc123', 'ext/view'), false)
-    assert.equal(verifyBundleEtag(undefined, 'abc123', 'ext/view'), false)
-    assert.equal(verifyBundleEtag('', 'abc123', 'ext/view'), false)
-    assert.equal(verifyBundleEtag('   ', 'abc123', 'ext/view'), false)
-
-    // Malformed / empty-quoted ETag immediately throws to block importCodeAsEsm
-    assert.throws(() => verifyBundleEtag('""', 'abc123', 'ext/view'), /malformed ETag/)
-    assert.throws(() => verifyBundleEtag('W/""', 'abc123', 'ext/view'), /malformed ETag/)
-    assert.throws(() => verifyBundleEtag('W/', 'abc123', 'ext/view'), /malformed ETag/)
-    assert.throws(() => verifyBundleEtag('W/abc123', 'abc123', 'ext/view'), /malformed ETag/)
-    assert.throws(() => verifyBundleEtag('"abc123', 'abc123', 'ext/view'), /malformed ETag/)
-    assert.throws(() => verifyBundleEtag('abc123"', 'abc123', 'ext/view'), /malformed ETag/)
-
-    // Mismatched ETag immediately throws to block importCodeAsEsm
-    assert.throws(() => verifyBundleEtag('"tampered"', 'abc123', 'ext/view'), /ETag mismatch/)
-    assert.throws(() => verifyBundleEtag('W/"tampered"', 'abc123', 'ext/view'), /ETag mismatch/)
-    assert.throws(() => verifyBundleEtag('tampered', 'abc123', 'ext/view'), /ETag mismatch/)
 })
 
 test('sha256BytesHex and sha256Hex match Node crypto.createHash("sha256") bit-for-bit across edge cases', () => {

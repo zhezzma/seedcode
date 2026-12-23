@@ -26,7 +26,7 @@ import { useWorkspaceViewer } from '../useWorkspaceViewer'
 import { makeExtensionWorkspaceTabId, useWorkspacePanel } from '../useWorkspacePanel'
 import { isAbsolutePath, isAssetUrl, toSlash } from '../../utils/tool-file-paths'
 import { clearWorkspacePathCaches, openWorkspacePathWithDiff } from '../open-workspace-path'
-import { useChatInput } from '../useChatInput'
+import { resolveChatDraftKeyFromPath, useChatInput } from '../useChatInput'
 import { effectiveGatewayMode, isLocalServerBooting, waitForLocalServerReady } from '../local-server'
 import { resolveMediaUrl } from '../../utils/media-url'
 import { openExternalLink } from '../../utils/external-link'
@@ -87,6 +87,9 @@ import {
     manifestLoaded,
     manifestViews,
     promptOptionsProviders,
+    registerExtensionCommand,
+    registerExtensionTriggerProvider,
+    selectGlobalManifestSource,
     registeredExtensionCommands,
     registeredTriggerProviders,
 } from '../../extensions/extension-registry'
@@ -123,6 +126,7 @@ const PRELOAD_SLOTS = new Set<ExtensionViewSlot>([
     'chat-input-action',
     'tool-card',
     'message-block',
+    'sidebar-section',
     'gateway-menu',
     'headless',
 ])
@@ -605,6 +609,10 @@ export function createHostContext(
         }
     }
 
+    // Legacy navigate(path); fillInput(text) pairing is synchronous and local to this context.
+    // Explicit targetKey remains supported for asynchronous callers.
+    let pendingNavTargetKey: string | null = null
+    let pendingNavSeq = 0
     const ctx: ExtensionHostContext = {
         extensionId,
         shared: scope.shared,
@@ -745,6 +753,14 @@ export function createHostContext(
             },
             navigate: (path) => {
                 if (scope.disposed) return
+                const targetKey = typeof path === 'string'
+                    ? resolveChatDraftKeyFromPath(path, useUiSettingsStore().activeGatewayId)
+                    : null
+                const navSeq = ++pendingNavSeq
+                pendingNavTargetKey = targetKey
+                queueMicrotask(() => {
+                    if (pendingNavSeq === navSeq) pendingNavTargetKey = null
+                })
                 navigateTo(path)
             },
             attachToSession: (key) => {
@@ -967,26 +983,13 @@ export function createHostContext(
         commands: {
             register: (cmd) => {
                 if (scope.disposed) return () => {}
-                const entry = { ...cmd, extensionId }
-                registeredExtensionCommands.value = [
-                    ...registeredExtensionCommands.value.filter(
-                        (c) => !(c.extensionId === extensionId && c.name === cmd.name),
-                    ),
-                    entry,
-                ]
-                return trackDisposer(() => {
-                    registeredExtensionCommands.value = registeredExtensionCommands.value.filter((c) => c !== entry)
-                }, true)
+                return trackDisposer(registerExtensionCommand(extensionId, cmd), true)
             },
         },
         input: {
             registerTriggerProvider: (provider) => {
                 if (scope.disposed) return () => {}
-                const entry = { ...provider, extensionId }
-                registeredTriggerProviders.value = [...registeredTriggerProviders.value, entry]
-                return trackDisposer(() => {
-                    registeredTriggerProviders.value = registeredTriggerProviders.value.filter((p) => p !== entry)
-                }, true)
+                return trackDisposer(registerExtensionTriggerProvider(extensionId, provider), true)
             },
             registerPromptOptionsProvider: (provider) => {
                 if (scope.disposed) return () => {}
@@ -1007,9 +1010,13 @@ export function createHostContext(
                 if (!text) delete ghostSuggestions[k]
                 else ghostSuggestions[k] = text
             },
-            fillInput: (text) => {
+            fillInput: (text, fillOpts) => {
                 if (scope.disposed) return
-                useChatInput().inputText.value = text
+                const navTarget = pendingNavTargetKey
+                pendingNavTargetKey = null
+                pendingNavSeq += 1
+                const targetKey = fillOpts?.targetKey !== undefined ? fillOpts.targetKey : navTarget
+                useChatInput().fillInput(text, { targetKey })
             },
         },
         mountVue: <P extends Record<string, unknown>>(
@@ -1087,29 +1094,16 @@ function collectPreloadViews(
     agentViews: readonly ExtensionUiManifestEntry[],
     globalViews: readonly ExtensionUiManifestEntry[],
 ): ExtensionUiManifestEntry[] {
-    const seen = new Set<string>()
-    const out: ExtensionUiManifestEntry[] = []
-    const add = (v: ExtensionUiManifestEntry) => {
-        if (v.mode !== 'bundle' || !PRELOAD_SLOTS.has(v.slot)) return
-        const key = `${v.extensionId}\0${v.id}\0${v.hash ?? ''}`
-        if (seen.has(key)) return
-        seen.add(key)
-        out.push(v)
-    }
-    for (const v of globalViews) {
-        if (GLOBAL_VIEW_SLOTS.has(v.slot)) add(v)
-    }
-    for (const v of agentViews) {
-        add(v)
-    }
-    return out
+    return [
+        ...selectGlobalManifestSource(agentViews, globalViews).filter(v => GLOBAL_VIEW_SLOTS.has(v.slot)),
+        ...agentViews.filter(v => !GLOBAL_VIEW_SLOTS.has(v.slot)),
+    ].filter(v => v.mode === 'bundle' && PRELOAD_SLOTS.has(v.slot))
 }
 
 function preloadManifestBundles(views: readonly ExtensionUiManifestEntry[], seq: number): void {
-    const preloadTargets = views.filter((v) => v.mode === 'bundle' && PRELOAD_SLOTS.has(v.slot))
-    if (preloadTargets.length === 0) return
+    if (views.length === 0) return
     void Promise.allSettled(
-        preloadTargets.map(async (v) => {
+        views.map(async (v) => {
             try {
                 const mod = await loadExtensionViewModule(v)
                 if (seq !== manifestRequestSeq || !isExtensionViewActive(v)) return
@@ -1124,6 +1118,9 @@ function preloadManifestBundles(views: readonly ExtensionUiManifestEntry[], seq:
     )
 }
 
+// Track the global views actually applied, including the agent fallback.
+let appliedGlobalViews: readonly ExtensionUiManifestEntry[] = []
+
 function commitManifestDiff(
     nextViews: ExtensionUiManifestEntry[],
     nextGlobalViews: ExtensionUiManifestEntry[],
@@ -1131,7 +1128,10 @@ function commitManifestDiff(
 ): { changed: boolean; detachedScopes: ExtensionDisposableScope[] } {
     const agentChanged = !areManifestViewsEqual(manifestViews.value, nextViews)
     const globalChanged = !areManifestViewsEqual(globalManifestViews.value, nextGlobalViews)
-    if (!agentChanged && !globalChanged) {
+    const effectiveGlobalViews = selectGlobalManifestSource(nextViews, nextGlobalViews)
+        .filter(v => GLOBAL_VIEW_SLOTS.has(v.slot))
+    const effectiveGlobalChanged = !areManifestViewsEqual(appliedGlobalViews, effectiveGlobalViews)
+    if (!agentChanged && !globalChanged && !effectiveGlobalChanged) {
         if (opts?.bumpVersionEvenIfUnchanged) {
             manifestVersion.value += 1
         }
@@ -1154,21 +1154,21 @@ function commitManifestDiff(
         }
     }
     const prevGlobalMap = new Map<string, string>()
-    for (const v of globalManifestViews.value) {
+    for (const v of appliedGlobalViews) {
         if (GLOBAL_VIEW_SLOTS.has(v.slot)) {
             prevGlobalMap.set(`${v.extensionId}\0${v.id}`, v.hash ?? '')
         }
     }
     const nextGlobalMap = new Map<string, string>()
     const nextGlobalExts = new Set<string>()
-    for (const v of nextGlobalViews) {
+    for (const v of effectiveGlobalViews) {
         if (GLOBAL_VIEW_SLOTS.has(v.slot)) {
             nextGlobalMap.set(`${v.extensionId}\0${v.id}`, v.hash ?? '')
             nextGlobalExts.add(v.extensionId)
         }
     }
     const nextExtIds = new Set<string>([
-        ...nextViews.map((v) => v.extensionId),
+        ...nextViews.filter(v => !GLOBAL_VIEW_SLOTS.has(v.slot)).map(v => v.extensionId),
         ...nextGlobalExts,
     ])
 
@@ -1213,9 +1213,9 @@ function commitManifestDiff(
         clearExtensionRegistrySideEffects(extId)
         const keepHashes = new Set<string>()
         for (const v of nextViews) {
-            if (v.extensionId === extId && v.hash) keepHashes.add(v.hash)
+            if (!GLOBAL_VIEW_SLOTS.has(v.slot) && v.extensionId === extId && v.hash) keepHashes.add(v.hash)
         }
-        for (const v of nextGlobalViews) {
+        for (const v of effectiveGlobalViews) {
             if (v.extensionId === extId && v.hash) keepHashes.add(v.hash)
         }
         evictExtensionModuleCache(extId, keepHashes.size > 0 ? { keepHashes } : undefined)
@@ -1247,7 +1247,8 @@ function commitManifestDiff(
     if (globalChanged) {
         globalManifestViews.value = nextGlobalViews
     }
-    if (globalChanged || opts?.bumpVersionEvenIfUnchanged) {
+    appliedGlobalViews = effectiveGlobalViews
+    if (globalChanged || effectiveGlobalChanged || opts?.bumpVersionEvenIfUnchanged) {
         manifestVersion.value += 1
     }
 
@@ -1287,6 +1288,7 @@ export function resetExtensionUiManifestState(opts?: { error?: string; markLoade
     useSessionsState().clearDetachedSessions()
     manifestViews.value = []
     globalManifestViews.value = []
+    appliedGlobalViews = []
     globalManifestLoaded.value = false
     globalManifestHydrated.value = false
     lastNetworkVerifiedAgentId = undefined
@@ -1419,6 +1421,7 @@ export async function refreshExtensionUiManifest(
             shadowStyleSheetCache.clear()
             manifestViews.value = []
             globalManifestViews.value = []
+            appliedGlobalViews = []
             manifestVersion.value += 1
             if (detachedOnSwitch.length > 0) {
                 await nextTick()

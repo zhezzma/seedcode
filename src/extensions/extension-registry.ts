@@ -50,7 +50,9 @@ export interface ActiveTraceDrawerState {
 /** 全局级插槽：归属网关全局启停语义，不应因当前聊天 Agent 禁用该扩展而在侧栏/管理面板中消失。 */
 export const GLOBAL_VIEW_SLOTS = new Set<ExtensionViewSlot>([
     'sidebar-page',
+    'sidebar-section',
     'sidebar-session-bucket',
+    'page',
     'create-action',
     'gateway-menu',
     'extension-panel',
@@ -64,8 +66,13 @@ export const globalManifestHydrated = ref(false)
 export const manifestLoaded = ref(false)
 export const activeHostLocale = ref('zh-CN')
 
-function hasGlobalManifest(): boolean {
-    return globalManifestLoaded.value || globalManifestHydrated.value || globalManifestViews.value.length > 0
+export function selectGlobalManifestSource(
+    agentViews: readonly ExtensionUiManifestEntry[],
+    globalViews: readonly ExtensionUiManifestEntry[],
+): readonly ExtensionUiManifestEntry[] {
+    return globalManifestLoaded.value || globalManifestHydrated.value || globalViews.length > 0
+        ? globalViews
+        : agentViews
 }
 
 /** 按结构化 4 段缓存键（gatewayKey\0extensionId\0viewId\0hash）严格匹配 extensionId，避免跨扩展同名 viewId 误匹配。 */
@@ -74,8 +81,28 @@ export function matchesExtensionCacheKey(key: string, extensionId: string): bool
     return parts.length === 4 && parts[1] === extensionId
 }
 
-export const registeredExtensionCommands = ref<Array<HostCommandRegistration & { extensionId: string }>>([])
-export const registeredTriggerProviders = ref<Array<TriggerCompletionProvider & { extensionId: string }>>([])
+// Registrations are immutable entries; shallow refs preserve identity for exact unregistration.
+export const registeredExtensionCommands = shallowRef<Array<HostCommandRegistration & { extensionId: string }>>([])
+export const registeredTriggerProviders = shallowRef<Array<TriggerCompletionProvider & { extensionId: string }>>([])
+
+export function registerExtensionCommand(extensionId: string, cmd: HostCommandRegistration): () => void {
+    const entry = { ...cmd, extensionId }
+    registeredExtensionCommands.value = [
+        ...registeredExtensionCommands.value.filter(c => c.extensionId !== extensionId || c.name !== cmd.name),
+        entry,
+    ]
+    return () => {
+        registeredExtensionCommands.value = registeredExtensionCommands.value.filter(c => c !== entry)
+    }
+}
+
+export function registerExtensionTriggerProvider(extensionId: string, provider: TriggerCompletionProvider): () => void {
+    const entry = { ...provider, extensionId }
+    registeredTriggerProviders.value = [...registeredTriggerProviders.value, entry]
+    return () => {
+        registeredTriggerProviders.value = registeredTriggerProviders.value.filter(p => p !== entry)
+    }
+}
 export const promptOptionsProviders = new Map<string, Set<() => Record<string, unknown> | undefined>>()
 export const ghostSuggestions = reactive<Record<string, string>>({})
 export const connectionTooltipLines = reactive<Record<string, string[]>>({})
@@ -84,12 +111,16 @@ export const activeDrawer = shallowRef<ActiveDrawerState | null>(null)
 export const activeModal = shallowRef<ActiveModalState | null>(null)
 export const activeTraceDrawer = shallowRef<ActiveTraceDrawerState | null>(null)
 
+/** 全局槽位统一数据源：全局清单已加载/已水合/非空时只认 globalManifestViews，否则回退 manifestViews。 */
+function selectGlobalSource(): readonly ExtensionUiManifestEntry[] {
+    return selectGlobalManifestSource(manifestViews.value, globalManifestViews.value)
+}
+
 export function getExtensionViewsBySlot(
     slot: ExtensionViewSlot,
     opts?: { sessionOwner?: string },
 ): ExtensionUiManifestEntry[] {
-    const useGlobal = GLOBAL_VIEW_SLOTS.has(slot) && hasGlobalManifest()
-    const source = useGlobal ? globalManifestViews.value : manifestViews.value
+    const source = GLOBAL_VIEW_SLOTS.has(slot) ? selectGlobalSource() : manifestViews.value
     return source.filter((v) => {
         if (v.slot !== slot) return false
         if (v.match?.sessionOwner && v.match.sessionOwner !== opts?.sessionOwner) return false
@@ -98,14 +129,13 @@ export function getExtensionViewsBySlot(
 }
 
 export function findExtensionViewById(extensionId: string, viewId: string): ExtensionUiManifestEntry | undefined {
-    const inGlobal = globalManifestViews.value.find(
+    const inGlobal = selectGlobalSource().find(
         (v) => GLOBAL_VIEW_SLOTS.has(v.slot) && v.extensionId === extensionId && v.id === viewId,
     )
     if (inGlobal) return inGlobal
-    const inAgent = manifestViews.value.find(
+    return manifestViews.value.find(
         (v) => !GLOBAL_VIEW_SLOTS.has(v.slot) && v.extensionId === extensionId && v.id === viewId,
     )
-    return inAgent
 }
 
 /** 校验指定视图条目是否仍属于当前最新 ui-manifest（防热禁用/热更新后的异步装载续体复活已回收扩展）。 */
@@ -116,17 +146,14 @@ export function isExtensionViewActive(
         v.extensionId === entry.extensionId &&
         v.id === entry.id &&
         (v.hash ?? '') === (entry.hash ?? '')
-    const hasGlobal = hasGlobalManifest()
-    if (entry.slot && GLOBAL_VIEW_SLOTS.has(entry.slot) && hasGlobal) {
-        return globalManifestViews.value.some(matchEntry)
+    if (entry.slot) {
+        const source = GLOBAL_VIEW_SLOTS.has(entry.slot) ? selectGlobalSource() : manifestViews.value
+        return source.some((v) => v.slot === entry.slot && matchEntry(v))
     }
-    if (globalManifestViews.value.some((v) => GLOBAL_VIEW_SLOTS.has(v.slot) && matchEntry(v))) {
+    if (selectGlobalSource().some((v) => GLOBAL_VIEW_SLOTS.has(v.slot) && matchEntry(v))) {
         return true
     }
-    return manifestViews.value.some((v) => {
-        if (GLOBAL_VIEW_SLOTS.has(v.slot) && hasGlobal) return false
-        return matchEntry(v)
-    })
+    return manifestViews.value.some((v) => !GLOBAL_VIEW_SLOTS.has(v.slot) && matchEntry(v))
 }
 
 export function findToolCardView(toolName: string, details: unknown): ExtensionUiManifestEntry | undefined {

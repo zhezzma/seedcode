@@ -185,12 +185,15 @@ test('所有服务端 id 拼接都过 encodeURIComponent', () => {
 })
 
 test('ViewHeader 传 wc-pad 与 is-main-page（悬浮窗键避让 + 移动端返回箭头）', () => {
-    assert.match(view, /<ViewHeader :title="t\('mcp\.title'\)" is-main-page wc-pad>/)
+    assert.match(view, /<ViewHeader :title="t\('mcp\.title'\)" is-main-page wc-pad>[\s\S]*?<template #actions>[\s\S]*?data-testid="mcp-add"[\s\S]*?<PlusIcon[\s\S]*?<\/ViewHeader>/)
+    assert.doesNotMatch(view, /<h2[^>]*>\{\{ t\('mcp\.title'\) \}\}<\/h2>/)
 })
 
 test('操作区 = 主行（开关/编辑）+ ⋮ 溢出菜单，工具入口在工具数徽标上', () => {
-    // 卡片头：名称与操作同行（justify-between），放不下整行换行（不再窄屏强制纵排）
-    assert.match(view, /flex flex-wrap items-center justify-between gap-x-2 gap-y-1/)
+    // 与扩展、提示词页统一的响应式卡片网格和底部操作栏。
+    assert.match(view, /grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4/)
+    assert.match(view, /card bg-base-200 border border-base-300 shadow-sm/)
+    assert.match(view, /flex flex-wrap items-center justify-end gap-1 mt-auto pt-2 border-t border-base-300/)
     // 其余收进溢出菜单（触屏上 icon-only 语义不可读）
     assert.match(view, /<EllipsisVerticalIcon class="w-4 h-4" \/>/)
     for (const key of ["t('mcp.connect')", "t('mcp.disconnect')", "t('mcp.ping')", "t('mcp.authorize')", "t('mcp.resources')", "t('mcp.prompts')", "t('mcp.invalidate')", "t('common.delete')"]) {
@@ -207,6 +210,14 @@ test('操作区 = 主行（开关/编辑）+ ⋮ 溢出菜单，工具入口在�
     assert.match(view, /rootRef\.value\?\.querySelectorAll\('details\.dropdown\[open\]'\)/)
     assert.match(view, /document\.addEventListener\('click', closeOpenDropdowns\)/)
     assert.match(view, /document\.removeEventListener\('click', closeOpenDropdowns\)/)
+})
+
+test('窄视口菜单仅纵向滚动，并按真实布局尺寸测量', () => {
+    assert.match(view, /menu\.style\.flexWrap = 'nowrap'/)
+    assert.match(view, /menu\.offsetWidth/)
+    assert.match(view, /menu\.scrollHeight/)
+    assert.doesNotMatch(view, /menu\.getBoundingClientRect\(\)/)
+    assert.match(view, /Math\.min\(viewportMaxH, Math\.max\(120,/)
 })
 
 test('菜单项按 enabled/state 门控（禁用不显示连接/授权，未连接不显示断开/探活/资源/提示）', () => {
@@ -264,7 +275,7 @@ test('溢出菜单 i18n 键 zh/en 双侧齐全', () => {
 test('已彻底移除 extraTransport 与 extraFieldsHint 死代码', () => {
     assert.doesNotMatch(utils, /extraTransport|KNOWN_STDIO_KEYS|KNOWN_HTTP_KEYS/)
     assert.doesNotMatch(view, /extraTransport|extraFieldsHint|mcp-extra-fields/)
-    assert.match(utils, /\n        transport,\n/)
+    assert.match(utils, /\r?\n        transport,\r?\n/)
 })
 
 test('编辑表单掩码提示：SECRET_MASK 从 utils/mcp 契约导入，掩码态提示双 locale 有文案', () => {

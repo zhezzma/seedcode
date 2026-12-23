@@ -16,6 +16,7 @@ import { SIDEBAR_ITEMS, type NavItem } from '../config/navigation'
 import { isDesktopTauri } from '../utils/environment'
 import SessionInfoModal from './chat/SessionInfoModal.vue'
 import GatewaySwitcher from './GatewaySwitcher.vue'
+import ExtensionViewHost from './extensions/ExtensionViewHost.vue'
 
 import { useConfirm } from '../composables/useConfirm'
 import { useFloatingMenuDismiss } from '../composables/useFloatingMenuDismiss'
@@ -906,6 +907,20 @@ const handleSessionMenuSelect = async (session: { key: string, label: string, de
 
 const navItems = SIDEBAR_ITEMS
 const sidebarPageViews = computed(() => getExtensionViewsBySlot('sidebar-page'))
+const sidebarSectionViews = computed(() => getExtensionViewsBySlot('sidebar-section'))
+const sidebarSectionViewProps = computed(() => {
+    const q: Record<string, string> = {}
+    for (const [k, v] of Object.entries(route.query)) {
+        if (typeof v === 'string') q[k] = v
+        else if (Array.isArray(v) && typeof v[0] === 'string') q[k] = v[0]
+    }
+    return {
+        collapsed: isCollapsed.value,
+        routePath: route.path,
+        routeQuery: q,
+        closeSidebar: closeSidebarDrawer,
+    }
+})
 
 const isItemActive = (item: NavItem) => {
     if (item.route === 'home') {
@@ -1079,8 +1094,22 @@ const handleExtPageClick = (entry: ExtensionUiManifestEntry) => {
 
 
 
-        <!-- Divider -->
-        <div class="shrink-0 px-4 py-2">
+        <!-- 动态扩展侧栏分组（sidebar-section 插槽：主导航与会话区之间，高度受限防挤占会话区） -->
+        <template v-if="sidebarSectionViews.length > 0">
+            <div class="shrink-0 px-3 pt-3 pb-2 max-h-[36vh] overflow-y-auto flex flex-col gap-2"
+                :class="isCollapsed && 'lg:px-0 lg:max-h-none lg:overflow-visible lg:items-center'">
+                <ExtensionViewHost
+                    v-for="sec in sidebarSectionViews"
+                    :key="`${sec.extensionId}:${sec.id}:${sec.hash ?? ''}`"
+                    :entry="sec"
+                    :view-props="sidebarSectionViewProps"
+                    :class="isCollapsed ? 'lg:w-auto w-full' : 'w-full'"
+                />
+            </div>
+        </template>
+
+        <!-- 保留未启用扩展侧栏分组时的原导航分隔线 -->
+        <div v-if="sidebarSectionViews.length === 0" class="shrink-0 px-4 py-2">
             <div class="border-t border-base-300"></div>
         </div>
 

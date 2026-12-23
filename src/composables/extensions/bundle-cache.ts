@@ -10,7 +10,7 @@
 import { useUiSettingsStore } from '../../stores/setting'
 import { effectiveGatewayMode, isLocalServerBootFailed, isLocalServerBooting, waitForLocalServerReady } from '../local-server'
 import { matchesExtensionCacheKey } from '../../extensions/extension-registry'
-import { isSafeApiEndpoint, verifyBundleContentHash, verifyBundleEtag } from '../../extensions/extension-guards'
+import { isSafeApiEndpoint, verifyBundleContentHash } from '../../extensions/extension-guards'
 import type { ExtensionUiManifestEntry, ExtensionViewModule } from '../../extensions/types'
 
 const DB_NAME = 'seed-ext-bundle-cache'
@@ -293,7 +293,7 @@ export function resolveGatewayCacheKey(): string {
     return base.replace(/\/+$/, '')
 }
 
-async function fetchBundleSource(path: string): Promise<{ code: string; bytes: Uint8Array; etag: string | null }> {
+async function fetchBundleSource(path: string): Promise<{ code: string; bytes: Uint8Array }> {
     if (!path.startsWith('/api/extensions/') || !isSafeApiEndpoint(path)) {
         throw new Error(`Invalid extension UI bundle URL (must be relative /api/extensions/...): ${path}`)
     }
@@ -312,13 +312,12 @@ async function fetchBundleSource(path: string): Promise<{ code: string; bytes: U
     if (!res.ok) {
         throw new Error(`Failed to fetch extension UI bundle (${res.status}): ${path}`)
     }
-    const etag = res.headers.get('etag')?.trim() || null
     const bytes =
         typeof res.arrayBuffer === 'function'
             ? new Uint8Array(await res.arrayBuffer())
             : new TextEncoder().encode(await res.text())
     const code = new TextDecoder().decode(bytes)
-    return { code, bytes, etag }
+    return { code, bytes }
 }
 
 async function importCodeAsEsm(code: string, extId: string, viewId: string): Promise<ExtensionViewModule> {
@@ -433,10 +432,9 @@ export async function loadExtensionViewModule(entry: ExtensionUiManifestEntry): 
             }
         }
 
-        // 2. 鉴权网络拉取 + ETag 冲突拦截 + 逐字节 SHA-256 内容校验（fail-closed：失败立即抛错，绝不执行、绝不写缓存）
+        // 2. 鉴权网络拉取 + 逐字节 SHA-256 内容校验（ETag 仅用于 HTTP 缓存，不作为执行信任依据）
         if (code === null) {
             const fetched = await fetchBundleSource(entry.url!)
-            verifyBundleEtag(fetched.etag, wantHash, bundleLabel)
             verifyBundleContentHash(fetched.bytes, wantHash, bundleLabel)
             code = fetched.code
             if (isStillCurrent()) {

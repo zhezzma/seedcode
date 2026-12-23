@@ -493,7 +493,8 @@ test('SWR wiring guards in useAppInit, ExtensionRouteHostView, bundle-cache, and
 
     // AgentDetail & manifestVersion isolation: switching chat agent does not bump manifestVersion or remount AgentDetail
     const commitDiffFn = /function commitManifestDiff\([\s\S]*?\n\}/.exec(runtimeSrc)?.[0] ?? ''
-    assert.ok(commitDiffFn.includes('if (globalChanged || opts?.bumpVersionEvenIfUnchanged)'))
+    assert.ok(commitDiffFn.includes('if (globalChanged || effectiveGlobalChanged || opts?.bumpVersionEvenIfUnchanged)'))
+    assert.ok(commitDiffFn.includes('appliedGlobalViews = effectiveGlobalViews'))
     const agentDetailSrc = readFileSync(resolve('src/components/agents/AgentDetail.vue'), 'utf-8')
     assert.doesNotMatch(agentDetailSrc, /agentsSelectedId/)
     assert.match(agentDetailSrc, /\[\(\) => props\.agentId, manifestVersion\]/)

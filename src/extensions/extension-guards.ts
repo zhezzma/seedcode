@@ -388,43 +388,6 @@ export function sanitizeExtensionSvg(raw: unknown): string | undefined {
     return clean
 }
 
-/**
- * 校验扩展 bundle 响应的 ETag 与 manifest 声明的 wantHash（前置快检）：
- * - 无 ETag 响应头（null/undefined/纯空白）：返回 false（不阻断，实际字节完整性与持久化准入由
- *   `verifyBundleContentHash` 逐字节 SHA-256 fail-closed 兜底）；
- * - 已返回但畸形/空引号 ETag（如 `""`、`W/""`、`W/`、单边引号等）或与 wantHash 不一致：
- *   立即抛错阻断后续执行与缓存写入；
- * - 合法 ETag（`^(?:W\/)?"([^"]+)"$` 或不含引号且非 `W/` 前缀的裸 token）且与 wantHash 严格一致：
- *   返回 true。
- */
-export function verifyBundleEtag(
-    etag: string | null | undefined,
-    wantHash: string,
-    bundleLabel = 'bundle',
-): boolean {
-    const raw = etag?.trim() ?? ''
-    if (!raw) return false
-
-    let cleanEtag: string
-    const quotedMatch = /^(?:W\/)?"([^"]+)"$/.exec(raw)
-    if (quotedMatch) {
-        cleanEtag = quotedMatch[1]
-    } else if (!raw.includes('"') && !/^W\//i.test(raw) && !/\s/.test(raw)) {
-        cleanEtag = raw
-    } else {
-        throw new Error(
-            `Extension bundle "${bundleLabel}" has malformed ETag: "${raw}"`,
-        )
-    }
-
-    if (cleanEtag !== wantHash) {
-        throw new Error(
-            `Extension bundle "${bundleLabel}" ETag mismatch: expected "${wantHash}", got "${cleanEtag}"`,
-        )
-    }
-    return true
-}
-
 const VALID_BUNDLE_CONTENT_HASH_RE = /^[0-9a-f]{12,64}$/
 
 /**

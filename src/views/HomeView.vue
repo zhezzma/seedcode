@@ -49,7 +49,7 @@ const settingsStore = useUiSettingsStore()
 
 
 const chatState = useChatState()
-const { setSessionKeyResolver, restoreSessionDraft } = useChatInput()
+const { setSessionKeyResolver, restoreSessionDraft, applyPendingPrefillForSession } = useChatInput()
 setSessionKeyResolver(() => chatState.sessionKey)
 const sessionsState = useSessionsState()
 const agentsState = useAgentsState()
@@ -915,6 +915,7 @@ watch(() => [route.params.sessionkey, route.path, route.query.agent], async ([se
         // 优化：如果 sessionKey 未变则跳过加载，但恢复滚动位置
         // （从首页/消息等路由返回时，HomeView 不会卸载，scrollTop 可能已重置）
         if (chatState.sessionKey === sessionkey) {
+            applyPendingPrefillForSession(sessionkey)
             restoreIfSaved()
             return
         }
