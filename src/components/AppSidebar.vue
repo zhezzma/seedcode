@@ -19,6 +19,7 @@ import GatewaySwitcher from './GatewaySwitcher.vue'
 import ExtensionViewHost from './extensions/ExtensionViewHost.vue'
 
 import { useConfirm } from '../composables/useConfirm'
+import { useWorkspaceViewer } from '../composables/useWorkspaceViewer'
 import { useFloatingMenuDismiss } from '../composables/useFloatingMenuDismiss'
 import { useToast } from '../composables/useToast'
 import { NEW_SESSION_ROUTE_NAME } from '../utils/route-helpers'
@@ -657,7 +658,9 @@ const closeSidebarDrawer = () => {
 }
 
 
-const selectSession = (key: string) => {
+const selectSession = async (key: string) => {
+    // 重复点击当前会话时路由不会变化，也必须退出整个文件导航层。
+    if (!await useWorkspaceViewer().requestClose()) return
     router.push({ name: 'chat', params: { sessionkey: key } })
     closeSidebarDrawer()
 }

@@ -19,6 +19,8 @@ export type ViewerTarget =
 const current = ref<ViewerTarget | null>(null)
 // 文件查看器覆盖在当前聊天上，独立导航历史，不切换会话路由或重建消息列表。
 const history: ViewerTarget[] = []
+// 查看器异步挂载，编辑器的保存/丢弃确认由实际挂载的组件负责。
+let closeHandler: (() => Promise<void>) | null = null
 
 function sameTarget(a: ViewerTarget, b: ViewerTarget): boolean {
     if (a.type !== b.type) return false
@@ -105,6 +107,20 @@ const _viewerState = {
     back() {
         current.value = history.pop() ?? null
         dirty.value = null
+    },
+    /** 挂载中的查看器提供唯一的保存等待与丢弃确认入口。 */
+    registerCloseHandler(handler: () => Promise<void>) {
+        closeHandler = handler
+        return () => {
+            if (closeHandler === handler) closeHandler = null
+        }
+    },
+    /** 用户主动离开（包括重复点击当前会话），关闭整个查看器而非逐级返回。 */
+    async requestClose(): Promise<boolean> {
+        if (!current.value) return true
+        if (closeHandler) await closeHandler()
+        else this.close() // 异步组件尚未挂载，没有编辑器内容需要确认。
+        return current.value === null
     },
     close() {
         history.length = 0

@@ -3,14 +3,14 @@
  * Viewer 模式容器：替换聊天区显示文件内容或 diff。
  *
  * 头部：
- * - 返回（带 dirty 确认）
+ * - 返回上一文件 / 关闭全部（均带 dirty 确认）
  * - 面包屑（dirty 圆点提示）
  * - file 模式：Save 按钮（dirty 时高亮，readOnly 时禁用）+（按需）Preview
  * - diff 模式：unstaged/untracked 可编辑 → Save 按钮（dirty 高亮）；（按需）Preview
  *   （预览 after 新侧）；Split/Inline toggle
  *
  * 快捷键：
- * - Esc 关闭（带 dirty 确认）
+ * - Esc 逐级返回（带 dirty 确认）
  * - Ctrl/Cmd+S 保存（file 与可编辑 diff 均可：子组件 monaco command + viewer 级监听双路径处理）
  *
  * 路由：
@@ -27,6 +27,7 @@ import {
     ViewColumnsIcon,
     Bars3Icon,
     EllipsisVerticalIcon,
+    XMarkIcon,
 } from '@heroicons/vue/24/outline'
 import WorkspaceFileView from './WorkspaceFileView.vue'
 import WorkspaceDiffEditor from './WorkspaceDiffEditor.vue'
@@ -43,7 +44,8 @@ const props = defineProps<{
     panelVisible?: boolean
 }>()
 const viewer = useWorkspaceViewer()
-const { confirm } = useConfirm()
+const confirmation = useConfirm()
+const { confirm } = confirmation
 const { t } = useI18n()
 
 const rootRef = ref<HTMLDivElement | null>(null)
@@ -262,7 +264,8 @@ async function onEscape(e: KeyboardEvent) {
     // ⋮ 菜单打开时 Esc 只关菜单（分层关闭，同 ChatInput 下拉惯例）：ContextMenu 是
     // 文档级单例且先注册，菜单自己会关；这里必须让位，否则菜单后面的 viewer 也被
     // 连带关掉（dirty 时还会弹丢弃确认）。
-    if (ctxMenu.visible) return
+    // A native confirmation dialog owns Escape until the user resolves it.
+    if (ctxMenu.visible || confirmation.show) return
     const tag = (e.target as HTMLElement | null)?.tagName
     if (tag === 'INPUT' || tag === 'TEXTAREA') return
     e.preventDefault()
@@ -291,12 +294,15 @@ async function focusRoot() {
     rootRef.value?.focus()
 }
 
+const unregisterCloseHandler = viewer.registerCloseHandler(close)
+
 onMounted(() => {
     document.addEventListener('keydown', onEscape)
     document.addEventListener('keydown', onSaveShortcut)
     focusRoot()
 })
 onUnmounted(() => {
+    unregisterCloseHandler()
     document.removeEventListener('keydown', onEscape)
     document.removeEventListener('keydown', onSaveShortcut)
 })
@@ -392,6 +398,10 @@ watch(target, () => {
                     :aria-label="$t('workspace.menu.more')" :title="$t('workspace.menu.more')"
                     aria-haspopup="menu" @click="onMoreMenuClick">
                     <EllipsisVerticalIcon class="h-5 w-5" />
+                </button>
+                <button type="button" class="btn btn-ghost btn-sm btn-circle shrink-0"
+                    :aria-label="$t('common.close')" :title="$t('common.close')" @click="close()">
+                    <XMarkIcon class="h-5 w-5" />
                 </button>
             </template>
         </ViewHeader>

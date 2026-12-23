@@ -174,6 +174,47 @@ test('viewer back returns through files and restores preview, then chat', () => 
     assert.equal(v.current.value,null)
 })
 
+test('requestClose before async viewer mount clears the whole file history', async () => {
+    const v = useWorkspaceViewer()
+    v.openFile('a.md', true)
+    v.openFile('b.md', true)
+    assert.equal(await v.requestClose(), true)
+    assert.equal(v.current.value, null)
+    v.openFile('c.md')
+    v.back()
+    assert.equal(v.current.value, null)
+})
+
+test('requestClose delegates to the mounted editor guard; cancellation keeps navigation and dirty state', async () => {
+    const v = useWorkspaceViewer()
+    v.openFile('a.md', true)
+    v.openFile('b.md')
+    v.setDirty('b.md')
+    let allow = false
+    let called = 0
+    const unregister = v.registerCloseHandler(async () => {
+        called++
+        if (allow) v.close()
+    })
+    try {
+        assert.equal(await v.requestClose(), false)
+        assert.deepEqual(v.current.value, { type: 'file', path: 'b.md' })
+        assert.deepEqual(v.dirty.value, { path: 'b.md' })
+        v.back()
+        assert.deepEqual(v.current.value, { type: 'file', path: 'a.md', preview: true })
+        v.openFile('b.md')
+        allow = true
+        assert.equal(await v.requestClose(), true)
+        assert.equal(called, 2)
+        assert.equal(v.dirty.value, null)
+        v.openFile('new.md')
+        v.back()
+        assert.equal(v.current.value, null)
+    } finally {
+        unregister()
+    }
+})
+
 test('closing the viewer for a session change clears navigation history', () => {
     const v=useWorkspaceViewer()
     v.openFile('old.md',true)

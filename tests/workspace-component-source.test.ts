@@ -796,3 +796,19 @@ test('useConfirm: 单槽位移旧确认按「取消」结清（不 reject）', a
     c.ok()
     assert.equal(await second, true)
 })
+
+
+test('WorkspaceViewer: back navigates history while close and session clicks discard the entire viewer', () => {
+    const viewer = read('src/components/workspace/WorkspaceViewer.vue')
+    const sidebar = read('src/components/AppSidebar.vue')
+    assert.match(viewer, /@click="close\(true\)"/)
+    assert.match(viewer, /:aria-label="\$t\('common\.close'\)"[^>]*@click="close\(\)"/)
+    assert.match(viewer, /viewer\.registerCloseHandler\(close\)/)
+    assert.match(viewer, /if \(ctxMenu\.visible \|\| confirmation\.show\) return/)
+    assert.match(viewer, /onUnmounted\(\(\) => \{\s*unregisterCloseHandler\(\)/)
+    const select = sidebar.match(/const selectSession = async [\s\S]*?\n\}/)
+    assert.ok(select)
+    assert.match(select[0], /if \(!await useWorkspaceViewer\(\)\.requestClose\(\)\) return\s*router\.push/)
+    assert.doesNotMatch(select[0], /activeSessionKey|route\.params/)
+    assert.match(sidebar, /@click="selectSession\(session\.key\)"/)
+})
