@@ -53,6 +53,12 @@ test('Models/Prompts/WorkspaceBindDialog 弹窗按需挂载 v-if + open 属性 +
         'OAuthFlowPanel must render selectable options for select prompts (e.g. openai-codex / anthropic)')
     assert.match(oauthPanelSource, /handleSelectOption\(option\.id\)/,
         'OAuthFlowPanel must submit option.id when user picks a select option')
+    assert.match(oauthPanelSource, /copyAuthUrl = \(\) => copyText\('url', url\.value\)/)
+    assert.match(oauthPanelSource, /await writeClipboard\(text\)/)
+    assert.match(oauthPanelSource, /@click="copyAuthUrl"/)
+    assert.match(oauthPanelSource, /@click="openAuthUrl"/)
+    assert.match(oauthPanelSource, /v-if="copyUrlFailed"/)
+    assert.match(oauthPanelSource, /watch\(url, clearCopyFeedback\)/)
     assert.equal(detailSource.split("t('common.confirm'), { danger: true }").length - 1, 3,
         'ModelDetail destructive confirms must pass title and { danger: true }')
     assert.doesNotMatch(detailSource, /\balert\(/, 'ModelDetail must use toast instead of alert')

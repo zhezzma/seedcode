@@ -13,6 +13,7 @@ import {
     ExclamationCircleIcon,
 } from '@heroicons/vue/24/outline'
 import { openExternalLink } from '../../utils/external-link'
+import { writeClipboard } from '../../utils/clipboard'
 
 const props = defineProps<{
     active: boolean
@@ -39,7 +40,8 @@ const userInput = ref('')
 const error = ref('')
 const isSubmittingInput = ref(false)
 const submittingOptionId = ref('')
-const copiedCode = ref(false)
+const copiedKind = ref<'code' | 'url' | null>(null)
+const copyUrlFailed = ref(false)
 /** 已登录态默认展示状态卡片，仅在用户主动点「重新登录」时启动新会话，避免编辑 headers/compat 误开登录。 */
 const flowStarted = ref(false)
 
@@ -60,21 +62,35 @@ const parsedDeviceCode = computed(() => {
     }
 })
 
-const copyDeviceCode = async () => {
-    const code = parsedDeviceCode.value?.code
-    if (!code) return
+const clearCopyFeedback = () => {
+    if (copyTimer !== null) clearTimeout(copyTimer)
+    copyTimer = null
+    copiedKind.value = null
+    copyUrlFailed.value = false
+}
+
+const copyText = async (kind: 'code' | 'url', text: string) => {
+    if (!text) return
+    const seq = flowSeq
+    const isCurrent = () => seq === flowSeq &&
+        (kind === 'url' ? url.value === text : parsedDeviceCode.value?.code === text)
     try {
-        await navigator.clipboard.writeText(code)
-        copiedCode.value = true
-        if (copyTimer !== null) clearTimeout(copyTimer)
-        copyTimer = setTimeout(() => {
-            copiedCode.value = false
-            copyTimer = null
-        }, 2000)
+        await writeClipboard(text)
+        if (!isCurrent()) return
+        clearCopyFeedback()
+        copiedKind.value = kind
+        copyTimer = setTimeout(clearCopyFeedback, 2000)
     } catch {
-        // 无剪贴板权限时仍可通过 select-all 文本手动复制
+        if (isCurrent() && kind === 'url') {
+            clearCopyFeedback()
+            copyUrlFailed.value = true
+        }
     }
 }
+
+const copyDeviceCode = () => copyText('code', parsedDeviceCode.value?.code || '')
+const copyAuthUrl = () => copyText('url', url.value)
+watch(url, clearCopyFeedback)
 
 const stopPolling = () => {
     if (pollTimer !== null) {
@@ -110,7 +126,7 @@ const resetFlowState = () => {
     error.value = ''
     isSubmittingInput.value = false
     submittingOptionId.value = ''
-    copiedCode.value = false
+    clearCopyFeedback()
     flowStarted.value = false
 }
 
@@ -131,7 +147,7 @@ const startFlow = async () => {
     error.value = ''
     isSubmittingInput.value = false
     submittingOptionId.value = ''
-    copiedCode.value = false
+    clearCopyFeedback()
 
     try {
         const res = await startOAuth(props.providerId)
@@ -289,13 +305,7 @@ watch(
     { immediate: true },
 )
 
-onUnmounted(() => {
-    if (copyTimer !== null) {
-        clearTimeout(copyTimer)
-        copyTimer = null
-    }
-    resetFlowState()
-})
+onUnmounted(resetFlowState)
 </script>
 
 <template>
@@ -369,17 +379,17 @@ onUnmounted(() => {
                     v-if="parsedDeviceCode"
                     type="button"
                     class="btn btn-sm gap-1.5 shrink-0"
-                    :class="copiedCode ? 'btn-success btn-soft' : 'btn-ghost bg-base-200/70 hover:bg-base-200'"
+                    :class="copiedKind === 'code' ? 'btn-success btn-soft' : 'btn-ghost bg-base-200/70 hover:bg-base-200'"
                     @click="copyDeviceCode"
                 >
-                    <CheckIcon v-if="copiedCode" class="w-4 h-4" />
+                    <CheckIcon v-if="copiedKind === 'code'" class="w-4 h-4" />
                     <ClipboardDocumentIcon v-else class="w-4 h-4" />
-                    {{ copiedCode ? $t('common.copied') : $t('common.copy') }}
+                    {{ copiedKind === 'code' ? $t('common.copied') : $t('common.copy') }}
                 </button>
             </div>
 
-            <!-- Auth URL: 清爽单行引导 + 主操作按钮（无冗余嵌套框） -->
-            <div v-if="url && status !== 'completed'" class="flex flex-wrap items-center justify-between gap-3 pt-0.5">
+            <!-- Auth URL: 主操作打开浏览器，次操作复制当前登录链接；窄屏自然换行。 -->
+            <div v-if="url && (status === 'pending' || status === 'waiting_for_input')" class="flex flex-wrap items-center justify-between gap-3 pt-0.5">
                 <div class="min-w-0 flex-1">
                     <div class="flex items-center gap-2 text-sm font-medium text-base-content">
                         <span>{{ $t('provider.authStep1', 'Step 1: Authorize in Browser') }}</span>
@@ -389,10 +399,24 @@ onUnmounted(() => {
                         {{ $t('provider.authInstructions', 'Please complete the authorization in the opened browser window.') }}
                     </p>
                 </div>
-                <button type="button" class="btn btn-primary btn-sm gap-1.5 shrink-0" @click="openAuthUrl">
-                    {{ $t('provider.openBrowser', 'Open Browser') }}
-                    <ArrowTopRightOnSquareIcon class="w-4 h-4" />
-                </button>
+                <div class="flex flex-wrap items-center gap-2 shrink-0 max-w-full">
+                    <button type="button" class="btn btn-sm gap-1.5"
+                        :class="copiedKind === 'url' ? 'btn-success btn-soft' : 'bg-base-100 border-base-300 hover:bg-base-200'"
+                        @click="copyAuthUrl">
+                        <CheckIcon v-if="copiedKind === 'url'" class="w-4 h-4" />
+                        <ClipboardDocumentIcon v-else class="w-4 h-4" />
+                        <span aria-live="polite">{{ copiedKind === 'url' ? $t('common.copied') : $t('provider.copyLoginLink') }}</span>
+                    </button>
+                    <button type="button" class="btn btn-primary btn-sm gap-1.5" @click="openAuthUrl">
+                        {{ $t('provider.openBrowser', 'Open Browser') }}
+                        <ArrowTopRightOnSquareIcon class="w-4 h-4" />
+                    </button>
+                </div>
+                <div v-if="copyUrlFailed" class="w-full min-w-0 space-y-1.5">
+                    <p class="text-xs text-base-content/70" role="status">{{ $t('provider.copyLoginLinkFailed') }}</p>
+                    <input :value="url" readonly type="text" class="input input-sm input-bordered bg-base-100 w-full font-mono text-xs"
+                        :aria-label="$t('provider.copyLoginLink')" @focus="($event.target as HTMLInputElement).select()" />
+                </div>
             </div>
 
             <!-- 交互提示：select 卡片列表 / 文本与密钥输入（无嵌套紫框、无黑框 btn-outline） -->

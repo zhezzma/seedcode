@@ -314,6 +314,8 @@ export default {
         authStep1: '步骤 1：在浏览器中授权',
         authInstructions: '请在打开的浏览器窗口中完成授权。',
         openBrowser: '打开浏览器',
+        copyLoginLink: '复制登录链接',
+        copyLoginLinkFailed: '无法自动复制，请手动复制下方登录链接。',
         manualCodeHint: '请从浏览器地址栏复制重定向后的完整 URL\n或粘贴授权码到下方输入框',
         sessionExpired: '会话已过期，请重试',
         authSuccess: '登录成功！',

@@ -314,6 +314,8 @@ export default {
         authStep1: 'Step 1: Authorize in Browser',
         authInstructions: 'Please complete the authorization in the opened browser window.',
         openBrowser: 'Open Browser',
+        copyLoginLink: 'Copy Login Link',
+        copyLoginLinkFailed: 'Could not copy automatically. Copy the login link below.',
         manualCodeHint: 'Please paste the redirect URL from your browser address bar\nor the authorization code below',
         sessionExpired: 'Session expired, please try again',
         authSuccess: 'Login successful!',
