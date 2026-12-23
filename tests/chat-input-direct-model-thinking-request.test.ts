@@ -258,7 +258,7 @@ test('ChatInput model switch delegates to the direct setter instead of sending a
     )
     assert.match(
         handler,
-        /if \(isPendingMode\.value\) \{\s*pendingModel\.value = modelId\s*return\s*\}/,
+        /if \(isPendingMode\.value\) \{\s*pendingModel\.value = modelId\s*focusInput\(true\)\s*return\s*\}/,
         'new-session (/new) model selection must keep recording locally without any request',
     )
 })
@@ -283,7 +283,7 @@ test('ChatInput thinking switch delegates to the direct setter instead of sendin
     )
     assert.match(
         handler,
-        /if \(isPendingMode\.value\) \{\s*pendingThinkingLevel\.value = level\s*return\s*\}/,
+        /if \(isPendingMode\.value\) \{\s*pendingThinkingLevel\.value = level\s*focusInput\(true\)\s*return\s*\}/,
         'new-session (/new) thinking selection must keep recording locally without any request',
     )
 })

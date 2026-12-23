@@ -19,7 +19,7 @@ test('new-session model/thinking selection only records local pending state with
     )
     assert.ok(pendingModeMatch, 'ChatInput should derive pending mode from the new-session route')
 
-    const pendingModelGuard = /if \(isPendingMode\.value\) \{\s*pendingModel\.value = modelId\s*return\s*\}/.test(
+    const pendingModelGuard = /if \(isPendingMode\.value\) \{\s*pendingModel\.value = modelId\s*focusInput\(true\)\s*return\s*\}/.test(
         chatInputSource,
     )
     assert.ok(
@@ -28,7 +28,7 @@ test('new-session model/thinking selection only records local pending state with
     )
 
     const pendingThinkingGuard =
-        /if \(isPendingMode\.value\) \{\s*pendingThinkingLevel\.value = level\s*return\s*\}/.test(chatInputSource)
+        /if \(isPendingMode\.value\) \{\s*pendingThinkingLevel\.value = level\s*focusInput\(true\)\s*return\s*\}/.test(chatInputSource)
     assert.ok(
         pendingThinkingGuard,
         'thinking selection on a new session should only update pendingThinkingLevel and never call onSend',

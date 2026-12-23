@@ -127,7 +127,7 @@ test('ChatInput: 接入通用触发补全引擎', () => {
 test('useChatInput: 程序化修改输入时收起面板（点名关键路径，不计数）', () => {
     assert.match(composableSource, /if \(!val\) \{[\s\S]{0,80}closePathMention\(\)[\s\S]{0,40}closeTriggerCompletion\(\)/, 'inputText 清空兜底（两面板）')
     assert.match(composableSource, /const appendText[\s\S]{0,300}closePathMention\(\)/, 'appendText 收起')
-    const restoreDraftBlock = composableSource.match(/const restoreSessionDraft\s*=\s*\(\)\s*=>\s*\{[\s\S]{0,1000}?\n\}/)
+    const restoreDraftBlock = composableSource.match(/const restoreSessionDraft\s*=\s*\(\)\s*=>\s*\{[\s\S]*?^\}/m)
     assert.ok(restoreDraftBlock, '应存在 restoreSessionDraft 定义')
     assert.match(restoreDraftBlock[0], /closePathMention\(\)/, '会话切换恢复草稿时收起')
     // 历史浏览分支（下探/回草稿）各自收起

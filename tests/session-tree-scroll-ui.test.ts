@@ -10,8 +10,9 @@ const src = (...parts: string[]) => readFileSync(path.resolve(testDir, '../src',
 test('chat state keeps tree data but no client rewrite-from-here action', () => {
     const source = src('composables/useChatState.ts')
 
-    assert.match(source, /sessionLeafId: string \| null/)
-    assert.match(source, /preview\?: string/)
+    const types = src('types/chat.ts')
+    assert.match(types, /sessionLeafId: string \| null/)
+    assert.match(types, /preview\?: string/)
     assert.doesNotMatch(source, /rewriteFromHere/)
     assert.doesNotMatch(source, /rewrite-from-here/)
 })
