@@ -732,6 +732,8 @@ const handleInputFocus = () => {
 /** session key 解析回调（由外部设置，避免循环依赖） */
 let _sessionKeyResolver: (() => string) | null = null
 
+/** Current draft ownership, shared by actions that must not append after a route/gateway switch. */
+const getDraftKey = (): string => _sessionKeyResolver?.() || newSessionDraftKeyFor(useUiSettingsStore().activeGatewayId)
 /** 当前会话是否允许内置/扩展服务端斜杠命令（按 capabilities.builtinCommands 判定） */
 const sessionAllowsBuiltinCommands = (): boolean => {
     const key = _sessionKeyResolver?.()
@@ -1239,6 +1241,7 @@ const _chatInputState = {
     pushInputHistory,
     restoreSessionDraft,
     setSessionKeyResolver,
+    getDraftKey,
 }
 
 export function useChatInput() {

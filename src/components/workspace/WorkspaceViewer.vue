@@ -19,6 +19,9 @@
  */
 import { onMounted, onUnmounted, computed, ref, watch, nextTick, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
+import { useUiSettingsStore } from '../../stores/setting'
+import { resolveChatDraftKeyFromPath, useChatInput } from '../../composables/useChatInput'
 import {
     ArrowLeftIcon,
     DocumentCheckIcon,
@@ -28,6 +31,7 @@ import {
     Bars3Icon,
     EllipsisVerticalIcon,
     XMarkIcon,
+    ChatBubbleLeftEllipsisIcon,
 } from '@heroicons/vue/24/outline'
 import WorkspaceFileView from './WorkspaceFileView.vue'
 import WorkspaceDiffEditor from './WorkspaceDiffEditor.vue'
@@ -36,7 +40,8 @@ import { previewableExt } from '../../composables/workspace-api'
 import { useWorkspaceViewer } from '../../composables/useWorkspaceViewer'
 import { useConfirm } from '../../composables/useConfirm'
 import { useContextMenu } from '../../composables/useContextMenu'
-import { buildViewerMenuItems } from '../../composables/useViewerActions'
+import { appendViewerSelection, buildViewerMenuItems } from '../../composables/useViewerActions'
+import { useToast } from '../../composables/useToast'
 
 const props = defineProps<{
     agentId: string
@@ -189,7 +194,7 @@ async function confirmDiscardIfDirty(): Promise<boolean> {
     return true
 }
 
-async function close(back = false) {
+async function close(back = false, afterClose?: () => void): Promise<void> {
     // 保存进行中先等落地：此时 isDirty 仍为 true，直接弹「丢弃确认」的话，
     // 用户确认丢弃的却是已写盘的改动（保存续体照常完成）—— 语义矛盾。
     // 轮询等待即可（本地保存通常亚秒级）；上限 10s 防网络挂起永久卡住关闭。
@@ -208,6 +213,7 @@ async function close(back = false) {
     if (viewer.current.value !== startTarget) return
     if (back) viewer.back()
     else viewer.close()
+    afterClose?.()
 }
 
 async function onClickSave() {
@@ -242,6 +248,42 @@ function onMoreMenuClick(e: MouseEvent) {
     )
 }
 
+const selected = computed(() => target.value?.type === 'diff'
+    ? diffViewRef.value?.selection ?? null : fileViewRef.value?.selection ?? null)
+const selectionBusy = ref(false)
+const route = useRoute()
+const settings = useUiSettingsStore()
+const chatInput = useChatInput()
+let draftEpoch = 0
+// Synchronous scope epoch catches even a switch away and back while confirming unsaved edits.
+watch([() => route.path, () => props.agentId, () => chatInput.getDraftKey(),
+    () => settings.activeGatewayId, () => settings.apiBaseUrl, () => settings.token],
+    () => { draftEpoch += 1 }, { flush: 'sync' })
+async function onReferenceSelection() {
+    if (selectionBusy.value) return
+    const tgt = target.value
+    if (!tgt) return
+    const agentId = props.agentId
+    const draftKey = chatInput.getDraftKey()
+    const epoch = draftEpoch
+    if (resolveChatDraftKeyFromPath(route.path, settings.activeGatewayId) !== draftKey) {
+        useToast().error(t('workspace.menu.selectionExpired'))
+        return
+    }
+    const current = tgt.type === 'diff' ? diffViewRef.value?.getSelection() : fileViewRef.value?.getSelection()
+    if (!current) {
+        useToast().error(t('workspace.menu.selectionExpired'))
+        return
+    }
+    selectionBusy.value = true
+    try {
+        // Capture before closing: successful close unmounts the model. Cancellation changes neither draft nor selection.
+        await close(false, () => {
+            if (epoch !== draftEpoch || agentId !== props.agentId || draftKey !== chatInput.getDraftKey()
+                || !appendViewerSelection(agentId, tgt, current)) useToast().error(t('workspace.menu.selectionExpired'))
+        })
+    } finally { selectionBusy.value = false }
+}
 function onClickPreview() {
     // .html / .md / .svg 都可切换；子组件根据当前文件选渲染分支。
     if (previewKind.value === null) return
@@ -336,6 +378,13 @@ watch(target, () => {
                 </div>
             </template>
             <template #actions>
+                <button v-if="selected" type="button" class="btn btn-ghost btn-sm gap-1 shrink-0 text-primary"
+                    :disabled="selectionBusy" :title="$t('workspace.menu.referenceSelection')"
+                    :aria-label="$t('workspace.menu.referenceSelection')"
+                    @pointerdown.prevent @mousedown.prevent @click="onReferenceSelection">
+                    <ChatBubbleLeftEllipsisIcon class="h-4 w-4" />
+                    <span class="hidden md:inline text-xs">{{ $t('workspace.menu.referenceSelection') }}</span>
+                </button>
                 <!-- file 模式：Save + （按需）Preview；workspace 与 agent 两种 scope 共用 -->
                 <template v-if="isFileMode">
                     <button v-if="showPreviewButton" class="btn btn-sm gap-1"
@@ -382,7 +431,7 @@ watch(target, () => {
                         </span>
                     </button>
                     <button class="btn btn-ghost btn-sm gap-1"
-                        :title="diffSideBySide ? $t('workspace.diffInline') : $t('workspace.diffSplit')"
+                        :title="diffSideBySide ? $t('workspace.diffInline') : $t('workspace.diffSplitSelectOriginal')"
                         @click="onClickToggleSplit">
                         <ViewColumnsIcon v-if="!diffSideBySide" class="h-4 w-4" />
                         <Bars3Icon v-else class="h-4 w-4" />

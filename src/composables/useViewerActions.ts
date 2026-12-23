@@ -33,6 +33,7 @@ import {
 } from './useFileActions'
 import { repoJoin } from './useWorkspaceGit'
 import type { ViewerTarget } from './useWorkspaceViewer'
+import { formatSelectionReference, type ViewerSelection } from '../utils/viewer-selection'
 import { useAgentsState } from './useAgentsState'
 import {
     DocumentDuplicateIcon,
@@ -240,4 +241,19 @@ export function buildViewerMenuItems(args: ViewerMenuArgs): ContextMenuItem[] {
         },
         ...(canLocalOpen ? localOpenItems(absPath) : []),
     ]
+}
+
+/** Append evidence to the existing draft, never send a turn or re-read a historical diff as a live path. */
+export function appendViewerSelection(agentId: string, target: ViewerTarget, selection: ViewerSelection): boolean {
+    if (target.type === 'text') return false
+    const agent = useAgentsState().agentsList.find(a => a.id === agentId)
+    const path = target.type === 'diff'
+        ? buildAbsolutePath(agent?.workspaceDir ?? null, repoJoin(target.repo, target.file))
+        : target.type === 'absolute' ? target.path
+            : buildAbsolutePath((target.type === 'agent-file' ? agent?.agentDir : agent?.workspaceDir) ?? null, target.path)
+    const reference = formatSelectionReference(target, path, selection)
+    if (!reference) return false
+    useChatInput().appendText(reference)
+    useToast().success(tr('workspace.menu.selectionAdded'))
+    return true
 }

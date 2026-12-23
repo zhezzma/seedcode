@@ -38,6 +38,7 @@ import { notifyGitFileSaved } from '../../utils/gitSaveRefresh'
 import { languageFromPath, guessLanguageFromContent, resolveLanguageId } from './monaco-languages'
 import { loadMonacoSetup, type MonacoSetup } from './monaco-loader'
 import WorkspacePreviewPane from './WorkspacePreviewPane.vue'
+import { useViewerSelection } from '../../composables/useViewerSelection'
 
 const props = defineProps<{
     /** agentId：workspace/agent scope 需要（走 agent-scoped API）；absolute/text 不用（传空串）。 */
@@ -106,10 +107,22 @@ let editor: monaco.editor.IStandaloneCodeEditor | null = null
  *  b) 快速切回同一文件时旧响应覆盖新 objectURL。
  *  abort 同时省掉卸载后无意义的整段下载。 */
 let mediaAbort: AbortController | null = null
+let selectionDisposer: monaco.IDisposable | null = null
 let modelChangeDisposer: monaco.IDisposable | null = null
 let resizeObserver: ResizeObserver | null = null
 let loadSeq = 0
 let unmounted = false
+
+const selected = useViewerSelection()
+const previewRef = useTemplateRef<InstanceType<typeof WorkspacePreviewPane>>('previewRef')
+const canSelect = () => !unmounted && !isTextMode.value && !loading.value && !error.value && !isBinary.value && !mediaKind.value
+function onPreviewSelection(text: string) {
+    if (!canSelect() || !previewMode.value || !text) return selected.clear()
+    const snapshot = content.value
+    selected.set({ text, rendered: true, dirty: isDirty.value, truncated: isTruncated.value },
+        () => canSelect() && previewMode.value && content.value === snapshot && previewRef.value?.getSelectionText() === text)
+}
+watch([previewMode, isDirty], selected.clear)
 
 async function ensureEditor(seq: number): Promise<MonacoSetup | null> {
     if (editor && monacoSetup) return monacoSetup
@@ -126,6 +139,7 @@ async function ensureEditor(seq: number): Promise<MonacoSetup | null> {
             ...setup.MONACO_FILE_EDITOR_OPTIONS,
         })
         // Ctrl/Cmd+S → save。Monaco 默认会把 Ctrl+S 给 cmd palette 用，addCommand 直接覆盖。
+        selectionDisposer = selected.bind(editor, () => canSelect() && !previewMode.value, () => ({ dirty: isDirty.value, truncated: isTruncated.value }))
         editor.addCommand(setup.monaco.KeyMod.CtrlCmd | setup.monaco.KeyCode.KeyS, () => {
             save()
         })
@@ -134,6 +148,8 @@ async function ensureEditor(seq: number): Promise<MonacoSetup | null> {
 }
 
 function disposeEditor() {
+    selectionDisposer?.dispose()
+    selectionDisposer = null
     modelChangeDisposer?.dispose()
     modelChangeDisposer = null
     if (editor) {
@@ -183,6 +199,7 @@ function getContent(): string {
 /** text 只读预览模式：直接用 props.content 初始化 model，不 fetch、不 save、不 dirty。
  *  由 isTextMode 分支调用（工具结果预览 / 代码块全屏）。 */
 async function loadText() {
+    selected.clear()
     const seq = ++loadSeq
     loading.value = !editor || !monacoSetup
     const wasHidden = isBinary.value || mediaKind.value !== null || previewMode.value
@@ -238,6 +255,7 @@ async function loadText() {
 }
 
 async function loadFile(path: string) {
+    selected.clear()
     const seq = ++loadSeq
     if (!path) {
         loading.value = false
@@ -479,6 +497,8 @@ defineExpose({
     togglePreview,
     content,
     getContent,
+    selection: selected.selection,
+    getSelection: selected.get,
     save,
 })
 </script>
@@ -515,7 +535,8 @@ defineExpose({
             </div>
 
             <!-- HTML / SVG / Markdown 预览（统一沙箱策略见 WorkspacePreviewPane） -->
-            <WorkspacePreviewPane v-else-if="previewMode && previewKind"
+            <WorkspacePreviewPane v-else-if="previewMode && previewKind" ref="previewRef"
+                @selection-change="onPreviewSelection"
                 :kind="previewKind"
                 :content="content"
                 :title="path"

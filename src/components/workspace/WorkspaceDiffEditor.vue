@@ -35,6 +35,7 @@ import { notifyGitFileSaved } from '../../utils/gitSaveRefresh'
 import { languageFromPath } from './monaco-languages'
 import { loadMonacoSetup, type MonacoSetup } from './monaco-loader'
 import WorkspacePreviewPane from './WorkspacePreviewPane.vue'
+import { useViewerSelection } from '../../composables/useViewerSelection'
 
 const props = defineProps<{
     agentId: string
@@ -71,6 +72,7 @@ let diffEditor: monaco.editor.IStandaloneDiffEditor | null = null
 let originalModel: monaco.editor.ITextModel | null = null
 let modifiedModel: monaco.editor.ITextModel | null = null
 let modifiedDisposer: monaco.IDisposable | null = null
+const selectionDisposers: monaco.IDisposable[] = []
 let resizeObserver: ResizeObserver | null = null
 let loadSeq = 0
 let unmounted = false
@@ -80,6 +82,16 @@ const isSaving = ref(false)
 const isDirty = ref(false)
 /** 上一次 load / save 落地时的 modified model 版本号；O(1) 比对得 dirty。 */
 let baselineVersionId = 0
+
+const selected = useViewerSelection()
+const previewRef = useTemplateRef<InstanceType<typeof WorkspacePreviewPane>>('previewRef')
+const canSelect = () => !unmounted && !loading.value && !error.value && !!result.value && !result.value.binary
+function onPreviewSelection(text: string) {
+    if (!canSelect() || !previewMode.value || result.value?.after === null || !text) return selected.clear()
+    const snapshot = content.value
+    selected.set({ text, rendered: true, side: 'modified', dirty: isDirty.value, truncated: result.value?.truncated },
+        () => canSelect() && previewMode.value && content.value === snapshot && previewRef.value?.getSelectionText() === text)
+}
 
 /** 可编辑门控：仅 unstaged / untracked 的右侧是工作区文件（可写回）；
  *  staged / commit 的右侧分别是 index / commit 内容 → 保持只读（同 VSCode）。
@@ -111,6 +123,8 @@ async function ensureEditor(seq: number): Promise<MonacoSetup | null> {
             readOnly: !editable.value,
             originalEditable: false,
             renderSideBySide: sideBySide.value,
+            // Honor the explicit split toggle even on a narrow touch screen: original lines remain selectable.
+            useInlineViewWhenSpaceIsLimited: false,
             // diff 专属
             ignoreTrimWhitespace: false,
             renderOverviewRuler: true,
@@ -126,6 +140,7 @@ async function ensureEditor(seq: number): Promise<MonacoSetup | null> {
 }
 
 function disposeEditor() {
+    for (const disposable of selectionDisposers.splice(0)) disposable.dispose()
     modifiedDisposer?.dispose()
     modifiedDisposer = null
     if (diffEditor) {
@@ -139,6 +154,8 @@ function disposeEditor() {
 }
 
 async function load() {
+    selected.clear()
+    for (const disposable of selectionDisposers.splice(0)) disposable.dispose()
     const seq = ++loadSeq
     loading.value = true
     error.value = null
@@ -206,6 +223,12 @@ async function load() {
         // 必须在 setModel 替换完成后再释放旧 model，否则 Monaco DiffEditor 会报 TextModel got disposed
         prevOriginal?.dispose()
         prevModified?.dispose()
+        selectionDisposers.push(
+            selected.bind(diffEditor.getOriginalEditor(), () => canSelect() && !previewMode.value && result.value?.before !== null,
+                () => ({ dirty: false, truncated: result.value?.truncated, side: 'original' })),
+            selected.bind(diffEditor.getModifiedEditor(), () => canSelect() && !previewMode.value && result.value?.after !== null,
+                () => ({ dirty: isDirty.value, truncated: result.value?.truncated, side: 'modified' })),
+        )
         result.value = r
         content.value = r.after ?? ''
         // load 落地后按门控恢复可编辑（创建时是只读，fetch 期间输入不被打丢）
@@ -242,6 +265,7 @@ function isCurrent(snapshot: {
 }
 
 function toggleSideBySide() {
+    selected.clear()
     sideBySide.value = !sideBySide.value
     try { localStorage.setItem(RENDER_SIDE_BY_SIDE_KEY, sideBySide.value ? '1' : '0') } catch { /* ignore */ }
     diffEditor?.updateOptions({ renderSideBySide: sideBySide.value })
@@ -252,6 +276,7 @@ function toggleSideBySide() {
  *  预览 after（新）侧：unstaged/untracked 是工作区文件（含未保存编辑，同 file 模式
  *  预览跟 dirty buffer 的语义）；staged/commit 是 index/commit 版本。 */
 const previewMode = ref(false)
+watch([previewMode, isDirty], selected.clear)
 /** modified 侧实时内容（onDidChangeContent 同步），预览渲染用。 */
 const content = ref('')
 // 预览切换：父组件 Preview 按钮调用；file 是 repo 相对路径，扩展名命中即可预览。
@@ -406,6 +431,8 @@ defineExpose({
     /** modified 侧内容（load/save/preview 时同步）；实时全文请优先调 getContent() */
     content,
     getContent,
+    selection: selected.selection,
+    getSelection: selected.get,
     isDirty,
     isSaving,
     save,
@@ -427,7 +454,8 @@ defineExpose({
 
         <div class="relative flex-1 min-h-0">
             <!-- 预览（after 侧实时内容，可编辑 diff 含未保存编辑）：复用共享 WorkspacePreviewPane -->
-            <WorkspacePreviewPane v-if="previewMode && previewKind"
+            <WorkspacePreviewPane v-if="previewMode && previewKind" ref="previewRef"
+                @selection-change="onPreviewSelection"
                 :kind="previewKind"
                 :content="content"
                 :title="file"
