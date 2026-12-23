@@ -146,3 +146,40 @@ test('setDirty(null) 是明确重置', () => {
     v.setDirty(null)
     assert.equal(v.dirty.value, null)
 })
+
+test('文档链接复用各种 scope 的文件查看器并请求初始预览', () => {
+    const v = useWorkspaceViewer()
+    v.openAgentFile('skills/level-design/references/town-scene-production.md', true)
+    assert.deepEqual(v.current.value, { type: 'agent-file', path: 'skills/level-design/references/town-scene-production.md', preview: true })
+    v.openFile('docs/index.html', true)
+    assert.deepEqual(v.current.value, { type: 'file', path: 'docs/index.html', preview: true })
+    v.openAbsolute('D:/images/a.png', true)
+    assert.deepEqual(v.current.value, { type: 'absolute', path: 'D:/images/a.png', preview: true })
+    v.openFile('code.ts')
+    assert.deepEqual(v.current.value, { type: 'file', path: 'code.ts' })
+})
+
+test('viewer back returns through files and restores preview, then chat', () => {
+    const v=useWorkspaceViewer()
+    v.openFile('docs/a.md')
+    v.setPreviewMode(true)
+    v.openFile('docs/b.md',true)
+    v.openAgentFile('skills/c.html',true)
+    v.openAgentFile('skills/c.html',true) // 同一目标不重复压栈
+    v.back()
+    assert.deepEqual(v.current.value,{type:'file',path:'docs/b.md',preview:true})
+    v.back()
+    assert.deepEqual(v.current.value,{type:'file',path:'docs/a.md',preview:true})
+    v.back()
+    assert.equal(v.current.value,null)
+})
+
+test('closing the viewer for a session change clears navigation history', () => {
+    const v=useWorkspaceViewer()
+    v.openFile('old.md',true)
+    v.openFile('old-child.md',true)
+    v.close()
+    v.openFile('new-session.md',true)
+    v.back()
+    assert.equal(v.current.value,null)
+})

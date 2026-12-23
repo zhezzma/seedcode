@@ -430,7 +430,8 @@ defineExpose({
             <WorkspacePreviewPane v-if="previewMode && previewKind"
                 :kind="previewKind"
                 :content="content"
-                :title="file" />
+                :title="file"
+                :file-source="{ path: repo === '.' ? file : repo + '/' + file, scope: 'workspace', agentId }" />
 
             <!-- 预览时用 hidden（display:none）+ 退出时显式 layout 补偿（见 previewMode watch）：
                  monaco 内部大量元素显式设置 visibility:visible，会击穿父容器的 visibility:hidden

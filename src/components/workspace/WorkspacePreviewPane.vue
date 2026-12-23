@@ -9,11 +9,13 @@
  */
 import { computed } from 'vue'
 import MarkdownRenderer from '../chat/MarkdownRenderer.vue'
+import type { MarkdownFileSource } from '../../utils/markdown-file-path'
 
 const props = defineProps<{
     kind: 'html' | 'md' | 'svg'
     content: string
     title: string
+    fileSource?: MarkdownFileSource
 }>()
 
 const svgSrcDoc = computed(() => {
@@ -38,6 +40,6 @@ const svgSrcDoc = computed(() => {
 
     <div v-else-if="kind === 'md'"
         class="absolute inset-0 overflow-auto bg-base-100 p-6">
-        <MarkdownRenderer :content="content" />
+        <MarkdownRenderer :content="content" :file-source="fileSource" />
     </div>
 </template>

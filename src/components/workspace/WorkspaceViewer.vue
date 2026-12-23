@@ -62,6 +62,7 @@ const fileViewProps = computed(() => {
             agentId: props.agentId,
             path: tgt.path,
             scope: 'workspace' as const,
+            initialPreview: tgt.preview,
             content: undefined,
             language: undefined,
             readonly: false,
@@ -72,6 +73,7 @@ const fileViewProps = computed(() => {
             agentId: props.agentId,
             path: tgt.path,
             scope: 'agent' as const,
+            initialPreview: tgt.preview,
             content: undefined,
             language: undefined,
             readonly: false,
@@ -84,6 +86,7 @@ const fileViewProps = computed(() => {
             agentId: '',
             path: tgt.path,
             scope: 'absolute' as const,
+            initialPreview: tgt.preview,
             content: undefined,
             language: undefined,
             readonly: false,
@@ -184,7 +187,7 @@ async function confirmDiscardIfDirty(): Promise<boolean> {
     return true
 }
 
-async function close() {
+async function close(back = false) {
     // 保存进行中先等落地：此时 isDirty 仍为 true，直接弹「丢弃确认」的话，
     // 用户确认丢弃的却是已写盘的改动（保存续体照常完成）—— 语义矛盾。
     // 轮询等待即可（本地保存通常亚秒级）；上限 10s 防网络挂起永久卡住关闭。
@@ -200,7 +203,9 @@ async function close() {
     }
     if (viewer.current.value !== startTarget) return
     if (!await confirmDiscardIfDirty()) return
-    viewer.close()
+    if (viewer.current.value !== startTarget) return
+    if (back) viewer.back()
+    else viewer.close()
 }
 
 async function onClickSave() {
@@ -261,7 +266,7 @@ async function onEscape(e: KeyboardEvent) {
     const tag = (e.target as HTMLElement | null)?.tagName
     if (tag === 'INPUT' || tag === 'TEXTAREA') return
     e.preventDefault()
-    await close()
+    await close(true)
 }
 
 /** 全局 Ctrl/Cmd+S：monaco 的 addCommand 仅在 editor 获焦时生效，
@@ -309,7 +314,7 @@ watch(target, () => {
              桌面端自带 drag region（拖动/双击最大化），规格与全局顶栏统一 -->
         <ViewHeader :wc-pad="!panelVisible">
             <template #left>
-                <button class="btn btn-ghost btn-sm btn-circle" :title="$t('common.back')" @click="close()">
+                <button class="btn btn-ghost btn-sm btn-circle" :title="$t('common.back')" @click="close(true)">
                     <ArrowLeftIcon class="h-5 w-5" />
                 </button>
             </template>

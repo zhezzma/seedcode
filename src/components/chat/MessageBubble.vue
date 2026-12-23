@@ -21,6 +21,7 @@ import { useUiSettingsStore } from '../../stores/setting'
 import { useMediaPreview } from '../../composables/useMediaPreview'
 import { useI18n } from 'vue-i18n'
 import MarkdownRenderer from './MarkdownRenderer.vue'
+import { sessionMarkdownSource } from '../../utils/markdown-file-path'
 import ToolInvocationHost from './ToolInvocationHost.vue'
 import ThinkingBlock from './ThinkingBlock.vue'
 import { A2UIRenderer } from '../a2ui'
@@ -79,6 +80,12 @@ const uiSettings = useUiSettingsStore()
 // chat-bubble 是 daisyUI 的亮色风格气泡，深色模式下不加，避免灰阶大卡片观感
 const hiddenAssistantBubbleBg = computed(() => uiSettings.isDark || isNarrowViewport.value || isMobileUA)
 const chatState = useChatState()
+const markdownSource = computed(() => {
+    // 回放轨迹可能属于另一个 agent，不借用主会话的工作目录。
+    const session = chatState.currentSession
+    if (props.readonly || !session || !getSessionCapabilities(session).workspace) return undefined
+    return sessionMarkdownSource(session.agentId || chatState.agentsSelectedId, session.cwd, chatState.currentAgent?.workspaceDir)
+})
 const { currentReadingMsgId } = useTTS()
 
 // A2UI action handling
@@ -352,7 +359,7 @@ const extBlockViewMap = computed(() => {
                 <div :class="{ 'invisible h-0 overflow-hidden': isEditing }">
                     <!-- Text blocks first -->
                     <template v-for="(block, bIndex) in userParsedBlocks" :key="'text-' + bIndex">
-                        <MarkdownRenderer v-if="block.type === 'text'" :content="block.text || ''" />
+                        <MarkdownRenderer v-if="block.type === 'text'" :content="block.text || ''" :file-source="markdownSource" />
 
                         <!-- A2UI Action Block（用户对交互面板的操作记录） -->
                         <div v-else-if="block.type === 'a2ui-action'" class="my-1 min-w-[240px] max-w-sm">
@@ -524,7 +531,7 @@ const extBlockViewMap = computed(() => {
                 <div v-if="isLoading && (!message.blocks.length || (message.blocks.length === 1 && message.blocks[0].type === 'text' && !message.blocks[0].text))"
                     class="loading loading-dots loading-sm opacity-50 "></div>
                 <template v-else v-for="(block, bIndex) in assistantParsedBlocks" :key="assistantBlockKeys[bIndex]">
-                    <MarkdownRenderer v-if="block.type === 'text'" :content="block.text || ``" :streaming="block.streaming === true" />
+                    <MarkdownRenderer v-if="block.type === 'text'" :content="block.text || ``" :streaming="block.streaming === true" :file-source="markdownSource" />
                     <ToolInvocationHost v-else-if="block.type === 'tool'" :toolName="block.toolName || 'Unknown Tool'"
                         :args="block.toolArgs || {}" :result="block.toolResult" :state="block.toolState"
                         :errorMessage="block.toolError" :details="block.toolDetails" />
@@ -588,7 +595,7 @@ const extBlockViewMap = computed(() => {
                     <ThinkingBlock v-else-if="block.type === 'thinking'"
                         :text="block.text || ''"
                         :streaming="block.streaming === true"
-                        :active="block.active === true" />
+                        :active="block.active === true" :file-source="markdownSource" />
                     <!-- 瞬态压缩行（伪消息唯一块）：compaction_start → end 窗口内存在，
                          随窗口消失零痕迹 -->
                     <div v-else-if="block.type === 'compacting'" class="flex items-center gap-2 text-sm opacity-70 select-none py-1">

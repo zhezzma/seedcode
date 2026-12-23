@@ -10,13 +10,33 @@ import { computed, ref } from 'vue'
 import { isBinaryExt, type DiffMode } from './workspace-api.ts'
 
 export type ViewerTarget =
-    | { type: 'file'; path: string }
-    | { type: 'agent-file'; path: string }
-    | { type: 'absolute'; path: string }
+    | { type: 'file'; path: string; preview?: boolean }
+    | { type: 'agent-file'; path: string; preview?: boolean }
+    | { type: 'absolute'; path: string; preview?: boolean }
     | { type: 'text'; content: string; title?: string; language?: string }
     | { type: 'diff'; repo: string; mode: DiffMode; file: string; ref?: string }
 
 const current = ref<ViewerTarget | null>(null)
+// 文件查看器覆盖在当前聊天上，独立导航历史，不切换会话路由或重建消息列表。
+const history: ViewerTarget[] = []
+
+function sameTarget(a: ViewerTarget, b: ViewerTarget): boolean {
+    if (a.type !== b.type) return false
+    if ('path' in a && 'path' in b) return a.path === b.path
+    if (a.type === 'diff' && b.type === 'diff') return a.repo === b.repo && a.file === b.file && a.mode === b.mode && a.ref === b.ref
+    if (a.type === 'text' && b.type === 'text') return a.content === b.content && a.title === b.title && a.language === b.language
+    return false
+}
+
+function navigate(target: ViewerTarget) {
+    const previous = current.value
+    if (previous && sameTarget(previous, target)) return
+    if (previous) {
+        history.push({ ...previous })
+        if (history.length > 50) history.shift()
+    }
+    current.value = target
+}
 
 /**
  * 全局 dirty 状态：WorkspaceFileView 在自己内容与 baseline 不一致时写入路径，清净时写 null。
@@ -29,26 +49,26 @@ const _viewerState = {
     current,
     isActive: computed(() => current.value !== null),
     dirty,
-    openFile(path: string) {
-        current.value = { type: 'file', path }
+    openFile(path: string, preview = false) {
+        navigate(preview ? { type: 'file', path, preview } : { type: 'file', path })
     },
     /** 打开 agent 配置目录下的文件（agent-tree 点击）。 */
-    openAgentFile(path: string) {
-        current.value = { type: 'agent-file', path }
+    openAgentFile(path: string, preview = false) {
+        navigate(preview ? { type: 'agent-file', path, preview } : { type: 'agent-file', path })
     },
     /** 打开任意绝对路径文件（工具调用返回的真实文件系统路径，或 /assets/ 开头的
      *  公开静态端点 URL）。与 openFile 的 workspace 相对路径不同：文本文件走
      *  /api/files/open（无 resolveSafe 越界保护），图片由 fetchRawFile 按前缀分流。 */
-    openAbsolute(path: string) {
-        current.value = { type: 'absolute', path }
+    openAbsolute(path: string, preview = false) {
+        navigate(preview ? { type: 'absolute', path, preview } : { type: 'absolute', path })
     },
     /** 打开纯文本预览（工具结果 / 代码块全屏），只读展示，不落盘。
      *  language 可选：代码块全屏时传 markdown fence 的语言标签，让 monaco 按语言高亮
      *  （工具结果预览通常不传，回退到内容猜）。 */
     openText(content: string, title?: string, language?: string) {
-        current.value = language !== undefined
+        navigate(language !== undefined
             ? { type: 'text', content, title, language }
-            : { type: 'text', content, title }
+            : { type: 'text', content, title })
     },
     /** 打开 git diff 视图。所有 diff 入口（交付物面板 / git 面板 / 工具卡路径 /
      *  批量动作重开）都经此分流：
@@ -67,13 +87,27 @@ const _viewerState = {
             this.openFile(args.repo === '.' ? args.file : `${args.repo}/${args.file}`)
             return
         }
-        current.value = { type: 'diff', repo: args.repo, mode: args.mode, file: args.file, ref: args.ref }
+        navigate({ type: 'diff', repo: args.repo, mode: args.mode, file: args.file, ref: args.ref })
     },
     /** WorkspaceFileView 专用：跟随自身 isDirty + path 同步。 */
     setDirty(path: string | null) {
         dirty.value = path ? { path } : null
     },
+    /** 记录用户手动切换的预览模式，以便返回时恢复。 */
+    setPreviewMode(preview: boolean) {
+        const target = current.value
+        if (target && 'path' in target) {
+            if (preview) target.preview = true
+            else delete target.preview
+        }
+    },
+    /** 返回上一文件；首个文件返回原会话，不动其滚动状态。 */
+    back() {
+        current.value = history.pop() ?? null
+        dirty.value = null
+    },
     close() {
+        history.length = 0
         // 关闭仅清状态，不刷 git status：单纯查看（含 diff / agent-file）不会改磁盘，
         // 重拉是纯浪费。真正会改磁盘的入口（WorkspaceFileView.save）自己负责通知 git store。
         current.value = null

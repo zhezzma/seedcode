@@ -1,4 +1,5 @@
 import { isServerSideAbsolutePath } from './tool-file-paths.ts'
+import { isMarkdownFileReference, type MarkdownFileSource } from './markdown-file-path.ts'
 
 // AI 偶发把服务端相对路径 /assets/... 补全成绝对 URL，且补上的 origin 是幻觉：
 //  - https://assets/...           host 连同 /assets 前缀被吞成 assets
@@ -52,19 +53,29 @@ function decodeUriLoose(value: string): string {
 const TRANSPARENT_PIXEL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'
 
 /** Apply the shared media URL policy to image sources and links emitted by MarkdownIt. */
-export function resolveMarkdownResourceUrls(html: string, apiBaseUrl: string): string {
-  if (!apiBaseUrl.trim() || (!html.includes('<img') && !html.includes('<a'))) return html
+export function resolveMarkdownResourceUrls(html: string, apiBaseUrl: string, source?: MarkdownFileSource): string {
+  if ((!apiBaseUrl.trim() && !source) || (!html.includes('<img') && !html.includes('<a'))) return html
 
   return html.replace(/<(img|a)\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi, (tag: string, tagName: string) => {
     const resourceAttribute = tagName.toLowerCase() === 'img' ? 'src' : 'href'
 
-    return tag.replace(
+    let isLocalLink = false
+    const resolvedTag = tag.replace(
       /(\s+)([^\s=/>]+)(\s*=\s*)(?:"([^"]*)"|'([^']*)')/g,
       (attribute: string, whitespace: string, name: string, equals: string, doubleValue?: string, singleValue?: string) => {
         if (name.toLowerCase() !== resourceAttribute) return attribute
 
         const quote = doubleValue === undefined ? "'" : '"'
         const url = doubleValue ?? singleValue ?? ''
+
+        // 文件预览具备源文件上下文：保留原始引用，DOM 点击/图片加载时按当前 scope 解析。
+        if (source && isMarkdownFileReference(url)) {
+          if (resourceAttribute === 'href') {
+            isLocalLink = true
+            return whitespace + 'href' + equals + '"#" data-markdown-file-link=' + quote + url + quote
+          }
+          return whitespace + 'src' + equals + '"' + TRANSPARENT_PIXEL + '" data-markdown-file-src=' + quote + url + quote
+        }
 
         // 磁盘绝对路径（盘符/UNC/Unix 根，markdown-it 百分号编码后形态）：webview
         // 无法直接渲染（盘符被当协议、根路径被拼 apiBaseUrl 后 404）——src 换透明
@@ -84,5 +95,11 @@ export function resolveMarkdownResourceUrls(html: string, apiBaseUrl: string): s
         return `${whitespace}${name}${equals}${quote}${resolveMediaUrl(url, apiBaseUrl) ?? ''}${quote}`
       },
     )
+    // 本地链接不触发 WebView 新窗口；保留普通外链的 target。
+    return isLocalLink ? resolvedTag.replace(
+      /(\s+)([^\s=/>]+)(\s*=\s*)(?:"([^"]*)"|'([^']*)')/g,
+      (attribute, whitespace, name, equals) => name.toLowerCase() === 'target'
+        ? whitespace + name + equals + '"_self"' : attribute,
+    ) : resolvedTag
   })
 }

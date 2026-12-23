@@ -15,7 +15,7 @@
  * - Markdown 预览（previewMode）复用 chat 的 MarkdownRenderer，与其共享同一个
  *   agent-output 信任边界：markdown-it 默认 html=false 转义裸 HTML / 禁 javascript: scheme，
  *   但 mermaid securityLevel:'loose'、v-html 渲染到主文档是已知风险点（跟 chat 等价）；
- *   相对路径图片不支持（显示破图）
+ *   文件预览携带源路径和 scope，使本地链接/图片按真实文件目录解析。
  *
  * defineExpose 给父组件用：
  *   isDirty / isSaving / isBinary / isTruncated / isReadOnly / mediaKind
@@ -50,6 +50,8 @@ const props = defineProps<{
     /** 默认 workspace；走 /file。agent 走 /agent-file，对应 paths.agentDir(id) 下的配置文件。
      *  absolute 走 /api/files/open，任意绝对路径（工具调用返回的真实文件系统路径）。 */
     scope?: 'workspace' | 'agent' | 'absolute'
+    /** 通过文档链接打开时，直接展示可预览格式。 */
+    initialPreview?: boolean
     /** 强制只读（text 预览模式传 true）。默认 false，文件模式可编辑。 */
     readonly?: boolean
     /** text 模式的语言标签（markdown fence 的 info string，如 'python'）。
@@ -323,6 +325,7 @@ async function loadFile(path: string) {
         baselineVersionId = model.getAlternativeVersionId()
         isDirty.value = false
         content.value = data.content
+        previewMode.value = Boolean(props.initialPreview && !data.truncated && previewableExt(path))
         attachModelChangeListener()
         // truncated 文件强制只读，正常文件可编辑
         editor.updateOptions({ readOnly: isReadOnly.value })
@@ -395,6 +398,7 @@ function togglePreview() {
         content.value = editor.getValue()
     }
     previewMode.value = next
+    viewer.setPreviewMode(next)
 }
 
 // 容器尺寸变化时（splitter 拖动 / 父级 flex 变化）通知 monaco 重排
@@ -514,7 +518,8 @@ defineExpose({
             <WorkspacePreviewPane v-else-if="previewMode && previewKind"
                 :kind="previewKind"
                 :content="content"
-                :title="path" />
+                :title="path"
+                :file-source="{ path, scope, agentId }" />
 
             <!-- 编辑器：默认容器；媒体 / previewMode 时隐藏，不卸载以避免重创建成本 -->
             <div ref="containerRef" class="h-full w-full"

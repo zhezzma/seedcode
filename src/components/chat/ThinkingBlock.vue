@@ -2,6 +2,7 @@
 import { ref, watch, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import MarkdownRenderer from './MarkdownRenderer.vue'
+import type { MarkdownFileSource } from '../../utils/markdown-file-path'
 
 /**
  * 思考过程（thinking）折叠块。
@@ -22,6 +23,7 @@ import MarkdownRenderer from './MarkdownRenderer.vue'
  */
 const props = defineProps<{
     text: string
+    fileSource?: MarkdownFileSource
     /** 该思考块是否仍处于流式增长中（渲染策略：纯文本直播） */
     streaming?: boolean
     /** 该思考块是否正在思考中（最近 delta 落在它上）→ 标题三点动画亮；
@@ -132,7 +134,7 @@ watch(() => props.text, () => {
             </div>
             <!-- 已定格：markdown 一次性渲染，之后内容不变 -->
             <div v-else class="opacity-80 text-sm  pt-2 ">
-                <MarkdownRenderer :content="text" />
+                <MarkdownRenderer :content="text" :file-source="fileSource" />
             </div>
         </div>
     </div>

@@ -115,6 +115,10 @@ import { useI18n } from 'vue-i18n'
 import '../../style/code-title.css'
 import md from '../../composables/markdown'
 import { resolveMarkdownResourceUrls } from '../../utils/media-url'
+import { resolveMarkdownFilePath, type MarkdownFileSource, type MarkdownFileTarget } from '../../utils/markdown-file-path'
+import { useToast } from '../../composables/useToast'
+import { useWorkspaceViewer } from '../../composables/useWorkspaceViewer'
+import { useConfirm } from '../../composables/useConfirm'
 import { useUiSettingsStore } from '../../stores/setting'
 import { fetchRawFile, mediaKindFromPath } from '../../composables/workspace-api'
 import { getImageDimensionKey, reservedImageStyle, recordImageElementDimensions } from '../../utils/imageDimensions'
@@ -130,7 +134,12 @@ import {
 const props = defineProps<{
     content: string
     streaming?: boolean
+    /** 文件预览使用源文档；主会话使用服务端 cwd 或 agent 工作区根。 */
+    fileSource?: MarkdownFileSource
 }>()
+const viewer = useWorkspaceViewer()
+const { confirm } = useConfirm()
+const toast = useToast()
 
 const settings = useUiSettingsStore()
 const { t, locale } = useI18n()
@@ -385,7 +394,7 @@ let pendingDetachedMedia: DetachedMedia[] | null = null
 let pendingCarouselState: Map<string, number> | null = null
 
 const setRenderedHtml = async (html: string, seq: number, force = false) => {
-    const resolved = resolveMarkdownResourceUrls(html, settings.apiBaseUrl)
+    const resolved = resolveMarkdownResourceUrls(html, settings.apiBaseUrl, props.fileSource)
     // v-html 值未变化且无在途暂存时直接早退：Vue 不会重绘 DOM，若贸然先摘除
     // 播放器 wrapper，后续 enhanceRenderedMedia 找不到 <a> 可升级，播放器凭空消失
     if (!force && resolved === renderedHtml.value && pendingDetachedMedia === null && pendingCarouselState === null) {
@@ -425,7 +434,7 @@ const setRenderedHtml = async (html: string, seq: number, force = false) => {
         enhanceRenderedCarousels(contentElement.value, savedCarouselState, getCarouselLabels())
     }
     // 绝对路径图片拉字节替换（异步不阻塞渲染；占位 1x1 先行，拉到后替换）
-    if (resolved.includes('data-absolute-src')) {
+    if (resolved.includes('data-absolute-src') || resolved.includes('data-markdown-file-src')) {
         void hydrateAbsoluteImages()
     }
 }
@@ -452,35 +461,37 @@ const resetAbsoluteImages = () => {
     }
 }
 
-const loadAbsoluteImage = (diskPath: string, fetchAbort: AbortController): Promise<string> => {
-    const existing = absoluteImageInflight.get(diskPath)
+const loadAbsoluteImage = (diskPath: string, fetchAbort: AbortController, source?: MarkdownFileSource, target?: MarkdownFileTarget): Promise<string> => {
+    const key = target && source ? JSON.stringify([target.scope, source.agentId, target.path]) : diskPath
+    const existing = absoluteImageInflight.get(key)
     if (existing) return existing
     const baseAtRequest = settings.apiBaseUrl
     const task = (async () => {
         // 预览大小硬顶与 ToolInvocation / WorkspaceFileView 媒体分支一致；
         // 超限/不存在抛错 → catch → 静默移除
-        const blob = await fetchRawFile('', diskPath, 'absolute', fetchAbort.signal, {
-            maxBytes: 64 * 1024 * 1024,
-        })
+        const options = { maxBytes: 64 * 1024 * 1024 }
+        const blob = target && source
+            ? await fetchRawFile(source.agentId, target.path, target.scope, fetchAbort.signal, options)
+            : await fetchRawFile('', diskPath, 'absolute', fetchAbort.signal, options)
         if (fetchAbort.signal.aborted || settings.apiBaseUrl !== baseAtRequest) {
             throw new DOMException('Aborted', 'AbortError')
         }
         const url = URL.createObjectURL(blob)
-        setCachedAbsoluteImageUrl(diskPath, url)
+        setCachedAbsoluteImageUrl(key, url)
         return url
     })().finally(() => {
-        if (absoluteImageInflight.get(diskPath) === task) {
-            absoluteImageInflight.delete(diskPath)
+        if (absoluteImageInflight.get(key) === task) {
+            absoluteImageInflight.delete(key)
         }
     })
-    absoluteImageInflight.set(diskPath, task)
+    absoluteImageInflight.set(key, task)
     return task
 }
 
 const hydrateAbsoluteImages = async () => {
     const container = contentElement.value
     if (!container) return
-    const targets = Array.from(container.querySelectorAll<HTMLImageElement>('img[data-absolute-src]'))
+    const targets = Array.from(container.querySelectorAll<HTMLImageElement>('img[data-absolute-src], img[data-markdown-file-src]'))
     if (targets.length === 0) return
     if (absoluteImageCacheBaseUrl !== settings.apiBaseUrl) {
         abortSharedAbsoluteImageFetches()
@@ -496,11 +507,20 @@ const hydrateAbsoluteImages = async () => {
         // 属性值已由 resolveMarkdownResourceUrls 剥百分号编码（浏览器解析时还原
         // 实体），此处拿到的就是 raw 端点直接可查的磁盘路径
         const diskPath = image.getAttribute('data-absolute-src')
-        if (!diskPath) return
-        let url = getCachedAbsoluteImageUrl(diskPath)
+        const relative = image.getAttribute('data-markdown-file-src')
+        const source = props.fileSource
+        const target = relative && source ? resolveMarkdownFilePath(relative, source) : null
+        const path = target?.path ?? diskPath
+        if (!path) {
+            image.closest('.markdown-image-preview')?.remove()
+            return
+        }
+        const key = target && source ? JSON.stringify([target.scope, source.agentId, path]) : path
+        if (target) image.setAttribute('data-markdown-image-key', key)
+        let url = getCachedAbsoluteImageUrl(key)
         if (!url) {
             try {
-                url = await loadAbsoluteImage(diskPath, fetchAbort)
+                url = await loadAbsoluteImage(diskPath ?? '', fetchAbort, source, target ?? undefined)
                 if (abort.signal.aborted || fetchAbort.signal.aborted) return
             } catch {
                 // 中止≠拉取失败：实例卸载或切换 apiBaseUrl 中止在途请求时退出不动 DOM，
@@ -527,6 +547,17 @@ const hydrateAbsoluteImages = async () => {
             syncDimensions()
         }
     }))
+}
+
+/** 统一文档/聊天的本地文件点击，保护未保存编辑及异步确认后的会话切换。 */
+async function openLinkedFile(file: MarkdownFileTarget) {
+    const start = viewer.current.value
+    const seq = renderSeq
+    if (viewer.dirty.value && !await confirm(t('workspace.unsavedChanges'), t('common.confirm'))) return
+    if (viewer.current.value !== start || renderSeq !== seq) return
+    if (file.scope === 'agent') viewer.openAgentFile(file.path, true)
+    else if (file.scope === 'workspace') viewer.openFile(file.path, true)
+    else viewer.openAbsolute(file.path, true)
 }
 
 const handleContentClick = (event: MouseEvent) => {
@@ -556,6 +587,17 @@ const handleContentClick = (event: MouseEvent) => {
         return
     }
 
+    const fileLink = target.closest('a[data-markdown-file-link]')
+    if (fileLink && props.fileSource) {
+        event.preventDefault()
+        event.stopPropagation()
+        const href = fileLink.getAttribute('data-markdown-file-link') || ''
+        const file = resolveMarkdownFilePath(href, props.fileSource)
+        if (file) void openLinkedFile(file)
+        else toast.error(t('fileViewer.loadFailed') + ': ' + href)
+        return
+    }
+
     if (!(target instanceof HTMLImageElement)) return
 
     event.preventDefault()
@@ -573,6 +615,14 @@ const handleContentKeydown = (event: KeyboardEvent) => {
 
     if (!(target instanceof Element) || target.closest('[data-markdown-image-download]')) return
 
+    if (target.closest('a[data-markdown-file-link]') && props.fileSource) {
+        // Enter 走原生 anchor click；Space 也支持打开文件。
+        if (event.key === ' ') {
+            event.preventDefault()
+            target.closest<HTMLAnchorElement>('a[data-markdown-file-link]')?.click()
+        }
+        return
+    }
     const image = target instanceof HTMLImageElement
         ? target
         : target instanceof HTMLAnchorElement && target.parentElement?.classList.contains('markdown-image-preview')
@@ -620,6 +670,13 @@ const renderContent = async (text: string, force = false) => {
 
 watch(() => props.content, () => {
     scheduleRender()
+})
+
+watch([() => props.fileSource?.scope, () => props.fileSource?.agentId, () => props.fileSource?.path, () => props.fileSource?.directory], () => {
+    cancelScheduledRender()
+    ++renderSeq
+    abortInstanceAbsoluteImages()
+    void renderContent(props.content, true)
 })
 
 watch(() => settings.apiBaseUrl, (newBase, oldBase) => {

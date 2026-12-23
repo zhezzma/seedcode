@@ -86,6 +86,8 @@ export const recordImageDimensions = (src: string, width: number, height: number
 /** 获取 <img> 的稳定尺寸缓存键：绝对路径图使用 `abs:${diskPath}`（不以临时 blob: URL 污染 LRU），
  *  普通图使用 currentSrc / src。 */
 export const getImageDimensionKey = (img: HTMLImageElement): string => {
+    const fileKey = img.getAttribute('data-markdown-image-key')
+    if (fileKey) return 'file:' + fileKey
     const absPath = img.getAttribute('data-absolute-src')
     if (absPath) return `abs:${absPath}`
     return img.currentSrc || img.src
@@ -93,7 +95,7 @@ export const getImageDimensionKey = (img: HTMLImageElement): string => {
 
 /** 从已加载的 <img> 记录尺寸（load 事件回调与渲染后扫描两路复用） */
 export const recordImageElementDimensions = (img: HTMLImageElement): void => {
-    if (img.hasAttribute('data-absolute-src') && img.naturalWidth <= 1 && img.naturalHeight <= 1) {
+    if ((img.hasAttribute('data-absolute-src') || img.hasAttribute('data-markdown-file-src')) && img.naturalWidth <= 1 && img.naturalHeight <= 1) {
         return
     }
     recordImageDimensions(getImageDimensionKey(img), img.naturalWidth, img.naturalHeight)
