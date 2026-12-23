@@ -947,7 +947,7 @@ async function applyDefaultSessionBehavior() {
 
         <!-- Chat Area：viewer 打开时以全屏覆盖层盖住整列（header/主区/输入框），
              聊天区 DOM 始终保持挂载 -->
-        <div class="relative flex-1 flex flex-col h-full min-w-0">
+        <div data-seed-content-area="chat" class="relative flex-1 flex flex-col h-full min-w-0">
 
             <!-- Header：panel toggle / 主题 / 会话树 / 通知都依赖它；viewer 打开时被覆盖 -->
             <ChatHeader ref="chatHeaderRef" @open-session-tree="openSessionTree"

@@ -52,7 +52,7 @@ onUnmounted(() => {
         </div>
 
         <!-- Main Content：跨 1024px 断点保活唯一路由视图，不卸载子视图 -->
-        <div class="flex-1 h-full min-w-0 min-h-0 overflow-hidden relative">
+        <div data-seed-content-area="main" class="flex-1 h-full min-w-0 min-h-0 overflow-hidden relative">
             <router-view />
         </div>
     </div>
