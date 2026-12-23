@@ -298,6 +298,7 @@ const sessionCapabilities = computed(() => getSessionCapabilities(currentSession
 const inputActionViews = computed(() =>
     getExtensionViewsBySlot('chat-input-action', {
         sessionOwner: currentSessionRow.value?.ownerExtensionId,
+        sessionCategory: currentSessionRow.value?.sessionCategory,
     }),
 )
 

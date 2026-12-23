@@ -11,7 +11,7 @@ const chatState = useChatState()
 const currentSessionOwner = computed(() => chatState.currentSession?.ownerExtensionId)
 
 const extensionDockViews = computed(() =>
-    getExtensionViewsBySlot('chat-dock', { sessionOwner: currentSessionOwner.value }),
+    getExtensionViewsBySlot('chat-dock', { sessionOwner: currentSessionOwner.value, sessionCategory: chatState.currentSession?.sessionCategory }),
 )
 </script>
 

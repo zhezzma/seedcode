@@ -527,3 +527,20 @@ test('E-08 & E-07: validateManifestSdkVersion fails closed on mismatch/missing v
     assert.equal(isValidManifestEntry(makeView({ mode: 'a2ui' as any })), false)
     assert.equal(isValidManifestEntry(makeView({ mode: 'bundle' })), true)
 })
+
+test('manifest recognizes the bundle chat header center and validates category match', () => {
+    const view = {
+        extensionId: 'demo', id: 'center', mode: 'bundle', slot: 'chat-header-center',
+        url: '/api/extensions/demo/ui/center.mjs', hash: 'abc', match: { sessionCategory: 'special' },
+    }
+    assert.equal(isValidManifestEntry(view), true)
+    assert.equal(isValidManifestEntry({ ...view, mode: 'declarative' }), false)
+    assert.equal(isValidManifestEntry({ ...view, match: { sessionCategory: false } }), false)
+    assert.equal(isValidManifestEntry({ ...view, match: { sessionCategory: ' ' } }), false)
+    for (const slot of ['tool-card', 'message-block', 'agent-tab', 'headless', 'sidebar-page', 'create-action']) {
+        assert.equal(isValidManifestEntry({ ...view, slot }), false)
+    }
+    for (const slot of ['chat-header-action', 'chat-header-center', 'chat-dock', 'chat-message-footer', 'chat-input-action', 'workspace-tab']) {
+        assert.equal(isValidManifestEntry({ ...view, slot }), true)
+    }
+})

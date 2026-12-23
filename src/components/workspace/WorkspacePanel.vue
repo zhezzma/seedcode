@@ -53,7 +53,7 @@ const settingsStore = useUiSettingsStore()
 
 const currentSessionOwner = computed(() => chatState.currentSession?.ownerExtensionId)
 const extensionTabs = computed(() =>
-    getExtensionViewsBySlot('workspace-tab', { sessionOwner: currentSessionOwner.value }),
+    getExtensionViewsBySlot('workspace-tab', { sessionOwner: currentSessionOwner.value, sessionCategory: chatState.currentSession?.sessionCategory }),
 )
 const extensionTabItems = computed(() => {
     const locale = settingsStore.language || 'zh-CN'

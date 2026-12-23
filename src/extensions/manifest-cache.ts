@@ -19,6 +19,10 @@ export const MANIFEST_CACHE_MAX_CLOCK_SKEW_MS = 5 * 60 * 1000
 
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const VALID_VIEW_MODES = new Set(['bundle', 'declarative'])
+const SESSION_CATEGORY_VIEW_SLOTS = new Set([
+    'chat-header-action', 'chat-header-center', 'chat-dock',
+    'chat-message-footer', 'chat-input-action', 'workspace-tab',
+])
 const VALID_MODAL_SIZES = new Set(['sm', 'md', 'lg', 'xl'])
 const MATCH_STRING_ARRAY_FIELDS = ['toolNames', 'toolNamePrefixes', 'excludeToolNames', 'customTypes'] as const
 
@@ -147,6 +151,7 @@ export function isValidManifestEntry(v: unknown): v is ExtensionUiManifestEntry 
     if (!isNonEmptySafeId(rec.extensionId) || !isNonEmptySafeId(rec.id)) return false
     if (typeof rec.slot !== 'string' || rec.slot.length === 0) return false
     if (typeof rec.mode !== 'string' || !VALID_VIEW_MODES.has(rec.mode)) return false
+    if (rec.slot === 'chat-header-center' && rec.mode !== 'bundle') return false
     if (rec.mode === 'bundle') {
         if (typeof rec.url !== 'string' || !rec.url.startsWith('/api/extensions/') || !isSafeApiEndpoint(rec.url)) return false
         if (typeof rec.hash !== 'string' || rec.hash.length === 0) return false
@@ -170,6 +175,7 @@ export function isValidManifestEntry(v: unknown): v is ExtensionUiManifestEntry 
             if (m[field] !== undefined && !isStringArray(m[field])) return false
         }
         if (m.sessionOwner !== undefined && typeof m.sessionOwner !== 'string') return false
+        if (m.sessionCategory !== undefined && (typeof m.sessionCategory !== 'string' || !m.sessionCategory.trim() || !SESSION_CATEGORY_VIEW_SLOTS.has(rec.slot))) return false
         if (m.detailsKey !== undefined && typeof m.detailsKey !== 'string') return false
     }
     return true

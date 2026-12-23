@@ -72,3 +72,16 @@ test('ChatHeader 状态 tooltip 过滤触屏 pointer 悬停且 Escape/点外部�
         'Escape key must dismiss both pinned and hovered tooltip states',
     )
 })
+
+test('optional center extension substitutes normal title only for matching sessions', () => {
+    const chat = readFileSync(new URL('../src/components/chat/ChatHeader.vue', import.meta.url), 'utf8')
+    const view = readFileSync(new URL('../src/components/ViewHeader.vue', import.meta.url), 'utf8')
+    assert.match(chat, /getExtensionViewsBySlot\('chat-header-center', sessionViewMatch.value\)/)
+    assert.match(chat, /sessionCategory: currentSessionRow.value\?\.sessionCategory/)
+    assert.match(chat, /:centered="headerCenterViews.length > 0"/)
+    assert.match(chat, /v-if="!headerCenterViews.length"/)
+    assert.match(chat, /#center[\s\S]*?ExtensionViewHost v-for="v in headerCenterViews"/)
+    assert.match(view, /grid-template-columns: minmax\(min-content, 1fr\) minmax\(0, max-content\) minmax\(min-content, 1fr\)/)
+    assert.match(view, /<slot v-else name="actions"><\/slot>/)
+    assert.doesNotMatch(view, /justify-center overflow-hidden/, 'center slot must not clip an extension badge or popup')
+})

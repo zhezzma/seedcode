@@ -3,6 +3,7 @@ import type { Component, InjectionKey } from 'vue'
 export type ExtensionViewSlot =
     | 'create-action'
     | 'chat-header-action'
+    | 'chat-header-center'
     | 'chat-dock'
     | 'chat-message-footer'
     | 'chat-input-action'
@@ -21,6 +22,8 @@ export type ExtensionViewSlot =
 
 export interface ExtensionViewMatch {
     sessionOwner?: string
+    /** Supported only on session-scoped UI slots that receive current session metadata. */
+    sessionCategory?: string
     toolNames?: string[]
     toolNamePrefixes?: string[]
     excludeToolNames?: string[]

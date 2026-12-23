@@ -72,7 +72,7 @@ const isBusyAllowedCommand = (text: string): boolean => {
 const currentSessionOwner = computed(() => chatState.currentSession?.ownerExtensionId)
 const isOwnerExtensionDisabled = computed(() => Boolean(chatState.currentSession?.ownerDisabled))
 const messageFooterViews = computed(() =>
-    getExtensionViewsBySlot('chat-message-footer', { sessionOwner: currentSessionOwner.value }),
+    getExtensionViewsBySlot('chat-message-footer', { sessionOwner: currentSessionOwner.value, sessionCategory: chatState.currentSession?.sessionCategory }),
 )
 
 // Refs

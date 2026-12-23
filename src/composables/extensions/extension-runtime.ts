@@ -123,6 +123,7 @@ import {
 const PRELOAD_SLOTS = new Set<ExtensionViewSlot>([
     'chat-dock',
     'chat-header-action',
+    'chat-header-center',
     'chat-input-action',
     'tool-card',
     'message-block',
@@ -860,7 +861,7 @@ export function createHostContext(
                 if (!chatState.agentsSelectedId) return
                 if (!getSessionCapabilities(chatState.currentSession).workspace) return
                 const sessionOwner = chatState.currentSession?.ownerExtensionId
-                const match = getExtensionViewsBySlot('workspace-tab', { sessionOwner }).find(
+                const match = getExtensionViewsBySlot('workspace-tab', { sessionOwner, sessionCategory: chatState.currentSession?.sessionCategory }).find(
                     (v) => v.extensionId === extensionId && v.id === trimmed,
                 )
                 if (!match) return

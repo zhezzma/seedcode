@@ -118,12 +118,13 @@ function selectGlobalSource(): readonly ExtensionUiManifestEntry[] {
 
 export function getExtensionViewsBySlot(
     slot: ExtensionViewSlot,
-    opts?: { sessionOwner?: string },
+    opts?: { sessionOwner?: string; sessionCategory?: string },
 ): ExtensionUiManifestEntry[] {
     const source = GLOBAL_VIEW_SLOTS.has(slot) ? selectGlobalSource() : manifestViews.value
     return source.filter((v) => {
         if (v.slot !== slot) return false
         if (v.match?.sessionOwner && v.match.sessionOwner !== opts?.sessionOwner) return false
+        if (v.match?.sessionCategory && v.match.sessionCategory !== opts?.sessionCategory) return false
         return true
     })
 }

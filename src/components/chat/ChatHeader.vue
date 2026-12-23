@@ -97,10 +97,17 @@ const agentIconEmoji = computed(() => (agentIconUrl.value ? '' : chatState.curre
 /** Tooltip 各行内容（空数组 = 只显示连接状态；由扩展 headless 视图通过 setConnectionTooltipLines 注入） */
 const statusTipLines = computed<string[]>(() => getExtensionConnectionTooltipLines(chatState.sessionKey))
 
-const activeSessionOwner = computed(() => currentSessionRow.value?.ownerExtensionId)
+const sessionViewMatch = computed(() => ({
+    sessionOwner: currentSessionRow.value?.ownerExtensionId,
+    sessionCategory: currentSessionRow.value?.sessionCategory,
+}))
 
 const headerActionViews = computed(() =>
-    getExtensionViewsBySlot('chat-header-action', { sessionOwner: activeSessionOwner.value }),
+    getExtensionViewsBySlot('chat-header-action', sessionViewMatch.value),
+)
+
+const headerCenterViews = computed(() =>
+    isSession.value ? getExtensionViewsBySlot('chat-header-center', sessionViewMatch.value) : [],
 )
 
 defineExpose({
@@ -109,7 +116,7 @@ defineExpose({
 </script>
 
 <template>
-    <ViewHeader :show-border="isSession" :wc-pad="!panelVisible">
+    <ViewHeader :show-border="isSession" :wc-pad="!panelVisible" :centered="headerCenterViews.length > 0">
         <!-- Back Button or Hamburger -->
         <template #left>
             <div class="flex-none lg:hidden">
@@ -121,7 +128,7 @@ defineExpose({
 
         <!-- Title（顶栏 agent 下拉已移除；新会话页不显示，会话页显示会话名 + agent 徽章） -->
         <template #title>
-            <div class="flex-1 flex items-center min-w-0">
+            <div v-if="!headerCenterViews.length" class="flex-1 flex items-center min-w-0">
                 <div v-if="isSession" class="lg:pl-5 font-semibold flex items-center gap-2 min-w-0 flex-1">
                     <!-- Agent icon + name：点击弹出当前会话名 tooltip——
                          移动端顶栏不显示会话名（空间紧张），靠这里辨识当前会话 -->
@@ -154,6 +161,13 @@ defineExpose({
                          移动端点击上方 agent 区看会话名 -->
                     <span class="truncate max-w-[300px] lg:max-w-none text-lg hidden lg:inline">{{ sessionName }}</span>
                 </div>
+            </div>
+        </template>
+
+        <template #center>
+            <div v-if="headerCenterViews.length" class="min-w-0 flex items-center justify-center gap-1">
+                <ExtensionViewHost v-for="v in headerCenterViews" :key="`${v.extensionId}:${v.id}:${v.hash ?? ''}`"
+                    class="min-w-0" :entry="v" :view-props="{ sessionKey: chatState.sessionKey, agentId: chatState.agentsSelectedId }" />
             </div>
         </template>
 

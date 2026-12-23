@@ -214,3 +214,23 @@ test('unregistering commands and providers removes only their own registration',
         registeredTriggerProviders.value = oldProviders
     }
 })
+
+test('chat-header-center matches native session category without requiring owner binding', () => {
+    const previous = manifestViews.value
+    try {
+        manifestViews.value = [{
+            extensionId: 'demo', extensionName: 'Demo', id: 'avatar',
+            slot: 'chat-header-center', mode: 'bundle', order: 0,
+            match: { sessionCategory: 'special' },
+        }]
+        assert.equal(getExtensionViewsBySlot('chat-header-center', { sessionCategory: 'special' }).length, 1)
+        assert.equal(getExtensionViewsBySlot('chat-header-center', { sessionCategory: 'default' }).length, 0)
+        assert.equal(getExtensionViewsBySlot('chat-header-center', { sessionOwner: 'demo' }).length, 0)
+        assert.equal(getExtensionViewsBySlot('chat-header-center').length, 0)
+        manifestViews.value[0]!.match = { sessionCategory: 'special', sessionOwner: 'demo' }
+        assert.equal(getExtensionViewsBySlot('chat-header-center', { sessionCategory: 'special' }).length, 0)
+        assert.equal(getExtensionViewsBySlot('chat-header-center', { sessionOwner: 'demo', sessionCategory: 'special' }).length, 1)
+    } finally {
+        manifestViews.value = previous
+    }
+})
