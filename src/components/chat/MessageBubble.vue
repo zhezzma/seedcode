@@ -21,7 +21,7 @@ import { useUiSettingsStore } from '../../stores/setting'
 import { useMediaPreview } from '../../composables/useMediaPreview'
 import { useI18n } from 'vue-i18n'
 import MarkdownRenderer from './MarkdownRenderer.vue'
-import ToolInvocation from './ToolInvocation.vue'
+import ToolInvocationHost from './ToolInvocationHost.vue'
 import ThinkingBlock from './ThinkingBlock.vue'
 import { A2UIRenderer } from '../a2ui'
 import { handleA2UIAction } from '../../composables/useA2UIActions'
@@ -525,7 +525,7 @@ const extBlockViewMap = computed(() => {
                     class="loading loading-dots loading-sm opacity-50 "></div>
                 <template v-else v-for="(block, bIndex) in assistantParsedBlocks" :key="assistantBlockKeys[bIndex]">
                     <MarkdownRenderer v-if="block.type === 'text'" :content="block.text || ``" :streaming="block.streaming === true" />
-                    <ToolInvocation v-else-if="block.type === 'tool'" :toolName="block.toolName || 'Unknown Tool'"
+                    <ToolInvocationHost v-else-if="block.type === 'tool'" :toolName="block.toolName || 'Unknown Tool'"
                         :args="block.toolArgs || {}" :result="block.toolResult" :state="block.toolState"
                         :errorMessage="block.toolError" :details="block.toolDetails" />
                     <!-- A2UI 组件渲染 -->

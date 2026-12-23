@@ -180,8 +180,13 @@ test('ToolDiffView 组件文件存在', () => {
 // ─── status 清单行：排序 + bg 名徽标（bg-17 提问对得上号的守护） ───────────────
 
 test('ToolInvocation: 命中动态扩展 tool-card 时交由 ExtensionViewHost 渲染', () => {
-    assert.match(toolInvocationSource, /findToolCardView\(props\.toolName, props\.details\)/)
-    assert.match(toolInvocationSource, /<ExtensionViewHost/)
+    const dispatch = readFileSync(path.join(repoRoot, 'src/components/chat/ToolInvocationHost.vue'), 'utf8')
+    assert.match(dispatch, /findToolCardView\(props\.toolName, props\.details\)/)
+    assert.match(dispatch, /<ExtensionViewHost/)
+    assert.match(dispatch, /<ToolInvocation v-else v-bind="props"/)
+    assert.doesNotMatch(toolInvocationSource, /findToolCardView|ExtensionViewHost/)
+    assert.match(toolInvocationSource, /<slot name="actions"/)
+    assert.match(readFileSync(path.join(repoRoot, 'src/main.ts'), 'utf8'), /ToolCard: ToolInvocation/)
 })
 
 test('ToolInvocation: Windows 路径正则排除分隔符防 ReDoS，且 extractPaths 带输入与结果上限', () => {

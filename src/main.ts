@@ -13,6 +13,7 @@ import { installSeedSharedRuntime } from './composables/extensions/shared-runtim
 import MarkdownRenderer from './components/chat/MarkdownRenderer.vue'
 import { A2UIRenderer } from './components/a2ui'
 import ToolDiffView from './components/chat/ToolDiffView.vue'
+import ToolInvocation from './components/chat/ToolInvocation.vue'
 import AgentAvatar from './components/agents/AgentAvatar.vue'
 import ModelSelectMenuContent from './components/models/ModelSelectMenuContent.vue'
 
@@ -53,6 +54,7 @@ installSeedSharedRuntime(app, {
     MarkdownRenderer,
     A2UIRenderer,
     ToolDiffView,
+    ToolCard: ToolInvocation,
     AgentAvatar,
     ModelSelectMenuContent,
 })

@@ -24,8 +24,6 @@ import {
 import ToolDiffView from './ToolDiffView.vue'
 import { extractToolResultImages, extractAbsoluteToolResultImagePaths, toolResultText } from '../../utils/tool-result-media.ts'
 import { useUiSettingsStore } from '../../stores/setting'
-import { findToolCardView } from '../../extensions/extension-registry'
-import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
 
 const props = defineProps<{
     toolName: string
@@ -34,23 +32,14 @@ const props = defineProps<{
     state?: 'calling' | 'success' | 'error'
     errorMessage?: string
     details?: any
+    /** 共享工具卡的可选标题；省略时使用宿主标准状态文案。 */
+    title?: string
 }>()
 
 const { t } = useI18n()
 const wsViewer = useWorkspaceViewer()
 const chatState = useChatState()
 const settings = useUiSettingsStore()
-
-/** 动态扩展 tool-card 匹配：命中即交由扩展自渲染，未命中走默认通用工具卡 */
-const extToolCardEntry = computed(() => findToolCardView(props.toolName, props.details))
-const extToolCardProps = computed(() => ({
-    toolName: props.toolName,
-    args: props.args,
-    result: props.result,
-    state: props.state,
-    errorMessage: props.errorMessage,
-    details: props.details,
-}))
 
 const isOpen = ref(false)
 
@@ -59,6 +48,7 @@ const toggleOpen = () => {
 }
 
 const statusText = computed(() => {
+    if (props.title) return props.title
     switch (props.state) {
         case 'calling':
             return t('tool.calling', { toolName: props.toolName })
@@ -131,7 +121,7 @@ const clearAbsoluteImages = () => {
 watch(
     () => {
         if (!isOpen.value) return null
-        return extToolCardEntry.value ? '' : absoluteImagePaths.value.join('\n')
+        return absoluteImagePaths.value.join('\n')
     },
     async (joined) => {
         // 折叠态返回 null：跳过 extractAbsoluteToolResultImagePaths 计算，并保留已缓存 Blob URL 供再展开复用
@@ -284,15 +274,11 @@ const fileDiffLines = computed<DiffLine[] | null>(() => editDiffLines.value ?? w
 </script>
 
 <template>
-    <ExtensionViewHost
-        v-if="extToolCardEntry"
-        :entry="extToolCardEntry"
-        :view-props="extToolCardProps"
-    />
-    <div v-else class="card bg-base-200 overflow-hidden">
+    <div class="card bg-base-200 overflow-hidden">
         <!-- Header -->
-        <div @click="toggleOpen"
-            class="flex items-center gap-2 px-3 py-2 cursor-pointer select-none bg-base-200 text-sm">
+        <div class="flex items-center gap-2 px-3 py-2 bg-base-200 text-sm">
+            <button type="button" class="flex flex-1 min-w-0 items-center gap-2 text-left cursor-pointer select-none"
+                :aria-expanded="isOpen" @click="toggleOpen">
             <!-- Status Icon -->
             <div class="flex-none">
                 <span v-if="state === 'calling'" class="loading loading-spinner loading-xs text-primary"></span>
@@ -310,6 +296,10 @@ const fileDiffLines = computed<DiffLine[] | null>(() => editDiffLines.value ?? w
             <div class="flex-none text-base-content/50">
                 <ChevronDownIcon v-if="isOpen" class="w-4 h-4" />
                 <ChevronRightIcon v-else class="w-4 h-4" />
+            </div>
+            </button>
+            <div v-if="$slots.actions" class="flex shrink-0 items-center gap-1">
+                <slot name="actions" />
             </div>
         </div>
 
@@ -340,7 +330,7 @@ const fileDiffLines = computed<DiffLine[] | null>(() => editDiffLines.value ?? w
                 </div>
 
                 <!-- Result -->
-                <div v-if="result">
+                <div v-if="result !== undefined && result !== null">
                     <div class="flex items-center gap-2 mb-1 flex-wrap">
                         <div class="text-xs font-semibold text-base-content/50 uppercase tracking-wider">{{
                             $t('tool.result') }}</div>
