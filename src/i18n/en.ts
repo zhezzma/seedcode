@@ -575,6 +575,7 @@ export default {
         calling: 'Calling {toolName}...',
         used: 'Used {toolName}',
         failed: 'Failed to call {toolName}',
+        aborted: 'Aborted {toolName}',
         args: 'Arguments',
         result: 'Result',
         error: 'Error',

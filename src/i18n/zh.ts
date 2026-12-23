@@ -575,6 +575,7 @@ export default {
         calling: '正在调用 {toolName}...',
         used: '已使用 {toolName}',
         failed: '调用 {toolName} 失败',
+        aborted: '已中止 {toolName}',
         args: '输入参数',
         result: '执行结果',
         error: '错误信息',

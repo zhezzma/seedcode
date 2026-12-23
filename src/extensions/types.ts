@@ -321,6 +321,18 @@ export interface ExtensionHostContext {
     ): ExtensionViewMountHandle<P>
 }
 
+/** Common chat tool card. Full-screen preview is available in the chat tool-card slot. */
+export interface ToolCardProps {
+    toolName: string
+    /** Object or unfinished JSON text while the tool call streams. */
+    args?: Record<string, unknown> | string | null
+    result?: unknown
+    state?: "calling" | "success" | "error" | "aborted"
+    errorMessage?: string
+    /** Optional extension-specific heading. */
+    title?: string
+}
+
 export type SharedComponentName =
     | 'MarkdownRenderer'
     | 'A2UIRenderer'

@@ -24,17 +24,9 @@ import {
 import ToolDiffView from './ToolDiffView.vue'
 import { extractToolResultImages, extractAbsoluteToolResultImagePaths, toolResultText } from '../../utils/tool-result-media.ts'
 import { useUiSettingsStore } from '../../stores/setting'
+import type { ToolCardProps } from '../../extensions/types'
 
-const props = defineProps<{
-    toolName: string
-    args: Record<string, any>
-    result?: any
-    state?: 'calling' | 'success' | 'error'
-    errorMessage?: string
-    details?: any
-    /** 共享工具卡的可选标题；省略时使用宿主标准状态文案。 */
-    title?: string
-}>()
+const props = defineProps<ToolCardProps & { details?: unknown }>()
 
 const { t } = useI18n()
 const wsViewer = useWorkspaceViewer()
@@ -56,6 +48,8 @@ const statusText = computed(() => {
             return t('tool.used', { toolName: props.toolName })
         case 'error':
             return t('tool.failed', { toolName: props.toolName })
+        case 'aborted':
+            return t('tool.aborted', { toolName: props.toolName })
         default:
             return props.toolName
     }
@@ -79,7 +73,7 @@ const formatJson = (data: any) => {
 const formattedArgs = computed(() => {
     if (!isOpen.value) return ''
     const { args } = props
-    return formatJson(args)
+    return formatJson(args ?? {})
 })
 
 const formattedResult = computed(() => {
@@ -279,24 +273,24 @@ const fileDiffLines = computed<DiffLine[] | null>(() => editDiffLines.value ?? w
         <div class="flex items-center gap-2 px-3 py-2 bg-base-200 text-sm">
             <button type="button" class="flex flex-1 min-w-0 items-center gap-2 text-left cursor-pointer select-none"
                 :aria-expanded="isOpen" @click="toggleOpen">
-            <!-- Status Icon -->
-            <div class="flex-none">
-                <span v-if="state === 'calling'" class="loading loading-spinner loading-xs text-primary"></span>
-                <CheckCircleIcon v-else-if="state === 'success'" class="w-5 h-5 text-success" />
-                <ExclamationCircleIcon v-else-if="state === 'error'" class="w-5 h-5 text-error" />
-                <WrenchScrewdriverIcon v-else class="w-5 h-5 text-base-content/70" />
-            </div>
+                <!-- Status Icon -->
+                <span class="flex-none">
+                    <span v-if="state === 'calling'" class="loading loading-spinner loading-xs text-primary"></span>
+                    <CheckCircleIcon v-else-if="state === 'success'" class="w-5 h-5 text-success" />
+                    <ExclamationCircleIcon v-else-if="state === 'error' || state === 'aborted'" class="w-5 h-5" :class="state === 'aborted' ? 'text-warning' : 'text-error'" />
+                    <WrenchScrewdriverIcon v-else class="w-5 h-5 text-base-content/70" />
+                </span>
 
-            <!-- Title -->
-            <div class="flex-1 min-w-0 break-words font-medium text-base-content/80">
-                {{ statusText }}
-            </div>
+                <!-- Title -->
+                <span class="flex-1 min-w-0 break-words font-medium text-base-content/80">
+                    {{ statusText }}
+                </span>
 
-            <!-- Toggle Icon -->
-            <div class="flex-none text-base-content/50">
-                <ChevronDownIcon v-if="isOpen" class="w-4 h-4" />
-                <ChevronRightIcon v-else class="w-4 h-4" />
-            </div>
+                <!-- Toggle Icon -->
+                <span class="flex-none text-base-content/50">
+                    <ChevronDownIcon v-if="isOpen" class="w-4 h-4" />
+                    <ChevronRightIcon v-else class="w-4 h-4" />
+                </span>
             </button>
             <div v-if="$slots.actions" class="flex shrink-0 items-center gap-1">
                 <slot name="actions" />

@@ -3,15 +3,9 @@ import { computed } from 'vue'
 import { findToolCardView } from '../../extensions/extension-registry'
 import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
 import ToolInvocation from './ToolInvocation.vue'
+import type { ToolCardProps } from '../../extensions/types'
 
-const props = defineProps<{
-    toolName: string
-    args: Record<string, any>
-    result?: any
-    state?: 'calling' | 'success' | 'error'
-    errorMessage?: string
-    details?: any
-}>()
+const props = defineProps<ToolCardProps & { details?: unknown }>()
 
 /** 动态扩展 tool-card 匹配：命中即交由扩展自渲染，未命中走默认通用工具卡 */
 const extToolCardEntry = computed(() => findToolCardView(props.toolName, props.details))

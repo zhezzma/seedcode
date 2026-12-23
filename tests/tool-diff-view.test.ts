@@ -168,7 +168,7 @@ test('ToolInvocation: edit 链路 extractEdits(props.args) + diffEdits（纯客�
 })
 
 test('ToolInvocation: 保留 formatJson(args) 回退分支（仅流式 args 未拼完时兜底）', () => {
-    assert.match(toolInvocationSource, /formatJson\(args\)/,
+    assert.match(toolInvocationSource, /formatJson\(args \?\? \{\}\)/,
         'args 不可解析（流式未拼完）应回退现有 JSON 显示')
 })
 
