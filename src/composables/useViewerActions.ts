@@ -32,7 +32,7 @@ import {
     runOpenerAction, shouldShowLocalOpenItems, openInTerminalAt,
 } from './useFileActions'
 import { repoJoin } from './useWorkspaceGit'
-import type { ViewerTarget } from './useWorkspaceViewer'
+import type { ViewerTarget } from '../types/workspace.ts'
 import { formatLoadedSelectionReference, type ViewerSelection } from '../utils/viewer-selection'
 import { useAgentsState } from './useAgentsState'
 import {

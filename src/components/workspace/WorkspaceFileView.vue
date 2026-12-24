@@ -393,7 +393,8 @@ async function save(): Promise<boolean> {
     const seqAtStart = loadSeq
     const modelAtStart = model
     const savedVersionId = model.getAlternativeVersionId()
-    const next = model.getValue()
+    // Monaco keeps the original UTF-8 BOM in the text model, but omits it from getValue() by default.
+    const next = model.getValue(undefined, true)
     isSaving.value = true
     try {
         await saveByScope(agentAtStart, pathAtStart, next, sourcePathAtStart)

@@ -13,7 +13,7 @@ import {
     activeModal,
     activeTraceDrawer,
 } from '../../extensions/extension-registry'
-import { hasOpenNativeDialog } from '../../extensions/host-capabilities'
+import { hasOpenNativeDialog } from '../../utils/dialog-registry'
 import { useMediaPreview } from '../../composables/useMediaPreview'
 import ExtensionViewHost from './ExtensionViewHost.vue'
 import { useUiSettingsStore } from '../../stores/setting'

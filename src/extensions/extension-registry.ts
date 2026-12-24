@@ -66,7 +66,6 @@ export const globalManifestViews = ref<ExtensionUiManifestEntry[]>([])
 export const globalManifestLoaded = ref(false)
 export const globalManifestHydrated = ref(false)
 export const manifestLoaded = ref(false)
-export const activeHostLocale = ref('zh-CN')
 
 export function selectGlobalManifestSource(
     agentViews: readonly ExtensionUiManifestEntry[],

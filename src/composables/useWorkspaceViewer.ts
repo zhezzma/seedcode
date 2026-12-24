@@ -7,14 +7,8 @@
  * WorkspaceViewer 组件 props 接入，不编码进 target。
  */
 import { computed, ref } from 'vue'
-import { isBinaryExt, type DiffMode } from './workspace-api.ts'
-
-export type ViewerTarget =
-    | { type: 'file'; path: string; preview?: boolean; directoryId?: string }
-    | { type: 'agent-file'; path: string; preview?: boolean }
-    | { type: 'absolute'; path: string; preview?: boolean }
-    | { type: 'text'; content: string; title?: string; language?: string }
-    | { type: 'diff'; repo: string; directoryId?: string; mode: DiffMode; file: string; ref?: string }
+import { isBinaryExt } from './workspace-api.ts'
+import type { DiffMode, ViewerTarget } from '../types/workspace.ts'
 
 const current = ref<ViewerTarget | null>(null)
 // 文件查看器覆盖在当前聊天上，独立导航历史，不切换会话路由或重建消息列表。

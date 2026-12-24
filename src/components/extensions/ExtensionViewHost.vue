@@ -18,7 +18,7 @@ import {
     getExtensionScopeEpoch,
 } from '../../composables/extensions/extension-runtime'
 import { GLOBAL_VIEW_SLOTS, isExtensionViewActive } from '../../extensions/extension-registry'
-import { registerExtensionShadowRoot } from '../../extensions/host-capabilities'
+import { registerDialogShadowRoot } from '../../utils/dialog-registry'
 import { useUiSettingsStore } from '../../stores/setting'
 import { areViewPropsEqual, snapshotViewProps } from './view-props-compare'
 import type {
@@ -113,7 +113,7 @@ function doMount(
             }
             shadowRoot.innerHTML = ''
             // 登记到宿主能力注册表：hasOpenNativeDialog 按 O(活跃数) 穿探，卸载时注销
-            instanceDisposers.add(registerExtensionShadowRoot(shadowRoot))
+            instanceDisposers.add(registerDialogShadowRoot(shadowRoot))
             const inner = document.createElement('div')
             inner.setAttribute('data-seed-ext-scope', extId)
             inner.setAttribute('data-theme', settingsStore.isDark ? 'dark' : 'light')

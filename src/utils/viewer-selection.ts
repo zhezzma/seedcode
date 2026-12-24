@@ -1,4 +1,4 @@
-import type { ViewerTarget } from '../composables/useWorkspaceViewer.ts'
+import type { ViewerTarget } from '../types/workspace.ts'
 
 export interface ViewerSelection {
     /** Snapshot includes exact selected text, even if disk/index has since changed. */

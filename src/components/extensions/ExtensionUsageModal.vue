@@ -9,7 +9,7 @@ import { useI18n } from 'vue-i18n'
 import { apiGet } from '../../composables/api-client'
 import { useMediaPreview } from '../../composables/useMediaPreview'
 import { useToast } from '../../composables/useToast'
-import { hasOpenNativeDialog } from '../../extensions/host-capabilities'
+import { hasOpenNativeDialog } from '../../utils/dialog-registry'
 import MarkdownRenderer from '../chat/MarkdownRenderer.vue'
 
 const props = defineProps<{

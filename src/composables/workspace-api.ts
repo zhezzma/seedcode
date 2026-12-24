@@ -1,3 +1,4 @@
+import type { DiffMode } from '../types/workspace.ts'
 import { repoPath, repoDirectoryId, type WorkspaceRepoRef } from "../utils/workspace-repo.ts"
 /**
  * Workspace 面板专用的强类型 API wrapper。
@@ -165,8 +166,6 @@ export interface CommitMeta {
     /** 提交正文（不含标题）；单行提交时为空。 */
     body?: string
 }
-
-export type DiffMode = 'unstaged' | 'staged' | 'commit' | 'untracked'
 
 export interface DiffResult {
     mode: DiffMode

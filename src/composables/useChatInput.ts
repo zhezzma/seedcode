@@ -15,7 +15,7 @@ import { createRuntimeId } from '../utils/runtime-id.ts'
 import { useCommandState, type CommandInfo } from './useCommandState'
 import { getAllClientCommands, filterClientCommands } from './clientCommands'
 import { useSessionsState, getSessionCapabilities, registerPendingDraftCanceler } from './useSessionsState'
-import { activeHostLocale, registeredTriggerProviders } from '../extensions/extension-registry.ts'
+import { registeredTriggerProviders } from '../extensions/extension-registry.ts'
 import { resolveLocalizedLabel, type HostStateSnapshot, type TriggerCompletionItem } from '../extensions/types.ts'
 import { sortByCommandMatchRank } from '../utils/command-name-match.ts'
 import { useInputHistoryStore, newSessionDraftKeyFor } from '../stores/inputHistory'
@@ -302,7 +302,7 @@ const updateTriggerCompletion = (caret: number, stateSnapshot: HostStateSnapshot
                 closePathMention()
                 triggerStart = token.start
                 triggerEnd = token.end
-                triggerCompletionTitle.value = resolveLocalizedLabel(provider.title, activeHostLocale.value, '')
+                triggerCompletionTitle.value = resolveLocalizedLabel(provider.title, i18n.global.locale.value, '')
                 triggerCompletionItems.value = items
                 triggerCompletionIndex.value = 0
                 triggerCompletionVisible.value = true

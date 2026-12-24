@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { describeSelectionSource, formatSelectionReference, formatLoadedSelectionReference, type ViewerSelection } from '../src/utils/viewer-selection.ts'
-import type { ViewerTarget } from '../src/composables/useWorkspaceViewer.ts'
+import type { ViewerTarget } from '../src/types/workspace.ts'
 
 const sample: ViewerSelection = { text: 'hello\n```\nworld', range: { startLineNumber: 8, startColumn: 2, endLineNumber: 10, endColumn: 6 }, dirty: false }
 const modes = [

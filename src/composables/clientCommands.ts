@@ -1,6 +1,7 @@
+import { i18n } from '../i18n/index.ts'
 import type { CommandInfo } from './useCommandState'
 import { filterByCommandQuery } from '../utils/command-name-match.ts'
-import { activeHostLocale, registeredExtensionCommands } from '../extensions/extension-registry.ts'
+import { registeredExtensionCommands } from '../extensions/extension-registry.ts'
 import { resolveLocalizedLabel } from '../extensions/types.ts'
 
 // ==================== 客户端命令统一注册表 ====================
@@ -20,7 +21,7 @@ export const CLIENT_COMMANDS: ClientCommand[] = [
 
 /** 合并核心本地命令与扩展动态注册命令（同名时扩展覆盖核心，平滑迁移）。 */
 export function getAllClientCommands(): ClientCommand[] {
-    const locale = activeHostLocale.value
+    const locale = i18n.global.locale.value
     const map = new Map<string, ClientCommand>()
     for (const cmd of CLIENT_COMMANDS) {
         map.set(cmd.name.toLowerCase(), cmd)

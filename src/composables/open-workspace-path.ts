@@ -1,4 +1,5 @@
-import { fetchRepos, fetchStatus, fetchTree, type DiffMode } from './workspace-api.ts'
+import { fetchRepos, fetchStatus, fetchTree } from './workspace-api.ts'
+import type { DiffMode } from '../types/workspace.ts'
 import { useConfirm } from './useConfirm.ts'
 import { i18n } from '../i18n/index.ts'
 import { matchAdditionalDirectory } from '../utils/markdown-file-path.ts'

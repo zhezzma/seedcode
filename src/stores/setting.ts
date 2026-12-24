@@ -1,6 +1,5 @@
 import type { WorkspaceRepoRef } from "../utils/workspace-repo.ts"
 import { defineStore } from 'pinia'
-import { activeHostLocale } from '../extensions/extension-registry.ts'
 import { i18n } from '../i18n/index.ts'
 import { gatewayHostLabel } from '../utils/gateway-url.ts'
 import { createRuntimeId } from '../utils/runtime-id.ts'
@@ -728,14 +727,12 @@ export const useUiSettingsStore = defineStore('ui-settings', {
 
         setLanguage(lang: 'zh' | 'en') {
             this.language = lang
-            activeHostLocale.value = lang
             i18n.global.locale.value = lang
             this.persist()
         },
 
         initLanguage() {
             const lang = this.language
-            activeHostLocale.value = lang
             i18n.global.locale.value = lang
         },
     },

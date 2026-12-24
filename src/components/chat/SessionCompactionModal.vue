@@ -14,7 +14,7 @@ import { onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useToast } from '../../composables/useToast'
 import { apiGet, apiPost } from '../../composables/api-client'
-import { hasOpenNativeDialog } from '../../extensions/host-capabilities'
+import { hasOpenNativeDialog } from '../../utils/dialog-registry'
 
 /** 服务端 CompactionSettings 的 UI 暴露子集（pi-durable 1.5.1；modelOverrides 首版不进 UI）。 */
 interface SessionCompaction {

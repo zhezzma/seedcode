@@ -14,7 +14,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { CLIENT_COMMANDS, filterClientCommands } from '../src/composables/clientCommands.ts'
+import { CLIENT_COMMANDS, filterClientCommands, getAllClientCommands } from '../src/composables/clientCommands.ts'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -63,4 +63,47 @@ test('下拉分区：ChatInput 渲染本地指令分区，且 /tree 不再留在
 test('徽章：CommandInfo source 联合类型含 client，SOURCE_BADGES 补本地徽章', () => {
     assert.match(commandStateSource, /'builtin' \| 'extension' \| 'prompt' \| 'skill' \| 'client'/)
     assert.match(chatInputVueSource, /client: \{ cls: 'badge-ghost', label: '本地' \}/)
+})
+
+
+test('extension command labels share the initialized and updated application locale', async () => {
+    const { createPinia, setActivePinia } = await import('pinia')
+    const { useUiSettingsStore } = await import('../src/stores/setting.ts')
+    const { i18n } = await import('../src/i18n/index.ts')
+    const { registerExtensionCommand } = await import('../src/extensions/extension-registry.ts')
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+    const memory = new Map<string, string>()
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+        getItem: (key: string) => memory.get(key) ?? null,
+        setItem: (key: string, value: string) => memory.set(key, value),
+    } })
+    setActivePinia(createPinia())
+    const previousLocale = i18n.global.locale.value
+    const unregister = registerExtensionCommand('test-localized', {
+        name: 'localized-test', description: { zh: 'zh label', en: 'en label' },
+        dropdownLabel: { zh: 'zh dropdown', en: 'en dropdown' }, handler: () => {},
+    })
+    const command = () => getAllClientCommands().find(cmd => cmd.name === 'localized-test')
+    try {
+        const settings = useUiSettingsStore()
+        settings.language = 'zh'
+        settings.initLanguage()
+        assert.equal(i18n.global.locale.value, 'zh')
+        assert.equal(command()?.description, 'zh label')
+        assert.equal(command()?.dropdownLabel, 'zh dropdown')
+        settings.setLanguage('en')
+        assert.equal(i18n.global.locale.value, 'en')
+        assert.equal(command()?.description, 'en label')
+        assert.equal(command()?.dropdownLabel, 'en dropdown')
+        setActivePinia(createPinia())
+        const restored = useUiSettingsStore()
+        restored.initLanguage()
+        assert.equal(restored.language, 'en')
+        assert.equal(command()?.description, 'en label')
+    } finally {
+        unregister()
+        i18n.global.locale.value = previousLocale
+        if (descriptor) Object.defineProperty(globalThis, 'localStorage', descriptor)
+        else Reflect.deleteProperty(globalThis, 'localStorage')
+    }
 })

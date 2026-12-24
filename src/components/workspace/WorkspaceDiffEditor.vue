@@ -25,9 +25,9 @@ import {
     fetchDiff,
     saveFile,
     previewableExt,
-    type DiffMode,
     type FileVersions,
 } from '../../composables/workspace-api'
+import type { DiffMode } from '../../types/workspace.ts'
 import { useWorkspaceGit } from '../../composables/useWorkspaceGit'
 import { useToast } from '../../composables/useToast'
 import { useWorkspaceViewer } from '../../composables/useWorkspaceViewer'
@@ -334,7 +334,8 @@ async function save(): Promise<boolean> {
         return false
     }
     const requestedPathAtStart = loadedRequestedPath
-    const next = modifiedModel.getValue()
+    // Monaco keeps the original UTF-8 BOM in the text model, but omits it from getValue() by default.
+    const next = modifiedModel.getValue(undefined, true)
     const agentAtStart = props.agentId
     const wsPathAtStart = dirtyPath.value
     const directoryAtStart = props.directoryId

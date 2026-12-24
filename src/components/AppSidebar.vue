@@ -43,7 +43,7 @@ import { useUiSettingsStore } from '../stores/setting'
 import { useI18n } from 'vue-i18n'
 import { gatewayEpoch, invokeCreateActionView } from '../composables/extensions/extension-runtime'
 import { activeDrawer, activeModal, activeTraceDrawer, getExtensionViewsBySlot, isExtensionViewActive } from '../extensions/extension-registry'
-import { hasOpenNativeDialog } from '../extensions/host-capabilities'
+import { hasOpenNativeDialog } from '../utils/dialog-registry'
 import { sanitizeExtensionSvg } from '../extensions/extension-guards'
 import {
     resolveLocalizedLabel,

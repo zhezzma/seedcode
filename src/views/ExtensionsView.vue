@@ -40,7 +40,7 @@ import { openExternalLink } from '../utils/external-link'
 import { evictExtensionModuleCache } from '../composables/extensions/bundle-cache'
 import { manifestVersion } from '../composables/extensions/extension-runtime'
 import { sanitizeExtensionSvg } from '../extensions/extension-guards'
-import { hasOpenNativeDialog } from '../extensions/host-capabilities'
+import { hasOpenNativeDialog } from '../utils/dialog-registry'
 import { resolveLocalizedLabel, type ExtensionPanelSummary } from '../extensions/types'
 
 type ExtensionTab = 'installed' | 'market'

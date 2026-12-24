@@ -16,7 +16,7 @@ import {
     manifestRefreshing,
     refreshExtensionUiManifest,
 } from '../../composables/extensions/extension-runtime'
-import { hasOpenNativeDialog } from '../../extensions/host-capabilities'
+import { hasOpenNativeDialog } from '../../utils/dialog-registry'
 import { useMediaPreview } from '../../composables/useMediaPreview'
 import { resolveLocalizedLabel } from '../../extensions/types'
 import ExtensionViewHost from './ExtensionViewHost.vue'

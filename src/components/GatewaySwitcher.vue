@@ -9,7 +9,7 @@ import { useToast } from '../composables/useToast'
 import { useFloatingMenuDismiss } from '../composables/useFloatingMenuDismiss'
 import { gatewayHostLabel } from '../utils/gateway-url'
 import { getExtensionViewsBySlot } from '../extensions/extension-registry'
-import { hasOpenNativeDialog } from '../extensions/host-capabilities'
+import { hasOpenNativeDialog } from '../utils/dialog-registry'
 import ExtensionViewHost from './extensions/ExtensionViewHost.vue'
 
 defineProps<{ collapsed: boolean }>()

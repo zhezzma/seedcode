@@ -6,11 +6,9 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 
-import {
-    hasHostRouteActionsSlot,
-    hasOpenNativeDialog,
-    registerExtensionShadowRoot,
-} from '../src/extensions/host-capabilities.ts'
+import { hasHostRouteActionsSlot } from '../src/extensions/host-capabilities.ts'
+import { hasOpenNativeDialog, registerDialogShadowRoot } from '../src/utils/dialog-registry.ts'
+import { hasOpenModalDialog } from '../src/utils/chat-input-focus.ts'
 
 const root = path.resolve(import.meta.dirname, '..')
 const runtimeSource = readFileSync(path.join(root, 'src/composables/extensions/extension-runtime.ts'), 'utf8')
@@ -75,11 +73,11 @@ test('hasOpenNativeDialog: 忽略 isConnected === false 的断连宿主且不再
         querySelector: (s: string) => (s === OPEN_DIALOG_SEL ? { tag: 'dialog' } : null),
     } as unknown as ShadowRoot
 
-    const offDisconnected = registerExtensionShadowRoot(disconnectedSr)
+    const offDisconnected = registerDialogShadowRoot(disconnectedSr)
     try {
         assert.equal(hasOpenNativeDialog(doc as unknown as Document), false)
         assert.equal(querySelectorAllCalled, false)
-        const offConnected = registerExtensionShadowRoot(connectedSr)
+        const offConnected = registerDialogShadowRoot(connectedSr)
         try {
             assert.equal(hasOpenNativeDialog(doc as unknown as Document), true)
             assert.equal(querySelectorAllCalled, false)
@@ -99,14 +97,14 @@ test('hasOpenNativeDialog: 注册表路径（doMount 注册 / 卸载注销，O(�
     // try/finally 保证断言失败也能清理模块级注册表，不污染后续用例
     const offs: Array<() => void> = []
     try {
-        offs.push(registerExtensionShadowRoot(fakeSr))
-        offs.push(registerExtensionShadowRoot(emptySr))
+        offs.push(registerDialogShadowRoot(fakeSr))
+        offs.push(registerDialogShadowRoot(emptySr))
         assert.equal(hasOpenNativeDialog(doc as unknown as Document), true)
         offs[0]()
         assert.equal(hasOpenNativeDialog(doc as unknown as Document), false)
         // 同一 shadowRoot 二次登记：引用计数，首个注销不影响仍活跃的第二个
-        offs.push(registerExtensionShadowRoot(fakeSr))
-        const offDup = registerExtensionShadowRoot(fakeSr)
+        offs.push(registerDialogShadowRoot(fakeSr))
+        const offDup = registerDialogShadowRoot(fakeSr)
         offDup()
         assert.equal(hasOpenNativeDialog(doc as unknown as Document), true, '双登记时首个注销不应移除仍活跃的登记')
         offs[2]()
@@ -143,7 +141,7 @@ test('宿主标记与注册：ExtensionViewHost 挂载 shadowRoot 时登记注�
     // 外层标记（兜底 DOM 探测锚点）
     assert.match(hostSource, /data-seed-ext-host/)
     // doMount 内注册 / 清理时注销
-    assert.match(hostSource, /registerExtensionShadowRoot/)
+    assert.match(hostSource, /registerDialogShadowRoot/)
 })
 
 test('宿主自身弹层 Escape 复用 hasOpenNativeDialog（不残留 document.querySelector 盲区）', () => {
@@ -151,4 +149,19 @@ test('宿主自身弹层 Escape 复用 hasOpenNativeDialog（不残留 document.
         assert.match(stripComments(src), /hasOpenNativeDialog/, name)
         assert.doesNotMatch(stripComments(src), /querySelector\('dialog\[open\]'\)/, name)
     }
+})
+
+
+test('extension shadow dialogs prevent chat autofocus through the shared DOM registry', () => {
+    const doc = { querySelector: () => null } as unknown as Document
+    const shadowRoot = { host: { isConnected: true }, querySelector: (selector: string) =>
+        selector === OPEN_DIALOG_SEL ? {} : null,
+    } as unknown as ShadowRoot
+    assert.equal(hasOpenModalDialog(doc), false)
+    const unregister = registerDialogShadowRoot(shadowRoot)
+    try {
+        assert.equal(hasOpenNativeDialog(doc), true)
+        assert.equal(hasOpenModalDialog(doc), true)
+    } finally { unregister() }
+    assert.equal(hasOpenModalDialog(doc), false)
 })

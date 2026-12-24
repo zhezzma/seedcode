@@ -1,4 +1,4 @@
-import { hasOpenNativeDialog } from '../extensions/host-capabilities.ts'
+import { hasOpenNativeDialog } from './dialog-registry.ts'
 
 const EDITABLE_SELECTOR = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), .monaco-editor'
 const INTERACTIVE_SELECTOR = 'button, a, input, textarea, select, label, summary, [role="button"], [role="menuitem"], [contenteditable]:not([contenteditable="false"]), .monaco-editor, dialog'

@@ -44,7 +44,8 @@ import {
     pruneStaleGatewayBundles,
     resolveGatewayCacheKey,
 } from './bundle-cache'
-import { hasHostRouteActionsSlot, hasOpenNativeDialog } from '../../extensions/host-capabilities'
+import { hasHostRouteActionsSlot } from '../../extensions/host-capabilities'
+import { hasOpenNativeDialog } from '../../utils/dialog-registry'
 import {
     areManifestViewsEqual,
     clearAllCachedManifests,
