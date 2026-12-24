@@ -36,7 +36,7 @@ import { apiGet } from '../composables/api-client'
 import { NEW_SESSION_ROUTE_NAME } from '../utils/route-helpers'
 
 
-import { SessionRow, useSessionsState, getSessionCapabilities } from '../composables/useSessionsState'
+import { SessionRow, useSessionsState, getSessionCapabilities, explicitUnreadSelection } from '../composables/useSessionsState'
 import { useChatState } from '../composables/useChatState'
 import { useAgentsState } from '../composables/useAgentsState'
 import { useUiSettingsStore } from '../stores/setting'
@@ -674,12 +674,25 @@ const closeSidebarDrawer = () => {
 }
 
 
+let sessionSelectionSeq=0
 const selectSession = async (key: string) => {
-    // 重复点击当前会话时路由不会变化，也必须退出整个文件导航层。
-    if (!await useWorkspaceViewer().requestClose()) return
-    router.push({ name: 'chat', params: { sessionkey: key } })
+    const seq=++sessionSelectionSeq
+    explicitUnreadSelection.value=undefined
+    const gatewayKey=()=>JSON.stringify([gatewayEpoch.value,configStore.activeGatewayId,configStore.apiBaseUrl,configStore.token])
+    const gateway=gatewayKey()
+    const row=sessionsState.findSessionLocal(key)
+    const replyId=row?.unread&&!row.deleted&&!row.hiddenFromListings&&!row.ownerDisabled?row.replyEntryId:undefined
+    const stillCurrent=()=>seq===sessionSelectionSeq&&gateway===gatewayKey()
+    if (!await useWorkspaceViewer().requestClose() || !stillCurrent()) return
+    await router.push({ name: 'chat', params: { sessionkey: key } })
+    if(!stillCurrent()||route.name!=='chat'||route.params.sessionkey!==key)return
     closeSidebarDrawer()
+    if(replyId!==undefined&&Number.isSafeInteger(replyId)){
+        explicitUnreadSelection.value={sessionId:key,entryId:replyId,gateway,routePath:route.fullPath,expiresAt:Date.now()+30_000}
+    }
 }
+
+onBeforeUnmount(()=>{sessionSelectionSeq++})
 
 const messageSearchOpen = ref(false)
 const paletteMode = ref<PaletteMode>('messages')

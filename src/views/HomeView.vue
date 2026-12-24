@@ -34,7 +34,7 @@ import { writeClipboard } from '../utils/clipboard.ts'
 import { useChatState, splitModelId, type ChatSendOverrides } from '../composables/useChatState'
 import { useChatInput, uploadPendingAttachments, revokeAttachmentPreviews } from '../composables/useChatInput'
 import { useCommandState } from '../composables/useCommandState'
-import { SessionRow, useSessionsState, getSessionCapabilities } from '../composables/useSessionsState'
+import { SessionRow, useSessionsState, getSessionCapabilities, explicitUnreadSelection } from '../composables/useSessionsState'
 import { useAgentsState } from '../composables/useAgentsState'
 import { useToast } from '../composables/useToast'
 import { useWorkspacePanel } from '../composables/useWorkspacePanel'
@@ -128,13 +128,13 @@ const observableReply=computed(()=>{
 })
 const readInFlight=new Set<string>()
 let readAttempt:{key:string;at:number}|undefined
-async function onReplyVisible(entryId:string){
-    if(observableReply.value!==entryId||document.visibilityState!=="visible"||!document.hasFocus()||hasOpenNativeDialog())return
+async function onReplyVisible(entryId:string,explicit=false){
+    if(observableReply.value!==entryId||document.visibilityState!=="visible"||(!explicit&&!document.hasFocus())||hasOpenNativeDialog())return
     const sessionId=chatState.sessionKey,branchId=chatState.settledBranchId
     if(!sessionId||!branchId)return
     const identity=[gatewayEpoch.value,settingsStore.activeGatewayId,settingsStore.apiBaseUrl,settingsStore.token].join('\0')
     const key=identity+"\0"+sessionId+"\0"+entryId+"\0"+branchId
-    if(readInFlight.has(key)||(readAttempt?.key===key&&Date.now()-readAttempt.at<3000))return
+    if(readInFlight.has(key)||(!explicit&&readAttempt?.key===key&&Date.now()-readAttempt.at<3000))return
     readAttempt={key,at:Date.now()}
     readInFlight.add(key)
     try{
@@ -933,6 +933,8 @@ onMounted(() => {
 
 onUnmounted(() => {
     treeJumpDisposed = true
+    readSelectionDisposed=true
+    if(activeReadSelection===explicitUnreadSelection.value)explicitUnreadSelection.value=undefined
     routeWatchSeq++
     activeTreeJumps.value.clear()
     document.removeEventListener('click', handleClickOutside)
@@ -949,6 +951,37 @@ onUnmounted(() => {
 
 let routeWatchSeq = 0
 const routeSessionLoads = new Map<string, { gateway: string; promise: Promise<void> }>()
+
+// Deliberate navigation is a separate, one-shot read gesture. Android WebView may
+// report no focus even after a user tap; an offscreen virtual-list sentinel is
+// also not proof that the user failed to open the conversation. Automatic read
+// still uses the strict existing visibility/focus/geometry check.
+let readSelectionDisposed=false
+let activeReadSelection:typeof explicitUnreadSelection.value
+const readGatewayKey=()=>JSON.stringify([gatewayEpoch.value,settingsStore.activeGatewayId,settingsStore.apiBaseUrl,settingsStore.token])
+watch([explicitUnreadSelection,()=>route.fullPath,readGatewayKey],async ([intent])=>{
+    if(!intent)return
+    activeReadSelection=intent
+    const current=()=>!readSelectionDisposed&&explicitUnreadSelection.value===intent&&intent.gateway===readGatewayKey()&&
+        intent.routePath===route.fullPath&&route.name==='chat'&&route.params.sessionkey===intent.sessionId&&Date.now()<intent.expiresAt
+    const clear=()=>{if(explicitUnreadSelection.value===intent)explicitUnreadSelection.value=undefined}
+    if(!current()){clear();return}
+    try{
+        await nextTick()
+        const pending=routeSessionLoads.get(intent.sessionId)
+        if(pending)await pending.promise
+        if(!current()||chatState.sessionKey!==intent.sessionId||isBusy.value||isLoading.value)return
+        const row=chatState.currentSession
+        if(!row?.unread||row.replyEntryId!==intent.entryId)return
+        // A cached session may have an earlier branch or lack the new reply. Ask
+        // for the current persisted history rather than trusting a stale cache.
+        await chatState.loadChatHistory(intent.sessionId)
+        if(!current()||observableReply.value!==String(intent.entryId))return
+        await nextTick()
+        if(current())await onReplyVisible(String(intent.entryId),true)
+    }catch{/* History/navigation failures cannot acknowledge a reply. */}finally{clear()}
+},{flush:'post',immediate:true})
+
 
 // 路由变化 → 切换会话（核心路由处理逻辑）；query.agent 入 watch 源：
 // 已在 /new 页时点击其他 agent 的分组「+」按钮也能重新选中目标 agent

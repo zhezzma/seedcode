@@ -1,5 +1,5 @@
 import { useUiSettingsStore } from "../stores/setting";
-import { computed, reactive } from 'vue'
+import { computed, reactive, shallowRef } from 'vue'
 
 import { ApiError, apiGet, apiPost, apiDelete } from './api-client'
 import { clearExtensionEventsForSession } from './extension-events'
@@ -91,6 +91,9 @@ export interface SessionRow {
     /** 扩展声明从通用会话列表中隐藏（渠道绑定会话有专属视图） */
     hiddenFromListings?: boolean
 }
+
+/** A deliberate sidebar tap can acknowledge only the unread reply it displayed, once the selected history loads. */
+export const explicitUnreadSelection = shallowRef<{ sessionId:string; entryId:number; gateway:string; routePath:string; expiresAt:number }>()
 
 export interface SessionsResult {
     sessions: SessionRow[]

@@ -806,8 +806,8 @@ test('WorkspaceViewer: back navigates history while close and session clicks dis
     assert.match(viewer, /onUnmounted\(\(\) => \{\s*unregisterCloseHandler\(\)/)
     const select = sidebar.match(/const selectSession = async [\s\S]*?\n\}/)
     assert.ok(select)
-    assert.match(select[0], /if \(!await useWorkspaceViewer\(\)\.requestClose\(\)\) return\s*router\.push/)
-    assert.doesNotMatch(select[0], /activeSessionKey|route\.params/)
+    assert.match(select[0], /if \(!await useWorkspaceViewer\(\)\.requestClose\(\) \|\| !stillCurrent\(\)\) return\s*await router\.push/)
+    assert.doesNotMatch(select[0].split('await router.push')[0], /activeSessionKey|route\.params/)
     assert.match(sidebar, /@click="selectSession\(session\.key\)"/)
 })
 
