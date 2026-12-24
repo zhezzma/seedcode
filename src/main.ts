@@ -6,6 +6,9 @@ import router from './router'
 import { i18n } from "./i18n";
 import { parseGatewayHashBootstrap, applyGatewayHashBootstrap, stripHashFromUrl } from './utils/gateway-hash'
 import { useUiSettingsStore } from './stores/setting'
+import { extractHashPair } from './utils/gateway-qr'
+import { addPairedGateway, DeviceRequestError, deviceLabel, pairingErrorKey, redeemGatewayPairing } from './utils/device-pairing'
+import { useToast } from './composables/useToast'
 import { isTauri } from './composables/notify-server-connection'
 import { installNativeCopyInterceptor } from './utils/clipboard'
 import { registerNavigator } from './utils/navigation-bridge'
@@ -30,22 +33,35 @@ app.use(createPinia())
 // pinia install 后即可在组件外使用 store。
 // 仅浏览器环境执行：Tauri 客户端（桌面/Android）不会也不应被 #token 引导触碰
 //（否则 origin 是 tauri:// 伪协议，会写坏 apiBaseUrl）。
-try {
-    const bootstrap = !isTauri ? parseGatewayHashBootstrap(window.location.hash) : null
-    if (bootstrap) {
-        // 先抹 hash 再写 settings：抹除是安全动作（令牌不留在地址栏/历史），
-        // 独立成步——抹除失败仅告警，不得阻断 settings 写入
+async function bootstrapGateway() {
+    if (isTauri) return
+    const pair = extractHashPair(window.location.hash)
+    if (pair.found) {
         try {
+            // Clear the fragment before network or persistence; failures never
+            // fall back to a legacy owner token (including a mixed fragment).
             history.replaceState(null, '', stripHashFromUrl(window.location.href))
-        } catch (e) {
-            console.warn('[gateway] strip hash failed:', e)
+            if (!pair.pairCode) throw new DeviceRequestError(400)
+            const base = `${window.location.origin}${window.location.pathname}`.replace(/\/+$/, '')
+            const credential = await redeemGatewayPairing(base, pair.pairCode, deviceLabel())
+            const settings = useUiSettingsStore()
+            const entry = addPairedGateway(settings,base,credential.token)
+            settings.setActiveGateway(entry.id)
+            settings.save({setupDone:true})
+        } catch (error) {
+            useToast().error(String(i18n.global.t(pairingErrorKey(error))), 0)
         }
-        applyGatewayHashBootstrap(useUiSettingsStore(), window.location.origin, bootstrap)
+        return
     }
-} catch (e) {
-    console.error('[gateway] hash bootstrap failed:', e)
+    try {
+        const legacy = parseGatewayHashBootstrap(window.location.hash)
+        if (legacy) {
+            history.replaceState(null, '', stripHashFromUrl(window.location.href))
+            applyGatewayHashBootstrap(useUiSettingsStore(), window.location.origin, legacy)
+        }
+    } catch { /* Do not print a URL or a credential. */ }
 }
-
+void bootstrapGateway().then(() => {
 app.use(router)
 registerNavigator((to) => router.push(to))
 
@@ -60,3 +76,4 @@ installSeedSharedRuntime(app, {
 })
 
 app.mount('#app')
+})

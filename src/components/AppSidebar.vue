@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
     PlusIcon,
@@ -9,6 +9,12 @@ import {
     HashtagIcon,
     FolderOpenIcon,
     SparklesIcon,
+    Cog6ToothIcon,
+    SunIcon,
+    MoonIcon,
+    PuzzlePieceIcon,
+    CodeBracketIcon,
+    UserCircleIcon,
 } from '@heroicons/vue/24/outline'
 import SidebarToggleIcon from './icons/SidebarToggleIcon.vue'
 import { FolderIcon } from '@heroicons/vue/24/solid'
@@ -17,11 +23,13 @@ import { isDesktopTauri } from '../utils/environment'
 import SessionInfoModal from './chat/SessionInfoModal.vue'
 import SessionMessageSearch from './chat/SessionMessageSearch.vue'
 import type { SessionMessageHit } from '../utils/session-message-search'
+import type { PaletteItem, PaletteMode } from '../utils/command-palette'
 import GatewaySwitcher from './GatewaySwitcher.vue'
 import ExtensionViewHost from './extensions/ExtensionViewHost.vue'
 
 import { useConfirm } from '../composables/useConfirm'
 import { useWorkspaceViewer } from '../composables/useWorkspaceViewer'
+import { makeExtensionWorkspaceTabId, useWorkspacePanel, type WorkspacePanelTab } from '../composables/useWorkspacePanel'
 import { useFloatingMenuDismiss } from '../composables/useFloatingMenuDismiss'
 import { useToast } from '../composables/useToast'
 import { apiGet } from '../composables/api-client'
@@ -34,7 +42,8 @@ import { useAgentsState } from '../composables/useAgentsState'
 import { useUiSettingsStore } from '../stores/setting'
 import { useI18n } from 'vue-i18n'
 import { gatewayEpoch, invokeCreateActionView } from '../composables/extensions/extension-runtime'
-import { getExtensionViewsBySlot } from '../extensions/extension-registry'
+import { activeDrawer, activeModal, activeTraceDrawer, getExtensionViewsBySlot, isExtensionViewActive } from '../extensions/extension-registry'
+import { hasOpenNativeDialog } from '../extensions/host-capabilities'
 import { sanitizeExtensionSvg } from '../extensions/extension-guards'
 import {
     resolveLocalizedLabel,
@@ -669,11 +678,15 @@ const selectSession = async (key: string) => {
 }
 
 const messageSearchOpen = ref(false)
+const paletteMode = ref<PaletteMode>('messages')
 const openingSearchHit = ref(false)
 const searchOpeningError = ref('')
 let searchModalVersion = 0
 let searchSelectionController: AbortController | undefined
-const openMessageSearch = () => {
+const openMessageSearch = (mode: PaletteMode = 'messages') => {
+    if (openingSearchHit.value) return
+    if (messageSearchOpen.value) { paletteMode.value = mode; return }
+    paletteMode.value = mode
     searchModalVersion++
     searchOpeningError.value = ''
     messageSearchOpen.value = true
@@ -686,7 +699,21 @@ const closeMessageSearch = () => {
     messageSearchOpen.value = false
 }
 watch([gatewayEpoch, () => configStore.activeGatewayId, () => configStore.apiBaseUrl, () => configStore.token], closeMessageSearch)
-onBeforeUnmount(closeMessageSearch)
+function handlePaletteShortcut(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey ||
+        !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k') return
+    const target = event.target instanceof HTMLElement ? event.target : null
+    if (target?.closest('.monaco-editor, [contenteditable="true"]')) return
+    if (hasOpenNativeDialog() && !(messageSearchOpen.value && target?.closest('.search-dialog'))) return
+    if (!messageSearchOpen.value && (activeModal.value || activeDrawer.value || activeTraceDrawer.value)) return
+    event.preventDefault()
+    openMessageSearch('commands')
+}
+onMounted(() => window.addEventListener('keydown', handlePaletteShortcut))
+onBeforeUnmount(() => {
+    window.removeEventListener('keydown', handlePaletteShortcut)
+    closeMessageSearch()
+})
 const selectSearchHit = async (hit: SessionMessageHit) => {
     if (openingSearchHit.value) return
     openingSearchHit.value = true
@@ -1029,6 +1056,79 @@ const handleExtPageClick = (entry: ExtensionUiManifestEntry) => {
     router.push({ name: 'extension-view', params: { extId: entry.extensionId, viewId: entry.id } })
     closeSidebarDrawer()
 }
+
+// Command palette only exposes existing, explicit client UI actions.
+type PaletteAction = PaletteItem & { navigate?: boolean; run: () => unknown }
+const workspacePanel = useWorkspacePanel()
+const commandActions = computed<PaletteAction[]>(() => {
+    const local = (id: string, label: string, run: () => unknown, keywords: string, navigate = false, icon?: PaletteItem['icon']): PaletteAction =>
+        ({ id, label, keywords, navigate, run, icon })
+    const actions: PaletteAction[] = [
+        local('new', t('sidebar.newChat'), createNewSession, 'new chat session 新建 会话', true, PlusIcon),
+        ...SIDEBAR_ITEMS.map(item => local('nav:' + item.route, t(item.label), () => handleNavClick(item), item.route, true, item.icon)),
+        local('settings', t('common.settings'), () => { void router.push({ name: 'settings' }); closeSidebarDrawer() }, 'settings preferences', true, Cog6ToothIcon),
+        local('theme', t(configStore.isDark ? 'sidebar.commandLightTheme' : 'sidebar.commandDarkTheme'), () => configStore.toggleTheme(), 'theme dark light appearance 主题', false, configStore.isDark ? SunIcon : MoonIcon),
+    ]
+    const extension = (entry: ExtensionUiManifestEntry, run: () => unknown, navigate: boolean) => {
+        if (!isExtensionViewActive(entry)) return
+        actions.push({
+            id: `ext:${entry.slot}:${entry.extensionId}:${entry.id}:${entry.hash ?? ''}`,
+            label: resolveLocalizedLabel(entry.label, locale.value, entry.id),
+            detail: entry.extensionName,
+            keywords: entry.extensionId,
+            icon: PuzzlePieceIcon,
+            navigate,
+            run: () => { if (isExtensionViewActive(entry)) return run() },
+        })
+    }
+    for (const entry of getExtensionViewsBySlot('sidebar-page')) extension(entry, () => handleExtPageClick(entry), true)
+    for (const entry of createActionViews.value) extension(entry, () => { closeSidebarDrawer(); return invokeCreateActionView(entry) }, true)
+    if ((route.name === 'chat' || route.name === NEW_SESSION_ROUTE_NAME) &&
+        chatState.agentsSelectedId && getSessionCapabilities(chatState.currentSession).workspace) {
+        actions.push(local('workspace:toggle', t(workspacePanel.isOpen.value ? 'sidebar.commandHideWorkspace' : 'sidebar.commandShowWorkspace'),
+            () => { workspacePanel.toggle(); closeSidebarDrawer() }, 'workspace panel Ctrl+B 工作区', false, FolderOpenIcon))
+        const tab = (id: WorkspacePanelTab) => { workspacePanel.setTab(id); workspacePanel.open(); closeSidebarDrawer() }
+        for (const [id, key, icon] of [['files', 'workspace.tabFiles', FolderOpenIcon], ['git', 'workspace.tabGit', CodeBracketIcon], ['agent', 'workspace.tabAgent', UserCircleIcon]] as const) {
+            actions.push(local('workspace:' + id, t('sidebar.commandOpenWorkspaceTab', { tab: t(key) }), () => tab(id), id + ' workspace', false, icon))
+        }
+        for (const entry of getExtensionViewsBySlot('workspace-tab', {
+            sessionOwner: chatState.currentSession?.ownerExtensionId,
+            sessionCategory: chatState.currentSession?.sessionCategory,
+        })) extension(entry, () => tab(makeExtensionWorkspaceTabId(entry.extensionId, entry.id)), false)
+    }
+    return actions
+})
+const paletteContext = () => JSON.stringify([gatewayEpoch.value, configStore.activeGatewayId, configStore.apiBaseUrl,
+    configStore.token, route.fullPath, chatState.sessionKey, chatState.agentsSelectedId])
+async function selectPaletteCommand(id: string) {
+    if (openingSearchHit.value || paletteMode.value !== 'commands') return
+    const selected = commandActions.value.find(action => action.id === id)
+    if (!selected) return
+    const context = paletteContext(), version = searchModalVersion
+    openingSearchHit.value = true
+    searchOpeningError.value = ''
+    const current = () => version === searchModalVersion && messageSearchOpen.value &&
+        paletteMode.value === 'commands' && context === paletteContext()
+    try {
+        if (selected.navigate && !await useWorkspaceViewer().requestClose()) return
+        if (!current()) return
+        const action = commandActions.value.find(item => item.id === id)
+        if (!action) { searchOpeningError.value = t('sidebar.commandUnavailable'); return }
+        closeMessageSearch()
+        const closedVersion = searchModalVersion
+        // Remove the native search dialog before an extension opens its own modal.
+        await nextTick()
+        if (closedVersion !== searchModalVersion || context !== paletteContext()) return
+        const live = commandActions.value.find(item => item.id === id)
+        if (!live) { toast.warning(t('sidebar.commandUnavailable')); return }
+        await live.run()
+    } catch {
+        if (current()) searchOpeningError.value = t('sidebar.commandFailed')
+        else if (context === paletteContext()) toast.error(t('sidebar.commandFailed'))
+    } finally {
+        if (version === searchModalVersion) openingSearchHit.value = false
+    }
+}
 </script>
 
 <template>
@@ -1105,7 +1205,7 @@ const handleExtPageClick = (entry: ExtensionUiManifestEntry) => {
             </div>
         </div>
 
-        <SessionMessageSearch v-if="messageSearchOpen" :agents="agentsState.agentsList" :opening="openingSearchHit" :opening-error="searchOpeningError" @close="closeMessageSearch" @select="selectSearchHit" />
+        <SessionMessageSearch v-if="messageSearchOpen" v-model:mode="paletteMode" :commands="commandActions" :agents="agentsState.agentsList" :opening="openingSearchHit" :opening-error="searchOpeningError" @close="closeMessageSearch" @select="selectSearchHit" @command="selectPaletteCommand" />
         <Teleport to="body">
             <div v-if="createMenuOpen && hasMultipleCreateActions"
                 ref="createMenuPanelRef"

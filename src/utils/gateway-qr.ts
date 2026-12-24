@@ -13,10 +13,7 @@
  *
  * 返回 null 表示不是可导入的分享码，调用方负责提示且不得改动表单。
  */
-export interface GatewayShareInfo {
-    apiBaseUrl: string
-    token: string
-}
+export type GatewayShareInfo = { apiBaseUrl: string; token: string } | { apiBaseUrl: string; pairCode: string }
 
 const TOKEN_PARAM_PREFIX = 'token='
 
@@ -72,6 +69,18 @@ export function extractHashToken(hash: string): HashTokenExtraction {
     return { found: true, token }
 }
 
+/** Device pairing links never share the owner token. Reject ambiguous/malformed
+ * pair fragments rather than falling back to a legacy token. */
+export function extractHashPair(hash: string): { found: boolean; pairCode: string | null } {
+    const fields = hash.startsWith('#') ? hash.slice(1).split('&') : []
+    const pairs = fields.filter(part => /^pair(?:=|$)/i.test(part))
+    if (!pairs.length) return { found: false, pairCode: null }
+    if (pairs.length !== 1 || fields.some(part => /^token(?:=|$)/i.test(part))) return { found: true, pairCode: null }
+    let code: string
+    try { code = decodeURIComponent(pairs[0]!.slice(5)) } catch { return { found: true, pairCode: null } }
+    return { found: true, pairCode: /^[A-Za-z0-9_-]{43}$/.test(code) ? code : null }
+}
+
 export function parseGatewayShareQr(text: string): GatewayShareInfo | null {
     const raw = text.trim()
     if (!raw) return null
@@ -82,6 +91,11 @@ export function parseGatewayShareQr(text: string): GatewayShareInfo | null {
         return null
     }
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+    const pair = extractHashPair(url.hash)
+    if (pair.found) {
+        if (!pair.pairCode || url.username || url.password || url.search) return null
+        return { apiBaseUrl: `${url.origin}${url.pathname}`.replace(/\/+$/, ''), pairCode: pair.pairCode }
+    }
     const { found, token } = extractHashToken(url.hash)
     // 前缀命中却是空值或非法令牌（#token= / #token=%20%20 / 控制字符等）：明确想带令牌却拿到坏码，
     // 不降级为「只填地址」——那会让用户以为令牌已随码导入

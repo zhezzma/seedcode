@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useUiSettingsStore, LOCAL_GATEWAY_ID } from '../stores/setting'
@@ -8,6 +8,8 @@ import { useModelsState } from '../composables/useModelsState'
 import type { KnownApi } from '../types/chat'
 import { useAgentsState } from '../composables/useAgentsState'
 import { useAppInit } from '../composables/useAppInit'
+import { isTauri } from '../utils/environment'
+import { addPairedGateway, defaultSetupGateway, DeviceRequestError, deviceLabel, normalizeDeviceGateway, pairingErrorKey, pairingFromAddress, redeemGatewayPairing } from '../utils/device-pairing'
 
 import {
     ArrowRightIcon,
@@ -39,8 +41,12 @@ const steps = computed(() => [
 ])
 
 // Step 1: Connection State
-const apiBaseUrl = ref('http://localhost:18789')
+const apiBaseUrl = ref(defaultSetupGateway(window.location.origin, isTauri()))
 const authToken = ref('')
+const usePairCode = ref(true)
+const pairCode = ref('')
+let pairingAbort: AbortController | undefined
+onUnmounted(() => pairingAbort?.abort())
 const isLoading = ref(false)
 const error = ref('')
 const showPassword = ref(false)
@@ -108,6 +114,7 @@ const handleFileChange = (event: Event) => {
 
 // 本地模式：服务端由 Rust 托管，无需手填地址；就绪后写 local 条目并进入后续步骤
 const handleLocalSubmit = async () => {
+    if (isLoading.value) return
     isLoading.value = true
     error.value = ''
 
@@ -150,16 +157,21 @@ const handleLocalSubmit = async () => {
 const restartServer = () => { restartLocalServer() }
 
 const handleConnectionSubmit = async () => {
-    const url = apiBaseUrl.value.trim()
+    if (isLoading.value) return
+    let url = apiBaseUrl.value.trim()
     const token = authToken.value.trim()
+    try {
+        const pair = pairingFromAddress(url)
+        if (pair) { url = pair.apiBaseUrl; apiBaseUrl.value = url; pairCode.value = pair.pairCode; usePairCode.value = true; authToken.value = '' }
+    } catch (e) { apiBaseUrl.value = url.split('#')[0] ?? ''; error.value = t(pairingErrorKey(e)); return }
 
     // Validate
     if (!url) {
         error.value = t('setup.enterGatewayUrl')
         return
     }
-    if (!token) {
-        error.value = t('setup.enterToken')
+    if (usePairCode.value ? !pairCode.value.trim() : !token) {
+        error.value = usePairCode.value ? t('devices.enterCode') : t('setup.enterToken')
         return
     }
 
@@ -173,6 +185,23 @@ const handleConnectionSubmit = async () => {
     error.value = ''
 
     try {
+        if (usePairCode.value) {
+            const base = normalizeDeviceGateway(url)
+            if (!base) throw new DeviceRequestError(400)
+            const controller = new AbortController()
+            pairingAbort = controller
+            const initialGateway = JSON.stringify(configStore.activeGateway)
+            const name = gatewayName.value
+            let credential
+            try { credential = await redeemGatewayPairing(base,pairCode.value.trim(),deviceLabel(name),controller.signal) }
+            finally { if (pairingAbort === controller) pairingAbort = undefined }
+            if (controller.signal.aborted || JSON.stringify(configStore.activeGateway) !== initialGateway) { isLoading.value = false; return }
+            pairCode.value = ''
+            const entry = addPairedGateway(configStore,base,credential.token,name)
+            configStore.setActiveGateway(entry.id)
+            await checkNextSteps()
+            return
+        }
         // Save configuration first
         // 远程模式：创建（或按 URL 复用）第一个远程条目并激活
         const profileName = gatewayName.value.trim()
@@ -195,8 +224,8 @@ const handleConnectionSubmit = async () => {
 
     } catch (e: any) {
         // Connection failed, show error
-        error.value = e instanceof Error ? e.message : t('setup.connectionFailed')
-        console.error(e)
+        if (usePairCode.value && e instanceof DeviceRequestError && e.status === 401) pairCode.value = ''
+        error.value = usePairCode.value ? t(pairingErrorKey(e)) : t('setup.connectionFailed')
         isLoading.value = false
     }
 }
@@ -342,7 +371,7 @@ const handleAgentSubmit = async () => {
 
 <template>
     <div
-        class="min-h-screen bg-gradient-to-br from-base-300 via-base-200 to-base-300 flex items-center justify-center p-4">
+        class="relative h-full min-h-0 overflow-y-auto bg-gradient-to-br from-base-300 via-base-200 to-base-300 flex flex-col items-center p-4">
         <!-- Decorative background elements -->
         <div class="absolute inset-0 overflow-hidden pointer-events-none">
             <div class="absolute -top-40 -right-40 w-80 h-80 bg-primary/10 rounded-full blur-3xl"></div>
@@ -350,8 +379,8 @@ const handleAgentSubmit = async () => {
         </div>
 
         <div
-            class="card bg-base-100/80 backdrop-blur-xl shadow-2xl w-full max-w-md border border-base-300 relative z-10 transition-all duration-500">
-            <div class="card-body p-8">
+            class="card shrink-0 my-auto bg-base-100/80 backdrop-blur-xl shadow-2xl w-full max-w-md border border-base-300 relative z-10 transition-all duration-500">
+            <div class="card-body min-w-0 p-5 sm:p-8">
                 <!-- Header -->
                 <div class="text-center mb-8">
                     <div class="text-6xl mb-4 animate-bounce">🦀</div>
@@ -411,13 +440,13 @@ const handleAgentSubmit = async () => {
                     </div>
 
                     <!-- Server Name -->
-                    <fieldset class="fieldset">
+                    <fieldset class="fieldset min-w-0">
                         <legend class="fieldset-legend text-sm font-medium">
                             <ServerIcon class="w-4 h-4 inline mr-1" />
                             {{ $t('gateway.serverName') }}
                         </legend>
-                        <input v-model="gatewayName" type="text" class="input w-full focus:input-primary transition-all" />
-                        <p class="label text-xs opacity-60">{{ $t('gateway.serverNamePlaceholder') }}</p>
+                        <input v-model="gatewayName" :disabled="isLoading" type="text" class="input w-full focus:input-primary transition-all" />
+                        <p class="label text-xs opacity-60 whitespace-normal break-words">{{ $t('gateway.serverNamePlaceholder') }}</p>
                     </fieldset>
 
                     <button type="button" @click="handleLocalSubmit"
@@ -432,7 +461,7 @@ const handleAgentSubmit = async () => {
                     </button>
 
                     <button type="button" class="btn btn-ghost btn-sm btn-block opacity-60"
-                        @click="showRemoteForm = true">
+                        :disabled="isLoading" @click="showRemoteForm = true">
                         {{ $t('setup.useRemoteServer') }}
                     </button>
                 </div>
@@ -442,12 +471,12 @@ const handleAgentSubmit = async () => {
                     @submit.prevent="handleConnectionSubmit" class="space-y-6 animate-fade-in">
                     <!-- 本地模式下显式切来远程，给个返回入口 -->
                     <button v-if="isLocalMode" type="button" class="btn btn-ghost btn-sm opacity-60"
-                        @click="showRemoteForm = false">
+                        :disabled="isLoading" @click="showRemoteForm = false">
                         ← {{ $t('setup.useLocalServer') }}
                     </button>
 
                     <!-- Gateway URL -->
-                    <fieldset class="fieldset">
+                    <fieldset class="fieldset min-w-0">
                         <legend class="fieldset-legend text-sm font-medium">
                             <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5"
                                 stroke="currentColor" class="w-4 h-4 inline mr-1">
@@ -456,23 +485,28 @@ const handleAgentSubmit = async () => {
                             </svg>
                             {{ $t('setup.gatewayUrl') }}
                         </legend>
-                        <input v-model="apiBaseUrl" type="text" class="input w-full focus:input-primary transition-all"
+                        <input v-model="apiBaseUrl" :disabled="isLoading" type="text" class="input w-full focus:input-primary transition-all"
                             placeholder="http://localhost:18789" />
-                        <p class="label text-xs opacity-60">{{ $t('setup.gatewayUrlHint') }}</p>
+                        <p class="label text-xs opacity-60 whitespace-normal break-words">{{ $t('setup.gatewayUrlHint') }}</p>
                     </fieldset>
 
                     <!-- Auth Token -->
-                    <fieldset class="fieldset">
+                    <fieldset class="fieldset min-w-0">
                         <legend class="fieldset-legend text-sm font-medium">
                             <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5"
                                 stroke="currentColor" class="w-4 h-4 inline mr-1">
                                 <path stroke-linecap="round" stroke-linejoin="round"
                                     d="M15.75 5.25a3 3 0 0 1 3 3m3 0a6 6 0 0 1-7.029 5.912c-.563-.097-1.159.026-1.563.43L10.5 17.25H8.25v2.25H6v2.25H2.25v-2.818c0-.597.237-1.17.659-1.591l6.499-6.499c.404-.404.527-1 .43-1.563A6 6 0 1 1 21.75 8.25Z" />
                             </svg>
-                            {{ $t('setup.token') }}
+                            {{ $t('devices.credentials') }}
                         </legend>
-                        <div class="relative">
-                            <input v-model="authToken" :type="showPassword ? 'text' : 'password'"
+                        <div class="grid grid-cols-2 gap-2 mb-1 min-w-0">
+                            <button class="btn btn-sm min-w-0 h-auto min-h-8 whitespace-normal py-1" :class="usePairCode ? 'btn-primary' : 'btn-ghost'" type="button" :disabled="isLoading" @click="usePairCode=true; authToken=''">{{ $t('devices.code') }}</button>
+                            <button class="btn btn-sm min-w-0 h-auto min-h-8 whitespace-normal py-1" :class="!usePairCode ? 'btn-primary' : 'btn-ghost'" type="button" :disabled="isLoading" @click="usePairCode=false; pairCode=''">{{ $t('devices.legacyToken') }}</button>
+                        </div>
+                        <input v-if="usePairCode" v-model="pairCode" type="password" autocomplete="off" class="input w-full" :placeholder="$t('devices.enterCode')" :disabled="isLoading" />
+                        <div v-else class="relative">
+                            <input v-model="authToken" :disabled="isLoading" :type="showPassword ? 'text' : 'password'"
                                 class="input w-full pr-12 focus:input-primary transition-all"
                                 :placeholder="$t('setup.enterTokenPlaceholder')" />
                             <button type="button" @click="showPassword = !showPassword"
@@ -481,17 +515,17 @@ const handleAgentSubmit = async () => {
                                 <EyeIcon v-else class="h-4 w-4" />
                             </button>
                         </div>
-                        <p class="label text-xs opacity-60">{{ $t('setup.tokenDesc') }}</p>
+                        <p class="label text-xs opacity-60 whitespace-normal break-words">{{ usePairCode ? $t('devices.importHint') : $t('devices.legacyHint') }}</p>
                     </fieldset>
 
                     <!-- Server Name -->
-                    <fieldset class="fieldset">
+                    <fieldset class="fieldset min-w-0">
                         <legend class="fieldset-legend text-sm font-medium">
                             <ServerIcon class="w-4 h-4 inline mr-1" />
                             {{ $t('gateway.serverName') }}
                         </legend>
-                        <input v-model="gatewayName" type="text" class="input w-full focus:input-primary transition-all" />
-                        <p class="label text-xs opacity-60">{{ $t('gateway.serverNamePlaceholder') }}</p>
+                        <input v-model="gatewayName" :disabled="isLoading" type="text" class="input w-full focus:input-primary transition-all" />
+                        <p class="label text-xs opacity-60 whitespace-normal break-words">{{ $t('gateway.serverNamePlaceholder') }}</p>
                     </fieldset>
 
                     <button type="submit"
@@ -510,7 +544,7 @@ const handleAgentSubmit = async () => {
                     <p class="text-sm opacity-70 text-center">{{ $t('setup.modelStep.description') }}</p>
 
                     <!-- Provider -->
-                    <fieldset class="fieldset">
+                    <fieldset class="fieldset min-w-0">
                         <legend class="fieldset-legend text-sm font-medium">
                             <CubeIcon class="w-4 h-4 inline mr-1" />
                             {{ $t('setup.modelStep.providerId') }}
@@ -528,7 +562,7 @@ const handleAgentSubmit = async () => {
                     </fieldset>
 
                     <!-- Base URL -->
-                    <fieldset class="fieldset">
+                    <fieldset class="fieldset min-w-0">
                         <legend class="fieldset-legend text-sm font-medium">
                             <GlobeAltIcon class="w-4 h-4 inline mr-1" />
                             {{ $t('setup.modelStep.baseUrl') }}
@@ -539,7 +573,7 @@ const handleAgentSubmit = async () => {
                     </fieldset>
 
                     <!-- API Key -->
-                    <fieldset class="fieldset">
+                    <fieldset class="fieldset min-w-0">
                         <legend class="fieldset-legend text-sm font-medium">
                             <KeyIcon class="w-4 h-4 inline mr-1" />
                             {{ $t('setup.modelStep.apiKey') }}
@@ -595,7 +629,7 @@ const handleAgentSubmit = async () => {
                     </div>
 
                     <!-- Identity Fields -->
-                    <fieldset class="fieldset">
+                    <fieldset class="fieldset min-w-0">
                         <legend class="fieldset-legend text-sm font-medium">
                             <SparklesIcon class="w-4 h-4 inline mr-1" />
                             {{ $t('setup.agentStep.name') }}

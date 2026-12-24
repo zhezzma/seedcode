@@ -11,7 +11,7 @@
 import { gatewayHostLabel } from './gateway-url.ts'
 // hash 令牌提取与可打印性白名单与网关扫码共用单一实现（utils/gateway-qr.ts）：
 // 两侧令牌最终都会进 Authorization 头，统一保留 base64 裸 `+` 并校验可打印 ASCII
-import { extractHashToken } from './gateway-qr.ts'
+import { extractHashPair, extractHashToken } from './gateway-qr.ts'
 
 export interface GatewayHashBootstrap {
     token: string
@@ -24,6 +24,7 @@ export interface GatewayHashBootstrap {
  * 并强制过可打印 ASCII 白名单——坏链接整体返回 null，不写 settings。
  */
 export function parseGatewayHashBootstrap(hash: string): GatewayHashBootstrap | null {
+    if (extractHashPair(hash).found) return null
     const { token } = extractHashToken(hash)
     return token ? { token } : null
 }

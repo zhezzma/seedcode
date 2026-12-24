@@ -98,7 +98,7 @@ test('main.ts wires the hash bootstrap before router and mount (source contract)
     assert.match(source, /applyGatewayHashBootstrap\(useUiSettingsStore\(\), window\.location\.origin/)
     assert.match(source, /history\.replaceState\(null, '', stripHashFromUrl\(window\.location\.href\)\)/)
     // Tauri 客户端（桌面/Android）不执行引导：origin 是伪协议，会写坏 apiBaseUrl
-    assert.match(source, /!isTauri\s*\?\s*parseGatewayHashBootstrap/)
+    assert.match(source, /if \(isTauri\) return/)
     assert.match(source, /import \{ isTauri \} from '.\/composables\/notify-server-connection'/)
     // 引导必须先于 router 装载与 mount（顺序契约：indexOf 比较）
     const bootstrapPos = source.indexOf('applyGatewayHashBootstrap(useUiSettingsStore()')

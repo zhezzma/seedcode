@@ -35,6 +35,8 @@ import {
 } from '@heroicons/vue/24/outline'
 import ViewHeader from '@/components/ViewHeader.vue'
 import LocalBackupPanel from '../components/settings/LocalBackupPanel.vue'
+import DeviceManagementPanel from '../components/settings/DeviceManagementPanel.vue'
+import { addPairedGateway, deviceLabel, normalizeDeviceGateway, pairingFromAddress, redeemGatewayPairing } from '../utils/device-pairing'
 import { isDesktopTauri } from '../utils/environment'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
@@ -133,6 +135,16 @@ const loadTtsFormForEngine = (engine: TTSEngineType) => {
 }
 
 const basicSettingsModalRef = ref<HTMLDialogElement | null>(null)
+const pairMode = ref(true)
+const pairCode = ref('')
+const pairTarget = ref('')
+const pairingBusy = ref(false)
+let pairingAbort: AbortController | undefined
+const devicesModal = ref<HTMLDialogElement | null>(null)
+const devicesOpen = ref(false)
+const openDevices = () => { devicesOpen.value = true; devicesModal.value?.showModal() }
+const closeConnectionModal = () => { pairingAbort?.abort(); pairCode.value = ''; pairTarget.value = '' }
+onUnmounted(() => pairingAbort?.abort())
 const asrSettingsModalRef = ref<HTMLDialogElement | null>(null)
 const ttsSettingsModalRef = ref<HTMLDialogElement | null>(null)
 
@@ -156,6 +168,8 @@ onMounted(() => {
 
 /** 选中某条目进入编辑（local 条目地址/token 只读，由 local-server 托管）。 */
 const selectGatewayForEdit = (id: string) => {
+    if (pairingBusy.value) return
+    pairMode.value = false; pairCode.value = ''; pairTarget.value = ''
     const entry = configStore.gateways.find((g) => g.id === id)
     if (!entry) return
     editForm.value.editingGatewayId = id
@@ -165,6 +179,8 @@ const selectGatewayForEdit = (id: string) => {
 }
 
 const startNewGatewayDraft = () => {
+    if (pairingBusy.value) return
+    pairMode.value = true; pairCode.value = ''; pairTarget.value = ''
     editForm.value.editingGatewayId = NEW_GATEWAY_DRAFT
     editForm.value.name = ''
     editForm.value.apiBaseUrl = ''
@@ -180,6 +196,7 @@ const openQrScan = () => qrScannerRef.value?.open()
  * 刻意不保存——与手动填写一致，由用户核对后自行点「保存」。
  */
 const onQrDecoded = (text: string) => {
+    if (pairingBusy.value) return
     const info = parseGatewayShareQr(text)
     if (!info) {
         toast.warning(t('gateway.scanInvalid'))
@@ -187,7 +204,14 @@ const onQrDecoded = (text: string) => {
     }
     startNewGatewayDraft()
     editForm.value.apiBaseUrl = info.apiBaseUrl
-    editForm.value.token = info.token
+    if ('pairCode' in info) {
+        pairMode.value = true
+        pairCode.value = info.pairCode
+        pairTarget.value = info.apiBaseUrl
+    } else {
+        pairMode.value = false
+        editForm.value.token = info.token
+    }
 }
 
 /**
@@ -199,8 +223,34 @@ const onQrDecoded = (text: string) => {
  * local 条目不走这里（地址/令牌托管，弹窗内只读）
  * @returns 是否保存成功（空地址 toast 拦截并返回 false）
  */
-const saveGatewayForm = (): boolean => {
-    const url = editForm.value.apiBaseUrl.trim()
+const saveGatewayForm = async (): Promise<boolean> => {
+    if (pairingBusy.value) return false
+    let url = editForm.value.apiBaseUrl.trim()
+    try {
+        const pair = pairingFromAddress(url)
+        if (pair) { url = pair.apiBaseUrl; editForm.value.apiBaseUrl = url; pairMode.value = true; pairCode.value = pair.pairCode; pairTarget.value = pair.apiBaseUrl; editForm.value.token = '' }
+    } catch { editForm.value.apiBaseUrl = url.split('#')[0] ?? ''; toast.warning(t('devices.pairFailed')); return false }
+    if (pairMode.value) {
+        const base = normalizeDeviceGateway(url), code = pairCode.value.trim()
+        if (!base || !code) { toast.warning(t('devices.enterCode')); return false }
+        if (pairTarget.value && pairTarget.value !== base) { pairCode.value = ''; pairTarget.value = ''; toast.warning(t('devices.pairFailed')); return false }
+        const activeSnapshot = JSON.stringify(configStore.activeGateway)
+        const requestedName = editForm.value.name.trim()
+        const controller = new AbortController()
+        pairingAbort = controller; pairingBusy.value = true
+        try {
+            const credential = await redeemGatewayPairing(base,code,deviceLabel(requestedName),controller.signal)
+            if (controller.signal.aborted || JSON.stringify(configStore.activeGateway) !== activeSnapshot) return false
+            const entry = addPairedGateway(configStore,base,credential.token,requestedName)
+            pairCode.value = ''; pairTarget.value = ''; pairMode.value = false
+            editForm.value.editingGatewayId = entry.id
+            editForm.value.apiBaseUrl = base; editForm.value.token = credential.token
+            if (!configStore.activeGateway) switchGateway(entry.id)
+            else toast.success(t('devices.pairSuccess'))
+            return true
+        } catch { if (!controller.signal.aborted) toast.error(t('devices.pairFailed')); return false }
+        finally { if (pairingAbort === controller) { pairingAbort = undefined; pairingBusy.value = false } }
+    }
     if (editForm.value.editingGatewayId === NEW_GATEWAY_DRAFT) {
         if (!url) {
             toast.warning(t('setup.enterGatewayUrl'))
@@ -243,13 +293,18 @@ const saveGatewayForm = (): boolean => {
  * 编辑激活条目后生效值已同步但活动连接仍是旧值，「重新连接」负责重绑。
  * 表单正停留在该 remote 条目时，先把未保存修改写回再连接，避免连到旧地址。
  */
-const connectGateway = (entry: GatewayProfile) => {
+const connectGateway = async (entry: GatewayProfile) => {
+    if (pairingBusy.value) return
+    const edited = editForm.value.editingGatewayId === entry.id
     if (
         entry.type === 'remote'
         && editForm.value.editingGatewayId === entry.id
-        && !saveGatewayForm()
+        && !await saveGatewayForm()
     ) {
         return
+    }
+    if (edited && editForm.value.editingGatewayId !== entry.id) {
+        entry = configStore.gateways.find(g => g.id === editForm.value.editingGatewayId) ?? entry
     }
     const blocked = gatewaySwitchBlockReason(entry)
     if (blocked) {
@@ -260,6 +315,7 @@ const connectGateway = (entry: GatewayProfile) => {
 }
 
 const removeGatewayEntry = async (entry: GatewayProfile) => {
+    if (pairingBusy.value) return
     const ok = await confirm(
         t('settings.removeGatewayConfirm', { name: entry.name }),
         t('settings.removeGateway'),
@@ -698,6 +754,12 @@ const logout = async () => {
                                 <ChevronRightIcon class="h-5 w-5 text-base-content/40" />
                             </li>
 
+                            <li v-if="configStore.activeGateway" class="p-0">
+                                <button type="button" class="w-full flex items-center justify-between p-4 text-left hover:bg-base-300 transition-colors" @click="openDevices">
+                                    <div class="flex items-center gap-3"><ServerIcon class="h-5 w-5 text-base-content/60" /><span class="font-medium">{{ $t('devices.title') }}</span></div>
+                                    <ChevronRightIcon class="h-5 w-5 text-base-content/40" />
+                                </button>
+                            </li>
                             <LocalBackupPanel v-if="isDesktopTauri && localServer.bundled && configStore.activeGateway?.type === 'local'" />
 
                             <li class="flex items-center justify-between p-4">
@@ -866,7 +928,7 @@ const logout = async () => {
         </div>
     </div>
 
-    <dialog id="basic_settings_modal" ref="basicSettingsModalRef" class="modal">
+    <dialog id="basic_settings_modal" ref="basicSettingsModalRef" class="modal" @close="closeConnectionModal" @cancel="pairingBusy && $event.preventDefault()">
         <div class="modal-box">
             <h3 class="font-bold text-lg mb-4">{{ $t('settings.gatewaySettings') }}</h3>
 
@@ -880,7 +942,7 @@ const logout = async () => {
                         editForm.editingGatewayId === entry.id && 'ring-2 ring-primary/40',
                     ]">
                     <button type="button" class="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
-                        :title="$t('common.edit')" @click="selectGatewayForEdit(entry.id)">
+                        :title="$t('common.edit')" :disabled="pairingBusy" @click="selectGatewayForEdit(entry.id)">
                         <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold"
                             :class="entry.type === 'local' ? 'bg-primary/15 text-primary' : 'bg-base-300 text-base-content/70'">
                             {{ Array.from(entry.name)[0]?.toUpperCase() ?? '?' }}
@@ -894,21 +956,21 @@ const logout = async () => {
                     <!-- 连接（显式激活，激活条目显示「重新连接」：编辑激活条目后负责重绑） -->
                     <button type="button" class="btn btn-ghost btn-xs shrink-0"
                         :title="entry.id === configStore.activeGatewayId ? $t('gateway.reconnect') : $t('gateway.connect')"
-                        @click="connectGateway(entry)">
+                        :disabled="pairingBusy" @click="connectGateway(entry)">
                         {{ entry.id === configStore.activeGatewayId ? $t('gateway.reconnect') : $t('gateway.connect') }}
                     </button>
                     <button v-if="entry.type === 'remote'" type="button" class="btn btn-ghost btn-xs shrink-0 text-error"
-                        @click="removeGatewayEntry(entry)">
+                        :disabled="pairingBusy" @click="removeGatewayEntry(entry)">
                         {{ $t('common.delete') }}
                     </button>
                 </li>
             </ul>
             <div class="mb-4 flex gap-2">
-                <button type="button" class="btn btn-outline btn-sm flex-1 gap-2" @click="startNewGatewayDraft">
+                <button type="button" class="btn btn-outline btn-sm flex-1 gap-2" :disabled="pairingBusy" @click="startNewGatewayDraft">
                     <PlusIcon class="h-4 w-4" />
                     {{ $t('gateway.addServer') }}
                 </button>
-                <button type="button" class="btn btn-outline btn-sm flex-1 gap-2" @click="openQrScan">
+                <button type="button" class="btn btn-outline btn-sm flex-1 gap-2" :disabled="pairingBusy" @click="openQrScan">
                     <QrCodeIcon class="h-4 w-4" />
                     {{ $t('gateway.scanServer') }}
                 </button>
@@ -950,29 +1012,34 @@ const logout = async () => {
                         <label class="label">
                             <span class="label-text">{{ $t('gateway.serverName') }}</span>
                         </label>
-                        <input type="text" v-model="editForm.name" :placeholder="$t('gateway.serverNamePlaceholder')"
+                        <input type="text" v-model="editForm.name" :disabled="pairingBusy" :placeholder="$t('gateway.serverNamePlaceholder')"
                             class="input input-bordered w-full" />
                     </div>
                     <div>
                         <label class="label">
                             <span class="label-text">{{ $t('settings.gatewayUrl') }}</span>
                         </label>
-                        <input type="text" v-model="editForm.apiBaseUrl" :placeholder="$t('settings.gatewayUrlPlaceholder')"
+                        <input type="text" v-model="editForm.apiBaseUrl" :disabled="pairingBusy" :placeholder="$t('settings.gatewayUrlPlaceholder')"
                             class="input input-bordered w-full" />
                     </div>
                     <div>
                         <label class="label">
-                            <span class="label-text">{{ $t('settings.token') }}</span>
+                            <span class="label-text">{{ $t('devices.credentials') }}</span>
                         </label>
-                        <input type="text" v-model="editForm.token" :placeholder="$t('settings.tokenPlaceholder')"
-                            class="input input-bordered w-full" />
+                        <div v-if="isNewDraft || pairMode" class="flex gap-2 mb-2">
+                            <button type="button" class="btn btn-sm flex-1" :disabled="pairingBusy" :class="pairMode ? 'btn-primary' : 'btn-ghost'" @click="pairMode=true; editForm.token=''">{{ $t('devices.code') }}</button>
+                            <button type="button" class="btn btn-sm flex-1" :disabled="pairingBusy" :class="!pairMode ? 'btn-primary' : 'btn-ghost'" @click="pairMode=false; pairCode=''; pairTarget=''">{{ $t('devices.legacyToken') }}</button>
+                        </div>
+                        <input v-if="pairMode" type="password" v-model="pairCode" :disabled="pairingBusy" autocomplete="off" :placeholder="$t('devices.enterCode')" class="input input-bordered w-full" />
+                        <input v-else type="password" v-model="editForm.token" :disabled="pairingBusy" :placeholder="$t('settings.tokenPlaceholder')" class="input input-bordered w-full" />
+                        <p class="text-xs text-base-content/60 mt-1">{{ pairMode ? $t('devices.importHint') : (isNewDraft ? $t('devices.legacyHint') : $t('devices.storedCredentialHint')) }}</p>
                     </div>
                 </template>
             </div>
             <div class="modal-action">
                 <form method="dialog">
-                    <button class="btn btn-ghost mr-2">{{ $t('common.cancel') }}</button>
-                    <button v-if="!editingIsLocal" type="button" class="btn btn-primary" @click="saveGatewayForm">{{ $t('gateway.save') }}</button>
+                    <button class="btn btn-ghost mr-2" :disabled="pairingBusy">{{ $t('common.cancel') }}</button>
+                    <button v-if="!editingIsLocal" type="button" class="btn btn-primary" :disabled="pairingBusy" @click="saveGatewayForm"><span v-if="pairingBusy" class="loading loading-spinner loading-xs" />{{ $t('gateway.save') }}</button>
                 </form>
             </div>
         </div>
@@ -982,6 +1049,13 @@ const logout = async () => {
     </dialog>
 
     <QrScannerModal ref="qrScannerRef" @decoded="onQrDecoded" />
+    <dialog ref="devicesModal" class="modal" @close="devicesOpen=false">
+        <div class="modal-box max-w-lg">
+            <DeviceManagementPanel v-if="devicesOpen" />
+            <div class="modal-action"><form method="dialog"><button class="btn">{{ $t('common.close') }}</button></form></div>
+        </div>
+        <form method="dialog" class="modal-backdrop"><button>close</button></form>
+    </dialog>
 
     <dialog id="asr_settings_modal" ref="asrSettingsModalRef" class="modal" @close="onAsrModalClose">
         <div class="modal-box">

@@ -75,7 +75,7 @@ $staging = Join-Path $root 'src-tauri\resources\seedagent'
 $cache = Join-Path $PSScriptRoot '.cache'
 
 function Assert-Staging([string]$Dir) {
-    foreach ($p in @('node.exe', 'seedserver.mjs', 'dist\assets', 'node_modules', 'web\index.html', 'web\static')) {
+    foreach ($p in @('node.exe', 'seedserver.mjs', 'seed-credentials.mjs', 'dist\assets', 'node_modules', 'web\index.html', 'web\static')) {
         if (-not (Test-Path (Join-Path $Dir $p))) { throw "staging incomplete at ${Dir}: missing $p" }
     }
 }

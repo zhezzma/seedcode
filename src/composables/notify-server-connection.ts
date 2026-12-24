@@ -1,6 +1,8 @@
 import { ref } from 'vue'
 import { useUiSettingsStore } from '../stores/setting'
 import { isTauri as detectTauri } from '../utils/environment.ts'
+import { useToast } from './useToast'
+import { i18n } from '../i18n'
 import { connectBrowserWs, disconnectBrowserWs, getWsUrl, type WsMessage } from './notify-client'
 
 // ==================== Types ====================
@@ -35,6 +37,13 @@ export function onServerMessage(handler: MessageHandler): () => void {
         const idx = listeners.indexOf(handler)
         if (idx >= 0) listeners.splice(idx, 1)
     }
+}
+
+function markAuthFailed(key: string) {
+    const first = authFailedKey !== key
+    authFailedKey = key
+    isConnected.value = false
+    if (first) useToast().error(String(i18n.global.t('devices.authFailed')), 6000)
 }
 
 function getAuthKey(): string {
@@ -171,7 +180,7 @@ function initBrowserConnection() {
     }, () => {
         browserWsConnectingSince = 0
         isConnected.value = false
-        authFailedKey = connAuthKey
+        markAuthFailed(connAuthKey)
     }, () => {
         browserWsConnectingSince = Date.now()
     })
@@ -226,7 +235,7 @@ async function initTauriConnection() {
             if (event.payload.state === 'connected') {
                 authFailedKey = null
             } else if (event.payload.state === 'auth_failed') {
-                authFailedKey = connAuthKey
+                markAuthFailed(connAuthKey)
             }
             if (event.payload.state !== 'connected') {
                 isConnected.value = false

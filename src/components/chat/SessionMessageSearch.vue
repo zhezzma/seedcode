@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { MagnifyingGlassIcon, XMarkIcon, ChevronRightIcon, FunnelIcon, CheckIcon } from '@heroicons/vue/24/outline'
+import { MagnifyingGlassIcon, XMarkIcon, ChevronRightIcon, FunnelIcon, CheckIcon, CommandLineIcon, ChevronDownIcon } from '@heroicons/vue/24/outline'
 import { useI18n } from 'vue-i18n'
 import { buildSessionMessageSearchPath, splitSearchSnippet, type SessionMessageHit, type SessionMessageSearchResult } from '../../utils/session-message-search'
 import { apiGet } from '../../composables/api-client'
+import { filterPaletteItems, nextPaletteIndex, type PaletteItem, type PaletteMode } from '../../utils/command-palette'
 
-const props = defineProps<{ agents: Array<{ id: string; name?: string }>; opening?: boolean; openingError?: string }>()
-const emit = defineEmits<{ close: []; select: [hit: SessionMessageHit] }>()
+const props = defineProps<{ agents: Array<{ id: string; name?: string }>; opening?: boolean; openingError?: string; mode: PaletteMode; commands: PaletteItem[] }>()
+const emit = defineEmits<{ close: []; select: [hit: SessionMessageHit]; 'update:mode': [mode: PaletteMode]; command: [id: string] }>()
 const { t } = useI18n()
 const dialog = ref<HTMLDialogElement | null>(null)
 const field = ref<HTMLInputElement | null>(null)
@@ -17,7 +18,42 @@ const viewportLeft = ref(0)
 const viewportRight = ref(0)
 const topGap = ref(8)
 const availableHeight = ref(640)
-const query = ref('')
+const messageQuery = ref('')
+const commandQuery = ref('')
+const commandMode = computed(() => props.mode === 'commands')
+const query = computed({ get: () => commandMode.value ? commandQuery.value : messageQuery.value,
+    set: value => { if (commandMode.value) commandQuery.value = value; else messageQuery.value = value } })
+const filteredCommands = computed(() => filterPaletteItems(props.commands, commandQuery.value))
+const activeCommand = ref(0)
+const composing = ref(false)
+const results = ref<HTMLElement | null>(null)
+const currentCommand = computed(() => filteredCommands.value[activeCommand.value])
+watch(filteredCommands, () => { activeCommand.value = 0 }, { flush: "sync" })
+function switchMode() {
+    if (props.opening) return
+    emit('update:mode', commandMode.value ? 'messages' : 'commands')
+    filterOpen.value = false
+    void nextTick(() => field.value?.focus())
+}
+function chooseCommand(item?: PaletteItem) {
+    if (item && !props.opening && !composing.value) emit('command', item.id)
+}
+function submit() {
+    if (commandMode.value) chooseCommand(currentCommand.value)
+    else void load(false)
+}
+function commandKeydown(event: KeyboardEvent) {
+    if (!commandMode.value || event.isComposing || event.keyCode === 229 || composing.value) return
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault()
+        activeCommand.value = nextPaletteIndex(activeCommand.value, event.key === 'ArrowDown' ? 1 : -1, filteredCommands.value.length)
+        void nextTick(() => results.value?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }))
+    } else if (event.key === 'Enter') {
+        event.preventDefault()
+        chooseCommand(currentCommand.value)
+    }
+}
+
 const agent = ref('')
 const hits = ref<SessionMessageHit[]>([])
 const total = ref(0)
@@ -25,7 +61,7 @@ const nextOffset = ref(0)
 const partial = ref(false)
 const loading = ref(false)
 const error = ref('')
-const trimmed = computed(() => query.value.trim())
+const trimmed = computed(() => messageQuery.value.trim())
 let seq = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 let controller: AbortController | undefined
@@ -79,13 +115,14 @@ function reset() {
     nextOffset.value = 0
     partial.value = false
     error.value = ''
-    loading.value = Boolean(trimmed.value)
-    if (trimmed.value) timer = setTimeout(() => void load(false), 250)
+    loading.value = !commandMode.value && Boolean(trimmed.value)
+    if (!commandMode.value && trimmed.value) timer = setTimeout(() => void load(false), 250)
 }
-watch([trimmed, agent], reset)
+watch([trimmed, agent, commandMode], reset)
+watch(commandMode, () => { filterOpen.value = false; activeCommand.value = 0 })
 async function load(more: boolean) {
     clearTimeout(timer)
-    if (!trimmed.value || (more && (loading.value || partial.value || nextOffset.value > 1000))) return
+    if (commandMode.value || !trimmed.value || (more && (loading.value || partial.value || nextOffset.value > 1000))) return
     const request = ++seq
     controller?.abort()
     const signal = (controller = new AbortController()).signal
@@ -132,18 +169,22 @@ onBeforeUnmount(() => {
 
 <template>
     <Teleport to="body">
-        <dialog ref="dialog" class="modal search-dialog" :aria-label="t('sidebar.searchMessages')"
+        <dialog ref="dialog" class="modal search-dialog" :aria-label="t(commandMode ? 'sidebar.commandPalette' : 'sidebar.searchMessages')"
             :style="{ paddingTop: viewportTop + topGap + 'px', paddingLeft: viewportLeft + 8 + 'px', paddingRight: viewportRight + 8 + 'px' }"
             @cancel.prevent="cancelSearch" @click.self="emit('close')">
             <section class="modal-box search-popup w-full max-w-[560px] flex flex-col p-0 rounded-xl overflow-hidden"
                 :style="{ maxHeight: availableHeight + 'px' }">
-                <form class="shrink-0 flex items-center gap-1.5 p-2.5" @submit.prevent="load(false)">
-                    <MagnifyingGlassIcon class="w-5 h-5 shrink-0 text-base-content/50 ml-0.5" />
-                    <input ref="field" v-model="query" type="text" role="searchbox" inputmode="search" enterkeyhint="search"
+                <form class="shrink-0 flex items-center gap-1.5 p-2.5" @submit.prevent="submit">
+                    <button type="button" class="btn btn-ghost btn-sm shrink-0 gap-0 px-1" :aria-label="t(commandMode ? 'sidebar.switchToMessages' : 'sidebar.switchToCommands')" :title="t(commandMode ? 'sidebar.switchToMessages' : 'sidebar.switchToCommands')" :disabled="opening" @click="switchMode">
+                        <CommandLineIcon v-if="commandMode" class="w-5 h-5" /><MagnifyingGlassIcon v-else class="w-5 h-5" /><ChevronDownIcon class="w-3 h-3 text-base-content/60" />
+                    </button>
+                    <input ref="field" v-model="query" type="text" :role="commandMode ? 'combobox' : 'searchbox'" :inputmode="commandMode ? 'text' : 'search'" :enterkeyhint="commandMode ? 'go' : 'search'"
                         autocomplete="off" maxlength="200" class="min-w-0 flex-1 h-9 px-1 bg-transparent text-sm outline-none"
-                        :aria-label="t('sidebar.searchMessages')" :placeholder="t('sidebar.searchMessagePlaceholder')"
-                        @focus="filterOpen = false" />
-                    <button ref="filterButton" type="button" class="btn btn-ghost btn-sm btn-square shrink-0"
+                        :aria-label="t(commandMode ? 'sidebar.commandPalette' : 'sidebar.searchMessages')" :placeholder="t(commandMode ? 'sidebar.commandPlaceholder' : 'sidebar.searchMessagePlaceholder')"
+                        :aria-expanded="commandMode ? true : undefined" :aria-controls="commandMode ? 'palette-command-list' : undefined"
+                        :aria-activedescendant="commandMode && currentCommand ? 'palette-command-' + activeCommand : undefined"
+                        @keydown="commandKeydown" @compositionstart="composing = true" @compositionend="composing = false" @focus="filterOpen = false" />
+                    <button v-if="!commandMode" ref="filterButton" type="button" class="btn btn-ghost btn-sm btn-square shrink-0"
                         :class="{ 'text-primary bg-primary/10': filterOpen || agent }"
                         :aria-label="agent ? t('sidebar.searchAgentFilter') + ' · ' + agentName(agent) : t('sidebar.searchAgentFilter')" :title="agent ? agentName(agent) : t('sidebar.searchAgentFilter')"
                         :aria-expanded="filterOpen" @click="toggleFilter">
@@ -154,7 +195,21 @@ onBeforeUnmount(() => {
                         <XMarkIcon class="w-5 h-5" />
                     </button>
                 </form>
-                <div v-if="filterOpen" class="border-t border-base-300/60 min-h-0 overflow-y-auto py-1.5 px-2">
+                <div v-if="commandMode" ref="results" class="border-t border-base-300/60 min-h-0 max-h-[420px] overflow-y-auto px-1.5 py-1.5">
+                    <p v-if="openingError" class="px-2 py-2 text-xs text-error" role="alert">{{ openingError }}</p>
+                    <p v-if="!filteredCommands.length" class="px-2 py-3 text-sm text-base-content/60">{{ t('sidebar.commandNoResults') }}</p>
+                    <div id="palette-command-list" role="listbox" :aria-label="t('sidebar.commandPalette')">
+                        <button v-for="(item, index) in filteredCommands" :key="item.id" :id="'palette-command-' + index" type="button" role="option"
+                            :aria-selected="index === activeCommand" :disabled="opening" class="w-full flex items-center gap-2 rounded-md px-2 min-h-10 sm:min-h-9 text-left text-sm hover:bg-base-200"
+                            :class="{ 'bg-base-200': index === activeCommand }" @click="chooseCommand(item)">
+                            <component :is="item.icon || CommandLineIcon" class="w-4 h-4 shrink-0 text-base-content/60" />
+                            <span class="min-w-0 flex-1 truncate">{{ item.label }}</span>
+                            <span v-if="item.detail" class="max-w-[36%] truncate text-xs text-base-content/50">{{ item.detail }}</span>
+                            <ChevronRightIcon class="w-4 h-4 shrink-0 text-base-content/40" />
+                        </button>
+                    </div>
+                </div>
+                <div v-else-if="filterOpen" class="border-t border-base-300/60 min-h-0 overflow-y-auto py-1.5 px-2">
                     <p class="text-xs text-base-content/55 px-2 pb-1">{{ t('sidebar.searchAgentFilter') }}</p>
                     <button v-for="option in agentOptions" :key="option.id" type="button"
                         class="w-full flex items-center gap-2 min-h-10 sm:min-h-9 px-2 rounded-md text-left text-sm hover:bg-base-200"

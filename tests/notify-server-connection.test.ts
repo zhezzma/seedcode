@@ -64,7 +64,11 @@ async function createTauriHarness(): Promise<Harness> {
                     b.onResolve({ filter: /^@tauri-apps\/api\/event$/ }, () => ({ path: 'tauri-event', namespace: 'stub' }))
                     b.onResolve({ filter: /stores\/setting$/ }, () => ({ path: 'setting', namespace: 'stub' }))
                     b.onResolve({ filter: /notify-client$/ }, () => ({ path: 'notify-client', namespace: 'stub' }))
+                    b.onResolve({ filter: /useToast$/ }, () => ({ path: 'toast', namespace: 'stub' }))
+                    b.onResolve({ filter: /\/i18n$/ }, () => ({ path: 'i18n', namespace: 'stub' }))
                     b.onLoad({ filter: /.*/, namespace: 'stub' }, (args) => {
+                        if (args.path === 'toast') return { contents: 'export const useToast=()=>({error(){}})', loader:'js' }
+                        if (args.path === 'i18n') return { contents: 'export const i18n={global:{t:key=>key}}', loader:'js' }
                         if (args.path === 'vue') {
                             return { contents: 'export const ref = (value) => ({ value });', loader: 'js' }
                         }
@@ -495,7 +499,11 @@ test('3A: browser mode 4401 suppresses checkConnection reconnect until credentia
                     setup(b) {
                         b.onResolve({ filter: /^vue$/ }, () => ({ path: 'vue', namespace: 'stub' }))
                         b.onResolve({ filter: /stores\/setting$/ }, () => ({ path: 'setting', namespace: 'stub' }))
+                        b.onResolve({ filter: /useToast$/ }, () => ({ path: 'toast', namespace: 'stub' }))
+                        b.onResolve({ filter: /\/i18n$/ }, () => ({ path: 'i18n', namespace: 'stub' }))
                         b.onLoad({ filter: /.*/, namespace: 'stub' }, (args) => {
+                            if (args.path === 'toast') return { contents: 'export const useToast=()=>({error(){}})', loader:'js' }
+                            if (args.path === 'i18n') return { contents: 'export const i18n={global:{t:key=>key}}', loader:'js' }
                             if (args.path === 'vue') return { contents: 'export const ref = (value) => ({ value });', loader: 'js' }
                             return { contents: 'export const useUiSettingsStore = () => globalThis.__notifyBrowserTestState;', loader: 'js' }
                         })
@@ -622,7 +630,11 @@ test('P1: disconnectNotifyServer suppresses checkConnection reconnect in browser
                     setup(b) {
                         b.onResolve({ filter: /^vue$/ }, () => ({ path: 'vue', namespace: 'stub' }))
                         b.onResolve({ filter: /stores\/setting$/ }, () => ({ path: 'setting', namespace: 'stub' }))
+                        b.onResolve({ filter: /useToast$/ }, () => ({ path: 'toast', namespace: 'stub' }))
+                        b.onResolve({ filter: /\/i18n$/ }, () => ({ path: 'i18n', namespace: 'stub' }))
                         b.onLoad({ filter: /.*/, namespace: 'stub' }, (args) => {
+                            if (args.path === 'toast') return { contents: 'export const useToast=()=>({error(){}})', loader:'js' }
+                            if (args.path === 'i18n') return { contents: 'export const i18n={global:{t:key=>key}}', loader:'js' }
                             if (args.path === 'vue') return { contents: 'export const ref = (value) => ({ value });', loader: 'js' }
                             return { contents: 'export const useUiSettingsStore = () => globalThis.__notifyBrowserManualState;', loader: 'js' }
                         })
