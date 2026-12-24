@@ -799,9 +799,9 @@ const refreshSettledMessages = (targetKey: string): void => {
     }
     const epoch = sessionCacheEpoch.get(targetKey) ?? 0
     const job = (async () => {
-        let result: { messages: ChatMessage[]; isStreaming?: boolean } | undefined
+        let result: { messages: ChatMessage[]; isStreaming?: boolean; branchId?:number } | undefined
         try {
-            result = await apiGet<{ messages: ChatMessage[]; isStreaming?: boolean }>(`/api/chat/${targetKey}/messages`)
+            result = await apiGet<{ messages: ChatMessage[]; isStreaming?: boolean; branchId?:number }>(`/api/chat/${targetKey}/messages`)
         } catch {
             return // 静默失败不影响使用
         }
@@ -817,6 +817,7 @@ const refreshSettledMessages = (targetKey: string): void => {
             const fetchedIds = new Set(result.messages.map(m => m.entryId).filter(Boolean))
             const lateReceipts = sd.chatMessages.filter(m => m.type === 'custom_message' && m.entryId && !fetchedIds.has(m.entryId))
             sd.chatMessages = lateReceipts.length > 0 ? [...result.messages, ...lateReceipts] : result.messages
+            sd.settledBranchId = result.isStreaming ? undefined : result.branchId
             // 本地回执（!!）不在 durable 内，替换后重挂
             remountLocalReceipts(sd)
             // Messages reloaded -> Tree structure definitely valid now
@@ -1337,9 +1338,10 @@ const loadChatHistory = async (sessionKey?: string) => {
     sd.chatLoading = true
     try {
         const sessionId = targetKey
-        const result = await apiGet<{ messages: ChatMessage[], isStreaming?: boolean }>(`/api/chat/${sessionId}/messages`)
+        const result = await apiGet<{ messages: ChatMessage[], isStreaming?: boolean; branchId?:number }>(`/api/chat/${sessionId}/messages`)
         if (epoch !== (sessionCacheEpoch.get(targetKey) ?? 0)) return
         sd.chatMessages = result?.messages || []
+        sd.settledBranchId = result?.isStreaming ? undefined : result?.branchId
         sd.liveToolPatches = {}
         // 本地回执（!!）不在 durable 内，替换后重挂
         remountLocalReceipts(sd)
@@ -2051,6 +2053,7 @@ const navigateBranch = async (targetEntryId: string, sessionKey?: string): Promi
         const result = await apiPost<{
             messages: ChatMessage[],
             navigated: boolean,
+            branchId?:number,
             extensionEvents?: Array<{ event: string; data: unknown }>,
         }>(
             `/api/chat/${targetKey}/navigate`,
@@ -2062,6 +2065,7 @@ const navigateBranch = async (targetEntryId: string, sessionKey?: string): Promi
         // 直接用后端返回的消息列表更新 chatMessages；targetEntryId 是已解析出的分支 leaf。
         const sd = getSessionData(targetKey)
         sd.chatMessages = result.messages
+        sd.settledBranchId = result.branchId
         sd.liveToolPatches = {}
         // 本地回执重挂：锚点规则自动丢弃不在目标分支的回执（anchor 缺失即弃），
         // 不会把其它分支执行过的 !! 复活进本分支
@@ -2093,6 +2097,7 @@ const chatMessages = computed(() => getCurrentSessionDataReadonly().chatMessages
 const liveToolPatches = computed(() => getCurrentSessionDataReadonly().liveToolPatches)
 const sessionTree = computed(() => getCurrentSessionDataReadonly().sessionTree)
 const sessionLeafId = computed(() => getCurrentSessionDataReadonly().sessionLeafId)
+const settledBranchId=computed(()=>getCurrentSessionDataReadonly().settledBranchId)
 const chatStream = computed(() => getCurrentSessionDataReadonly().chatStream)
 // 当前会话信息：按 sessionKey 实时从会话列表桶推导。
 // 不缓存行实例 —— 列表刷新/upsert 会把桶行换成新对象，缓存实例会让标签写入与
@@ -2122,7 +2127,7 @@ type UnwrapComputed<T extends object> = {
 
 // 预组装单例（模块加载时执行一次，避免每次调用 useChatState 重复创建 computed）
 const _methods = {
-    chatMessages, liveToolPatches, sessionTree, sessionLeafId, chatStream,
+    chatMessages, liveToolPatches, sessionTree, sessionLeafId, settledBranchId, chatStream,
     currentSession,
     chatSending, chatRunId, chatLoading, currentAgent,
     compacting,
@@ -2148,8 +2153,20 @@ const _chatState = Object.assign(state, _methods) as unknown as typeof state & U
 // WsEventDataMap.ext_event）：转发回扩展事件总线——payload.sessionId 即归属
 // key，各扩展 composable 的会话归属校验照常生效。与 SSE 线幂等共存：快线
 // 先到时同值重复赋值无害。
+let readRefresh:ReturnType<typeof setTimeout>|undefined
+function refreshReadState(){
+    if(readRefresh!==undefined)clearTimeout(readRefresh)
+    readRefresh=setTimeout(()=>{
+        readRefresh=undefined
+        void useSessionsState().refreshReadLists().then(()=>{
+            const key=state.sessionKey
+            if(key&&useSessionsState().findSessionLocal(key)?.unread&&!getSessionData(key).chatSending)refreshSettledMessages(key)
+        }).catch(()=>{})
+    },100)
+}
 onServerMessage((msg: any) => {
     if (msg?.type !== 'event') return
+    if(msg.event==='session_reads_changed'||msg.event==='hello_ok'){refreshReadState();return}
 
     if (msg.event === 'queue_state') {
         const sessionId = msg.payload?.sessionId

@@ -79,6 +79,7 @@ export default {
         noResults: '没有匹配结果',
     },
     sidebar: {
+        unreadReply: '未读回复',
         commandPalette: '命令面板',
         switchToCommands: '切换到命令（Ctrl+K）',
         switchToMessages: '切换到消息搜索',

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { apiPost } from "../composables/api-client";
+import { hasOpenNativeDialog } from "../utils/dialog-registry";
 import { ref, computed, onMounted, onUnmounted, watch, nextTick, defineAsyncComponent } from 'vue'
 import { useMediaQuery } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
@@ -115,6 +117,36 @@ const {
     isLoading,
     isBusy,
 } = useChatMessages(chatState as any)
+
+const observableReply=computed(()=>{
+    const session=chatState.currentSession,id=chatState.sessionKey
+    if(!id||route.name!=="chat"||route.params.sessionkey!==id||isLoading.value||isBusy.value||wsViewer.current.value||
+        session?.hiddenFromListings||session?.ownerDisabled||session?.deleted||!session?.unread||
+        !Number.isSafeInteger(chatState.settledBranchId)||!session.replyEntryId)return undefined
+    const entryId=String(session.replyEntryId)
+    return chatState.chatMessages.some(m=>m.role==="assistant"&&m.entryId===entryId)?entryId:undefined
+})
+const readInFlight=new Set<string>()
+let readAttempt:{key:string;at:number}|undefined
+async function onReplyVisible(entryId:string){
+    if(observableReply.value!==entryId||document.visibilityState!=="visible"||!document.hasFocus()||hasOpenNativeDialog())return
+    const sessionId=chatState.sessionKey,branchId=chatState.settledBranchId
+    if(!sessionId||!branchId)return
+    const identity=[gatewayEpoch.value,settingsStore.activeGatewayId,settingsStore.apiBaseUrl,settingsStore.token].join('\0')
+    const key=identity+"\0"+sessionId+"\0"+entryId+"\0"+branchId
+    if(readInFlight.has(key)||(readAttempt?.key===key&&Date.now()-readAttempt.at<3000))return
+    readAttempt={key,at:Date.now()}
+    readInFlight.add(key)
+    try{
+        const result=await apiPost<{readEntryId:number}>(`/api/sessions/${encodeURIComponent(sessionId)}/read`,{entryId:Number(entryId),branchId},true)
+        if(identity!==[gatewayEpoch.value,settingsStore.activeGatewayId,settingsStore.apiBaseUrl,settingsStore.token].join('\0'))return
+        const current=sessionsState.findSessionLocal(sessionId)
+        if(result?.readEntryId===Number(entryId)&&current?.replyEntryId===Number(entryId))
+            sessionsState.updateSessionLocal(sessionId,{readEntryId:Number(entryId),unread:false})
+    }catch{/* Server rejects stale branches/answers; next authoritative refresh may retry. */}
+    finally{readInFlight.delete(key)}
+}
+
 
 const { setLightboxSources } = useMediaPreview()
 const { lightboxOpen } = useMediaPreview()
@@ -1097,7 +1129,7 @@ async function applyDefaultSessionBehavior() {
                     <!-- lg:pl-4：给左侧 SessionTreeRail 预留列空间，避免与消息内容重叠；rail 关闭时同步取消 -->
                     <div class="mx-auto w-full" :class="{ 'lg:pl-4': settingsStore.isSessionTreeRailVisible }">
                         <VirtualMessageList ref="virtualMessageListRef" :messages="processedMessages" :settled-messages="settledMessages" :is-busy="isBusy"
-                            :scroll-container="messagesContainerRef" :flash-entry-id="flashEntryId"
+                            :scroll-container="messagesContainerRef" :flash-entry-id="flashEntryId" :read-entry-id="observableReply" @reply-visible="onReplyVisible"
                             :get-branch-info="getBranchInfo" @copy="copyMessage" @read-aloud="readAloud"
                             @retry="retryMessage" @edit="editMessage"
                             @fork="forkMessage" @navigate-branch="navigateBranch" />

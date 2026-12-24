@@ -40,6 +40,7 @@ import MessageBubble from './MessageBubble.vue'
 // ──────────────────────────────────────────────────────────────────────────
 const props = defineProps<{
     messages: DisplayMessage[]
+    readEntryId?: string
     /** 已落盘消息投影（可选）：branchInfoMap 优先依赖它，避免流式每 chunk 全量重算分支信息 */
     settledMessages?: DisplayMessage[]
     isBusy: boolean
@@ -50,6 +51,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+    (event:"reply-visible",entryId:string):void
     (e: 'copy', msg: DisplayMessage): void
     (e: 'read-aloud', msg: DisplayMessage): void
     (e: 'retry', msg: DisplayMessage): void
@@ -667,6 +669,56 @@ const scrollToEntry = async (entryId: string, stillCurrent = () => true): Promis
     }
     return false
 }
+// The end of the actual rendered reply bubble, not a virtual spacer or
+// the start of a long merged reasoning/tool bubble, must enter the viewport.
+const readMarker=ref<HTMLElement|null>(null)
+let readObserver:IntersectionObserver|undefined
+let readFrame=0
+let readVisibilityTimer:ReturnType<typeof setInterval>|undefined
+function isReadReply(msg:DisplayMessage){
+    const id=props.readEntryId
+    return !!id&&msg.role==='assistant'&&(msg.entryId===id||msg.mergedEntryIds?.includes(id))
+}
+function reportVisibleReply(){
+    if(readFrame)cancelAnimationFrame(readFrame)
+    readFrame=requestAnimationFrame(()=>{
+        readFrame=0
+        const marker=readMarker.value,root=props.scrollContainer,id=props.readEntryId
+        if(!id||!marker?.isConnected||!root?.contains(marker)||document.visibilityState!=='visible'||!document.hasFocus())return
+        const rect=marker.getBoundingClientRect(),clip=root.getBoundingClientRect()
+        const x=Math.min(rect.right-1,Math.max(rect.left+1,(rect.left+rect.right)/2)),y=rect.top+rect.height/2
+        if(rect.height<=0||y<Math.max(clip.top,0)||y>=Math.min(clip.bottom,window.innerHeight)||x<0||x>=window.innerWidth)return
+        const top=document.elementFromPoint(x,y)
+        if(!top||!marker.closest('.virtual-row')?.contains(top))return
+        emit('reply-visible',id)
+    })
+}
+watch([readMarker,()=>props.readEntryId,()=>props.scrollContainer],()=>{
+    readObserver?.disconnect()
+    readObserver=undefined
+    if(readVisibilityTimer!==undefined){clearInterval(readVisibilityTimer);readVisibilityTimer=undefined}
+    if(readMarker.value&&props.scrollContainer&&props.readEntryId){
+        readObserver=new IntersectionObserver(rows=>{if(rows.some(row=>row.isIntersecting))reportVisibleReply()},{root:props.scrollContainer})
+        readObserver.observe(readMarker.value)
+        // A mobile drawer or native modal can finish closing without changing
+        // the marker intersection; check only while this exact unread row exists.
+        readVisibilityTimer=setInterval(reportVisibleReply,250)
+        reportVisibleReply()
+    }
+},{flush:'post'})
+onMounted(()=>{
+    document.addEventListener('visibilitychange',reportVisibleReply)
+    window.addEventListener('focus',reportVisibleReply)
+    document.addEventListener('pointerup',reportVisibleReply)
+})
+onBeforeUnmount(()=>{
+    readObserver?.disconnect()
+    if(readVisibilityTimer!==undefined)clearInterval(readVisibilityTimer)
+    if(readFrame)cancelAnimationFrame(readFrame)
+    document.removeEventListener('visibilitychange',reportVisibleReply)
+    window.removeEventListener('focus',reportVisibleReply)
+    document.removeEventListener('pointerup',reportVisibleReply)
+})
 defineExpose({ scrollToEntry, activeEntryId })
 
 onBeforeUnmount(() => {
@@ -703,6 +755,7 @@ onBeforeUnmount(() => {
                     @retry="handleRetry" @fork="handleFork"
                     @edit="handleEdit"
                     @navigate-branch="handleNavigateBranch" />
+                <span v-if="isReadReply(item.msg)" :ref="el => { readMarker = el as HTMLElement | null }" class="block h-px w-full opacity-0 pointer-events-none" data-read-reply-cursor aria-hidden="true" />
             </div>
 
             <!-- 占位符：行卸载时保持滚动高度稳定 -->

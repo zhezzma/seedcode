@@ -17,7 +17,7 @@ const __dirname = path.dirname(__filename)
 const source = readFileSync(path.resolve(__dirname, '../src/composables/useChatState.ts'), 'utf8')
 
 function doneRefreshBody(): string {
-    const start = source.indexOf(`apiGet<{ messages: ChatMessage[]; isStreaming?: boolean }>`)
+    const start = source.indexOf(`apiGet<{ messages: ChatMessage[]; isStreaming?: boolean; branchId?:number }>`)
     assert.ok(start > -1, 'done 的全量重拉（含 isStreaming 类型）丢失')
     // 结尾锚 = 合流后的 async job 收尾（重拉已重构为合流 + async/await 形态）；
     // 重拉已重构收进 refreshSettledMessages（done/扩展通知等多处共用），锚不受影响

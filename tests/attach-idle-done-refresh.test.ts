@@ -70,7 +70,7 @@ test('handleSSEEvent 接受 skipSettledRefresh 选项，done 分支据此跳过�
     assert.match(afterGuard, /refreshSettledMessages\(targetKey\)/, 'done 分支应调 refreshSettledMessages（/messages 重拉收口）')
 
     const refresh = extractConst(chatStateSource, 'refreshSettledMessages')
-    assert.match(refresh, /apiGet<\{ messages: ChatMessage\[\]; isStreaming\?: boolean \}>/, '刷新链路应保留 /messages 重拉（含 isStreaming：busy 时兜底 attach）')
+    assert.match(refresh, /apiGet<\{ messages: ChatMessage\[\]; isStreaming\?: boolean; branchId\?:\s*number \}>/, '刷新链路应保留 /messages 重拉（含 isStreaming：busy 时兜底 attach）')
     assert.match(refresh, /fetchSessionTree\(targetKey\)/, '刷新链路应保留 /entries 刷新')
     // 状态无客户端拉取通道（端点已删）：刷新链路不得残留 fetchSessionUsage——
     // 状态由 status 扩展推送线（每条消息后）+ 观察者线（run_end/compaction_end）实时到达

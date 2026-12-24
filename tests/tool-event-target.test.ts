@@ -132,7 +132,7 @@ test('useChatState: sendMessage / abortChat / loadChatHistory 清理 delta buffe
     const loadStart = source.indexOf('const loadChatHistory = ')
     const loadEnd = source.indexOf('\n/**\n * 切换到已有会话', loadStart)
     const loadFn = source.slice(loadStart, loadEnd)
-    assert.match(loadFn, /sd\.chatMessages = result\?\.messages \|\| \[\]\s*\r?\n\s*sd\.liveToolPatches = \{\}/)
+    assert.match(loadFn, /sd\.chatMessages = result\?\.messages \|\| \[\]\s*\r?\n\s*sd\.settledBranchId = result\?\.isStreaming \? undefined : result\?\.branchId\s*\r?\n\s*sd\.liveToolPatches = \{\}/)
 })
 
 test('useChatState: tool_execution_end 保留 prevPatch.toolDetails 并对齐 toolResult 错误口径', () => {

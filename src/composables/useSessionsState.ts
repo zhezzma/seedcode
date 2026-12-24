@@ -1,3 +1,4 @@
+import { useUiSettingsStore } from "../stores/setting";
 import { computed, reactive } from 'vue'
 
 import { ApiError, apiGet, apiPost, apiDelete } from './api-client'
@@ -51,6 +52,9 @@ export function getSessionCapabilities(
 }
 
 export interface SessionRow {
+    replyEntryId?: number;
+    readEntryId?: number;
+    unread?: boolean;
     id: string
     agentId?: string
     agentName?: string
@@ -164,8 +168,12 @@ const clearDetachedSessions = () => {
     state.detachedSessions = {}
 }
 
+let sessionLoadSeq=0
 const loadSessions = async (opts?: { silent?: boolean }) => {
+    const settings=useUiSettingsStore(),seq=++sessionLoadSeq
+    const gateway=[settings.activeGatewayId,settings.apiBaseUrl,settings.token].join('\0')
     const result = await apiGet<SessionsResult>('/api/sessions', Boolean(opts?.silent))
+    if(seq!==sessionLoadSeq||gateway!==[settings.activeGatewayId,settings.apiBaseUrl,settings.token].join('\0'))return
     const next = result || { sessions: [] }
     state.sessionsResult = next
     for (const s of next.sessions ?? []) {
@@ -561,8 +569,19 @@ const getSessionById = async (
     }
 }
 
+const refreshReadLists=async()=>{
+    await loadSessions({silent:true})
+    if(state.archivedSessionsResult)await loadArchivedSessions()
+    for(const view of getExtensionViewsBySlot('sidebar-session-bucket')){
+        if(view.mode==='declarative'&&view.endpoint){
+            const key=`ext:${view.extensionId}:${view.id}`
+            if(key in state.extensionBuckets)await loadExtensionBucketSessions(key,view.endpoint)
+        }
+    }
+}
 const _sessionsState = Object.assign(state, {
     loadSessions,
+    refreshReadLists,
     loadExtensionBucketSessions,
     pruneExtensionBuckets,
     loadArchivedSessions,

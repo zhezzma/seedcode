@@ -79,6 +79,7 @@ export default {
         deleteSuccess: 'Deleted successfully',
     },
     sidebar: {
+        unreadReply: 'Unread reply',
         commandPalette: 'Command palette',
         switchToCommands: 'Switch to commands (Ctrl+K)',
         switchToMessages: 'Switch to message search',

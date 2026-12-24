@@ -274,6 +274,7 @@ type DisplaySession = {
     agentId: string
     agent: string
     /** 软删会话被活会话 fork 引用的次数（仅回收站桶，> 0 = 清空时保留） */
+    unread?:boolean
     referencedBy: number
     /** 服务端 session-detail 解析下发的净化 SVG 图标 */
     iconSvg?: string
@@ -313,6 +314,7 @@ const displaySessions = computed<DisplaySession[]>(() => {
         archived: Boolean(s.archived),
         agentId: s.agentId || '',
         agent: agentDisplayName(s),
+        unread: s.unread===true && sessionTab.value!=='trash',
         referencedBy: sessionTab.value === 'trash' ? (s.referencedBy ?? 0) : 0,
         iconSvg: s.iconSvg,
         groupLabel: s.groupLabel,
@@ -460,6 +462,7 @@ type SessionRowItem = {
     label: string
     pinned: boolean
     archived: boolean
+    unread?:boolean
     referencedBy: number
     iconSvg?: string
     ownerExtensionId?: string
@@ -474,6 +477,7 @@ const toSessionItem = (session: DisplaySession): SessionRowItem => ({
     label: session.label,
     pinned: session.pinned,
     archived: session.archived,
+    unread:session.unread,
     referencedBy: session.referencedBy,
     iconSvg: sanitizeExtensionSvg(session.iconSvg),
     ownerExtensionId: session.ownerExtensionId,
@@ -1383,6 +1387,7 @@ async function selectPaletteCommand(id: string) {
                             <span v-if="session.iconSvg"
                                 class="h-3.5 w-3.5 shrink-0 inline-flex items-center justify-center text-base-content/50 [&>svg]:w-3.5 [&>svg]:h-3.5"
                                 aria-hidden="true" v-html="session.iconSvg" />
+                            <span v-if="session.unread" class="size-2 rounded-full bg-primary shrink-0" :title="$t('sidebar.unreadReply')" :aria-label="$t('sidebar.unreadReply')" role="img" />
                             <span class="text-sm truncate flex-1"
                                 :class="activeSessionKey === session.key ? 'font-semibold text-primary' : ''">{{
                                 session.label }}</span>
