@@ -532,6 +532,7 @@ export default {
         treeJumpHint: '点击消息节点跳转到对话中的对应位置',
         treeJumpFailed: '切换分支失败，请重试',
         searchJumpUnavailable: '这条消息已不可定位（可能已删除或分支发生变化）',
+        searchJumpBusy: '正在切换该会话分支，请稍后重新选择搜索结果。',
         a2ui_loading: '正在加载应用界面...',
         a2uiVersionMismatch: '应用界面协议版本不匹配，已拒绝渲染（需 a2ui v1.0）',
         a2uiRpcError: '交互请求失败',

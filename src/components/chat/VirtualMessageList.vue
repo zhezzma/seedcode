@@ -634,28 +634,39 @@ const activeEntryId = computed(() => {
     return null
 })
 
-const scrollToEntry = async (entryId: string): Promise<boolean> => {
+const scrollToEntry = async (entryId: string, stillCurrent = () => true): Promise<boolean> => {
     const container = props.scrollContainer
     if (!container) return false
 
-    const item = enrichedItems.value.find(item => item.msg.entryId === entryId)
-    if (!item) return false
+    const findItem = () => enrichedItems.value.find(item => item.msg.entryId === entryId)
+    const valid = () => stillCurrent() && props.scrollContainer === container && container.isConnected
+    // Virtual spacers share data-key; success requires an actual mounted message row.
+    // A short retry lets a normal pending Vue render/measurement settle, but never claims a spacer.
+    for (let attempt = 0; attempt < 3; attempt++) {
+        if (!valid()) return false
+        const item = findItem()
+        if (!item) return false
+        const estimatedTop = estimateTopForKey(item.key)
+        if (estimatedTop < 0) return false
 
-    const estimatedTop = estimateTopForKey(item.key)
-    if (estimatedTop < 0) return false
+        container.scrollTop = Math.max(0, estimatedTop - container.clientHeight / 2 + getHeight(item.key) / 2)
+        updateVisibleRange()
+        await nextTick()
+        if (!valid() || !findItem()) return false
 
-    container.scrollTop = Math.max(0, estimatedTop - container.clientHeight / 2 + getHeight(item.key) / 2)
-    updateVisibleRange()
-    await nextTick()
-
-    const row = rowEls.get(item.key)
-        ?? Array.from(container.querySelectorAll<HTMLElement>('[data-key]')).find(el => el.dataset.key === item.key)
-    if (!row) return true
-
-    row.scrollIntoView({ block: 'center', inline: 'nearest' })
-    return true
+        const isRow = (el: HTMLElement | undefined): el is HTMLElement =>
+            Boolean(el && el.isConnected && container.contains(el) && el.classList.contains('virtual-row'))
+        const cached = rowEls.get(item.key)
+        const row = isRow(cached) ? cached : Array.from(container.querySelectorAll<HTMLElement>('[data-key]'))
+            .find(el => el.dataset.key === item.key && isRow(el))
+        if (row) {
+            row.scrollIntoView({ block: 'center', inline: 'nearest' })
+            return true
+        }
+        if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 16))
+    }
+    return false
 }
-
 defineExpose({ scrollToEntry, activeEntryId })
 
 onBeforeUnmount(() => {

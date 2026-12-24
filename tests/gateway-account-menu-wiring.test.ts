@@ -82,3 +82,12 @@ test('settings deep-link gateway=new opens the new-server draft', () => {
         'settings must open the new-server draft when deep-linked',
     )
 })
+
+
+test('sidebar message search is a footer action beside theme and settings', () => {
+    const sidebarSource = readFileSync(path.join(root, 'src/components/AppSidebar.vue'), 'utf8')
+    assert.doesNotMatch(sidebarSource, /<MagnifyingGlassIcon/)
+    assert.match(sidebarSource, /<GatewaySwitcher[^>]*@search="openMessageSearch"/)
+    assert.match(switcherSource, /<button[^>]*:aria-label="t\('sidebar\.searchMessages'\)"[^>]*@click="dismissMenu\(\); emit\('search'\)"[^>]*>[\s\S]*?<MagnifyingGlassIcon[^>]*h-4 w-4/)
+    assert.match(switcherSource, /<MagnifyingGlassIcon[\s\S]*?configStore\.toggleTheme\(\)[\s\S]*?@click="openSettings"/)
+})

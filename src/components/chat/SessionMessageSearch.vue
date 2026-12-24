@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { MagnifyingGlassIcon, XMarkIcon, ChevronRightIcon } from '@heroicons/vue/24/outline'
+import { MagnifyingGlassIcon, XMarkIcon, ChevronRightIcon, FunnelIcon, CheckIcon } from '@heroicons/vue/24/outline'
 import { useI18n } from 'vue-i18n'
 import { buildSessionMessageSearchPath, splitSearchSnippet, type SessionMessageHit, type SessionMessageSearchResult } from '../../utils/session-message-search'
 import { apiGet } from '../../composables/api-client'
@@ -10,6 +10,13 @@ const emit = defineEmits<{ close: []; select: [hit: SessionMessageHit] }>()
 const { t } = useI18n()
 const dialog = ref<HTMLDialogElement | null>(null)
 const field = ref<HTMLInputElement | null>(null)
+const filterButton = ref<HTMLButtonElement | null>(null)
+const filterOpen = ref(false)
+const viewportTop = ref(0)
+const viewportLeft = ref(0)
+const viewportRight = ref(0)
+const topGap = ref(8)
+const availableHeight = ref(640)
 const query = ref('')
 const agent = ref('')
 const hits = ref<SessionMessageHit[]>([])
@@ -25,6 +32,43 @@ let controller: AbortController | undefined
 
 const agentName = (id: string) => props.agents.find(a => a.id === id)?.name || id
 const time = (ts: number) => new Date(ts).toLocaleString()
+const agentOptions = computed(() => [
+    { id: '', name: t('sidebar.searchAllAgents') },
+    ...props.agents.map(a => ({ id: a.id, name: a.name || a.id })),
+])
+function visibleSnippet(hit: SessionMessageHit) {
+    const parts = splitSearchSnippet(hit)
+    const before = Array.from(parts.before.replace(/\s+/g, ' '))
+    return {
+        before: before.length > 24 ? '…' + before.slice(-24).join('') : before.join(''),
+        match: parts.match.replace(/\s+/g, ' '),
+        after: parts.after.replace(/\s+/g, ' '),
+    }
+}
+function updateViewport() {
+    const viewport = window.visualViewport
+    viewportTop.value = viewport?.offsetTop ?? 0
+    const width = viewport?.width ?? window.innerWidth
+    viewportLeft.value = viewport?.offsetLeft ?? 0
+    viewportRight.value = Math.max(0, window.innerWidth - viewportLeft.value - width)
+    topGap.value = width >= 640 ? 48 : 8
+    availableHeight.value = Math.max(100, (viewport?.height ?? window.innerHeight) - topGap.value - 8)
+}
+function toggleFilter() {
+    filterOpen.value = !filterOpen.value
+    if (filterOpen.value) field.value?.blur()
+}
+function chooseAgent(id: string) {
+    agent.value = id
+    filterOpen.value = false
+    filterButton.value?.focus({ preventScroll: true })
+}
+function cancelSearch() {
+    if (filterOpen.value) {
+        filterOpen.value = false
+        filterButton.value?.focus({ preventScroll: true })
+    } else emit('close')
+}
 
 function reset() {
     seq++
@@ -68,56 +112,101 @@ async function load(more: boolean) {
     }
 }
 onMounted(async () => {
+    updateViewport()
+    window.addEventListener('resize', updateViewport)
+    window.visualViewport?.addEventListener('resize', updateViewport)
+    window.visualViewport?.addEventListener('scroll', updateViewport)
     dialog.value?.showModal()
     await nextTick()
     field.value?.focus()
 })
-onBeforeUnmount(() => { seq++; controller?.abort(); clearTimeout(timer) })
+onBeforeUnmount(() => {
+    seq++
+    controller?.abort()
+    clearTimeout(timer)
+    window.removeEventListener('resize', updateViewport)
+    window.visualViewport?.removeEventListener('resize', updateViewport)
+    window.visualViewport?.removeEventListener('scroll', updateViewport)
+})
 </script>
 
 <template>
     <Teleport to="body">
-        <dialog ref="dialog" class="modal" :aria-label="t('sidebar.searchMessages')" @cancel.prevent="emit('close')" @click.self="emit('close')">
-            <section class="modal-box w-[calc(100%-1rem)] max-w-2xl max-h-[calc(100dvh-1rem)] h-[min(660px,85dvh)] flex flex-col p-0 overflow-hidden">
-                <header class="shrink-0 flex items-center justify-between gap-2 px-4 py-3">
-                    <h2 class="font-semibold text-base">{{ t('sidebar.searchMessages') }}</h2>
-                    <button type="button" class="btn btn-ghost btn-sm btn-circle" :aria-label="t('common.close')" @click="emit('close')"><XMarkIcon class="w-5 h-5" /></button>
-                </header>
-                <form class="shrink-0 px-4 pb-3 flex flex-wrap gap-2 border-b border-base-300" @submit.prevent="load(false)">
-                    <label class="input input-bordered flex flex-1 min-w-[180px] items-center gap-2">
-                        <MagnifyingGlassIcon class="w-5 h-5 shrink-0 opacity-60" />
-                        <input ref="field" v-model="query" type="search" maxlength="200" class="min-w-0 flex-1" :aria-label="t('sidebar.searchMessages')" :placeholder="t('sidebar.searchMessagePlaceholder')" />
-                    </label>
-                    <select v-model="agent" class="select select-bordered max-w-full sm:w-36" :aria-label="t('sidebar.searchAgentFilter')">
-                        <option value="">{{ t('sidebar.searchAllAgents') }}</option>
-                        <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.name || a.id }}</option>
-                    </select>
+        <dialog ref="dialog" class="modal search-dialog" :aria-label="t('sidebar.searchMessages')"
+            :style="{ paddingTop: viewportTop + topGap + 'px', paddingLeft: viewportLeft + 8 + 'px', paddingRight: viewportRight + 8 + 'px' }"
+            @cancel.prevent="cancelSearch" @click.self="emit('close')">
+            <section class="modal-box search-popup w-full max-w-[560px] flex flex-col p-0 rounded-xl overflow-hidden"
+                :style="{ maxHeight: availableHeight + 'px' }">
+                <form class="shrink-0 flex items-center gap-1.5 p-2.5" @submit.prevent="load(false)">
+                    <MagnifyingGlassIcon class="w-5 h-5 shrink-0 text-base-content/50 ml-0.5" />
+                    <input ref="field" v-model="query" type="text" role="searchbox" inputmode="search" enterkeyhint="search"
+                        autocomplete="off" maxlength="200" class="min-w-0 flex-1 h-9 px-1 bg-transparent text-sm outline-none"
+                        :aria-label="t('sidebar.searchMessages')" :placeholder="t('sidebar.searchMessagePlaceholder')"
+                        @focus="filterOpen = false" />
+                    <button ref="filterButton" type="button" class="btn btn-ghost btn-sm btn-square shrink-0"
+                        :class="{ 'text-primary bg-primary/10': filterOpen || agent }"
+                        :aria-label="agent ? t('sidebar.searchAgentFilter') + ' · ' + agentName(agent) : t('sidebar.searchAgentFilter')" :title="agent ? agentName(agent) : t('sidebar.searchAgentFilter')"
+                        :aria-expanded="filterOpen" @click="toggleFilter">
+                        <FunnelIcon class="w-5 h-5" />
+                    </button>
+                    <button type="button" class="btn btn-ghost btn-sm btn-square shrink-0 text-base-content/60"
+                        :aria-label="t('common.close')" @click="emit('close')">
+                        <XMarkIcon class="w-5 h-5" />
+                    </button>
                 </form>
-                <p v-if="openingError" class="shrink-0 px-4 pt-2 text-sm text-error" role="alert">{{ openingError }}</p>
-                <div class="flex-1 min-h-0 overflow-y-auto p-3">
-                    <p v-if="!trimmed" class="text-sm text-base-content/55 text-center py-10">{{ t('sidebar.searchMessageHint') }}</p>
-                    <div v-else-if="loading && !hits.length" class="py-10 text-center text-sm text-base-content/60" role="status">{{ t('common.loading') }}</div>
-                    <div v-else-if="error" class="py-6 text-sm text-error text-center break-words" role="alert">
+                <div v-if="filterOpen" class="border-t border-base-300/60 min-h-0 overflow-y-auto py-1.5 px-2">
+                    <p class="text-xs text-base-content/55 px-2 pb-1">{{ t('sidebar.searchAgentFilter') }}</p>
+                    <button v-for="option in agentOptions" :key="option.id" type="button"
+                        class="w-full flex items-center gap-2 min-h-10 sm:min-h-9 px-2 rounded-md text-left text-sm hover:bg-base-200"
+                        :class="{ 'bg-base-200 text-base-content font-medium': agent === option.id }"
+                        :aria-pressed="agent === option.id" @click="chooseAgent(option.id)">
+                        <span class="min-w-0 flex-1 truncate">{{ option.name }}</span>
+                        <CheckIcon v-if="agent === option.id" class="w-4 h-4 text-primary shrink-0" />
+                    </button>
+                </div>
+                <div v-else class="min-h-0 overflow-y-auto border-t border-base-300/60">
+                    <p v-if="openingError" class="px-3 py-2 text-xs text-error" role="alert">{{ openingError }}</p>
+                    <p v-if="!trimmed" class="text-xs text-base-content/50 px-3 py-3">{{ t('sidebar.searchMessageHint') }}</p>
+                    <div v-else-if="loading && !hits.length" class="px-3 py-3 flex items-center gap-2 text-sm text-base-content/60" role="status">
+                        <span class="loading loading-spinner loading-xs" />{{ t('common.loading') }}
+                    </div>
+                    <div v-else-if="error" class="px-3 py-2 text-sm text-error break-words" role="alert">
                         {{ error }} <button class="btn btn-ghost btn-sm" type="button" @click="load(false)">{{ t('sidebar.searchRetry') }}</button>
                     </div>
-                    <p v-else-if="!hits.length" class="text-center py-10 text-sm text-base-content/60">{{ t(partial ? 'sidebar.searchPartial' : 'sidebar.searchNoMessages') }}</p>
+                    <p v-else-if="!hits.length" class="px-3 py-3 text-sm text-base-content/60">{{ t(partial ? 'sidebar.searchPartial' : 'sidebar.searchNoMessages') }}</p>
                     <template v-else>
-                        <p class="px-2 py-1 text-xs text-base-content/55">{{ partial ? t('sidebar.searchPartial') : t('sidebar.searchResultCount', { count: total }) }}</p>
-                        <button v-for="hit in hits" :key="`${hit.sessionId}:${hit.entryId}`" type="button" :disabled="opening"
-                            class="w-full flex items-center gap-3 text-left rounded-lg p-3 min-h-16 hover:bg-base-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary border-b border-base-300/50"
-                            @click="emit('select', hit)">
-                            <span class="min-w-0 flex-1">
-                                <span class="flex flex-wrap items-baseline gap-1 text-xs text-base-content/65"><span class="font-medium text-sm text-base-content">{{ hit.sessionName || hit.sessionId }}</span> · {{ agentName(hit.agentId) }}</span>
-                                <span class="block text-sm leading-relaxed whitespace-pre-wrap break-words my-1">{{ splitSearchSnippet(hit).before }}<mark class="bg-warning/30 text-base-content rounded-sm">{{ splitSearchSnippet(hit).match }}</mark>{{ splitSearchSnippet(hit).after }}</span>
-                                <span class="flex flex-wrap gap-x-2 text-xs text-base-content/55">{{ hit.role === 'user' ? t('sidebar.searchRoleUser') : t('sidebar.searchRoleAssistant') }} · {{ t('sidebar.searchBranch') }} · {{ time(hit.timestamp) }}</span>
-                            </span>
-                            <ChevronRightIcon class="w-4 h-4 shrink-0 text-base-content/50" />
-                        </button>
-                        <button v-if="!partial && nextOffset < total && nextOffset <= 1000" type="button" class="btn btn-ghost btn-sm block mx-auto mt-3" :disabled="loading" @click="load(true)">{{ loading ? t('common.loading') : t('sidebar.searchLoadMore') }}</button>
-                        <p v-if="!partial && nextOffset < total && nextOffset > 1000" class="py-3 text-center text-xs text-base-content/60">{{ t('sidebar.searchNarrow') }}</p>
+                        <p class="px-3 pt-2 pb-1 text-xs text-base-content/50">{{ partial ? t('sidebar.searchPartial') : t('sidebar.searchResultCount', { count: total }) }}</p>
+                        <div class="px-1.5 pb-1.5">
+                            <button v-for="hit in hits" :key="`${hit.sessionId}:${hit.entryId}`" type="button" :disabled="opening"
+                                class="w-full flex items-center gap-2 text-left rounded-md px-2 py-2 hover:bg-base-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+                                @click="emit('select', hit)">
+                                <span class="min-w-0 flex-1">
+                                    <span class="flex items-baseline min-w-0 gap-1.5">
+                                        <span class="font-medium text-sm truncate">{{ hit.sessionName || hit.sessionId }}</span>
+                                        <span class="text-xs text-base-content/50 truncate shrink">{{ agentName(hit.agentId) }}</span>
+                                    </span>
+                                    <span class="block text-sm text-base-content/75 leading-relaxed whitespace-pre-wrap break-words line-clamp-3 sm:line-clamp-2 my-0.5">{{ visibleSnippet(hit).before }}<mark class="bg-warning/35 text-base-content rounded-sm">{{ visibleSnippet(hit).match }}</mark>{{ visibleSnippet(hit).after }}</span>
+                                    <span class="block truncate text-xs text-base-content/50">{{ hit.role === 'user' ? t('sidebar.searchRoleUser') : t('sidebar.searchRoleAssistant') }} · {{ t('sidebar.searchBranch') }} · {{ time(hit.timestamp) }}</span>
+                                </span>
+                                <ChevronRightIcon class="w-4 h-4 shrink-0 text-base-content/40" />
+                            </button>
+                        </div>
+                        <button v-if="!partial && nextOffset < total && nextOffset <= 1000" type="button" class="btn btn-ghost btn-sm block mx-auto mb-2" :disabled="loading" @click="load(true)">{{ loading ? t('common.loading') : t('sidebar.searchLoadMore') }}</button>
+                        <p v-if="!partial && nextOffset < total && nextOffset > 1000" class="pb-3 text-center text-xs text-base-content/60">{{ t('sidebar.searchNarrow') }}</p>
                     </template>
                 </div>
             </section>
         </dialog>
     </Teleport>
 </template>
+
+<style scoped>
+.search-dialog {
+    align-items: start;
+    justify-items: center;
+}
+.search-popup {
+    min-height: 0;
+    box-shadow: 0 8px 32px rgb(0 0 0 / 18%);
+}
+</style>

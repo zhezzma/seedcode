@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
     PlusIcon,
@@ -9,7 +9,6 @@ import {
     HashtagIcon,
     FolderOpenIcon,
     SparklesIcon,
-    MagnifyingGlassIcon,
 } from '@heroicons/vue/24/outline'
 import SidebarToggleIcon from './icons/SidebarToggleIcon.vue'
 import { FolderIcon } from '@heroicons/vue/24/solid'
@@ -686,16 +685,17 @@ const closeMessageSearch = () => {
     openingSearchHit.value = false
     messageSearchOpen.value = false
 }
-watch([gatewayEpoch, () => configStore.activeGatewayId, () => configStore.apiBaseUrl], closeMessageSearch)
+watch([gatewayEpoch, () => configStore.activeGatewayId, () => configStore.apiBaseUrl, () => configStore.token], closeMessageSearch)
+onBeforeUnmount(closeMessageSearch)
 const selectSearchHit = async (hit: SessionMessageHit) => {
     if (openingSearchHit.value) return
     openingSearchHit.value = true
     searchOpeningError.value = ''
     const version = searchModalVersion
     const controller = searchSelectionController = new AbortController()
-    const gateway = JSON.stringify([gatewayEpoch.value, configStore.activeGatewayId, configStore.apiBaseUrl])
+    const gateway = JSON.stringify([gatewayEpoch.value, configStore.activeGatewayId, configStore.apiBaseUrl, configStore.token])
     const current = () => version === searchModalVersion && messageSearchOpen.value &&
-        gateway === JSON.stringify([gatewayEpoch.value, configStore.activeGatewayId, configStore.apiBaseUrl])
+        gateway === JSON.stringify([gatewayEpoch.value, configStore.activeGatewayId, configStore.apiBaseUrl, configStore.token])
     try {
         const row = await apiGet<SessionRow>(`/api/sessions/${encodeURIComponent(hit.sessionId)}/info`, true, controller.signal)
         if (!current()) return
@@ -705,9 +705,13 @@ const selectSearchHit = async (hit: SessionMessageHit) => {
         }
         if (!await useWorkspaceViewer().requestClose()) return
         if (!current()) return
-        await router.push({ name: 'chat', params: { sessionkey: hit.sessionId },
+        const failure = await router.push({ name: 'chat', params: { sessionkey: hit.sessionId },
             query: { entry: String(hit.entryId), searchJump: String(Date.now()) } })
         if (!current()) return
+        if (failure) {
+            searchOpeningError.value = t('chat.searchJumpUnavailable')
+            return
+        }
         closeMessageSearch()
         closeSidebarDrawer()
     } catch {
@@ -1080,9 +1084,6 @@ const handleExtPageClick = (entry: ExtensionUiManifestEntry) => {
                         ]" />
                 </button>
             </div>
-            <button type="button" class="btn btn-ghost btn-sm btn-square shrink-0" :title="$t('sidebar.searchMessages')" :aria-label="$t('sidebar.searchMessages')" @click="openMessageSearch">
-                <MagnifyingGlassIcon class="h-5 w-5" />
-            </button>
         </div>
 
         <SessionMessageSearch v-if="messageSearchOpen" :agents="agentsState.agentsList" :opening="openingSearchHit" :opening-error="searchOpeningError" @close="closeMessageSearch" @select="selectSearchHit" />
@@ -1290,7 +1291,7 @@ const handleExtPageClick = (entry: ExtensionUiManifestEntry) => {
 
         <!-- 网关账号区：当前网关名称+地址，点击弹出账号菜单（切换账号/添加服务器/设置）；
              菜单关闭时发 navigate，移动端在此收起抽屉 -->
-        <GatewaySwitcher :collapsed="isCollapsed" @navigate="closeSidebarDrawer" />
+        <GatewaySwitcher :collapsed="isCollapsed" @navigate="closeSidebarDrawer" @search="openMessageSearch" />
     </div>
 
     <Teleport to="body">

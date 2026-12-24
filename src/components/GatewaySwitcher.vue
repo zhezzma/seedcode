@@ -2,7 +2,7 @@
 import { computed, nextTick, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { CheckIcon, Cog6ToothIcon, SunIcon, MoonIcon, ServerStackIcon, CloudIcon } from '@heroicons/vue/24/outline'
+import { CheckIcon, Cog6ToothIcon, SunIcon, MoonIcon, ServerStackIcon, CloudIcon, MagnifyingGlassIcon } from '@heroicons/vue/24/outline'
 import { useUiSettingsStore, type GatewayProfile } from '../stores/setting'
 import { localServer, switchGateway, gatewaySwitchBlockReason } from '../composables/local-server'
 import { useToast } from '../composables/useToast'
@@ -15,7 +15,7 @@ import ExtensionViewHost from './extensions/ExtensionViewHost.vue'
 defineProps<{ collapsed: boolean }>()
 
 // 菜单关闭统一发 navigate：菜单内动作（跳转/外链）的收尾，如移动端收抽屉，交父级处理
-const emit = defineEmits<{ (e: 'navigate'): void }>()
+const emit = defineEmits<{ (e: 'navigate'): void; (e: 'search'): void }>()
 
 const { t } = useI18n()
 const router = useRouter()
@@ -127,7 +127,7 @@ const gatewayMenuViews = computed(() => getExtensionViewsBySlot('gateway-menu'))
 </script>
 
 <template>
-    <div ref="rootRef" class="relative shrink-0 border-t border-base-300 px-3 py-1.5">
+    <div ref="rootRef" class="relative shrink-0 mt-auto border-t border-base-300 px-3 py-1.5">
         <!-- 触发区：当前网关头像 + 名称 + 地址（collapsed 时只留头像）；
              名称/地址与菜单头保持一致，不随视口宽度隐藏（移动端抽屉同样展示）。
              高度预算：以头像 h-8(32px) 为基准。两行文字必须压进 32px——默认行高
@@ -135,8 +135,8 @@ const gatewayMenuViews = computed(() => getExtensionViewsBySlot('gateway-menu'))
              leading-4(16px)；配触发容器 p-1 与容器 py-1.5，整块含上边框约 53px
              （原约 65px）。改头像尺寸时同步改这里的两行行高，否则文字会重新撑高 -->
         <!-- 外层 div 只做布局、不触发事件；头像+名称+图标包进内层 button，由它触发下拉 -->
-        <div ref="triggerRef" class="flex w-full items-center gap-2 p-1"
-            :class="collapsed && 'lg:justify-center lg:px-0'">
+        <div ref="triggerRef" class="flex w-full items-center gap-1 p-1"
+            :class="collapsed && 'lg:flex-col lg:justify-center lg:gap-2 lg:px-0'">
             <button type="button"
                 class="flex flex-1 min-w-0 items-center gap-2 rounded-xl text-left transition-colors hover:bg-base-300/90  px-2  cursor-pointer"
                 :class="collapsed && 'lg:justify-center lg:px-0'"
@@ -155,7 +155,12 @@ const gatewayMenuViews = computed(() => getExtensionViewsBySlot('gateway-menu'))
             </button>
 
 
-            <!-- 折叠态只留头像（w-16 塞不下这两个按钮），与组件内其它 collapsed 类一致挂 lg: 前缀 -->
+            <!-- 折叠态头像与搜索纵排，主题和设置保持隐藏；移动端仍显示全部操作。 -->
+            <button type="button" class="btn btn-ghost btn-circle btn-xs shrink-0"
+                :title="t('sidebar.searchMessages')" :aria-label="t('sidebar.searchMessages')"
+                @click="dismissMenu(); emit('search')">
+                <MagnifyingGlassIcon class="h-4 w-4" />
+            </button>
             <button @click="configStore.toggleTheme()" type="button"
                 class="btn btn-ghost btn-circle btn-xs" :class="collapsed && 'lg:hidden'">
                 <SunIcon v-if="configStore.isDark" class="h-4 w-4" />

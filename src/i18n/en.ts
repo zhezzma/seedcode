@@ -532,6 +532,7 @@ export default {
         treeJumpHint: 'Click a message node to jump to its position in the conversation',
         treeJumpFailed: 'Failed to switch branch, please try again',
         searchJumpUnavailable: 'This message is no longer available or its branch has changed.',
+        searchJumpBusy: 'A branch change is in progress. Select the result again shortly.',
         a2ui_loading: 'Loading App Interface...',
         a2uiVersionMismatch: 'A2UI protocol version mismatch, rendering refused (requires v1.0)',
         a2uiRpcError: 'Interactive request failed',

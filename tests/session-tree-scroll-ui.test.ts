@@ -20,10 +20,13 @@ test('chat state keeps tree data but no client rewrite-from-here action', () => 
 test('virtual message list exposes entry scrolling for virtualized rows', () => {
     const source = src('components/chat/VirtualMessageList.vue')
 
-    assert.match(source, /const scrollToEntry = async \(entryId: string\)/)
+    assert.match(source, /const scrollToEntry = async \(entryId: string, stillCurrent = \(\) => true\)/)
     assert.match(source, /defineExpose\(\{\s*scrollToEntry,\s*activeEntryId\s*\}\)/)
     assert.match(source, /querySelectorAll<HTMLElement>\('\[data-key\]'\)/)
     assert.match(source, /scrollIntoView\(\{ block: 'center', inline: 'nearest' \}\)/)
+    assert.match(source, /el\.classList\.contains\('virtual-row'\)/)
+    assert.match(source, /if \(row\) \{\s*row\.scrollIntoView[\s\S]*?return true\s*\}/)
+    assert.doesNotMatch(source, /if \(!row\) return true/)
 })
 
 test('chat header still exposes a tree button event for the session page', () => {
@@ -81,7 +84,7 @@ test('home view opens tree from button or /tree and scrolls selected nodes', () 
     // 向上找最近可见祖先（合并 / 空内容节点友好跳转）
     assert.match(source, /while \(target && !visibleIds\.has\(target\)\)/)
     assert.match(source, /if \(searchCurrent\) \{[\s\S]*?target = findSearchMessageBubble\(entryId, processedMessages\.value\)[\s\S]*?if \(!matched \|\| !target\) \{[\s\S]*?searchJumpUnavailable/)
-    assert.match(source, /await virtualMessageListRef\.value\?\.scrollToEntry\(target\)/)
+    assert.match(source, /await virtualMessageListRef\.value\?\.scrollToEntry\(target, current\)/)
     assert.match(source, /const isTreeCommand = inputText\.trim\(\)\.toLowerCase\(\) === '\/tree'/)
     assert.match(source, /@open-session-tree="openSessionTree"/)
     assert.match(source, /@jump-to-entry="handleJumpToTreeEntry"/)

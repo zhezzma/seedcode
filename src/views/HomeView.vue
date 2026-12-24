@@ -214,7 +214,10 @@ const isCreatingSession = ref(false)
 /** /new 创建会话成功但附件上传失败时暂存已建好的 sessionKey，重试发送时复用，避免反复生成孤儿空会话 */
 let reusableNewSession: { key: string; agentId: string } | null = null
 const showSessionTreeModal = ref(false)
-const sessionTreeBusy = ref(false)
+const activeTreeJumps = ref(new Set<string>())
+let treeJumpDisposed = false
+const treeJumpScope = () => JSON.stringify([gatewayEpoch.value, settingsStore.activeGatewayId, settingsStore.apiBaseUrl, settingsStore.token, chatState.sessionKey])
+const sessionTreeBusy = computed(() => activeTreeJumps.value.has(treeJumpScope()))
 
 // 桌面端左侧 rail 的数据：与已落盘消息气泡 1:1（user / 合并后 AI 轮，伪消息无 entryId 不成项），
 // rail 不可见时直接短路，且仅依赖 settledMessages 避免流式期间高频重建
@@ -237,21 +240,26 @@ const flashEntry = (entryId: string) => {
 
 const openSessionTree = async () => {
     if (!chatState.sessionKey) return
+    const scope = treeJumpScope()
     await chatState.fetchSessionTree()
-    showSessionTreeModal.value = true
+    if (!treeJumpDisposed && scope === treeJumpScope()) showSessionTreeModal.value = true
 }
 
 const handleJumpToTreeEntry = async (entryId: string, searchCurrent?: () => boolean) => {
-    if (sessionTreeBusy.value) {
-        if (searchCurrent?.()) useToast().warning(t('chat.waitMessage'))
+    const scope = treeJumpScope()
+    const seq = routeWatchSeq
+    const current = () => !treeJumpDisposed && scope === treeJumpScope() && seq === routeWatchSeq && (!searchCurrent || searchCurrent())
+    if (!current()) return
+    if (activeTreeJumps.value.has(scope)) {
+        if (searchCurrent) useToast().warning(t('chat.searchJumpBusy'))
         return
     }
 
-    sessionTreeBusy.value = true
+    activeTreeJumps.value.add(scope)
     try {
         if (searchCurrent && !chatState.chatMessages.some(message => message.entryId === entryId)) {
             await chatState.fetchSessionTree()
-            if (!searchCurrent()) return
+            if (!current()) return
         }
         const entries = chatState.sessionTree ?? []
         const entryById = new Map(entries.map(entry => [entry.id, entry]))
@@ -283,7 +291,7 @@ const handleJumpToTreeEntry = async (entryId: string, searchCurrent?: () => bool
             }
             const leafId = findBranchLeafId(entryId, branchIndexes.value)
             const navigated = await chatState.navigateBranch(leafId)
-            if (searchCurrent && !searchCurrent()) return
+            if (!current()) return
             // 切分支失败（网络错误 / 后端未返回 messages）时早退：保留弹窗与提示，避免「弹窗关了但没切也没滚」的静默失败。
             if (!navigated) {
                 useToast().error(t('chat.treeJumpFailed'))
@@ -292,9 +300,10 @@ const handleJumpToTreeEntry = async (entryId: string, searchCurrent?: () => bool
             await nextTick()
         }
 
-        if (searchCurrent && !searchCurrent()) return
+        if (!current()) return
         showSessionTreeModal.value = false
         await nextTick()
+        if (!current()) return
 
         // 3. 找目标 entry 对应的可见气泡：若目标本身没有气泡（被合并 / 空内容 / 工具结果），
         //    沿 parent 链向上找最近一个有气泡的祖先（与 TUI findNearestVisible 一致）。
@@ -308,7 +317,7 @@ const handleJumpToTreeEntry = async (entryId: string, searchCurrent?: () => bool
             target = entryById.get(target)?.parentId ?? null
         }
         if (searchCurrent) {
-            if (!searchCurrent()) return
+            if (!current()) return
             const matched = chatState.chatMessages.some(message => message.entryId === entryId)
             // Only the rendering projection knows which entries actually share a bubble.
             target = findSearchMessageBubble(entryId, processedMessages.value)
@@ -318,13 +327,13 @@ const handleJumpToTreeEntry = async (entryId: string, searchCurrent?: () => bool
             }
         }
         if (target) {
-            const located = await virtualMessageListRef.value?.scrollToEntry(target)
-            if (searchCurrent && !searchCurrent()) return
+            const located = await virtualMessageListRef.value?.scrollToEntry(target, current)
+            if (!current()) return
             if (located) flashEntry(target)
-            else if (searchCurrent) useToast().error(t('chat.searchJumpUnavailable'))
+            else useToast().error(t(searchCurrent ? 'chat.searchJumpUnavailable' : 'chat.treeJumpFailed'))
         }
     } finally {
-        sessionTreeBusy.value = false
+        activeTreeJumps.value.delete(scope)
     }
 }
 
@@ -891,6 +900,9 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+    treeJumpDisposed = true
+    routeWatchSeq++
+    activeTreeJumps.value.clear()
     document.removeEventListener('click', handleClickOutside)
     window.removeEventListener('keydown', handleWorkspaceShortcut)
     clearLightboxSyncTimer()
@@ -911,17 +923,12 @@ const routeSessionLoads = new Map<string, { gateway: string; promise: Promise<vo
 watch(() => [route.params.sessionkey, route.path, route.query.agent, route.query.entry, route.query.searchJump], async ([sessionkey]) => {
     const seq = ++routeWatchSeq
     const entry = typeof route.query.entry === 'string' && /^\d+$/.test(route.query.entry) ? route.query.entry : null
-    const gatewayKey = () => JSON.stringify([gatewayEpoch.value, settingsStore.activeGatewayId, settingsStore.apiBaseUrl])
+    const gatewayKey = () => JSON.stringify([gatewayEpoch.value, settingsStore.activeGatewayId, settingsStore.apiBaseUrl, settingsStore.token])
     const gateway = gatewayKey()
-    const stillCurrent = () => seq === routeWatchSeq && chatState.sessionKey === sessionkey && gatewayKey() === gateway
+    const stillCurrent = () => !treeJumpDisposed && seq === routeWatchSeq && chatState.sessionKey === sessionkey && gatewayKey() === gateway
     const jumpSearch = async () => {
         if (!entry || !stillCurrent()) return
         await nextTick()
-        if (sessionTreeBusy.value) {
-            await new Promise<void>(resolve => {
-                const stop = watch(sessionTreeBusy, busy => { if (!busy) { stop(); resolve() } })
-            })
-        }
         if (stillCurrent()) await handleJumpToTreeEntry(entry, stillCurrent)
     }
     // 路由切换（离开 /new、变更 query.agent 或切走会话）立即作废未发送成功的复用会话引用
