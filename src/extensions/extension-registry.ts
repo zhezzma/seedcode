@@ -19,6 +19,7 @@ export interface ActiveDrawerState {
     extensionId: string
     title: string
     width: 'md' | 'lg' | 'xl'
+    isCurrent?: () => boolean
     view: ExtensionViewModule<any>
     props: Record<string, unknown>
     /** 发起方的扩展作用域标识（隔离挂载时与原作用域绑定，防止跨作用域分裂或泄漏）。 */

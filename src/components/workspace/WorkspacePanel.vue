@@ -13,7 +13,8 @@
  * `display:contents` 让 wrapper 不参与布局，splitter 与 aside 仍是父 flex 的 item。
  */
 import { ref, watch, onUnmounted, computed } from 'vue'
-import { XMarkIcon, ArrowPathIcon, DocumentPlusIcon, FolderPlusIcon, ArrowUpOnSquareIcon, FolderIcon, CodeBracketIcon, PlusIcon, MinusIcon, ArrowUturnLeftIcon, CommandLineIcon, UserCircleIcon, PuzzlePieceIcon } from '@heroicons/vue/24/outline'
+import { useElementSize } from '@vueuse/core'
+import { XMarkIcon, ArrowPathIcon, DocumentPlusIcon, FolderPlusIcon, ArrowUpOnSquareIcon, FolderIcon, CodeBracketIcon, PlusIcon, MinusIcon, ArrowUturnLeftIcon, CommandLineIcon, UserCircleIcon, PuzzlePieceIcon, EllipsisHorizontalIcon } from '@heroicons/vue/24/outline'
 import { useI18n } from 'vue-i18n'
 import { useContextMenu, type ContextMenuItem } from '../../composables/useContextMenu'
 import { useWorkspaceRefresh } from '../../composables/useWorkspaceRefresh'
@@ -26,6 +27,8 @@ import {
     PANEL_MAX_WIDTH,
     isExtensionWorkspaceTab,
     makeExtensionWorkspaceTabId,
+    partitionWorkspaceTabs,
+    type WorkspacePanelTab,
 } from '../../composables/useWorkspacePanel'
 import { useWorkspaceTree } from '../../composables/useWorkspaceTree'
 import { useWorkspaceGit } from '../../composables/useWorkspaceGit'
@@ -71,6 +74,7 @@ const extTabViewProps = computed(() => ({
     agentId: props.agentId,
     sessionKey: chatState.sessionKey || undefined,
     mobile: Boolean(props.mobile),
+    active: panel.isOpen.value,
 }))
 
 watch(
@@ -172,6 +176,30 @@ const { isRefreshing, refreshAll } = useWorkspaceRefresh()
 // —— 全面板只有空白菜单 + 文件行菜单两种。
 const { t } = useI18n()
 const ctxMenu = useContextMenu()
+
+const tabStrip = ref<HTMLElement | null>(null)
+const moreTabButton = ref<HTMLButtonElement | null>(null)
+const { width: tabsWidth } = useElementSize(tabStrip)
+const allTabs = computed(() => [
+    { tabId: 'files' as WorkspacePanelTab, label: t('workspace.tabFiles'), icon: FolderIcon, iconSvg: null },
+    { tabId: 'git' as WorkspacePanelTab, label: t('workspace.tabGit'), icon: CodeBracketIcon, iconSvg: null },
+    { tabId: 'agent' as WorkspacePanelTab, label: t('workspace.tabAgent'), icon: UserCircleIcon, iconSvg: null },
+    ...extensionTabItems.value.map(item => ({ ...item, icon: PuzzlePieceIcon })),
+])
+const tabLayout = computed(() => partitionWorkspaceTabs(allTabs.value, panel.activeTab.value, tabsWidth.value))
+const moreTabsOpen = computed(() => ctxMenu.visible && ctxMenu.triggerEl === moreTabButton.value)
+watch([() => props.agentId, tabLayout], () => { if (moreTabsOpen.value) ctxMenu.close() })
+onUnmounted(() => { if (moreTabsOpen.value) ctxMenu.close() })
+function openMoreTabs(event: MouseEvent) {
+    const button = event.currentTarget as HTMLElement
+    ctxMenu.openAtElement(tabLayout.value.overflow.map(item => ({
+        label: item.label,
+        icon: item.icon,
+        action: () => {
+            if (allTabs.value.some(tab => tab.tabId === item.tabId)) panel.setTab(item.tabId)
+        },
+    })), button)
+}
 
 // Git tab 空白菜单的三个批量动作与 WorkspaceTabGit 分组头按钮共用同一实现
 //（useGitBulkActions 内含 discard 的树缓存失效 / viewer 重载副作用同步）。
@@ -282,32 +310,22 @@ function onPanelContextMenu(e: MouseEvent) {
             <div class="flex items-center justify-between gap-1 border-b border-base-300 px-2 py-2 shrink-0"
                 :class="!mobile && isDesktopTauri && 'pr-[144px]'"
                 :data-tauri-drag-region="isDesktopTauri ? 'deep' : undefined">
-                <div class="tabs tabs-sm flex-1 min-w-0 flex-nowrap overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                    <a class="tab tab-bordered gap-1 whitespace-nowrap shrink-0" :class="{ 'tab-active': panel.activeTab.value === 'agent' }"
-                        @click="panel.setTab('agent')">
-                        <UserCircleIcon class="h-4 w-4" />
-                        <span>{{ $t('workspace.tabAgent') }}</span>
-                    </a>
-                    <a class="tab tab-bordered gap-1 whitespace-nowrap shrink-0" :class="{ 'tab-active': panel.activeTab.value === 'files' }"
-                        @click="panel.setTab('files')">
-                        <FolderIcon class="h-4 w-4" />
-                        <span>{{ $t('workspace.tabFiles') }}</span>
-                    </a>
-                    <a class="tab tab-bordered gap-1 whitespace-nowrap shrink-0" :class="{ 'tab-active': panel.activeTab.value === 'git' }"
-                        @click="panel.setTab('git')">
-                        <CodeBracketIcon class="h-4 w-4" />
-                        <span>{{ $t('workspace.tabGit') }}</span>
-                    </a>
-                    <a v-for="item in extensionTabItems"
-                        :key="item.tabId"
-                        class="tab tab-bordered gap-1 whitespace-nowrap shrink-0"
+                <div ref="tabStrip" class="tabs tabs-sm flex flex-1 min-w-0 flex-nowrap items-center justify-start gap-0.5" role="tablist" :aria-label="$t('workspace.workspace')">
+                    <button v-for="item in tabLayout.visible" :key="item.tabId" type="button" role="tab"
+                        class="tab tab-bordered min-w-0 flex-initial flex-nowrap gap-1 whitespace-nowrap px-1"
                         :class="{ 'tab-active': panel.activeTab.value === item.tabId }"
+                        :aria-selected="panel.activeTab.value === item.tabId" :title="item.label" :aria-label="item.label"
                         @click="panel.setTab(item.tabId)">
                         <span v-if="item.iconSvg" class="h-4 w-4 shrink-0 inline-flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4"
                             v-html="item.iconSvg"></span>
-                        <PuzzlePieceIcon v-else class="h-4 w-4 shrink-0" />
-                        <span>{{ item.label }}</span>
-                    </a>
+                        <component v-else :is="item.icon" class="h-4 w-4 shrink-0" />
+                        <span v-if="!tabLayout.compact" class="min-w-0 truncate">{{ item.label }}</span>
+                    </button>
+                    <button v-if="tabLayout.overflow.length" ref="moreTabButton" type="button" class="btn btn-ghost btn-sm w-8 px-0 shrink-0"
+                        :title="$t('workspace.moreTabs')" :aria-label="$t('workspace.moreTabs')" aria-haspopup="menu" :aria-expanded="moreTabsOpen"
+                        @click.stop="openMoreTabs">
+                        <EllipsisHorizontalIcon class="h-5 w-5" />
+                    </button>
                 </div>
                 <!-- 仅移动端：桌面端该位置被悬浮窗口键占用 -->
                 <div v-if="mobile" class="flex items-center gap-0 shrink-0">

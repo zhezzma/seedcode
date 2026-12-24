@@ -24,6 +24,7 @@ const settings = useUiSettingsStore()
 // Invalidate immediately, before the asynchronous manifest teardown or leave transition.
 watch(() => [settings.activeGatewayId, settings.apiBaseUrl, settings.token], () => {
     activeTraceDrawer.value = null
+    activeDrawer.value = null
 }, { flush: 'sync' })
 
 const onTraceDrawerBeforeLeave = () => {
@@ -123,6 +124,7 @@ onBeforeUnmount(() => {
                     :view-id="activeDrawer.id"
                     :view-props="activeDrawer.props"
                     :existing-scope-ref="activeDrawer.scopeRef"
+                    :is-current="activeDrawer.isCurrent"
                     :isolated="Boolean(activeDrawer.isolated)"
                     :from-global-view="Boolean(activeDrawer.fromGlobalView)"
                     :close-self="() => { activeDrawer = null }"

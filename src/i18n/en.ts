@@ -1016,6 +1016,7 @@ export default {
         tabAgent: 'Agent',
         tabFiles: 'Files',
         tabGit: 'Git',
+        moreTabs: 'More tabs',
         changes: 'Changes',
         staged: 'Staged',
         untracked: 'Untracked',

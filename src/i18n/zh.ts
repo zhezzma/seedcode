@@ -1016,6 +1016,7 @@ export default {
         tabAgent: '智能体',
         tabFiles: '文件',
         tabGit: 'Git',
+        moreTabs: '更多标签页',
         changes: '工作区改动',
         staged: '已暂存',
         untracked: '未跟踪',

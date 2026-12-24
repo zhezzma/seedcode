@@ -102,7 +102,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeyDown))
             <div v-if="visible" class="fixed inset-0 z-[200]" @click="menu.close()" @contextmenu.prevent="menu.close()">
                 <!-- 透明 overlay 捕获点击，但不画背景（VSCode 风格菜单不带遮罩） -->
                 <ul ref="menuRef" role="menu"
-                    class="fixed bg-base-100 border border-base-300 rounded-md shadow-lg py-1 min-w-[180px] max-w-[280px] text-sm focus:outline-none"
+                    class="fixed bg-base-100 border border-base-300 rounded-md shadow-lg py-1 min-w-[180px] max-w-[280px] max-h-[calc(100dvh-16px)] overflow-y-auto text-sm focus:outline-none"
                     :style="{ left: finalX + 'px', top: finalY + 'px' }" @click.stop>
                     <template v-for="(item, idx) in items" :key="idx">
                         <li v-if="item.separator" role="separator" class="my-1 border-t border-base-300" />

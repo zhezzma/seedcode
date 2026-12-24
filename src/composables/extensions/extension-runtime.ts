@@ -590,6 +590,11 @@ export function createHostContext(
     }
     let instanceActive = true
     opts?.instanceDisposers?.add(() => { instanceActive = false })
+    // A mounted view belongs to one transport identity; activation contexts are long-lived.
+    const viewSettings = opts?.instanceDisposers ? useUiSettingsStore() : undefined
+    const viewGateway = viewSettings && { id: viewSettings.activeGatewayId, base: viewSettings.apiBaseUrl, token: viewSettings.token }
+    const isContextCurrent = () => instanceActive && !scope.disposed && opts?.isCurrent?.() !== false
+        && (!viewGateway || (viewSettings?.activeGatewayId === viewGateway.id && viewSettings.apiBaseUrl === viewGateway.base && viewSettings.token === viewGateway.token))
     const isIsolatedOverlay = Boolean(opts?.isolatedScope || (opts?.existingScopeRef && scopes.get(extensionId) !== scope))
     const fromGlobalView = Boolean(opts?.fromGlobalView)
     const isRecordingRollback = () => (opts?.rollbackActive ? opts.rollbackActive.value : true)
@@ -609,7 +614,7 @@ export function createHostContext(
     }
 
     const assertActive = () => {
-        if (opts?.isCurrent && !opts.isCurrent()) throw new Error('Extension view is no longer current')
+        if (!isContextCurrent() && !scope.disposed) throw new Error('Extension view is no longer current')
         if (scope.disposed) {
             throw new Error(`Extension "${extensionId}" is disabled`)
         }
@@ -783,12 +788,17 @@ export function createHostContext(
                 await useAgentsState().loadAgents()
             },
             openDrawer: (o) => {
-                if (scope.disposed) return () => {}
+                if (!isContextCurrent()) return () => {}
+                const settings = useUiSettingsStore()
+                const { activeGatewayId, apiBaseUrl, token } = settings
                 const entry = {
                     id: o.id,
                     extensionId,
                     title: o.title,
                     width: o.width ?? 'lg',
+                    isCurrent: (): boolean => activeDrawer.value === entry
+                        && settings.activeGatewayId === activeGatewayId
+                        && settings.apiBaseUrl === apiBaseUrl && settings.token === token,
                     view: o.view,
                     props: o.props ?? {},
                     scopeRef: scope,
@@ -823,7 +833,7 @@ export function createHostContext(
                 }
             },
             openTraceDrawer: (options) => {
-                if (scope.disposed || (opts?.isCurrent && !opts.isCurrent())) return () => {}
+                if (!isContextCurrent()) return () => {}
                 const settings = useUiSettingsStore()
                 const { activeGatewayId, apiBaseUrl, token } = settings
                 const entry = {
@@ -853,7 +863,7 @@ export function createHostContext(
                 const session = readStateSnapshot()
                 const isCurrent = () => {
                     const current = readStateSnapshot()
-                    return instanceActive && !scope.disposed && opts?.isCurrent?.() !== false
+                    return isContextCurrent()
                         && settings.activeGatewayId === activeGatewayId && settings.apiBaseUrl === apiBaseUrl && settings.token === token
                         && current.sessionKey === session.sessionKey && current.agentId === session.agentId
                 }
@@ -1001,7 +1011,7 @@ export function createHostContext(
             // 需要在弹层自身的 scope 存活期之外也能得到准确答案）
             hasHeaderSlot: () => hasHostRouteActionsSlot(),
             hasOpenDialog: () => hasOpenNativeDialog(),
-            ...(opts?.closeSelf ? { closeSelf: opts.closeSelf } : {}),
+            ...(opts?.closeSelf ? { closeSelf: () => { if (isContextCurrent()) opts.closeSelf?.() } } : {}),
         },
         commands: {
             register: (cmd) => {

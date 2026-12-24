@@ -594,3 +594,17 @@ test('extensions_ui_changed requires msg.payload and preserves memory cache when
         /evictExtensionModuleCache\(extId, keepHashes\.size > 0 \? \{ keepHashes \} : undefined\)/,
     )
 })
+
+
+test('mounted extension requests and drawers cannot carry stale gateway credentials', () => {
+    const runtime = readFileSync(resolve('src/composables/extensions/extension-runtime.ts'), 'utf8')
+    const host = readFileSync(resolve('src/components/extensions/ExtensionViewHost.vue'), 'utf8')
+    const overlay = readFileSync(resolve('src/components/extensions/ExtensionOverlayHost.vue'), 'utf8')
+    assert.match(runtime, /const viewSettings = opts\?\.instanceDisposers \? useUiSettingsStore\(\)/)
+    assert.match(runtime, /const isContextCurrent = \(\) => instanceActive[\s\S]*viewSettings\.token === viewGateway\.token/)
+    assert.match(runtime, /const assertActive = \(\) => \{[\s\S]*!isContextCurrent\(\)/)
+    assert.match(runtime, /openDrawer: \(o\) => \{[\s\S]*?if \(!isContextCurrent\(\)\)/)
+    assert.match(overlay, /settings\.activeGatewayId, settings\.apiBaseUrl, settings\.token[\s\S]*?activeDrawer\.value = null/)
+    assert.match(overlay, /:is-current="activeDrawer\.isCurrent"/)
+    assert.match(host, /props\.entry \? settingsStore\.token : undefined/)
+})

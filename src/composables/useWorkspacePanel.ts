@@ -37,6 +37,32 @@ export function isValidWorkspaceTab(tab: unknown): tab is WorkspacePanelTab {
     return tab === 'files' || tab === 'git' || tab === 'agent' || (typeof tab === 'string' && isExtensionWorkspaceTab(tab))
 }
 
+/** Keep the active tab visible without letting extensions crowd the panel header. */
+export function partitionWorkspaceTabs<T extends { tabId: WorkspacePanelTab }>(
+    tabs: readonly T[], active: WorkspacePanelTab, width: number,
+): { visible: T[]; overflow: T[]; compact: boolean } {
+    const available = width > 0 ? width : 240
+    const minTab = 34
+    const moreWidth = 32
+    const gap = 2 // tabstrip gap-0.5
+    // Agent settings are accessible from More, but never consume a default shortcut.
+    // Extension tabs keep their declared manifest order; the host does not know extension IDs.
+    const candidates = tabs.filter(item => item.tabId !== 'agent')
+    const selected = tabs.find(item => item.tabId === active)
+    if (selected?.tabId === 'agent') candidates.push(selected)
+    const max = Math.min(5, candidates.length)
+    const count = tabs.length === max && available >= max * minTab + Math.max(0, max - 1) * gap
+        ? max
+        : Math.min(max, Math.max(1, Math.floor((available - moreWidth) / (minTab + gap))))
+    const visible = candidates.slice(0, count)
+    if (selected && !visible.includes(selected) && visible.length > 0) visible[visible.length - 1] = selected
+    const overflow = tabs.filter(item => !visible.includes(item))
+    // Compact single-line buttons use a 16px icon, short label, gap and small horizontal padding.
+    const gapCount = Math.max(0, visible.length - 1 + Number(overflow.length > 0))
+    const labelWidth = Math.max(0, visible.length * 56 - 8 + (visible.some(item => item.tabId === 'agent') ? 14 : 0))
+    return { visible, overflow, compact: available - (overflow.length ? moreWidth : 0) - gapCount * gap < labelWidth }
+}
+
 export const PANEL_MIN_WIDTH = 240
 export const PANEL_MAX_WIDTH = 1000
 export const PANEL_DEFAULT_WIDTH = 360
