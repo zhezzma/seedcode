@@ -29,6 +29,7 @@ import {
     EyeSlashIcon,
     CodeBracketIcon,
     DocumentTextIcon,
+    PencilSquareIcon,
     ViewColumnsIcon,
     Bars3Icon,
     EllipsisVerticalIcon,
@@ -182,7 +183,7 @@ const showPreviewButton = computed(() => !viewer.invalidated.value && previewKin
 const filePreviewMode = computed(() => fileViewRef.value?.previewMode ?? false)
 const fileVisualMarkdown = computed(() => fileViewRef.value?.visualMarkdown ?? false)
 const filePreviewLabel = computed(() => previewKind.value === 'md' && !fileIsReadOnly.value
-    ? (filePreviewMode.value ? t('workspace.markdownSource') : t('workspace.markdownVisual'))
+    ? (filePreviewMode.value ? t('workspace.markdownSource') : t('workspace.markdownReader'))
     : (filePreviewMode.value ? t('workspace.previewExit') : t('workspace.preview')))
 
 // diff 模式预览按钮：file 是 repo 相对路径，扩展名命中（html/md/svg）即可预览 after（新）侧；
@@ -432,7 +433,7 @@ watch(target, () => {
                         :aria-label="fileVisualMarkdown ? $t('workspace.markdownReader') : $t('workspace.markdownVisual')"
                         @click="fileVisualMarkdown ? fileViewRef?.showMarkdownReader() : fileViewRef?.showMarkdownVisual()">
                         <EyeIcon v-if="fileVisualMarkdown" class="h-5 w-5" />
-                        <DocumentTextIcon v-else class="h-5 w-5" />
+                        <PencilSquareIcon v-else class="h-5 w-5" />
                     </button>
                     <button class="btn btn-ghost btn-sm btn-circle shrink-0"
                         :disabled="fileSaveDisabled" :title="$t('workspace.save') + ' (Ctrl+S)'" :aria-label="fileIsSaving ? $t('workspace.saving') : $t('workspace.save')"

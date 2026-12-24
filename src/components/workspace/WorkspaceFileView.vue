@@ -472,8 +472,9 @@ function togglePreview() {
         content.value = editor.getValue()
     }
     previewMode.value = next
-    visualMarkdown.value = next && previewKind.value === 'md' && !isReadOnly.value
-    viewer.setPreviewMode(previewKind.value === 'md' && next && visualMarkdown.value ? 'visual' : next)
+    // Source toggles always return to the reader. Visual editing is explicit.
+    visualMarkdown.value = false
+    viewer.setPreviewMode(next)
 }
 
 function showMarkdownReader() {
