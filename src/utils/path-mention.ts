@@ -4,14 +4,13 @@
  * 与 chat-input-key-routing.ts 同定位：不依赖 vue / store / 网络，可直接被 node:test
  * 单测；网络与键盘路由的接线在 useChatInput.ts，UI 在 ChatInput.vue。
  *
- * 语义约定（触发符恒 '#'；'@' 专属群成员补全，两者不冲突）：
- * - '#' 后跟相对路径 → 基于 agent 工作区（服务端 /:id/workspace/tree）；
- * - '#' 后跟绝对路径（`/` 开头或 `X:`/`X:/` 盘符）→ 真实文件系统绝对路径（/api/files/tree）；
+ * 文件引用使用 '@'：
+ * - '@' 后跟相对路径 → 基于 agent 工作区（服务端 /:id/workspace/tree）；
+ * - '@' 后跟绝对路径（`/` 开头或 `X:`/`X:/` 盘符）→ 真实文件系统绝对路径（/api/files/tree）；
  * - 反斜杠统一归一为 `/`（Windows 路径习惯），补全产物也一律用 `/` 分隔。
  */
 
-/** 触发符：'#' 文件补全；'@' 群成员补全（群会话） */
-export type MentionTrigger = '@' | '#'
+export const FILE_MENTION_TRIGGER = '@'
 
 export interface MentionToken {
     /** 触发符在全文中的下标（替换区间起点） */
@@ -30,20 +29,20 @@ export function isAbsolutePathLike(s: string): boolean {
 }
 
 /**
- * 解析光标处的补全 token（默认 trigger 为 '#' 文件补全；传 '@' 用于群成员补全）。
+ * 解析光标处的 '@' 文件补全 token。
  *
  * 触发条件：从光标向前扫到首个空白为止得到「当前 token」，token 的首字符必须是
- * 触发符（即触发符位于行首或空白之后）——`foo#bar` / `foo@bar` 粘连不触发；
+ * 触发符（即触发符位于行首或空白之后）——`foo@bar` 粘连不触发；
  * 光标必须落在 token 内（含紧贴 token 尾部），光标在触发符之前不算。
  * 返回 null 表示当前没有可补全的 token。
  */
-export function parseMentionToken(text: string, caret: number, trigger: MentionTrigger = '#'): MentionToken | null {
+export function parseMentionToken(text: string, caret: number): MentionToken | null {
     if (caret < 0 || caret > text.length) return null
     // 从光标向前找 token 起点：越过所有非空白字符
     let start = caret
     while (start > 0 && !/\s/.test(text[start - 1])) start--
     // token 首字符必须是触发符；光标恰在触发符前（start === caret）也不算
-    if (start >= caret || text[start] !== trigger) return null
+    if (start >= caret || text[start] !== FILE_MENTION_TRIGGER) return null
     const query = text.slice(start + 1, caret).replace(/\\/g, '/')
     // 空白由扫描保证不出现；token 至少是触发符 + 空路径（刚敲下触发符）
     return { start, end: caret, query }

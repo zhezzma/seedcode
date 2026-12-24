@@ -294,7 +294,7 @@ export interface ExtensionHostContext {
         }): () => void
         openTraceDrawer(opts: TraceDrawerOptions): () => void
         openLightbox(src: string): void
-        openWorkspaceFile(path: string, opts?: { preferDiff?: boolean }): void
+        openWorkspaceFile(path: string, opts?: { preferDiff?: boolean }): Promise<boolean>
         openWorkspaceDiff(opts: { repo: string; mode: 'working' | 'staged' | 'unstaged' | 'untracked' | 'commit'; file: string; ref?: string; deleted?: boolean }): void
         openWorkspaceTab(viewId: string): void
         openExternalLink(url: string): void

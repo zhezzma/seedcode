@@ -3,6 +3,9 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
+import { createI18n } from 'vue-i18n'
+import zh from '../src/i18n/zh.ts'
+import en from '../src/i18n/en.ts'
 
 /**
  * @ 路径补全的接线断言（source-structure 测试，与 chat-command-suggestions-scroll.test.ts 同模式）。
@@ -80,7 +83,7 @@ test('useChatInput: 目录确认续探、文件确认收起（插入物尾缀）
     )
 })
 
-test('useChatInput: 键盘路由——补全面板（# 文件 / 扩展触发）打开时 ↑↓/Enter/Tab/Esc 走面板', () => {
+test('useChatInput: 键盘路由——补全面板（@ 文件 / 扩展触发）打开时 ↑↓/Enter/Tab/Esc 走面板', () => {
     assert.match(
         composableSource,
         /\(\(pathMentionVisible\.value \|\| triggerPanelOpen\) && historyIndex\.value === -1\)/,
@@ -94,18 +97,18 @@ test('useChatInput: 键盘路由——补全面板（# 文件 / 扩展触发）�
     assert.match(composableSource, /e\.key === 'Escape'[\s\S]{0,200}closeTriggerCompletion\(\)/, 'Esc 同步收起扩展触发面板')
 })
 
-test('useChatInput: 文件补全恒 # 触发，扩展触发走通用 TriggerCompletionEngine', () => {
+test('useChatInput: 文件补全恒 @ 触发，扩展触发走通用 TriggerCompletionEngine', () => {
     assert.match(
         composableSource,
-        /parseMentionToken\(inputText\.value, caret, '#'\)/,
-        'updatePathMention 应只解析 # token',
+        /parseMentionToken\(inputText\.value, caret\)/,
+        'updatePathMention 应使用仅支持 @ 的文件解析器',
     )
     assert.match(
         composableSource,
         /registeredTriggerProviders\.value/,
         'updateTriggerCompletion 应消费扩展注册的 TriggerCompletionProvider',
     )
-    assert.match(composableSource, /'#' \+ entry\.path/, '确认插入应回写 # 前缀')
+    assert.match(composableSource, /FILE_MENTION_TRIGGER \+ entry\.path/, '确认插入与解析共用 @ 前缀')
 })
 
 test('useChatInput: 扩展触发补全引擎（priority 排序 / 过期守卫 / 确认插入 insertText）', () => {
@@ -188,4 +191,13 @@ test('useChatInput: 导出补全面板 API 供 ChatInput 消费', () => {
     ]) {
         assert.match(composableSource, new RegExp(`\\b${name}\\b,`), `应导出 ${name}`)
     }
+})
+
+// Vue-i18n treats a bare @ as linked-message syntax. The title must compile,
+// not merely contain an @ in its source string.
+test('file mention title renders literal @ in both locales', () => {
+    const i18n = createI18n({ legacy: false, locale: 'zh', fallbackLocale: 'en', messages: { zh, en } })
+    assert.equal(i18n.global.t('chat.fileMentionTitle'), '文件建议（@）')
+    i18n.global.locale.value = 'en'
+    assert.equal(i18n.global.t('chat.fileMentionTitle'), 'Files (@)')
 })

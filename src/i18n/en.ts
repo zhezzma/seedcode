@@ -154,7 +154,7 @@ export default {
                 failure: { model_error: 'Model request failed', no_model: 'Model missing or unavailable', aborted: 'Aborted', reset: 'Context reset', faulted: 'Task faulted', orphaned: 'Task definition unavailable', interrupted: 'Run interrupted', restart_limit: 'Restart limit reached', nothing_to_answer: 'Nothing to answer', turn_limit: 'Tool round limit reached' },
                 compactionReason: { manual: 'Manual compaction', threshold: 'Threshold reached', overflow: 'Context overflow' },
                 modelTools: 'Resolved model and tools', noModel: 'No model configured', offeredTools: '{count} offered tools · {deferred} deferred tools', noTools: 'No tools currently offered',
-                usage: 'Cumulative branch model usage', usageNote: 'Model ledger totals, not current context size (excludes separate tool usage).', input: 'Input tokens', output: 'Output tokens', cacheRead: 'Cache reads', cacheWrite: 'Cache writes', cost: 'Total cost (USD)',
+                usage: 'Cumulative branch model usage', usageNote: 'Model ledger totals, not current context size. Cost is estimated from recorded usage and configured rates, not an actual bill. Excludes separate tool usage.', input: 'Input tokens', output: 'Output tokens', cacheRead: 'Cache reads', cacheWrite: 'Cache writes', cost: 'Estimated model cost (USD)',
                 tasks: 'Unfinished tasks in this branch', truncated: 'Only the 50 newest tasks are shown.', noTasks: 'No unfinished tasks', background: 'Background', abortRequested: 'Abort requested', restarts: '{count} restarts', waitingCount: 'Waiting for {count} tasks', wakeAt: 'Wake at {time}',
                 state: { pending: 'Pending', running: 'Running', waiting: 'Waiting', sleeping: 'Sleeping', completing: 'Completing' },
             },
@@ -503,7 +503,7 @@ export default {
             followTitle: 'Follow-up: queue and send after the current reply finishes',
         },
         inputPlaceholder: "Type a message or '/' to select a command",
-        fileMentionTitle: 'Files (#)',
+        fileMentionTitle: "Files ({'@'})",
         // 新会话欢迎页专用：不支持 / 命令，文案换成更有邀请感的开场
         inputPlaceholderHome: "Tell me your idea and I'll build it",
         // 回复预测 ghost 建议的填入按钮 tooltip（Tab 同效）

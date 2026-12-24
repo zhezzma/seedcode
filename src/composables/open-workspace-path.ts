@@ -13,6 +13,7 @@ import {
 } from '../utils/tool-file-paths.ts'
 
 export interface WorkspacePathViewer {
+    current?: { readonly value: unknown }
     dirty?: { readonly value: { path: string } | null }
     openAbsolute(path: string): void
     openFile(path: string): void
@@ -89,69 +90,74 @@ export async function openWorkspacePathWithDiff(
     rawPath: string,
     getActiveAgentId: () => string,
     viewer: WorkspacePathViewer,
-): Promise<void> {
+    isCurrent: () => boolean = () => true,
+): Promise<boolean> {
+    const targetAtStart = viewer.current?.value
+    const stillCurrent = () => isCurrent() && viewer.current?.value === targetAtStart
     const normalized = normalizeWorkspaceInputPath(rawPath)
-    if (!normalized) return
+    if (!normalized || !stillCurrent()) return false
 
     const agentId = getActiveAgentId()
     const isAsset = isAssetUrl(normalized)
     const isAbs = isAbsolutePath(normalized)
     // 无活跃 agent 时无法解析工作区相对路径，绝不把相对路径错喂给 openAbsolute
-    if (!isAsset && !agentId && !isAbs) return
+    if (!isAsset && !agentId && !isAbs) return false
 
     const confirmedDirtyAtStart = Boolean(viewer.dirty?.value)
-    if (!await confirmIfDirty(viewer)) return
-    if (!isAsset && agentId && getActiveAgentId() !== agentId) return
+    if (!await confirmIfDirty(viewer)) return false
+    if (!stillCurrent() || (!isAsset && agentId && getActiveAgentId() !== agentId)) return false
 
     const seq = ++openSeq
 
     if (isAsset || !agentId) {
         viewer.openAbsolute(normalized)
-        return
+        return true
     }
 
     const canCommit = async (): Promise<boolean> => {
-        if (seq !== openSeq || getActiveAgentId() !== agentId) return false
+        if (!stillCurrent() || seq !== openSeq || getActiveAgentId() !== agentId) return false
         if (!confirmedDirtyAtStart && viewer.dirty?.value) {
             if (!await confirmIfDirty(viewer)) return false
-            if (seq !== openSeq || getActiveAgentId() !== agentId) return false
+            if (!stillCurrent() || seq !== openSeq || getActiveAgentId() !== agentId) return false
         }
         return true
     }
 
     try {
         const [root, repos] = await Promise.all([ensureWorkspaceRoot(agentId), ensureRepos(agentId)])
-        if (seq !== openSeq || getActiveAgentId() !== agentId) return
+        if (!stillCurrent() || seq !== openSeq || getActiveAgentId() !== agentId) return false
         const abs = isAbs ? normalized : joinPath(root, normalized)
         const wsRel = toWorkspaceRelative(root, abs)
         if (!wsRel || hasParentTraversal(wsRel)) {
-            if (!await canCommit()) return
+            if (!await canCommit()) return false
             viewer.openAbsolute(abs)
-            return
+            return true
         }
         const repo = findRepoFor(wsRel, repos)
         if (!repo) {
-            if (!await canCommit()) return
+            if (!await canCommit()) return false
             viewer.openFile(wsRel)
-            return
+            return true
         }
         const repoRel = toRepoRelative(repo, wsRel)
         const status = await fetchStatus(agentId, repo)
-        if (seq !== openSeq || getActiveAgentId() !== agentId) return
+        if (!stillCurrent() || seq !== openSeq || getActiveAgentId() !== agentId) return false
         const mode = pickDiffMode(status, repoRel)
         if (!mode) {
-            if (!await canCommit()) return
+            if (!await canCommit()) return false
             viewer.openFile(wsRel)
-            return
+            return true
         }
         const deleted =
             mode !== 'untracked' &&
             status[mode].some((c) => c.path === repoRel && c.status === 'D')
-        if (!await canCommit()) return
+        if (!await canCommit()) return false
         viewer.openDiff({ repo, mode, file: repoRel, deleted })
+        return true
     } catch {
-        if (!await canCommit()) return
+        if (!await canCommit()) return false
         if (isAbs) viewer.openAbsolute(normalized)
         else viewer.openFile(normalized)
+        return true
     }
 }

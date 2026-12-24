@@ -8,66 +8,48 @@ import {
     MENTION_MAX_ENTRIES,
 } from '../src/utils/path-mention.ts'
 
-// ——— parseMentionToken（默认触发符 '#'） ———
+// ——— parseMentionToken：仅 @ 文件引用 ———
 
-test('parseMentionToken: 刚敲下 #（行首、光标紧随）→ 空 query', () => {
-    assert.deepEqual(parseMentionToken('#', 1), { start: 0, end: 1, query: '' })
+test('parseMentionToken: 刚敲 @（行首、光标紧随）为空 query', () => {
+    assert.deepEqual(parseMentionToken('@', 1), { start: 0, end: 1, query: '' })
 })
 
-test('parseMentionToken: 前置文本 + #src/comp 光标在尾', () => {
-    const text = '看下 #src/comp' // 长 12：看(0)下(1)' '(2)#(3)s(4)…
+test('parseMentionToken: 前置文本 + @src/comp 光标在尾', () => {
+    const text = '看看 @src/comp'
     assert.deepEqual(parseMentionToken(text, text.length), { start: 3, end: 12, query: 'src/comp' })
 })
 
-test('parseMentionToken: 光标在 token 中间 → 只取光标前段', () => {
-    // '#sr|c'：替换区间 [0,3)，尾部 c 保留
-    assert.deepEqual(parseMentionToken('#src', 3), { start: 0, end: 3, query: 'sr' })
+test('parseMentionToken: 光标在 token 中间，只取光标前段', () => {
+    assert.deepEqual(parseMentionToken('@src', 3), { start: 0, end: 3, query: 'sr' })
 })
 
-test('parseMentionToken: 反斜杠归一为 /（Windows 习惯）', () => {
-    assert.deepEqual(parseMentionToken('#C:\\Users', 9), { start: 0, end: 9, query: 'C:/Users' })
+test('parseMentionToken: Windows 反斜杠归一为 /', () => {
+    const text = '@C:\\Users'
+    assert.deepEqual(parseMentionToken(text, text.length), { start: 0, end: text.length, query: 'C:/Users' })
 })
 
 test('parseMentionToken: 空白作为 token 左边界（空格/换行）', () => {
-    // 下标：a(0) ' '(1) #(2) b(3) \n(4) c(5) ' '(6) #(7) d(8)；光标 9 在 token 尾
-    assert.deepEqual(parseMentionToken('a #b\nc #d', 9), { start: 7, end: 9, query: 'd' })
+    assert.deepEqual(parseMentionToken('a @b\nc @d', 9), { start: 7, end: 9, query: 'd' })
 })
 
-test('parseMentionToken: 不触发——非空白粘连（foo#bar / 邮箱 foo@bar）', () => {
-    assert.equal(parseMentionToken('foo#bar', 7), null)
-    assert.equal(parseMentionToken('foo@bar.com', 11, '@'), null)
+test('parseMentionToken: 不触发邮箱和非空白粘连', () => {
+    assert.equal(parseMentionToken('foo@bar.com', 11), null)
+    assert.equal(parseMentionToken('x@y', 3), null)
 })
 
-// ——— 显式触发符与串台隔离（'#' 文件补全；'@' 群成员补全） ———
-
-test('parseMentionToken: 显式传入 # / @ 触发符解析', () => {
-    assert.deepEqual(parseMentionToken('#src/comp', 9, '#'), { start: 0, end: 9, query: 'src/comp' })
-    assert.deepEqual(parseMentionToken('看下 #D:\\proj', 11, '#'), { start: 3, end: 11, query: 'D:/proj' })
-    assert.deepEqual(parseMentionToken('@Bob', 4, '@'), { start: 0, end: 4, query: 'Bob' })
+test('parseMentionToken: 不兼容 # 触发符，普通文本和 Markdown 保持原样', () => {
+    for (const text of ['#', '#src/comp', '# heading', 'see #file', 'foo#bar']) {
+        assert.equal(parseMentionToken(text, text.length), null)
+    }
+    const path = '@src/file#v2.md'
+    assert.deepEqual(parseMentionToken(path, path.length), { start: 0, end: path.length, query: 'src/file#v2.md' })
 })
 
-test('parseMentionToken: 触发符不串台（@ token 不应被默认/# 解析，# token 不应被 @ 解析）', () => {
-    assert.equal(parseMentionToken('@src', 4), null)
-    assert.equal(parseMentionToken('@src', 4, '#'), null)
-    assert.equal(parseMentionToken('#Bob', 4, '@'), null)
-})
-
-test('parseMentionToken: 不触发——光标前是普通文本', () => {
+test('parseMentionToken: 普通文本、触发符前或越界光标不触发', () => {
     assert.equal(parseMentionToken('hello wor', 9), null)
-})
-
-test('parseMentionToken: 不触发——光标在 # 之前', () => {
-    assert.equal(parseMentionToken('#', 0), null)
-})
-
-test('parseMentionToken: 不触发——光标越界/负值', () => {
-    assert.equal(parseMentionToken('#x', 99), null)
-    assert.equal(parseMentionToken('#x', -1), null)
-})
-
-test('parseMentionToken: # 前紧贴非空白字符（粘贴文本）不触发', () => {
-    // 'x#y'：# 不在空白边界
-    assert.equal(parseMentionToken('x#y', 3), null)
+    assert.equal(parseMentionToken('@', 0), null)
+    assert.equal(parseMentionToken('@x', 99), null)
+    assert.equal(parseMentionToken('@x', -1), null)
 })
 
 // ——— isAbsolutePathLike ———

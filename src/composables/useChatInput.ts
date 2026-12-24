@@ -21,6 +21,7 @@ import { sortByCommandMatchRank } from '../utils/command-name-match.ts'
 import { useInputHistoryStore, newSessionDraftKeyFor } from '../stores/inputHistory'
 import { decideArrowKeyPriority, shouldOpenCommandSuggestions } from '../utils/chat-input-key-routing.ts'
 import {
+    FILE_MENTION_TRIGGER,
     parseMentionToken,
     isAbsolutePathLike,
     splitDirPrefix,
@@ -134,11 +135,11 @@ const closePathMention = () => {
     pathMentionEnd = -1
 }
 
-/** 输入事件驱动：按当前光标解析 '#' token 并拉取目录条目（120ms 防抖 + seq 过期守卫）。
+/** 输入事件驱动：按当前光标解析 '@' token 并拉取目录条目（120ms 防抖 + seq 过期守卫）。
  *  无 token / 无匹配 / 目录不存在 / 网络失败 → 静默收起。
- *  触发符恒 '#'（'@' 专属群成员补全，不冲突）。 */
+ *  触发符固定 '@'。 */
 const updatePathMention = (caret: number, agentId: string | null) => {
-    const token = parseMentionToken(inputText.value, caret, '#')
+    const token = parseMentionToken(inputText.value, caret)
     if (!token) {
         closePathMention()
         return
@@ -217,12 +218,12 @@ const focusTextareaAtEnd = () => {
     el.setSelectionRange(end, end)
 }
 
-/** 确认一条文件补全：替换 [start, end) 为 '#'+entry.path；目录补 '/' 续探下一层，
+/** 确认一条文件补全：替换 [start, end) 为 '@'+entry.path；目录补 '/' 续探下一层，
  *  文件补空格并收起。替换区间是解析时的光标段，光标后的木选文本保留。 */
 const confirmPathMention = (entry: TreeEntry) => {
     if (pathMentionStart < 0 || pathMentionEnd < 0) return
     const isDir = entry.type === 'dir'
-    const insert = '#' + entry.path + (isDir ? '/' : ' ')
+    const insert = FILE_MENTION_TRIGGER + entry.path + (isDir ? '/' : ' ')
     const before = inputText.value.slice(0, pathMentionStart)
     const after = inputText.value.slice(pathMentionEnd)
     inputText.value = before + insert + after
@@ -868,8 +869,8 @@ const handleKeydown = (e: KeyboardEvent, onSend: () => void) => {
     // 面板确认 / 命令建议 / 发送一概不接管（选词不该触发任何一个）。必须放在首行；
     // 带 Ctrl / Cmd / Shift / Alt 的组合键（如 Ctrl+Enter 发送）不属 IME 选词，放行。
     if (isImeCommitEnter(e, lastCompositionEndAt.value)) return
-    // ——— 补全面板键盘路由（# 文件 / @ 群成员；两面板互斥不同屏）———
-    // 与命令补全互斥（命令要求全文 ^/ 开头，补全 token 以 #/@ 起头），各自判可见即可；
+    // ——— 补全面板键盘路由（@ 文件 / 扩展触发；两面板互斥不同屏）———
+    // 与命令补全互斥（命令要求全文 ^/ 开头，补全 token 以 @ 或扩展触发符起头），各自判可见即可；
     // 历史浏览态优先（历史恢复时已显式收起面板，historyIndex!==-1 分支是双保险）。
     // Tab 仅在面板可见时拦截（否则保持原生焦点移动/ghost 建议等既有路由）；
     // Shift+Enter 保持换行不确认。

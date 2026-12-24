@@ -683,7 +683,7 @@ defineExpose({
             </div>
 
 
-            <!-- # 文件补全浮层（与命令建议同锚点同结构；互斥不会同屏）。
+            <!-- @ 文件补全浮层（与命令建议同锚点同结构；互斥不会同屏）。
                  path-mention-panel 类挂外层（含标题栏）：点击外部关闭的 closest 判定
                  需覆盖标题栏，否则点自己面板的头部会把自己关掉 -->
             <div v-if="pathMentionVisible"

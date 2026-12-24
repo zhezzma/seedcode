@@ -20,6 +20,7 @@ import { useAgentsState } from '../useAgentsState'
 import { useModelsState } from '../useModelsState'
 import { useUiSettingsStore } from '../../stores/setting'
 import { useToast } from '../useToast'
+import { i18n } from '../../i18n'
 import { useConfirm } from '../useConfirm'
 import { useMediaPreview } from '../useMediaPreview'
 import { useWorkspaceViewer } from '../useWorkspaceViewer'
@@ -587,6 +588,8 @@ export function createHostContext(
     } else {
         scope = getOrCreateScope(extensionId)
     }
+    let instanceActive = true
+    opts?.instanceDisposers?.add(() => { instanceActive = false })
     const isIsolatedOverlay = Boolean(opts?.isolatedScope || (opts?.existingScopeRef && scopes.get(extensionId) !== scope))
     const fromGlobalView = Boolean(opts?.fromGlobalView)
     const isRecordingRollback = () => (opts?.rollbackActive ? opts.rollbackActive.value : true)
@@ -844,18 +847,29 @@ export function createHostContext(
                 if (scope.disposed) return
                 useMediaPreview().openLightbox(src)
             },
-            openWorkspaceFile: (path, fileOpts) => {
-                if (scope.disposed) return
-                const viewer = useWorkspaceViewer()
-                if (!fileOpts?.preferDiff) {
-                    if (isAbsolutePath(path) || isAssetUrl(path)) {
-                        viewer.openAbsolute(toSlash(path))
-                    } else {
-                        viewer.openFile(toSlash(path))
-                    }
-                    return
+            openWorkspaceFile: async (path, fileOpts) => {
+                const settings = useUiSettingsStore()
+                const { activeGatewayId, apiBaseUrl, token } = settings
+                const session = readStateSnapshot()
+                const isCurrent = () => {
+                    const current = readStateSnapshot()
+                    return instanceActive && !scope.disposed && opts?.isCurrent?.() !== false
+                        && settings.activeGatewayId === activeGatewayId && settings.apiBaseUrl === apiBaseUrl && settings.token === token
+                        && current.sessionKey === session.sessionKey && current.agentId === session.agentId
                 }
-                void openWorkspacePathWithDiff(path, () => useChatState().agentsSelectedId || '', viewer)
+                if (!path || !isCurrent()) return false
+                const viewer = useWorkspaceViewer()
+                if (fileOpts?.preferDiff) return openWorkspacePathWithDiff(path, () => useChatState().agentsSelectedId || '', viewer, isCurrent)
+                // Preserve viewer navigation history; only discard unsaved edits after confirmation.
+                const previous = viewer.current.value
+                if (viewer.dirty.value) {
+                    const confirm = useConfirm().confirm
+                    if (!await confirm((i18n.global as any).t('workspace.unsavedChanges'), (i18n.global as any).t('common.confirm'))) return false
+                    if (!isCurrent() || viewer.current.value !== previous) return false
+                }
+                if (isAbsolutePath(path) || isAssetUrl(path)) viewer.openAbsolute(toSlash(path))
+                else viewer.openFile(toSlash(path))
+                return true
             },
             openWorkspaceDiff: (o) => {
                 if (scope.disposed) return

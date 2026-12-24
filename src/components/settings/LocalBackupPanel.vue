@@ -14,6 +14,16 @@ interface BackupSummary {
     finishedAt: number | string
 }
 
+class BackupRequestError extends Error {
+    readonly status: number
+    readonly code?: string
+    constructor(status: number, message: string, code?: string) {
+        super(message)
+        this.status = status
+        this.code = code
+    }
+}
+
 const { locale } = useI18n()
 const tr = (zh: string, en: string) => locale.value.toLowerCase().startsWith('zh') ? zh : en
 const dialog = ref<HTMLDialogElement | null>(null)
@@ -79,7 +89,8 @@ async function request<T>(action: 'status' | 'create' | 'restore', body?: Record
     })
     const result = await response.json()
     if (!response.ok || result?.ok !== true) {
-        throw new Error(typeof result?.error === 'string' ? result.error : `HTTP ${response.status}`)
+        throw new BackupRequestError(response.status, typeof result?.error === 'string' ? result.error : `HTTP ${response.status}`,
+            typeof result?.errorCode === 'string' ? result.errorCode : undefined)
     }
     return result.payload as T
 }
@@ -153,9 +164,29 @@ async function run() {
     try {
         summary.value = await request<BackupSummary>(operation, body)
     } catch (err) {
-        // A disconnected response may still have completed on the server. Never retry automatically.
-        error.value = err instanceof Error ? err.message : String(err)
-        available.value = false
+        const status = err instanceof BackupRequestError ? err.status : undefined
+        const code = err instanceof BackupRequestError ? err.code : undefined
+        const message = err instanceof Error ? err.message : String(err)
+        // A definitive input/verification rejection leaves the server available for a manual retry.
+        if (code === 'backup_workspace_overlap') {
+            error.value = tr('工作区与持久数据目录重叠。请将工作区移出数据目录后刷新状态再备份。', message)
+            available.value = false
+        } else if (code === 'backup_config_too_large') {
+            error.value = tr('配置文件超过备份限制（32 MiB），请检查异常配置后再试。', message)
+        } else if (status === 400) {
+            error.value = tr('路径或密码不符合要求，请检查所选位置和密码。', message)
+        } else if (status === 422) {
+            error.value = operation === 'restore'
+                ? tr('密码错误或备份文件损坏，未恢复任何数据。', message)
+                : tr('备份数据未通过验证，请检查配置或文件完整性。', message)
+        } else {
+            // A disconnected response might have completed. Busy/permission failures
+            // also require an explicit status refresh; never retry automatically.
+            error.value = status === 409
+                ? tr('备份操作正在进行、数据已变化或目标已存在，请检查目标并刷新状态。', message)
+                : message
+            available.value = false
+        }
     } finally {
         clearSecrets()
         acknowledged.value = false

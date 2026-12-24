@@ -268,7 +268,7 @@ test('D9(d): viewer.dirty 非空时先走 useConfirm，取消不发请求且保�
     const pCancel = openWorkspacePathWithDiff('src/other.ts', () => 'agent-1', viewer)
     assert.equal(confirmState.show, true, 'dirty 时必须弹出项目统一 useConfirm 确认框')
     confirmState.cancel()
-    await pCancel
+    assert.equal(await pCancel, false)
     assert.equal(fetchCalls, 0)
     assert.deepEqual(viewer.current.value, { type: 'file', path: 'src/editing.ts' })
 
@@ -276,7 +276,7 @@ test('D9(d): viewer.dirty 非空时先走 useConfirm，取消不发请求且保�
     const pOk = openWorkspacePathWithDiff('src/other.ts', () => 'agent-1', viewer)
     assert.equal(confirmState.show, true)
     confirmState.ok()
-    await pOk
+    assert.equal(await pOk, true)
     assert.deepEqual(viewer.current.value, { type: 'file', path: 'src/other.ts' })
 })
 
@@ -422,4 +422,28 @@ test('D9(e): clearWorkspacePathCaches 清除 reposCache 使新初始化的仓库
     const refreshSrc = readFileSync(resolve('src/composables/useWorkspaceRefresh.ts'), 'utf-8')
     assert.match(refreshSrc, /import\s*\{[^}]*clearWorkspacePathCaches[^}]*\}\s*from\s*'\.\/open-workspace-path'/)
     assert.match(refreshSrc, /async function refreshAll[\s\S]*?clearWorkspacePathCaches\(\)/)
+})
+
+// A discarded old target's confirmation is never permission to discard a new editor.
+test('openWorkspacePathWithDiff cancels when a different viewer opens while resolving', async () => {
+    const started = deferred<void>()
+    const tree = deferred<Response>()
+    globalThis.fetch = (async (url: string) => {
+        if (url.includes('/workspace/tree')) { started.resolve(); return tree.promise }
+        if (url.includes('/workspace/repos')) return jsonResponse({ repos: [] })
+        throw new Error(`unexpected url: ${url}`)
+    }) as typeof fetch
+    const viewer = useWorkspaceViewer()
+    const confirmation = useConfirm()
+    viewer.openFile('old.md')
+    viewer.setDirty('old.md')
+    const pending = openWorkspacePathWithDiff('slow.md', () => 'agent-1', viewer)
+    confirmation.ok()
+    await started.promise
+    viewer.openFile('new.md')
+    viewer.setDirty('new.md')
+    tree.resolve(jsonResponse({ root: '/ws', path: '', entries: [] }))
+    assert.equal(await pending, false)
+    assert.deepEqual(viewer.current.value, { type: 'file', path: 'new.md' })
+    assert.equal(viewer.dirty.value?.path, 'new.md')
 })

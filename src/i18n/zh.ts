@@ -154,7 +154,7 @@ export default {
                 failure: { model_error: '模型请求失败', no_model: '模型未配置或不可用', aborted: '已中止', reset: '上下文重置', faulted: '任务故障', orphaned: '任务定义不可用', interrupted: '运行被中断', restart_limit: '达到重启上限', nothing_to_answer: '没有待答复内容', turn_limit: '达到工具轮数上限' },
                 compactionReason: { manual: '手动压缩', threshold: '达到阈值', overflow: '上下文溢出' },
                 modelTools: '当前解析的模型与工具', noModel: '未配置模型', offeredTools: '当前提供 {count} 个工具 · {deferred} 个延迟加载工具', noTools: '当前未提供工具',
-                usage: '分支累计模型用量', usageNote: '模型账本中的累计数字，非当前上下文长度（不含独立工具用量）。', input: '输入 Token', output: '输出 Token', cacheRead: '缓存读取', cacheWrite: '缓存写入', cost: '总成本（USD）',
+                usage: '分支累计模型用量', usageNote: '模型账本的累计用量，不是当前上下文长度。费用按记录用量和配置费率估算，并非实际账单；不含独立工具用量。', input: '输入 Token', output: '输出 Token', cacheRead: '缓存读取', cacheWrite: '缓存写入', cost: '估算模型成本（USD）',
                 tasks: '当前分支未结束任务', truncated: '仅显示最近 50 项任务。', noTasks: '暂无未结束任务', background: '后台', abortRequested: '已请求中止', restarts: '重启 {count} 次', waitingCount: '等待 {count} 项任务', wakeAt: '唤醒于 {time}',
                 state: { pending: '待调度', running: '运行中', waiting: '等待中', sleeping: '休眠中', completing: '收尾中' },
             },
@@ -503,7 +503,7 @@ export default {
             followTitle: 'Follow-up：排队，当前回复完成后自动发送',
         },
         inputPlaceholder: "发消息或输入'/'选择命令",
-        fileMentionTitle: '文件建议（#）',
+        fileMentionTitle: "文件建议（{'@'}）",
         // 新会话欢迎页专用：不支持 / 命令，文案换成更有邀请感的开场
         inputPlaceholderHome: '说说你的想法，我来实现',
         // 回复预测 ghost 建议的填入按钮 tooltip（Tab 同效）
