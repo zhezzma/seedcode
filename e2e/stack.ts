@@ -1,0 +1,266 @@
+/** A real, isolated SeedAgent process + built browser client. No product data or API mocks. */
+import { spawn, type ChildProcess } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { once } from 'node:events'
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join, resolve, relative, isAbsolute, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import type { BrowserContext, Page } from '@playwright/test'
+
+const agentId = 'e2e-agent'
+const providerId = 'e2e-provider'
+const modelId = 'e2e-model'
+const extensions = ['project-runtime','familiar','deliverables','subagents','hooks','scheduler']
+const delay = (ms:number) => new Promise<void>(r=>setTimeout(r,ms))
+const token = () => randomBytes(32).toString('base64url')
+const json = (res:ServerResponse, data:unknown, status=200) => {
+    res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(data))
+}
+function listen(server:ReturnType<typeof createServer>):Promise<number> {
+    return new Promise((resolve,reject)=>{
+        server.once('error',reject)
+        server.listen(0,'127.0.0.1',()=>{server.removeListener('error',reject);resolve((server.address() as {port:number}).port)})
+    })
+}
+function closeServer(server:ReturnType<typeof createServer>):Promise<void> {
+    return new Promise(resolve=>{server.close(()=>resolve());server.closeAllConnections()})
+}
+async function modelProvider(){
+    let requests=0
+    const server=createServer(async(req:IncomingMessage,res:ServerResponse)=>{
+        try {
+            if(req.method==='GET'&&req.url==='/v1/models')return json(res,{object:'list',data:[{id:modelId,object:'model',created:0,owned_by:'e2e'}]})
+            if(req.method!=='POST'||req.url!=='/v1/chat/completions')return json(res,{error:'Unexpected E2E model endpoint'},404)
+            let data=''
+            for await (const chunk of req) {data+=chunk; if(data.length>2*1024*1024)return json(res,{error:'E2E model request too large'},413)}
+            const body=JSON.parse(data)
+            if(body.model!==modelId)return json(res,{error:'Unexpected E2E model'},400)
+            requests++
+            const messages:Array<{role?:string;content?:unknown;tool_calls?:unknown[]}>=Array.isArray(body.messages)?body.messages:[]
+            const lastIndex=messages.findLastIndex(m=>m.role==='user')
+            const last=messages[lastIndex]?.content
+            const prompt=typeof last==='string'?last:Array.isArray(last)?last.filter(p=>p.type==='text').map(p=>p.text).join('\n'):''
+            const content='E2E reply: '+prompt+'\n\n[Workspace guide](docs/guide.md)'
+            const id='chatcmpl-e2e-'+requests, created=Math.floor(Date.now()/1000)
+            const spawnBackground=prompt.trim()==='E2E SPAWN BACKGROUND'&&
+                Array.isArray(body.tools)&&body.tools.some((t:{function?:{name?:string}})=>t.function?.name==='subagent')&&
+                !messages.slice(lastIndex+1).some(m=>m.role==='tool'||m.tool_calls?.length)
+            const toolCall={id:'call-e2e-'+requests,type:'function',function:{name:'subagent',arguments:JSON.stringify({
+                mode:'background',action:'spawn',agent:{name:'E2E Worker',systemPrompt:'Deterministic isolated worker; answer plainly.'},
+                name:'e2e-worker',message:'E2E isolated background task',
+            })}}
+            if(!body.stream) return json(res,{id,object:'chat.completion',created,model:modelId,choices:[{index:0,message:spawnBackground?{role:'assistant',content:null,tool_calls:[toolCall]}:{role:'assistant',content},finish_reason:spawnBackground?'tool_calls':'stop'}],usage:{prompt_tokens:5,completion_tokens:10,total_tokens:15}})
+            res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache',Connection:'keep-alive'})
+            const emit=(delta:unknown,finish_reason:string|null=null)=>res.write('data: '+JSON.stringify({id,object:'chat.completion.chunk',created,model:modelId,choices:[{index:0,delta,finish_reason}]})+'\n\n')
+            emit({role:'assistant',content:''})
+            if(spawnBackground){
+                emit({tool_calls:[{index:0,...toolCall}]});emit({},'tool_calls');res.end('data: [DONE]\n\n');return
+            }
+            // Emit through the real SSE provider parser, not a synthetic API reply.
+            for(const part of content.match(/.{1,32}|\n/gs)??[]){if(res.destroyed)return;emit({content:part});await delay(15)}
+            emit({},'stop');res.end('data: [DONE]\n\n')
+        } catch { if(!res.headersSent)json(res,{error:'Invalid E2E model request'},400);else res.end() }
+    })
+    const port=await listen(server)
+    return {baseUrl:'http://127.0.0.1:'+port+'/v1',get count(){return requests},close:()=>closeServer(server)}
+}
+
+function requiredDir(name:string,marker:string):string {
+    const path=process.env[name]
+    if(!path||!isAbsolute(path)||!existsSync(join(path,marker)))throw Error('E2E '+name+' is missing or not prepared; run global setup')
+    return resolve(path)
+}
+function copyFixtureAssets(codeDir:string,dataDir:string,hubDir:string,webDir:string,root:string){
+    cpSync(webDir,join(root,'web'),{recursive:true,errorOnExist:true,force:false})
+    const extDir=join(dataDir,'extensions');mkdirSync(extDir,{recursive:true})
+    for(const id of extensions){
+        const source=join(requiredDir('SEED_E2E_EXTENSION_DIR','project-runtime/package.json'),id)
+        if(!existsSync(join(source,'package.json'))||!existsSync(join(source,'index.cjs')))throw Error('Missing built E2E extension: '+id)
+        cpSync(source,join(extDir,id),{recursive:true,errorOnExist:true,force:false})
+    }
+    // Use the pinned, installed official binary, never an installer or user vendor directory.
+    const platform=process.platform==='win32'?'windows':process.platform
+    if(['windows','linux','darwin'].includes(platform)&&['x64','arm64'].includes(process.arch)){
+        const file=platform==='windows'?'pi-env.exe':'pi-env'
+        const pkg=join(hubDir,'node_modules','@earendil-works','pi-env')
+        const version=JSON.parse(readFileSync(join(pkg,'package.json'),'utf8')).version
+        if(version!=='1.11.0')throw Error('E2E terminal vendor version must match pinned project-runtime')
+        const from=join(pkg,'bin','pi-env-'+platform+'-'+process.arch,file)
+        const dir=join(dataDir,'vendor','project-runtime',version);mkdirSync(dir,{recursive:true})
+        cpSync(from,join(dir,file));if(platform!=='windows')chmodSync(join(dir,file),0o700)
+    }
+}
+function writeWorkspace(workspace:string){
+    mkdirSync(join(workspace,'docs','nested'),{recursive:true})
+    writeFileSync(join(workspace,'README.md'),'# E2E workspace\n\n[Workspace guide](docs/guide.md)\n\nFixture README.\n')
+    writeFileSync(join(workspace,'docs','guide.md'),'# Workspace guide\n\nA real local document.\n\n[Nested note](nested/note.md)\n\n![Fixture image](tiny.png)\n')
+    writeFileSync(join(workspace,'docs','nested','note.md'),'# Nested note\n\nUnique nested fixture.\n')
+    writeFileSync(join(workspace,'placeholder.txt'),'E2E fixture placeholder\n')
+    writeFileSync(join(workspace,'docs','tiny.png'),Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2ioAAAAASUVORK5CYII=','base64'))
+}
+function within(root:string,path:string){const r=relative(root,path);return !!r&&!isAbsolute(r)&&r!=='..'&&!r.startsWith('..'+sep)}
+
+export interface E2EStack {
+    baseUrl:string
+    ownerToken:string
+    backupToken:string
+    dataDir:string
+    workspaceDir:string
+    agentId:string
+    modelRequests:number
+    request(path:string,method?:string,body?:unknown):Promise<Response>
+    allowPreviewServer(server:ReturnType<typeof createServer>):void
+    guardContext(context:BrowserContext):Promise<void>
+    open(page:Page,path?:string):Promise<void>
+    restart():Promise<void>
+    close():Promise<void>
+}
+
+export async function startStack():Promise<E2EStack>{
+    const agentDir=requiredDir('SEED_E2E_AGENT_DIR','src/index.ts'),hubDir=requiredDir('SEED_E2E_HUB_DIR','src/extensions/project-runtime/package.json'),webDir=requiredDir('SEED_E2E_WEB_DIR','index.html')
+    const requestedRoot=process.env.SEED_E2E_RUN_ROOT
+    if(!requestedRoot||!isAbsolute(requestedRoot))throw Error('E2E run root must be prepared by global setup')
+    const runRoot=realpathSync(requestedRoot),runStat=lstatSync(requestedRoot)
+    if(runStat.isSymbolicLink()||!runStat.isDirectory()||dirname(runRoot)!==realpathSync(tmpdir())||!basename(runRoot).startsWith('seedcode-e2e-run-'))
+        throw Error('Unexpected E2E run root')
+    const root=mkdtempSync(join(runRoot,'seedcode-e2e-')),dataDir=join(root,'data'),workspaceDir=join(root,'workspace'),codeDir=join(root,'code'),home=join(root,'home'),temp=join(root,'temp'),keys=join(root,'keys')
+    for(const dir of [dataDir,workspaceDir,codeDir,home,temp,keys])mkdirSync(dir)
+    const ownerToken=token(),backupToken=token()
+    let provider:Awaited<ReturnType<typeof modelProvider>>|undefined
+    let child:ChildProcess|undefined,closing=false,launches=0,launchError='',logs=''
+    const execPath=process.execPath,entry=pathToFileURL(join(agentDir,'src','index.ts')).href
+    const loader=pathToFileURL(join(agentDir,'node_modules','tsx','dist','loader.mjs')).href
+    let baseUrl=''
+    const guardedContexts=new WeakSet<BrowserContext>()
+    const previewOrigins=new Set<string>()
+    function allowPreviewServer(server:ReturnType<typeof createServer>){
+        const address=server.address()
+        if(!server.listening||!address||typeof address==="string"||address.address!=="127.0.0.1")throw Error("E2E preview must be an owned loopback listener")
+        const origin='http://127.0.0.1:'+address.port
+        if(origin===baseUrl)throw Error("E2E preview must use a separate fixture listener")
+        previewOrigins.add(origin);server.once('close',()=>previewOrigins.delete(origin))
+    }
+    async function guardContext(context:BrowserContext){
+        if(guardedContexts.has(context))return
+        guardedContexts.add(context)
+        await context.route('**/*',async route=>{
+            if(new URL(route.request().url()).origin===baseUrl||previewOrigins.has(new URL(route.request().url()).origin))await route.continue()
+            else await route.abort('blockedbyclient')
+        })
+        await context.routeWebSocket('**/*',ws=>{
+            const url=new URL(ws.url())
+            if(url.protocol==='ws:'&&url.host===new URL(baseUrl).host)ws.connectToServer()
+            else ws.close({code:1008,reason:'E2E isolated origin only'})
+        })
+    }
+    function request(path:string,method='GET',body?:unknown){
+        if(!path.startsWith('/')||path.startsWith('//')||path.includes('\\'))throw Error('E2E API path must be local')
+        return fetch(baseUrl+path,{method,redirect:'error',headers:{Authorization:'Bearer '+ownerToken,'X-Seed-Backup-Token':backupToken,...(body===undefined?{}:{'Content-Type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(120_000)})
+    }
+    function launch(port:number){
+        if(closing)return
+        if(++launches>8){launchError='E2E supervisor restart limit reached';return}
+        // Intentionally whitelist only OS shell/runtime necessities. All writable
+        // home/cache/temp paths are new, and no proxy, cloud token or user settings
+        // are inherited. PI_OFFLINE also avoids remote catalog/tool installation.
+        const env:NodeJS.ProcessEnv={
+            Path:process.env.Path??process.env.PATH,PATH:process.env.PATH??process.env.Path,
+            SystemRoot:process.env.SystemRoot,ComSpec:process.env.ComSpec,PATHEXT:process.env.PATHEXT,WINDIR:process.env.WINDIR,
+            LANG:'C.UTF-8',TERM:'xterm-256color',HOME:home,USERPROFILE:home,LOCALAPPDATA:home,APPDATA:home,XDG_CONFIG_HOME:home,XDG_CACHE_HOME:home,XDG_DATA_HOME:home,
+            TMP:temp,TEMP:temp,TMPDIR:temp,DATA_DIR:dataDir,SEEDAGENT_CODE_ROOT:codeDir,SEEDAGENT_CREDENTIAL_KEY_FILE:join(keys,'master.key'),
+            TSX_TSCONFIG_PATH:join(agentDir,'tsconfig.json'),BEARER_TOKEN:ownerToken,SEEDAGENT_LOCAL_BACKUP_TOKEN:backupToken,
+            PORT:String(port),HOST:'127.0.0.1',PI_OFFLINE:'1',NODE_ENV:'production',SEEDAGENT_RESTART_MODE:'supervised',
+        }
+        // Windows treats PATH names case-insensitively; include only one.
+        if(process.platform==='win32')delete env.PATH
+        else delete env.Path
+        // Source entry binds without a hostname today. Restrict only the
+        // reserved E2E listening port to actual loopback, not product code.
+        const bootstrap='import {Server} from "node:net";const original=Server.prototype.listen;const port='+port+';'+
+            'Server.prototype.listen=function(...args){if(args[0]===port){if(typeof args[1]==="function")args.splice(1,0,"127.0.0.1");else args[1]="127.0.0.1";}else if(args[0]?.port===port)args[0]={...args[0],host:"127.0.0.1"};'+
+            'if(args[0]===port||args[0]?.port===port)this.once("listening",()=>{if(this.address()?.address!=="127.0.0.1")process.exit(97)});return original.apply(this,args)};'+
+            'process.on("message",m=>{if(m==="shutdown")process.emit("SIGTERM")});await import('+JSON.stringify(entry)+')'
+        const current=spawn(execPath,['--import',loader,'--input-type=module','--eval',bootstrap],{
+            cwd:root,env,windowsHide:true,stdio:['ignore','pipe','pipe','ipc'],
+        })
+        child=current
+        const append=(chunk:Buffer)=>{logs=(logs+chunk.toString()).slice(-12000)}
+        current.stdout?.on('data',append);current.stderr?.on('data',append)
+        current.once('error',e=>{launchError='E2E host spawn failed: '+e.message})
+        current.once('exit',(code,signal)=>{
+            if(child!==current||closing)return
+            if(code===0&&!signal)launch(port)
+            else launchError='E2E host exited unexpectedly ('+String(code??signal)+')'
+        })
+    }
+    async function ready(previousPid?:number){
+        const deadline=Date.now()+35_000
+        while(Date.now()<deadline){
+            if(launchError)throw Error(launchError+'\n'+logs)
+            if(child?.pid&&child.pid!==previousPid&&child.exitCode===null){
+                try {
+                    const health=await fetch(baseUrl+'/api/health',{signal:AbortSignal.timeout(800)})
+                    if(health.ok){
+                        const auth=await request('/api/auth/session')
+                        if(auth.ok&&(await auth.json()).payload?.kind==='owner'){
+                            const status=await request('/api/credential-protection/status')
+                            if(status.ok&&!(await status.json()).payload?.busy)return
+                        }
+                    }
+                }catch{}
+            }
+            await delay(100)
+        }
+        throw Error('E2E host failed readiness\n'+logs)
+    }
+    async function shutdown(current:ChildProcess){
+        if(!current.pid||current.exitCode!==null||current.signalCode!==null)return
+        const exited=once(current,'exit')
+        if(current.connected)current.send('shutdown',()=>{})
+        else current.kill()
+        const kill=setTimeout(()=>current.kill(),12_000)
+        try{await exited}finally{clearTimeout(kill)}
+    }
+    async function close(){
+        if(closing)return;closing=true
+        try{if(child)await shutdown(child)}finally{
+            await provider?.close()
+            // This is the exact root created by this fixture, not user data.
+            if(!within(runRoot,root)||!root.includes('seedcode-e2e-'))throw Error('Unexpected E2E fixture root')
+            rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:100})
+        }
+    }
+    async function expectOk(path:string,body:unknown){
+        const response=await request(path,'POST',body)
+        if(!response.ok)throw Error('E2E fixture setup failed at '+path+': '+response.status+' '+await response.text())
+        return (await response.json()).payload
+    }
+    try{
+        copyFixtureAssets(codeDir,dataDir,hubDir,webDir,root)
+        writeWorkspace(workspaceDir)
+        provider=await modelProvider()
+        const reservation=createServer(),port=await listen(reservation)
+        await closeServer(reservation)
+        baseUrl='http://127.0.0.1:'+port;launch(port);await ready()
+        await expectOk('/api/models/providers',{id:providerId,name:'E2E Provider',baseUrl:provider.baseUrl,api:'openai-completions',authMode:'apiKey',apiKey:'synthetic-e2e-model-key'})
+        await expectOk('/api/models/providers/'+providerId+'/models',{id:modelId,name:'E2E Model',reasoning:false,input:['text'],contextWindow:32768,maxTokens:4096,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}})
+        await expectOk('/api/agents',{id:agentId,name:'E2E Agent',workspaceDir,defaultProvider:providerId,defaultModel:modelId,defaultThinkingLevel:'off'})
+        return {
+            baseUrl,ownerToken,backupToken,dataDir,workspaceDir,agentId,request,guardContext,allowPreviewServer,get modelRequests(){return provider!.count},
+            async open(page,path='/'){
+                if(!path.startsWith('/')||path.startsWith('//'))throw Error('E2E page path must be local')
+                await guardContext(page.context())
+                await page.addInitScript(({origin,ownerToken,agentId})=>{
+                    if(location.origin!==origin||localStorage.getItem('openclaw_config'))return
+                    const profile={id:'e2e-gateway',type:'remote',name:'E2E Server',apiBaseUrl:origin,token:ownerToken,lastNewSessionAgentId:agentId}
+                    localStorage.setItem('openclaw_config',JSON.stringify({gateways:[profile],activeGatewayId:profile.id,apiBaseUrl:origin,token:ownerToken,language:'en'}))
+                },{origin:baseUrl,ownerToken,agentId})
+                await page.goto(baseUrl+path)
+            },
+            async restart(){const previous=child?.pid;if(child)await shutdown(child);await ready(previous)},
+            close,
+        }
+    } catch(error){await close();throw error}
+}

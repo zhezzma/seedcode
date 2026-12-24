@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite --host",
     "test": "node --experimental-strip-types --test \"tests/*.test.ts\"",
+    "test:e2e:types": "tsc -p tsconfig.e2e.json",
+    "test:e2e": "npm run test:e2e:types && playwright test",
     "tcs": "vue-tsc --noEmit",
     "build": "npm run tcs && vite build",
     "preview": "vite preview",
@@ -41,6 +43,7 @@
     "vue-router": "^5.0.1"
   },
   "devDependencies": {
+    "@playwright/test": "1.61.0",
     "@tailwindcss/vite": "^4.1.18",
     "@tauri-apps/cli": "^2.11.0",
     "@types/markdown-it": "^14.1.2",

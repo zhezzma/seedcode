@@ -41,3 +41,7 @@ debug.keystore
 src-tauri/resources/
 scripts/.cache/
 .security/
+
+# Real client E2E screenshots, traces, and HTML report (synthetic fixtures only)
+/test-results/
+/playwright-report/
