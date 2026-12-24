@@ -1,3 +1,4 @@
+import { repoDirectoryId, repoPath, sameRepo, type WorkspaceRepoRef } from "../utils/workspace-repo.ts"
 /**
  * Git 分组级批量动作（stage all / unstage all / discard all）的共享工厂。
  *
@@ -24,7 +25,7 @@ export interface GitBulkActionsArgs {
     /** 归属 agent 的 getter（组件持响应式 props，调时取最新值）。 */
     agentId: () => string
     /** 当前选中仓库 getter；null = 未选仓库，所有动作 no-op。 */
-    repo: () => string | null
+    repo: () => WorkspaceRepoRef | null
 }
 
 export function useGitBulkActions(args: GitBulkActionsArgs) {
@@ -67,10 +68,10 @@ export function useGitBulkActions(args: GitBulkActionsArgs) {
     // 用户可能切了仓库，args.repo() 的新值已不是被 discard 的仓库，用它算前缀会
     // 失效错目录 / 关错 viewer；stagedAdds 则必须在 discard 前快照——discard
     // 完成后 status 已重拉，staged 里的 'A' 行已消失。
-    async function afterDiscard(changes: FileChange[], repo: string, stagedAdds: Set<string>) {
+    async function afterDiscard(changes: FileChange[], repo: WorkspaceRepoRef, stagedAdds: Set<string>, current: () => boolean) {
         // discard 的 await 期间可能已切 agent：此时树缓存/store 已归属新 agent，
         // 旧 agent 的路径失效与重拉会污染它们（viewer 是全局单槽，同理不能动）。
-        if (git.currentAgentId !== args.agentId()) return
+        if (git.currentAgentId !== args.agentId() || !current()) return
         if (!repo) return
         const { deletedPaths, deletedParents, revertedPaths } = classifyDiscardEffects(changes, repo, stagedAdds)
         // 树：失效受影响目录**及其祖先链**上已缓存（展开过）的目录并重拉，避免为没看过的
@@ -79,7 +80,7 @@ export function useGitBulkActions(args: GitBulkActionsArgs) {
         // 删除目录 → invalidatePrefix），此时持有过期列表（「该目录不存在」旧世界）的是
         // 最近已缓存祖先；restore 重建目录（git 实测：rm -rf 后 restore 连目录带文件
         // 重建）后不重拉祖先 → 幽灵缺失目录，直到手动刷新。
-        for (const p of deletedParents) {
+        for (const p of repoDirectoryId(repo) ? [] : deletedParents) {
             for (let dir = p; ; dir = dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : '') {
                 if (tree.entriesAt(dir) !== null || tree.isLoading(dir)) {
                     tree.invalidate(dir)
@@ -92,13 +93,13 @@ export function useGitBulkActions(args: GitBulkActionsArgs) {
         if (cur?.type !== 'file') {
             // diff 型 viewer 对着被丢弃文件：untracked/unstaged diff 会停在旧内容，
             // 重开强制重拉（commit diff 不受 discard 影响；deleted 的 diff 重拉只会报错，直接关）。
-            if (cur?.type === 'diff' && cur.mode !== 'commit' && cur.repo === repo) {
+            if (cur?.type === 'diff' && cur.mode !== 'commit' && cur.repo === repoPath(repo) && cur.directoryId === repoDirectoryId(repo)) {
                 const wsFile = repoJoin(repo, cur.file)
                 if (deletedPaths.has(wsFile)) {
                     // 磁盘文件已删：dirty buffer 是唯一副本（同 file 分支），静默丢弃不可接受
                     if (viewer.dirty.value?.path === wsFile) {
                         const ok = await confirm(t('workspace.unsavedChanges'), t('common.confirm'))
-                        if (!ok) return
+                        if (!ok || viewer.current.value !== cur || !current()) return
                     }
                     viewer.close()
                 } else if (revertedPaths.has(wsFile) && viewer.dirty.value?.path !== wsFile) {
@@ -106,17 +107,19 @@ export function useGitBulkActions(args: GitBulkActionsArgs) {
                     // （同 file 分支语义），是否覆盖 revert 后的文件由用户保存时决定。
                     viewer.close()
                     await nextTick()
-                    viewer.openDiff({ repo: cur.repo, mode: cur.mode, file: cur.file, ref: cur.ref })
+                    if(!current() || viewer.current.value) return
+                    viewer.openDiff({ repo: cur.repo, directoryId:cur.directoryId, mode: cur.mode, file: cur.file, ref: cur.ref })
                 }
             }
             return
         }
         // viewer 正看着被删的 untracked 文件 → 关闭（与 FileTreeNode.onDeleted 同语义：
         // 有未保存改动先确认——磁盘文件已删，buffer 是唯一副本，静默丢弃不可接受）
+        if (cur.directoryId !== repoDirectoryId(repo)) return
         if (deletedPaths.has(cur.path)) {
             if (viewer.dirty.value?.path === cur.path) {
                 const ok = await confirm(t('workspace.unsavedChanges'), t('common.confirm'))
-                if (!ok) return
+                if (!ok || viewer.current.value !== cur || !current()) return
             }
             viewer.close()
             return
@@ -130,7 +133,8 @@ export function useGitBulkActions(args: GitBulkActionsArgs) {
         if (revertedPaths.has(cur.path) && viewer.dirty.value?.path !== cur.path) {
             viewer.close()
             await nextTick()
-            viewer.openFile(cur.path)
+            if(!current() || viewer.current.value) return
+            viewer.openFile(cur.path,false,cur.directoryId)
         }
     }
 
@@ -153,8 +157,10 @@ export function useGitBulkActions(args: GitBulkActionsArgs) {
 
     async function discardAll() {
         const repo = args.repo()
+        const agentId = args.agentId()
         const list = unstagedAndUntracked.value
         if (!repo || list.length === 0) return
+        const current=git.captureRepo(agentId,repo)
         // 文案划分：全是 untracked 走删除文案提示，其他走「丢弃修改」提示。
         // 混合场景仍走「丢弃修改」（不会误导：该提示不说 untracked 会被保留）。
         const allUntracked = list.every(c => c.status === '?')
@@ -163,10 +169,11 @@ export function useGitBulkActions(args: GitBulkActionsArgs) {
             kind: allUntracked ? 'untracked' : 'mixed',
             // 服务端内部会逐个分辨 tracked / untracked 走不同逻辑。
             onConfirmed: async () => {
+                if(args.agentId()!==agentId || !sameRepo(args.repo(),repo) || !current()) return
                 const stagedAdds = stagedAddsSnapshot()
-                const r = await git.discard(args.agentId(), repo, list.map(c => c.path))
-                if (r.stale) return
-                await afterDiscard(list, repo, stagedAdds)
+                const r = await git.discard(agentId, repo, list.map(c => c.path))
+                if (r.stale || !current()) return
+                await afterDiscard(list, repo, stagedAdds,current)
             },
         })
     }

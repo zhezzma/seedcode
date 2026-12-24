@@ -1,3 +1,4 @@
+import type { WorkspaceRepoRef } from "../utils/workspace-repo.ts"
 import { defineStore } from 'pinia'
 import { activeHostLocale } from '../extensions/extension-registry.ts'
 import { i18n } from '../i18n/index.ts'
@@ -144,7 +145,7 @@ export interface UiSettings {
         open: boolean
         width: number
         tab: WorkspacePanelTab
-        repoByAgent: Record<string, string>
+        repoByAgent: Record<string, WorkspaceRepoRef>
         /** 可折叠区域的展开状态，跨 session 持久化。
          *  - history: Git tab 的提交历史（默认展开，主要内容）
          *  - agentFiles: Files tab 的 agent 配置目录（默认折叠，次要内容） */

@@ -1,3 +1,4 @@
+import { repoRef,sameRepo } from "../utils/workspace-repo.ts"
 /**
  * Workspace 面板全量刷新（原面板顶部 🔄 按钮的逻辑；按钮已删，入口改为：
  * 面板右键菜单「刷新」 / Files tab 空白左键 / 文件行菜单「刷新」）。
@@ -131,13 +132,13 @@ export function useWorkspaceRefresh() {
                 // 只在没有选择时回退 repos[0]；显式选过的仓库即使不在列表（嵌套仓库）
                 // 也保留 —— 与 WorkspaceTabGit.onMounted 同语义。
                 if (!repo) {
-                    repo = git.repos.value[0]?.path ?? null
+                    repo = git.repos.value[0] ? repoRef(git.repos.value[0]) : null
                     if (repo) panel.setRepoForAgent(agentId, repo)
                 }
                 if (repo) {
                     // loadRepos({ refresh: true }) 已刚对 /repos 列表内各仓做过 git fetch，
                     // 命中列表时跳过 loadStatus 的重复 refresh: true；嵌套仓仍带 refresh: true。
-                    const alreadyFetched = !git.reposError.value && git.repos.value.some(r => r.path === repo)
+                    const alreadyFetched = !git.reposError.value && !git.hasAdditionalRoots.value && git.repos.value.some(r => sameRepo(repoRef(r),repo))
                     await Promise.all([
                         git.loadStatus(agentId, repo, alreadyFetched ? undefined : { refresh: true }),
                         git.loadLog(agentId, repo),

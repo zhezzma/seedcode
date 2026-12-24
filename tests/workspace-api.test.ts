@@ -642,3 +642,25 @@ test('viewer saves send expected absolute source path, while other callers need 
         { content: 'x' },
     ])
 })
+
+test('related directory scope is preserved on all workspace file request types', async () => {
+    const requests: URL[] = []
+    globalThis.fetch = (async (url: string) => {
+        requests.push(new URL(url))
+        return new Response(JSON.stringify({ok:true,payload:{path:'a.txt',entries:[]}}), {status:200})
+    }) as any
+    await api.fetchTree('coder','','root-a')
+    await api.fetchFile('coder','a.txt','root-a')
+    await api.saveFile('coder','a.txt','edited','D:/root/a.txt','root-a')
+    await api.createFile('coder','a.txt','new','root-a')
+    await api.createDir('coder','sub','root-a')
+    await api.deleteFile('coder','a.txt','root-a')
+    await api.deleteDir('coder','sub','root-a')
+    await api.renameEntry('coder','a.txt','b.txt','root-a')
+    await api.uploadFile('coder','',new File(['file'],'a.txt'),'root-a')
+    await api.fetchRawFile('coder','a.txt','workspace',undefined,{directoryId:'root-a'})
+    assert.equal(requests.length,10)
+    assert.ok(requests.every(url=>url.pathname.startsWith('/api/agents/coder/workspace/') && url.searchParams.get('directoryId')==='root-a'))
+    await api.fetchTree('coder','')
+    assert.equal(requests.at(-1)!.searchParams.has('directoryId'),false)
+})

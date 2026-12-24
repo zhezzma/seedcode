@@ -405,10 +405,10 @@ test('useFileActions / useViewerActions：大文件下载改走流式 downloadTo
     // 崩溃根因：两处 UI 下载入口原先 fetchDownload（整块 blob）+ saveBlob（整块 base64
     // 过 IPC），237MB debug APK 在 Android 渲染进程堆峰值 ~3.7× 直接 OOM。必须改走
     // downloadToFile（流式分块），且源码里不再残留整块链路。
-    assert.match(fileActionsSource, /downloadToFile\(agentId, entry\.path, entry\.name, scope\)/)
+    assert.match(fileActionsSource, /downloadToFile\(agentId, entry\.path, entry\.name, scope, directoryId\)/)
     assert.doesNotMatch(fileActionsSource, /fetchDownload/)
     assert.doesNotMatch(fileActionsSource, /saveBlob/)
-    assert.match(viewerActionsSource, /downloadToFile\(agentId, path, name, scope\)/)
+    assert.match(viewerActionsSource, /downloadToFile\(agentId, path, name, scope, directoryId\)/)
     assert.doesNotMatch(viewerActionsSource, /fetchDownload/)
 })
 

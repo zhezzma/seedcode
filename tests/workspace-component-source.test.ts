@@ -128,9 +128,9 @@ test('WorkspaceTabGit: 加载 workspaceRoot + 菜单传绝对路径 + HistoryLis
     const src = read('src/components/workspace/WorkspaceTabGit.vue')
     // 加载工作区根目录绝对路径（拼 git 文件绝对路径用）
     assert.match(src, /git\.loadWorkspaceRoot/, 'must load workspaceRoot on mount')
-    assert.match(src, /git\.workspaceRoot\.value/, 'must read workspaceRoot from the git store')
+    assert.match(src, /git\.workspaceRootFor\(/, 'must read workspaceRoot from the git store')
     // callbacksFor 给菜单工厂传 absolutePath（repoJoin 处理根仓库 "." 不产生 "./" 前缀）
-    assert.match(src, /buildAbsolutePath\(git\.workspaceRoot\.value, repoJoin\(repo, change\.path\)\)/, 'must compose absolute path as root + repoJoin(repo, change.path)')
+    assert.match(src, /buildAbsolutePath\(git\.workspaceRootFor\(repo\), repoJoin\(repo, change\.path\)\)/, 'must compose absolute path as root + repoJoin(repo, change.path)')
     // commit 文件行也要打开工作区文件：透传 onOpenFile 给 HistoryList
     assert.match(src, /:on-open-file="openCommitFile"/, 'must pass onOpenFile to HistoryList for commit file open')
 })
@@ -164,8 +164,8 @@ test('WorkspaceTabGit: status 报 not_a_git_repo errorCode 时自动清除失效
     assert.match(src, /git\.clearStatusView\(\)/, 'must clear the stale status view so the ghost entry disappears')
     // 回退仓库不得是已证实失效的那些（仅排除当前仓，≥2 仓被删时会乒乓循环重拉）
     assert.match(src, /failedRepos = new Set/, 'must track all failed repos per lifetime')
-    assert.match(src, /failedRepos\.add\(repo\)/, 'must record the repo on each failure')
-    assert.match(src, /\.find\(r\s*=>\s*r\.path !== repo && !failedRepos\.has\(r\.path\)\)/, 'fallback must skip the invalidated repo itself and all previously failed ones')
+    assert.match(src, /failedRepos\.add\(repoKey\(repo\)\)/, 'must record the repo on each failure')
+    assert.match(src, /\.find\(r\s*=>\s*!sameRepo\(repoRef\(r\),repo\) && !failedRepos\.has\(repoKey\(repoRef\(r\)\)\)\)/, 'fallback must skip the invalidated repo itself and all previously failed ones')
 })
 
 test('CollapsibleSection: header + body + maxHeight + count + actions slot', () => {
@@ -254,7 +254,7 @@ test('HistoryList: commit 文件行右键可打开文件/打开 diff/复制路�
     assert.match(src, /import \{ buildGitFileMenu[^}]*\} from ['"]\.\.\/\.\.\/\.\.\/composables\/useGitFileActions['"]/, 'must import buildGitFileMenu')
     assert.match(src, /buildAbsolutePath/, 'must import buildAbsolutePath to compose absolute path')
     // 拼绝对路径用 workspaceRoot + repo + file
-    assert.match(src, /git\.workspaceRoot\.value/, 'must read workspaceRoot from the git store')
+    assert.match(src, /git\.workspaceRootFor\(/, 'must read workspaceRoot from the git store')
     // onOpenFile 打开工作区当前版本，由父组件透入
     assert.match(src, /onOpenFile/, 'must accept onOpenFile prop to open the working-tree version')
     // commit 文件行绑定 @contextmenu
@@ -293,7 +293,7 @@ test('WorkspaceFileView: 默认可编辑 + 保存 + dirty 追踪，无 view/edit
     // 防回归：props 变化必须同步重置 isDirty/baselineVersionId/content，避免 viewer.dirty 错挂新路径
     assert.match(
         src,
-        /watch\(\(\) => \[props\.agentId, props\.path, scope\.value, isTextMode\.value\][^]+?isDirty\.value = false[^]+?baselineVersionId = 0[^]+?content\.value = ''/,
+        /watch\(\(\) => \[props\.agentId, props\.path, scope\.value, props\.directoryId, isTextMode\.value\][^]+?isDirty\.value = false[^]+?baselineVersionId = 0[^]+?content\.value = ''/,
         'switching props must reset dirty/baseline/content before loadFile'
     )
     // O(1) dirty 判定（不每次击键 getValue() 拼接全文）与 Monaco 按需异步加载（共享 monaco-loader）
@@ -473,12 +473,12 @@ test('WorkspaceTabGit/useGitBulkActions: discard 后同步磁盘副作用（树�
     // stagedAdds 与 repo 同源闭包传入
     assert.match(
         src,
-        /onDiscard: group === 'unstaged' && repo\s*\?\s*async \(\) => \{[\s\S]*?afterDiscard\(\[change\], repo, stagedAdds\)/,
+        /onDiscard: group === 'unstaged' && repo && git\.canMutate\.value\s*\?\s*async \(\) => \{[\s\S]*?afterDiscard\(\[change\], repo, stagedAdds,valid\)/,
         'single-file discard must run afterDiscard with the same repo as git.discard',
     )
     assert.match(
         bulk,
-        /onConfirmed: async \(\) => \{[\s\S]*?afterDiscard\(list, repo, stagedAdds\)/,
+        /onConfirmed: async \(\) => \{[\s\S]*?afterDiscard\(list, repo, stagedAdds,current\)/,
         'discard-all must run afterDiscard with the same repo as git.discard',
     )
     // staged-add（'A'/'R'/'C'，不在 HEAD）的文件 discard 后被服务端删除：必须在
@@ -497,7 +497,7 @@ test('WorkspaceTabGit/useGitBulkActions: discard 后同步磁盘副作用（树�
     // discard 返回 stale（epoch 失配：切 agent / 改绑 workspace）→ 跳过 afterDiscard
     assert.match(
         bulk,
-        /const r = await git\.discard\([\s\S]*?if \(r\.stale\) return[\s\S]*?await afterDiscard/,
+        /const r = await git\.discard\([\s\S]*?if \(r\.stale \|\| !(?:current|valid)\(\)\) return[\s\S]*?await afterDiscard/,
         'must skip afterDiscard when discard reports stale (rebind keeps currentAgentId, ownership check alone cannot block)',
     )
     // untracked 被删 / 目录增删 → 失效已缓存（展开过）的受影响目录**及祖先链**并重拉
@@ -511,12 +511,12 @@ test('WorkspaceTabGit/useGitBulkActions: discard 后同步磁盘副作用（树�
     // viewer 正看着被删的 untracked 文件 → 关闭；看着被还原的 tracked 文件且无未保存改动 → close+nextTick+open 强制重载
     // （close 与 openFile 必须隔 nextTick：同 tick 批处理会让 v-if 保留实例、不重拉）
     assert.match(bulk, /deletedPaths\.has\(cur\.path\)[\s\S]*?viewer\.close\(\)/, 'must close viewer showing deleted untracked file')
-    assert.match(bulk, /viewer\.close\(\)\s*await nextTick\(\)\s*viewer\.openFile\(cur\.path\)/, 'must force-reload reverted file via close+nextTick+open')
+    assert.match(bulk, /viewer\.close\(\)\s*await nextTick\(\)\s*if\(!current\(\) \|\| viewer\.current\.value\) return\s*viewer\.openFile\(cur\.path,false,cur\.directoryId\)/, 'must force-reload reverted file via close+nextTick+open')
     // discard await 期间切 agent → 续体不得污染新 agent 的缓存与 viewer（全局单槽）
     assert.match(bulk, /afterDiscard[\s\S]*?git\.currentAgentId !== args\.agentId\(\)/, 'afterDiscard must guard against agent switch during in-flight discard')
     // repo / stagedAdds 必须由调用方闭包传入（discard 用的同一时点），不得在 await 后重读
     // repo getter：用户可能已在在飞期间切了仓库，用新仓库算前缀会失效错目录/关错 viewer
-    assert.match(bulk, /function afterDiscard\(changes: FileChange\[\], repo: string, stagedAdds: Set<string>\)/, 'afterDiscard must take repo/stagedAdds from caller closure, not re-read the repo getter')
+    assert.match(bulk, /function afterDiscard\(changes: FileChange\[\], repo: WorkspaceRepoRef, stagedAdds: Set<string>, current: \(\) => boolean\)/, 'afterDiscard must take repo/stagedAdds from caller closure, not re-read the repo getter')
     // 分类逻辑必须走 classifyDiscardEffects（staged-add 删除判别不可内联重造）
     assert.match(bulk, /classifyDiscardEffects\(changes, repo, stagedAdds\)/, 'must classify via classifyDiscardEffects')
     const adStart = bulk.indexOf('function afterDiscard')
@@ -600,7 +600,7 @@ test('WorkspaceTabGit: 显式仓库选择不被静默覆写 + tab 挂载后台�
     assert.match(src, /reposRefreshPromise\.then\(/, 'must chain background loadAll after reposRefreshPromise on cache hit')
     // agent 切换后的迟到 mutation 返回 stale → 跳过成功 toast（误导归属）
     const commitBar = read('src/components/workspace/git/GitCommitBar.vue')
-    const toastSkips = commitBar.match(/if \(!r\.stale\) toast\.success/g) || []
+    const toastSkips = commitBar.match(/if \(!r\.stale && sameRepo\(props\.selectedRepo,repo\)\) toast\.success/g) || []
     assert.ok(toastSkips.length >= 2, `commit+sync 都要 stale 守卫，got ${toastSkips.length}`)
     // diff viewer 对着被丢弃文件：强制重开（commit diff 跳过）—— 逻辑在 useGitBulkActions.afterDiscard
     const bulk = read('src/composables/useGitBulkActions.ts')
@@ -766,8 +766,8 @@ test('useWorkspaceGit: 三重防护（epoch + repo 门控 + seq）与同步归�
     assert.match(lockMatch[0], /myEpoch === agentEpoch/, 'withMutationLock must guard unlock by epoch')
     const refreshMatch = src.match(/async function refreshAfterMutation[\s\S]*?\n\}/)
     assert.ok(refreshMatch, 'must extract shared refreshAfterMutation helper')
-    assert.match(refreshMatch[0], /state\.statusRepo === null \|\| state\.statusRepo === repo/, 'refreshAfterMutation must gate loadStatus by statusRepo')
-    assert.match(refreshMatch[0], /state\.commitsRepo === null \|\| state\.commitsRepo === repo/, 'refreshAfterMutation must gate loadLog by commitsRepo')
+    assert.match(refreshMatch[0], /state\.statusRepo === null \|\| sameRepo\(state\.statusRepo, repo\)/, 'refreshAfterMutation must gate loadStatus by statusRepo')
+    assert.match(refreshMatch[0], /state\.commitsRepo === null \|\| sameRepo\(state\.commitsRepo, repo\)/, 'refreshAfterMutation must gate loadLog by commitsRepo')
     for (const method of ['stage', 'unstage', 'discard', 'commit', 'sync']) {
         const m = src.match(new RegExp(`async ${method}\\([\\s\\S]*?\\n    \\},`))
         assert.ok(m, `${method} mutation must exist`)
@@ -778,7 +778,7 @@ test('useWorkspaceGit: 三重防护（epoch + repo 门控 + seq）与同步归�
         }
     }
     // loadLog 只在切仓库时清列表：同仓库后台重拉保留旧数据（History 不闪空）
-    assert.match(src, /if \(state\.commitsRepo !== repo\)\s*\{[\s\S]*?state\.commitsData = \[\]/, 'loadLog must only clear commitsData when repo changes')
+    assert.match(src, /if \(!sameRepo\(state\.commitsRepo, repo\)\)\s*\{[\s\S]*?state\.commitsData = \[\]/, 'loadLog must only clear commitsData when repo changes')
 })
 
 test('useConfirm: 单槽位移旧确认按「取消」结清（不 reject）', async () => {
@@ -811,4 +811,15 @@ test('WorkspaceViewer: back navigates history while close and session clicks dis
     assert.match(select[0], /if \(!await useWorkspaceViewer\(\)\.requestClose\(\)\) return\s*router\.push/)
     assert.doesNotMatch(select[0], /activeSessionKey|route\.params/)
     assert.match(sidebar, /@click="selectSession\(session\.key\)"/)
+})
+
+test('AdditionalDirectorySection captures viewer target before dirty confirmation', () => {
+    const src = read('src/components/workspace/AdditionalDirectorySection.vue')
+    assert.match(src, /async function onClickEntry[\s\S]*?const current=viewer\.current\.value[\s\S]*?await confirm[\s\S]*?isCurrent\(\)&&viewer\.current\.value===current\)viewer\.openFile/)
+    assert.match(src, /async function onDeleted[\s\S]*?const current=viewer\.current\.value[\s\S]*?await confirm[\s\S]*?isCurrent\(\)&&viewer\.current\.value===current\)viewer\.close/)
+})
+test('invalidated extra-root viewer disables both file and diff Save', () => {
+    const src = read('src/components/workspace/WorkspaceViewer.vue')
+    assert.match(src, /const fileSaveDisabled = computed\(\(\) =>\s*viewer\.invalidated\.value \|\|/)
+    assert.match(src, /const diffSaveDisabled = computed\(\(\) =>\s*viewer\.invalidated\.value \|\|/)
 })

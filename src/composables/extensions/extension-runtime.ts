@@ -26,6 +26,7 @@ import { useMediaPreview } from '../useMediaPreview'
 import { useWorkspaceViewer } from '../useWorkspaceViewer'
 import { makeExtensionWorkspaceTabId, useWorkspacePanel } from '../useWorkspacePanel'
 import { isAbsolutePath, isAssetUrl, toSlash } from '../../utils/tool-file-paths'
+import { matchAdditionalDirectory } from '../../utils/markdown-file-path.ts'
 import { clearWorkspacePathCaches, openWorkspacePathWithDiff } from '../open-workspace-path'
 import { resolveChatDraftKeyFromPath, useChatInput } from '../useChatInput'
 import { effectiveGatewayMode, isLocalServerBooting, waitForLocalServerReady } from '../local-server'
@@ -869,7 +870,7 @@ export function createHostContext(
                 }
                 if (!path || !isCurrent()) return false
                 const viewer = useWorkspaceViewer()
-                if (fileOpts?.preferDiff) return openWorkspacePathWithDiff(path, () => useChatState().agentsSelectedId || '', viewer, isCurrent)
+                if (fileOpts?.preferDiff) return openWorkspacePathWithDiff(path, () => useChatState().agentsSelectedId || '', viewer, isCurrent, id=>useAgentsState().agentsList.find(a=>a.id===id)?.additionalDirectories??[])
                 // Preserve viewer navigation history; only discard unsaved edits after confirmation.
                 const previous = viewer.current.value
                 if (viewer.dirty.value) {
@@ -877,7 +878,9 @@ export function createHostContext(
                     if (!await confirm((i18n.global as any).t('workspace.unsavedChanges'), (i18n.global as any).t('common.confirm'))) return false
                     if (!isCurrent() || viewer.current.value !== previous) return false
                 }
-                if (isAbsolutePath(path) || isAssetUrl(path)) viewer.openAbsolute(toSlash(path))
+                const additional = matchAdditionalDirectory(path,useAgentsState().agentsList.find(a=>a.id===session.agentId)?.additionalDirectories??[])
+                if (additional) viewer.openFile(additional.path,false,additional.directoryId)
+                else if (isAbsolutePath(path) || isAssetUrl(path)) viewer.openAbsolute(toSlash(path))
                 else viewer.openFile(toSlash(path))
                 return true
             },

@@ -1,3 +1,4 @@
+import { repoRef, repoPath, repoDirectoryId, repoKey, sameRepo, dedupeRepos, type WorkspaceRepoRef } from "../utils/workspace-repo.ts"
 /**
  * Git Tab 的状态管理：
  *   - repos: 工作区下所有 git 仓库摘要
@@ -51,19 +52,19 @@ interface GitState {
     _statusError: string | null
     _statusErrorCode: string | null
     statusData: RepoStatus | null
-    statusRepo: string | null
+    statusRepo: WorkspaceRepoRef | null
 
     _commitsLoading: boolean
     _commitsError: string | null
     commitsData: CommitMeta[]
-    commitsRepo: string | null
+    commitsRepo: WorkspaceRepoRef | null
     _commitsHasMore: boolean
 
-    commitFilesData: Record<string, CommitFile[]>
-    commitFilesLoading: Record<string, boolean>
+    commitFilesData: Record<string, Record<string, CommitFile[]>>
+    commitFilesLoading: Record<string, Record<string, boolean>>
     /** History 面板中每个 commit 是否展开（显示改动文件列表）。
      *  提升到 store 是为了跨 panel 关闭/重开与 PC v-if 卸载重挂之后还能恢复。 */
-    commitExpandedData: Record<string, boolean>
+    commitExpandedData: Record<string, Record<string, boolean>>
 
     /** 当前 cache 归属的 agentId。跨 agent 访问时由 ensureAgent 检查并主动清理。
      *  不另外包 getter；**约定仅 ensureAgent 写入**（事实上通过 Object.assign 后外部可读写，
@@ -125,8 +126,9 @@ export function formatCommitInfo(commit: CommitMeta): string {
 }
 
 /** repo 相对路径前缀：根仓库（"."）不产生 "./" 前缀 */
-export function repoJoin(repo: string, filePath: string): string {
-    return repo === '.' ? filePath : `${repo}/${filePath}`
+export function repoJoin(repo: WorkspaceRepoRef, filePath: string): string {
+    const path = repoPath(repo)
+    return path === '.' ? filePath : `${path}/${filePath}`
 }
 
 /** discard 对磁盘/树/viewer 的副作用分类（纯函数，供 afterDiscard 消费 + 单测）。
@@ -147,7 +149,7 @@ export function repoJoin(repo: string, filePath: string): string {
  */
 export function classifyDiscardEffects(
     changes: FileChange[],
-    repo: string,
+    repo: WorkspaceRepoRef,
     stagedAdds: Set<string>,
 ): { deletedPaths: Set<string>; deletedParents: Set<string>; revertedPaths: Set<string> } {
     const deletedPaths = new Set<string>()
@@ -181,18 +183,59 @@ export function classifyDiscardEffects(
 // 覆盖 state 的原始字段（见文件头注释中的"字段命名约定"）。
 /** 归属守护的公共判定：store 已归属别的 agent（旧组件的迟到续体）→ 不放行。
  *  null = 从未 ensureAgent（测试/首用）→ 放行。 */
+type GitRoots={main?:string;gateway?:[string|undefined,string|undefined,string|undefined];extras:{id:string;name:string;path:string}[]}
+let configuredRoots:GitRoots={extras:[]}
+let ownerRoots=''
+const validIdentity=(value:unknown):value is string=>typeof value==="string"&&/^[0-9a-f]{64}$/.test(value)
+function knownIdentity(repo:WorkspaceRepoRef):string|undefined{
+    const status=sameRepo(state.statusRepo,repo)?state.statusData?.repoIdentity:undefined
+    const discovery=state.reposData.find(r=>sameRepo(repoRef(r),repo))?.repoIdentity
+    return validIdentity(status)?status:validIdentity(discovery)?discovery:undefined
+}
+function mutationIdentity(agentId:string,repo:WorkspaceRepoRef):string{
+    const identity=state.statusData?.repoIdentity
+    if(!ownedBy(agentId)||!sameRepo(state.statusRepo,repo)||!validIdentity(identity))throw new Error("Repository selection changed or identity unavailable")
+    return identity
+}
+function handleRepoIdentityConflict(repo: WorkspaceRepoRef, error: unknown): boolean {
+    if (!(error instanceof WorkspaceApiError) || error.errorCode !== 'repo_identity_changed') return false
+    if (!sameRepo(state.statusRepo, repo)) return false
+    statusSeq++
+    state.statusData = null
+    state._statusLoading = false
+    state._statusError = error.message
+    state._statusErrorCode = error.errorCode
+    delete state.commitMessages[repoKey(repo)]
+    state.reposData = state.reposData.filter(row => !sameRepo(repoRef(row), repo))
+    delete state.commitFilesData[repoKey(repo)]
+    delete state.commitFilesLoading[repoKey(repo)]
+    delete state.commitExpandedData[repoKey(repo)]
+    if (sameRepo(state.commitsRepo, repo)) {
+        logSeq++
+        state.commitsData = []
+        state.commitsRepo = null
+        state._commitsLoading = false
+        state._commitsError = null
+        state._commitsHasMore = true
+    }
+    return true
+}
+
 function ownedBy(agentId: string): boolean {
     return state.currentAgentId === null || state.currentAgentId === agentId
 }
 
 /** 互斥锁 + epoch 护栏样板：所有 mutation（stage / unstage / discard / commit / sync）共用。
  *  _mutating 冲突一律 throw（不静默 return），由调用方 toast 并阻断后续副作用钩子。 */
-async function withMutationLock<T>(fn: (myEpoch: number) => Promise<T>): Promise<T> {
+async function withMutationLock<T>(repo: WorkspaceRepoRef, fn: (myEpoch: number) => Promise<T>): Promise<T> {
     if (state._mutating) throw new Error('mutation in progress')
     const myEpoch = agentEpoch
     state._mutating = true
     try {
         return await fn(myEpoch)
+    } catch (error) {
+        if (myEpoch === agentEpoch) handleRepoIdentityConflict(repo, error)
+        throw error
     } finally {
         if (myEpoch === agentEpoch) state._mutating = false
     }
@@ -206,7 +249,7 @@ async function withMutationLock<T>(fn: (myEpoch: number) => Promise<T>): Promise
  *  - log（reloadLog=true）：受 commitsRepo 仓库门控。 */
 async function refreshAfterMutation(
     agentId: string,
-    repo: string,
+    repo: WorkspaceRepoRef,
     myEpoch: number,
     opts?: { syncRepos?: boolean; reloadLog?: boolean },
 ): Promise<void> {
@@ -215,27 +258,27 @@ async function refreshAfterMutation(
     const jobs: Promise<unknown>[] = []
     const canSyncSummary = syncRepos
         && !state._reposLoading
-        && state.statusRepo === repo
-        && state.reposData.some((e) => e.path === repo)
+        && sameRepo(state.statusRepo, repo)
+        && state.reposData.some((e) => sameRepo(repoRef(e), repo))
     if (syncRepos && !canSyncSummary) {
         jobs.push(_gitState.loadRepos(agentId))
     }
     let statusSucceeded = false
-    if (state.statusRepo === null || state.statusRepo === repo) {
+    if (state.statusRepo === null || sameRepo(state.statusRepo, repo)) {
         jobs.push(_gitState.loadStatus(agentId, repo).then((ok) => { statusSucceeded = ok }))
     }
-    if (reloadLog && (state.commitsRepo === null || state.commitsRepo === repo)) {
+    if (reloadLog && (state.commitsRepo === null || sameRepo(state.commitsRepo, repo))) {
         jobs.push(_gitState.loadLog(agentId, repo))
     }
     if (jobs.length > 0) await Promise.all(jobs)
     // 兜底：若原计划靠 loadStatus 回填摘要，但期间用户切仓或 loadStatus 失败，补调 loadRepos 避免旧仓摘要陈旧
-    if (canSyncSummary && myEpoch === agentEpoch && (state.statusRepo !== repo || !statusSucceeded)) {
+    if (canSyncSummary && myEpoch === agentEpoch && (!sameRepo(state.statusRepo, repo) || !statusSucceeded)) {
         await _gitState.loadRepos(agentId)
     }
 }
 
 const _methods = {
-    repos: { get value() { return state.reposData } },
+    repos: { get value() { return dedupeRepos(state.reposData, state.statusRepo) } },
     reposLoading: { get value() { return state._reposLoading } },
     reposError: { get value() { return state._reposError } },
 
@@ -249,28 +292,45 @@ const _methods = {
     commitsError: { get value() { return state._commitsError } },
     commitsHasMore: { get value() { return state._commitsHasMore } },
 
-    commitFiles: { get value() { return state.commitFilesData } },
-    commitExpanded: { get value() { return state.commitExpandedData } },
+    commitFiles: { get value() { return state.commitsRepo == null ? {} : state.commitFilesData[repoKey(state.commitsRepo)] ?? {} } },
+    commitExpanded: { get value() { return state.commitsRepo == null ? {} : state.commitExpandedData[repoKey(state.commitsRepo)] ?? {} } },
 
     /** 工作区根目录绝对路径（供 git 文件拼接绝对路径用）。 */
     workspaceRoot: { get value() { return state.workspaceRootData } },
 
     /** 切换指定 commit 的展开状态。返回切换后是否为展开（调用方据此决定是否要 loadCommitFiles）。 */
     toggleCommitExpanded(sha: string): boolean {
-        const next = !state.commitExpandedData[sha]
-        state.commitExpandedData[sha] = next
+        if (state.commitsRepo == null) return false
+        const rows = state.commitExpandedData[repoKey(state.commitsRepo)] ??= {}
+        const next = !rows[sha]
+        rows[sha] = next
         return next
     },
 
     mutating: { get value() { return state._mutating } },
+    canMutate: { get value(){return validIdentity(state.statusData?.repoIdentity) && state.statusRepo!==null && !state._statusLoading && !state._statusError} },
 
     /** 获取指定 repo 的 commit message（不存在返回空串）。 */
-    getCommitMessage(repo: string): string {
-        return state.commitMessages[repo] ?? ''
+    getCommitMessage(repo: WorkspaceRepoRef): string {
+        return state.commitMessages[repoKey(repo)] ?? ''
     },
     /** 写入指定 repo 的 commit message。 */
-    setCommitMessage(repo: string, msg: string) {
-        state.commitMessages[repo] = msg
+    setCommitMessage(repo: WorkspaceRepoRef, msg: string) {
+        state.commitMessages[repoKey(repo)] = msg
+    },
+
+    hasAdditionalRoots: { get value(){return !!configuredRoots.extras.length} },
+    workspaceRootFor(repo: WorkspaceRepoRef) {
+        const directoryId=repoDirectoryId(repo)
+        return directoryId ? configuredRoots.extras.find(d=>d.id===directoryId)?.path ?? null : state.workspaceRootData
+    },
+    isCurrentRepo(agentId:string, repo:WorkspaceRepoRef) {
+        return ownedBy(agentId) && sameRepo(state.statusRepo,repo)
+    },
+    captureRepo(agentId:string,repo:WorkspaceRepoRef) {
+        const epoch=agentEpoch
+        const identity=state.statusData?.repoIdentity
+        return ()=>epoch===agentEpoch && ownedBy(agentId) && sameRepo(state.statusRepo,repo) && validIdentity(identity) && state.statusData?.repoIdentity===identity
     },
 
     reset() {
@@ -299,10 +359,14 @@ const _methods = {
     /** 按 agentId 守护 store 数据归属：不匹配则 reset 并记录新 agentId。
      *  调用点：WorkspacePanel setup 同步调用 + agentId watch 回调。
      *  这里是唯一会写 currentAgentId 的地方：reset() 不动它，避免外部调用 reset 后状态脱同步。 */
-    ensureAgent(agentId: string) {
-        if (state.currentAgentId === agentId) return
+    ensureAgent(agentId: string, roots?:GitRoots) {
+        const next=roots ?? (state.currentAgentId===agentId ? configuredRoots : {extras:[]})
+        const signature=JSON.stringify([next.gateway,next.main,next.extras.map(d=>[d.id,d.path])])
+        if (state.currentAgentId === agentId && ownerRoots===signature) { configuredRoots=next; return }
         this.reset()
         state.currentAgentId = agentId
+        configuredRoots=structuredClone(next)
+        ownerRoots=signature
     },
 
     async loadRepos(agentId: string, opts?: { refresh?: boolean }) {
@@ -312,9 +376,19 @@ const _methods = {
         state._reposLoading = true
         state._reposError = null
         try {
-            const r = await fetchRepos(agentId, opts)
-            if (myEpoch !== agentEpoch || mySeq !== reposSeq) return
-            state.reposData = r.repos
+            const roots = configuredRoots.extras
+            // Discover each authorized root, but fetch remote refs only for the selected repo.
+            // Main-only retains existing explicit refresh behavior.
+            const results = await Promise.allSettled([
+                fetchRepos(agentId, roots.length ? undefined : opts),
+                ...roots.map(root => fetchRepos(agentId, { directoryId: root.id }).then(r => ({
+                    repos: r.repos.map(repo => ({ ...repo, directoryId: root.id, directoryName: root.name })),
+                }))),
+            ])
+            if (myEpoch !== agentEpoch || mySeq !== reposSeq || !ownedBy(agentId)) return
+            state.reposData = results.flatMap(result => result.status === 'fulfilled' ? result.value.repos : [])
+            const failed = results.find(result=>result.status==='rejected')
+            if (failed?.status==='rejected') state._reposError = failed.reason?.message || String(failed.reason)
         } catch (err: any) {
             if (myEpoch !== agentEpoch || mySeq !== reposSeq) return
             state._reposError = err?.message || String(err)
@@ -326,9 +400,10 @@ const _methods = {
     /** status 是选中仓库的最新事实（含 refresh=1 刷过的真实远程 behind/ahead），
      *  回填 /repos 摘要对应条目：RepoSelector 徽章即时跟上（提交/暂存后的 dirty、
      *  刷新后的 behind 都不用等下一次 loadRepos）。 */
-    syncRepoSummary(repo: string, r: RepoStatus) {
-        const entry = state.reposData.find((e) => e.path === repo)
+    syncRepoSummary(repo: WorkspaceRepoRef, r: RepoStatus) {
+        const entry = state.reposData.find((e) => sameRepo(repoRef(e), repo))
         if (!entry) return
+        entry.repoIdentity = r.repoIdentity
         entry.branch = r.branch
         entry.head = r.head
         entry.ahead = r.ahead
@@ -349,19 +424,24 @@ const _methods = {
         state.statusRepo = null
     },
 
-    async loadStatus(agentId: string, repo: string, opts?: { refresh?: boolean }): Promise<boolean> {
+    async loadStatus(agentId: string, repo: WorkspaceRepoRef, opts?: { refresh?: boolean }): Promise<boolean> {
         if (!ownedBy(agentId)) return false
+        const recovering = sameRepo(state.statusRepo, repo) && state._statusErrorCode === 'repo_identity_changed'
+        // Background refreshes must not adopt the new repository without an explicit user refresh.
+        if (recovering && !opts?.refresh) return false
         const myEpoch = agentEpoch
         const mySeq = ++statusSeq
         state._statusLoading = true
         state._statusError = null
         state._statusErrorCode = null
+        const expectedRepoIdentity = recovering ? undefined : knownIdentity(repo)
+        if (!sameRepo(state.statusRepo, repo)) state.statusData = null
         state.statusRepo = repo
         try {
-            const r = await fetchStatus(agentId, repo, opts)
-            if (myEpoch !== agentEpoch || mySeq !== statusSeq) return false
+            const r = await fetchStatus(agentId, repo, { ...opts, ...(recovering ? { refresh: false } : {}), expectedRepoIdentity })
+            if (myEpoch !== agentEpoch || !ownedBy(agentId) || mySeq !== statusSeq) return false
             // 同 agent 内仓库切换的过期保护
-            if (state.statusRepo === repo) {
+            if (sameRepo(state.statusRepo, repo)) {
                 // 只读快照整块替换，跳过 Vue 深层 Proxy 包装（reposData 由 syncRepoSummary 原地更新，严禁 markRaw）
                 state.statusData = markRaw(r)
                 // 回填 /repos 摘要：下拉徽章即时跟上最新事实（含 mutation 后的不带 refresh 重载）
@@ -370,18 +450,19 @@ const _methods = {
             }
             return false
         } catch (err: any) {
-            if (myEpoch !== agentEpoch || mySeq !== statusSeq) return false
-            if (state.statusRepo === repo) {
+            if (myEpoch !== agentEpoch || !ownedBy(agentId) || mySeq !== statusSeq) return false
+            if (handleRepoIdentityConflict(repo, err)) return false
+            if (sameRepo(state.statusRepo, repo)) {
                 state._statusError = err?.message || String(err)
                 state._statusErrorCode = err instanceof WorkspaceApiError ? (err.errorCode ?? null) : null
             }
             return false
         } finally {
-            if (myEpoch === agentEpoch && mySeq === statusSeq && state.statusRepo === repo) state._statusLoading = false
+            if (myEpoch === agentEpoch && mySeq === statusSeq && sameRepo(state.statusRepo, repo)) state._statusLoading = false
         }
     },
 
-    async loadLog(agentId: string, repo: string) {
+    async loadLog(agentId: string, repo: WorkspaceRepoRef) {
         if (!ownedBy(agentId)) return
         const myEpoch = agentEpoch
         const mySeq = ++logSeq
@@ -390,30 +471,30 @@ const _methods = {
         // 仅在切仓库时清空列表：同仓库后台重拉（tab 重挂载）保留旧数据避免 History
         // 闪空；切仓库时旧数据对新视图无意义，清空让 loading 态可见（与 statusData
         // 的保留策略对齐——status 本来就不清）。
-        if (state.commitsRepo !== repo) {
+        if (!sameRepo(state.commitsRepo, repo)) {
             state.commitsData = []
             state._commitsHasMore = true
         }
         state.commitsRepo = repo
         try {
             const r = await fetchLog(agentId, repo, { limit: LOG_PAGE_SIZE, skip: 0 })
-            if (myEpoch !== agentEpoch || mySeq !== logSeq) return
-            if (state.commitsRepo === repo) {
+            if (myEpoch !== agentEpoch || !ownedBy(agentId) || mySeq !== logSeq) return
+            if (sameRepo(state.commitsRepo, repo)) {
                 state.commitsData = markRaw(r.commits)
                 state._commitsHasMore = r.commits.length === LOG_PAGE_SIZE
             }
         } catch (err: any) {
-            if (myEpoch !== agentEpoch || mySeq !== logSeq) return
-            if (state.commitsRepo === repo) state._commitsError = err?.message || String(err)
+            if (myEpoch !== agentEpoch || !ownedBy(agentId) || mySeq !== logSeq) return
+            if (sameRepo(state.commitsRepo, repo)) state._commitsError = err?.message || String(err)
         } finally {
-            if (myEpoch === agentEpoch && mySeq === logSeq && state.commitsRepo === repo) state._commitsLoading = false
+            if (myEpoch === agentEpoch && mySeq === logSeq && sameRepo(state.commitsRepo, repo)) state._commitsLoading = false
         }
     },
 
-    async loadMoreLog(agentId: string, repo: string) {
+    async loadMoreLog(agentId: string, repo: WorkspaceRepoRef) {
         if (!ownedBy(agentId)) return
         if (!state._commitsHasMore || state._commitsLoading) return
-        if (state.commitsRepo !== repo) return
+        if (!sameRepo(state.commitsRepo, repo)) return
         const myEpoch = agentEpoch
         // 翻页同样参与 logSeq：翻页在飞时 commit/sync 会触发 loadLog 重拉（第一页
         // 换血），旧翻页响应后到若仍 append，会在新列表边界拼出重复条目。后发起者
@@ -422,41 +503,46 @@ const _methods = {
         state._commitsLoading = true
         try {
             const r = await fetchLog(agentId, repo, { limit: LOG_PAGE_SIZE, skip: state.commitsData.length })
-            if (myEpoch !== agentEpoch || mySeq !== logSeq) return
-            if (state.commitsRepo === repo) {
+            if (myEpoch !== agentEpoch || !ownedBy(agentId) || mySeq !== logSeq) return
+            if (sameRepo(state.commitsRepo, repo)) {
                 state.commitsData = markRaw([...state.commitsData, ...r.commits])
                 state._commitsHasMore = r.commits.length === LOG_PAGE_SIZE
             }
         } catch (err: any) {
-            if (myEpoch !== agentEpoch || mySeq !== logSeq) return
-            if (state.commitsRepo === repo) state._commitsError = err?.message || String(err)
+            if (myEpoch !== agentEpoch || !ownedBy(agentId) || mySeq !== logSeq) return
+            if (sameRepo(state.commitsRepo, repo)) state._commitsError = err?.message || String(err)
         } finally {
-            if (myEpoch === agentEpoch && mySeq === logSeq && state.commitsRepo === repo) state._commitsLoading = false
+            if (myEpoch === agentEpoch && mySeq === logSeq && sameRepo(state.commitsRepo, repo)) state._commitsLoading = false
         }
     },
 
-    async loadCommitFiles(agentId: string, repo: string, ref: string): Promise<CommitFile[]> {
-        if (state.commitFilesData[ref]) return state.commitFilesData[ref]
-        if (state.commitFilesLoading[ref]) return []
+    async loadCommitFiles(agentId: string, repo: WorkspaceRepoRef, ref: string): Promise<CommitFile[]> {
+        if (!ownedBy(agentId)) return []
+        if (state.commitsRepo===null) state.commitsRepo=repo
+        const key = repoKey(repo)
+        const files = state.commitFilesData[key] ??= {}
+        const loading = state.commitFilesLoading[key] ??= {}
+        if (files[ref]) return files[ref]
+        if (loading[ref]) return []
         // 归属守护：迟到续体不在新 owner 的 store 上登记 loading（finally 被 epoch
         // 守卫跳过后会永久卡在 true，同 ref 再也拉不了）
         if (!ownedBy(agentId)) return []
         const myEpoch = agentEpoch
-        state.commitFilesLoading[ref] = true
+        loading[ref] = true
         try {
             const r = await fetchCommitFiles(agentId, repo, ref)
-            if (myEpoch !== agentEpoch) return []
-            state.commitFilesData[ref] = markRaw(r.files)
+            if (myEpoch !== agentEpoch || !ownedBy(agentId)) return []
+            files[ref] = markRaw(r.files)
             return r.files
         } catch {
             return []
         } finally {
-            if (myEpoch === agentEpoch) state.commitFilesLoading[ref] = false
+            if (myEpoch === agentEpoch) loading[ref] = false
         }
     },
 
     isCommitFilesLoading(ref: string): boolean {
-        return state.commitFilesLoading[ref] === true
+        return state.commitsRepo != null && state.commitFilesLoading[repoKey(state.commitsRepo)]?.[ref] === true
     },
 
     /** 拉工作区根目录绝对路径（fetchTree('') 的 root）。跨 agent epoch 护栏与其它 load 一致。 */
@@ -497,42 +583,46 @@ const _methods = {
     // 与 onCommit 的 repo 各属一仓，可能对错误仓库提交/暂存。用户已切走时不打扰
     // （null = 从未看过 status，重拉无妨）；切回旧仓库时 onPickRepo → loadAll
     // 自然拉到最新。
-    async stage(agentId: string, repo: string, files?: string[]): Promise<void> {
-        return withMutationLock(async (myEpoch) => {
-            await apiStage(agentId, repo, files)
+    async stage(agentId: string, repo: WorkspaceRepoRef, files?: string[]): Promise<void> {
+        return withMutationLock(repo, async (myEpoch) => {
+            const expectedRepoIdentity=mutationIdentity(agentId,repo)
+            await apiStage(agentId, repo, files, expectedRepoIdentity)
             if (myEpoch !== agentEpoch) return
             await refreshAfterMutation(agentId, repo, myEpoch)
         })
     },
-    async unstage(agentId: string, repo: string, files?: string[]): Promise<void> {
-        return withMutationLock(async (myEpoch) => {
-            await apiUnstage(agentId, repo, files)
+    async unstage(agentId: string, repo: WorkspaceRepoRef, files?: string[]): Promise<void> {
+        return withMutationLock(repo, async (myEpoch) => {
+            const expectedRepoIdentity=mutationIdentity(agentId,repo)
+            await apiUnstage(agentId, repo, files, expectedRepoIdentity)
             if (myEpoch !== agentEpoch) return
             await refreshAfterMutation(agentId, repo, myEpoch)
         })
     },
-    async discard(agentId: string, repo: string, files?: string[]): Promise<{ stale?: boolean }> {
-        return withMutationLock(async (myEpoch) => {
-            await apiDiscard(agentId, repo, files)
+    async discard(agentId: string, repo: WorkspaceRepoRef, files?: string[]): Promise<{ stale?: boolean }> {
+        return withMutationLock(repo, async (myEpoch) => {
+            const expectedRepoIdentity=mutationIdentity(agentId,repo)
+            await apiDiscard(agentId, repo, files, expectedRepoIdentity)
             // 与 commit / sync 同契约：epoch 失配说明中途发生了 reset（切 agent 或同
             // agent 改绑 workspace——reset 不动 currentAgentId，组件层的归属复查拦不住
             // 改绑场景）。此时树缓存 / viewer 已指向新世界，caller 的 afterDiscard
             //（失效目录 / 关 viewer）必须凭 stale 跳过，不能按旧 workspace 的路径表执行。
-            if (myEpoch !== agentEpoch) return { stale: true }
+            if (myEpoch !== agentEpoch || !ownedBy(agentId)) return { stale: true }
             await refreshAfterMutation(agentId, repo, myEpoch, { syncRepos: true })
-            return {}
+            return myEpoch!==agentEpoch||!ownedBy(agentId) ? {stale:true} : {}
         })
     },
-    async commit(agentId: string, repo: string, message: string): Promise<{ head: string | null; stale?: boolean }> {
-        return withMutationLock(async (myEpoch) => {
-            const r = await apiCommit(agentId, repo, message)
+    async commit(agentId: string, repo: WorkspaceRepoRef, message: string): Promise<{ head: string | null; stale?: boolean }> {
+        return withMutationLock(repo, async (myEpoch) => {
+            const expectedRepoIdentity=mutationIdentity(agentId,repo)
+            const r = await apiCommit(agentId, repo, message, expectedRepoIdentity)
             // commit 在服务端已成功，返回 head 让 caller toast。但 agent 变了不要写 reactive state，
             // stale=true 让 caller 跳过 toast（在别的 agent 界面弹旧 agent 的提交成功会误导归属）。
-            if (myEpoch !== agentEpoch) return { head: r.head, stale: true }
+            if (myEpoch !== agentEpoch || !ownedBy(agentId)) return { head: r.head, stale: true }
             // 提交成功：清 message + 重拉 status + log + 同步 repos 摘要
-            delete state.commitMessages[repo]
+            delete state.commitMessages[repoKey(repo)]
             await refreshAfterMutation(agentId, repo, myEpoch, { syncRepos: true, reloadLog: true })
-            return { head: r.head }
+            return { head:r.head,...(myEpoch!==agentEpoch||!ownedBy(agentId)?{stale:true}:{}) }
         })
     },
     /** workspace 磁盘被 Git tab 之外的方式改动后（Files tab 新建/删除/改名/上传、
@@ -547,12 +637,13 @@ const _methods = {
         await Promise.all(jobs)
     },
 
-    async sync(agentId: string, repo: string): Promise<{ head: string | null; pushed: boolean; stale?: boolean }> {
-        return withMutationLock(async (myEpoch) => {
-            const r = await apiSync(agentId, repo)
-            if (myEpoch !== agentEpoch) return { head: r.head, pushed: r.pushed, stale: true }
+    async sync(agentId: string, repo: WorkspaceRepoRef): Promise<{ head: string | null; pushed: boolean; stale?: boolean }> {
+        return withMutationLock(repo, async (myEpoch) => {
+            const expectedRepoIdentity=mutationIdentity(agentId,repo)
+            const r = await apiSync(agentId, repo, expectedRepoIdentity)
+            if (myEpoch !== agentEpoch || !ownedBy(agentId)) return { head: r.head, pushed: r.pushed, stale: true }
             await refreshAfterMutation(agentId, repo, myEpoch, { syncRepos: true, reloadLog: true })
-            return { head: r.head, pushed: r.pushed }
+            return { head:r.head,pushed:r.pushed,...(myEpoch!==agentEpoch||!ownedBy(agentId)?{stale:true}:{}) }
         })
     },
 }

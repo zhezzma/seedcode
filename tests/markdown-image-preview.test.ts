@@ -73,8 +73,9 @@ test('apiBaseUrl 切换后以 force=true 强制重渲染并重建 DOM，防止�
   assert.match(markdownRendererSource, /if \(force && resolved === renderedHtml\.value\) \{[\s\S]*?renderedHtml\.value = ''[\s\S]*?await nextTick\(\)/)
   assert.match(markdownRendererSource, /const renderContent = async \(text: string, force = false\) =>/)
   assert.match(markdownRendererSource, /await setRenderedHtml\(syncHtml,\s*seq,\s*force\)/)
+  assert.match(markdownRendererSource, /const imageGatewayScope = \(\) => JSON\.stringify\(\[settings\.activeGatewayId,\s*settings\.apiBaseUrl,\s*settings\.token\]\)/)
   assert.match(
     markdownRendererSource,
-    /watch\(\(\) => settings\.apiBaseUrl[\s\S]*?resetAbsoluteImages\(\)[\s\S]*?void renderContent\(props\.content,\s*true\)/,
+    /watch\(imageGatewayScope[\s\S]*?resetAbsoluteImages\(\)[\s\S]*?void renderContent\(props\.content,\s*true\)/,
   )
 })

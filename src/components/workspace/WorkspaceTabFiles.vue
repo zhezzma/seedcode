@@ -29,6 +29,9 @@ import type { TreeEntry } from '../../composables/workspace-api'
 import { FILE_TREE_CONTEXT_KEY, type FileTreeScope, type FileTreeScopeContext } from './file-tree-context'
 import FileTreeNode from './FileTreeNode.vue'
 import CollapsibleSection from './CollapsibleSection.vue'
+import AdditionalDirectorySection from './AdditionalDirectorySection.vue'
+import { useAgentsState } from '../../composables/useAgentsState'
+import { useUiSettingsStore } from '../../stores/setting'
 
 const props = defineProps<{ agentId: string }>()
 const tree = useWorkspaceTree()
@@ -39,7 +42,9 @@ const git = useWorkspaceGit()
 const ctxMenu = useContextMenu()
 const toast = useToast()
 const { confirm } = useConfirm()
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const settings=useUiSettingsStore()
+const additionalDirectories=computed(()=>useAgentsState().agentsList.find(a=>a.id===props.agentId)?.additionalDirectories??[])
 // 空白左键刷新与面板右键菜单/文件行菜单共用同一套全量刷新
 const { refreshAll } = useWorkspaceRefresh()
 
@@ -286,5 +291,13 @@ function onBlankAreaClick(e: MouseEvent) {
                 </div>
             </div>
         </CollapsibleSection>
+        <div v-if="additionalDirectories.length" class="shrink-0 max-h-[45%] overflow-y-auto border-t border-base-300">
+            <div class="bg-base-300/50 px-2 py-1.5 text-xs font-semibold uppercase tracking-wide text-base-content/70">
+                {{ locale.startsWith('zh') ? '关联目录' : 'Additional directories' }}
+            </div>
+            <AdditionalDirectorySection v-for="directory in additionalDirectories"
+                :key="JSON.stringify([settings.activeGatewayId,settings.apiBaseUrl,settings.token,agentId,directory.id,directory.path])"
+                :agent-id="agentId" :directory="directory" />
+        </div>
     </div>
 </template>

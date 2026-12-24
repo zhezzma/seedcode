@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { sameRepo, type WorkspaceRepoRef } from "../../../utils/workspace-repo.ts"
 /**
  * 提交历史列表：
  * - 默认加载 50 条
@@ -19,7 +20,7 @@ import type { CommitFile, CommitMeta } from '../../../composables/workspace-api'
 
 const props = defineProps<{
     agentId: string
-    repo: string
+    repo: WorkspaceRepoRef
     onOpenDiff: (args: { ref: string; file: string; deleted?: boolean }) => void
     /** 打开工作区当前版本文件（commit 文件行右键"打开文件"）。 */
     onOpenFile?: (file: string) => void
@@ -62,10 +63,11 @@ function onCommitContextMenu(e: MouseEvent, commit: CommitMeta) {
 function onCommitFileContextMenu(e: MouseEvent, commit: CommitMeta, f: CommitFile) {
     e.preventDefault()
     const openFile = props.onOpenFile
+    const current=git.captureRepo(props.agentId,props.repo)
     ctxMenu.openAt(buildGitFileMenu({
-        onOpenDiff: () => props.onOpenDiff({ ref: commit.sha, file: f.path, deleted: f.status === 'D' }),
-        onOpenFile: openFile ? () => openFile(f.path) : undefined,
-        absolutePath: buildAbsolutePath(git.workspaceRoot.value, repoJoin(props.repo, f.path)),
+        onOpenDiff: () => { if(current()) return props.onOpenDiff({ ref: commit.sha, file: f.path, deleted: f.status === 'D' }) },
+        onOpenFile: openFile ? () => { if(current()) return openFile(f.path) } : undefined,
+        absolutePath: buildAbsolutePath(git.workspaceRootFor(props.repo), repoJoin(props.repo, f.path)),
         // commit 中被删除的文件在工作区不存在，禁用打开文件。
         openFileDisabled: f.status === 'D',
     }), { x: e.clientX, y: e.clientY })

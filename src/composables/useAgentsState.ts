@@ -1,4 +1,5 @@
-import { reactive } from 'vue'
+import { reactive, watch } from 'vue'
+import { useUiSettingsStore } from '../stores/setting'
 
 import { apiGet, apiPost, apiPatch, apiDelete, apiUpload, apiPatchMultipart } from './api-client'
 
@@ -42,6 +43,12 @@ export interface StartupSettings {
     interruptedForegroundTasks?: "settle" | "resume";
 }
 
+export interface AdditionalDirectory {
+    id: string
+    name: string
+    path: string
+}
+
 export interface AgentInfo {
     id: string
     name?: string
@@ -49,6 +56,7 @@ export interface AgentInfo {
     agentDir?: string
     workspaceDir?: string
     workspaceDirRaw?: string | null
+    additionalDirectories?: AdditionalDirectory[]
     avatar?: string
     defaultProvider?: string
     defaultModel?: string
@@ -137,36 +145,56 @@ const loadAgents = async () => {
     state.agentsList = agents || []
 }
 
+// Config mutations capture the transport when dispatched. If the active
+// gateway changes while waiting, the response still belongs to its original
+// server and must not replace the newly selected server's agent cache.
+function trackMutationGateway() {
+    const settings = useUiSettingsStore()
+    let current = true
+    const stop = watch(
+        [() => settings.activeGatewayId, () => settings.apiBaseUrl, () => settings.token],
+        () => { current = false },
+        { flush: 'sync' },
+    )
+    return { isCurrent: () => current, stop }
+}
+
 const createAgent = async (params: FormData | any) => {
-    let res
-    if (params instanceof FormData) {
-        res = await apiUpload<AgentInfo>('/api/agents', params)
-    } else {
-        res = await apiPost<AgentInfo>('/api/agents', params)
-    }
-    if (res) {
-        state.agentsList.push(res)
-    }
-    return res
+    const gateway = trackMutationGateway()
+    try {
+        let res
+        if (params instanceof FormData) {
+            res = await apiUpload<AgentInfo>('/api/agents', params)
+        } else {
+            res = await apiPost<AgentInfo>('/api/agents', params)
+        }
+        if (res && gateway.isCurrent()) {
+            state.agentsList.push(res)
+        }
+        return res
+    } finally { gateway.stop() }
 }
 
 const updateAgent = async (params: UpdateAgentInput) => {
-    let res
-    if (params instanceof FormData) {
-        const agentId = params.get('id') as string
-        if (!agentId) throw new Error("Agent ID is required")
-        res = await apiPatchMultipart<AgentInfo>(`/api/agents/${agentId}`, params)
-    } else {
-        const { agentId, ...body } = params
-        res = await apiPatch<AgentInfo>(`/api/agents/${agentId}`, body)
-    }
-    if (res) {
-        const index = state.agentsList.findIndex(a => a.id === res.id)
-        if (index !== -1) {
-            state.agentsList[index] = res
+    const gateway = trackMutationGateway()
+    try {
+        let res
+        if (params instanceof FormData) {
+            const agentId = params.get('id') as string
+            if (!agentId) throw new Error("Agent ID is required")
+            res = await apiPatchMultipart<AgentInfo>(`/api/agents/${agentId}`, params)
+        } else {
+            const { agentId, ...body } = params
+            res = await apiPatch<AgentInfo>(`/api/agents/${agentId}`, body)
         }
-    }
-    return res
+        if (res && gateway.isCurrent()) {
+            const index = state.agentsList.findIndex(a => a.id === res.id)
+            if (index !== -1) {
+                state.agentsList[index] = res
+            }
+        }
+        return res
+    } finally { gateway.stop() }
 }
 
 const deleteAgent = async (params: { agentId: string }, onRemoved?: () => void) => {

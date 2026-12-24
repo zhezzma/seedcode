@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { sameRepo, type WorkspaceRepoRef } from "../../../utils/workspace-repo.ts"
 /**
  * Git Tab 顶部 Commit Bar（VSCode Source Control 风格）：
  * - 消息 textarea 在上，主按钮（提交 / 同步）与快捷同步按钮在下方一行。
@@ -13,7 +14,7 @@ import { useToast } from '../../../composables/useToast'
 
 const props = defineProps<{
     agentId: string
-    selectedRepo: string
+    selectedRepo: WorkspaceRepoRef
 }>()
 
 const git = useWorkspaceGit()
@@ -24,10 +25,10 @@ const commitMessage = computed({
     get: () => git.getCommitMessage(props.selectedRepo),
     set: (v: string) => { git.setCommitMessage(props.selectedRepo, v) },
 })
-const stagedCount = computed(() => git.status.value?.staged.length ?? 0)
-const aheadCount = computed(() => git.status.value?.ahead ?? 0)
+const stagedCount = computed(() => sameRepo(git.statusRepo,props.selectedRepo) ? git.status.value?.staged.length ?? 0 : 0)
+const aheadCount = computed(() => sameRepo(git.statusRepo,props.selectedRepo) ? git.status.value?.ahead ?? 0 : 0)
 const canCommit = computed(() => {
-    if (git.mutating.value) return false
+    if (git.mutating.value || !git.canMutate.value) return false
     if (!props.selectedRepo) return false
     if (commitMessage.value.trim().length === 0) return false
     return stagedCount.value > 0
@@ -42,7 +43,7 @@ const primaryMode = computed<'commit' | 'sync' | 'disabled'>(() => {
 
 /** 主按钮是否可点：commit 模式需 message 非空；sync 模式只需非 mutating。 */
 const canPrimary = computed(() => {
-    if (git.mutating.value) return false
+    if (git.mutating.value || !git.canMutate.value) return false
     if (!props.selectedRepo) return false
     if (primaryMode.value === 'disabled') return false
     if (primaryMode.value === 'commit' && commitMessage.value.trim().length === 0) return false
@@ -60,7 +61,7 @@ async function onCommit() {
         const r = await git.commit(props.agentId, repo, msg)
         // agent 中途切换时 store 返回 stale：提交确实发生在旧 agent，
         // 但在新 agent 的界面里弹「已提交」会误导归属，跳过。
-        if (!r.stale) toast.success(t('workspace.git.committed', { sha: r.head?.slice(0, 7) ?? '' }))
+        if (!r.stale && sameRepo(props.selectedRepo,repo)) toast.success(t('workspace.git.committed', { sha: r.head?.slice(0, 7) ?? '' }))
         await nextTick()
         textareaRef.value?.focus()
     } catch (e: any) {
@@ -80,11 +81,11 @@ const syncing = ref(false)
 
 async function onSync() {
     const repo = props.selectedRepo
-    if (!repo || git.mutating.value) return
+    if (!repo || git.mutating.value || !git.canMutate.value) return
     syncing.value = true
     try {
         const r = await git.sync(props.agentId, repo)
-        if (!r.stale) toast.success(r.pushed ? t('workspace.git.syncedPushed') : t('workspace.git.synced'))
+        if (!r.stale && sameRepo(props.selectedRepo,repo)) toast.success(r.pushed ? t('workspace.git.syncedPushed') : t('workspace.git.synced'))
     } catch (e: any) {
         toast.error(`${t('workspace.git.sync')}: ${e?.message || e}`)
     } finally {
@@ -107,7 +108,7 @@ async function onPrimary() {
         <textarea ref="textareaRef" v-model="commitMessage" rows="2"
             class="textarea textarea-bordered textarea-xs w-full min-h-[2.5rem] resize-y leading-snug font-mono"
             :aria-label="$t('workspace.git.messagePlaceholder')"
-            :placeholder="$t('workspace.git.messagePlaceholder')" :disabled="git.mutating.value"
+            :placeholder="$t('workspace.git.messagePlaceholder')" :disabled="git.mutating.value || !git.canMutate.value"
             @keydown="onCommitKeydown" @contextmenu.stop />
         <div class="flex gap-1 mt-1">
             <button type="button" class="btn btn-primary btn-sm flex-1 gap-1"

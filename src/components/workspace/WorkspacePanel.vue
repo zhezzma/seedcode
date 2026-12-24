@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAgentsState } from "../../composables/useAgentsState.ts"
 /**
  * Workspace Panel 外壳：
  * - 提供 tab 切换 (Agent / Files / Git)，子组件用 :key=agentId 跨 agent 强制 remount
@@ -97,14 +98,16 @@ watch(
 // setup 同步调用：在子组件（:key=agentId）创建之前完成，子组件 onMounted 看到的总是属于
 // 当前 agent 的 cache。这覆盖了“panel 关闭期间切 agent 后重开”场景（watch 未在场不会触发）。
 tree.ensureAgent(props.agentId)
-git.ensureAgent(props.agentId)
+const gitRoots=()=>{ const a=useAgentsState().agentsList.find(a=>a.id===props.agentId); return {main:a?.workspaceDir,gateway:[settingsStore.activeGatewayId,settingsStore.apiBaseUrl,settingsStore.token] as [string|undefined,string|undefined,string|undefined],extras:(a?.additionalDirectories??[]).map(d=>({id:d.id,name:d.name,path:d.path}))} }
+git.ensureAgent(props.agentId,gitRoots())
+watch(gitRoots, roots=>git.ensureAgent(props.agentId,roots), {flush:"sync"})
 agentFiles.ensureAgent(props.agentId)
 
 // agent 切换（panel 仍挂载）时走同一路径。flush:'pre' 让 ensureAgent 在子组件 :key 驱动的
 // remount 之前完成，避免新组件 onMounted 拉的数据被随后的 reset 清掉。
 watch(() => props.agentId, (id) => {
     tree.ensureAgent(id)
-    git.ensureAgent(id)
+    git.ensureAgent(id,gitRoots())
     agentFiles.ensureAgent(id)
 }, { flush: 'pre' })
 

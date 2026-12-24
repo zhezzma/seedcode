@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { useAgentsState } from "../../composables/useAgentsState.ts"
+import { useUiSettingsStore } from "../../stores/setting.ts"
+import { repoRef, repoPath, repoDirectoryId, repoKey, sameRepo, type WorkspaceRepoRef } from "../../utils/workspace-repo.ts"
 /**
  * Git Tab 容器（VSCode Source Control 风格）：
  * - 顶部：RepoSelector + Commit Bar（textarea 一行 + 提交按钮另起一行）
@@ -36,9 +39,10 @@ const viewer = useWorkspaceViewer()
 const { confirm } = useConfirm()
 const { t, locale } = useI18n()
 
+const settings=useUiSettingsStore()
 const selectedRepo = computed(() => panel.getRepoForAgent(props.agentId))
 
-async function loadAll(repo: string, opts?: { refresh?: boolean }) {
+async function loadAll(repo: WorkspaceRepoRef, opts?: { refresh?: boolean }) {
     const refresh = opts?.refresh ?? true
     await Promise.all([
         // 带 refresh=1 同步真实远程 behind/ahead（主人拍板：tab 打开/切仓即自动 fetch）；
@@ -78,7 +82,7 @@ onMounted(async () => {
     if (unmounted || git.currentAgentId !== props.agentId) return
     let repo = selectedRepo.value
     if (!repo) {
-        repo = git.repos.value[0]?.path ?? null
+        repo = git.repos.value[0] ? repoRef(git.repos.value[0]) : null
         if (repo) panel.setRepoForAgent(props.agentId, repo)
     }
     // 显式选过的仓库即使不在 /repos 列表里也保留：后端只扫顶层 + .worktrees，
@@ -86,10 +90,10 @@ onMounted(async () => {
     // 静默回退 repos[0]，嵌套仓库永远选不中。真正失效的选择（目录被删）由
     // loadStatus 返回 errorCode='not_a_git_repo' 暴露，下方的 statusError watcher 自动恢复。
     if (!repo) return
-    const inRepoList = git.repos.value.some(r => r.path === repo)
-    const alreadyFetched = reposJustRefreshed && !git.reposError.value && inRepoList
-    const needStatus = !git.status.value || git.statusRepo !== repo
-    const needLog = git.commits.value.length === 0 || git.commitsRepo !== repo
+    const inRepoList = git.repos.value.some(r => sameRepo(repoRef(r),repo))
+    const alreadyFetched = reposJustRefreshed && !git.reposError.value && inRepoList && !git.hasAdditionalRoots.value
+    const needStatus = !git.status.value || !sameRepo(git.statusRepo,repo)
+    const needLog = git.commits.value.length === 0 || !sameRepo(git.commitsRepo,repo)
     if (needStatus || needLog) {
         // 仅在冷启动刚 await loadRepos({ refresh: true }) 成功且命中列表时跳过重复 fetch；
         // 缓存命中分支切到尚未拉过 status/log 的仓库时保留 refresh: true，保证首屏即拿最新远程状态。
@@ -98,7 +102,7 @@ onMounted(async () => {
         // 缓存命中且当前仓已有缓存可展示：将后台 loadAll 串在 reposRefreshPromise 之后，
         // 既消除同仓并发双 git fetch，又杜绝并发 loadStatus 读旧远程引用和反覆写新鲜 reposData。
         void reposRefreshPromise.then(() => {
-            if (unmounted || git.currentAgentId !== props.agentId || selectedRepo.value !== repo) return
+            if (unmounted || git.currentAgentId !== props.agentId || !sameRepo(selectedRepo.value,repo)) return
             void loadAll(repo, git.reposError.value ? undefined : { refresh: false })
         })
     } else {
@@ -110,7 +114,23 @@ onMounted(async () => {
 // 注意：viewer.close() 不再触发 status 重拉。真正会改动磁盘的入口
 //   （WorkspaceFileView.save / stage / unstage / discard / commit）自己重拉。
 
-function onPickRepo(repo: string) {
+watch(() => {
+    const agent=useAgentsState().agentsList.find(a=>a.id===props.agentId)
+    return {gateway:[settings.activeGatewayId,settings.apiBaseUrl,settings.token],main:agent?.workspaceDir,extras:agent?.additionalDirectories?.map(d=>({id:d.id,path:d.path}))??[]}
+}, async (next,prev)=>{
+    if(JSON.stringify(next)===JSON.stringify(prev))return
+    const selected=selectedRepo.value
+    const id=selected ? repoDirectoryId(selected) : undefined
+    if(JSON.stringify(next.gateway)!==JSON.stringify(prev.gateway) || (id ? prev.extras.find(d=>d.id===id)?.path!==next.extras.find(d=>d.id===id)?.path : prev.main!==next.main))
+        panel.clearRepoForAgent(props.agentId)
+    git.ensureAgent(props.agentId)
+    await git.loadRepos(props.agentId)
+    if(unmounted || git.currentAgentId!==props.agentId)return
+    const repo=selectedRepo.value ?? (git.repos.value[0] ? repoRef(git.repos.value[0]) : null)
+    if(repo){ panel.setRepoForAgent(props.agentId,repo); await loadAll(repo) }
+},{flush:'post'})
+
+function onPickRepo(repo: WorkspaceRepoRef) {
     panel.setRepoForAgent(props.agentId, repo)
     loadAll(repo)
 }
@@ -127,11 +147,12 @@ const failedRepos = new Set<string>()
 watch(() => git.statusError.value, async (err) => {
     if (!err || git.statusErrorCode.value !== 'not_a_git_repo') return
     const repo = git.statusRepo
-    if (!repo || repo !== selectedRepo.value) return
-    failedRepos.add(repo)
+    if (!repo || !sameRepo(repo,selectedRepo.value)) return
+    failedRepos.add(repoKey(repo))
     panel.clearRepoForAgent(props.agentId)
     git.clearStatusView()
-    const fallback = git.repos.value.find(r => r.path !== repo && !failedRepos.has(r.path))?.path ?? null
+    const fallbackRow = git.repos.value.find(r => !sameRepo(repoRef(r),repo) && !failedRepos.has(repoKey(repoRef(r))))
+    const fallback = fallbackRow ? repoRef(fallbackRow) : null
     if (!fallback) return
     panel.setRepoForAgent(props.agentId, fallback)
     await loadAll(fallback)
@@ -162,21 +183,23 @@ async function confirmIfDirty(): Promise<boolean> {
 }
 
 async function openDiff(group: GitGroup, change: FileChange) {
-    if (!await confirmIfDirty()) return
     const repo = selectedRepo.value
     if (!repo) return
+    const current=git.captureRepo(props.agentId,repo)
+    if (!await confirmIfDirty() || !sameRepo(selectedRepo.value,repo) || !current()) return
     // deleted：openDiff 内二进制→预览分流用（删除态文件不在盘上须维持 diff）
-    viewer.openDiff({ repo, mode: group, file: change.path, deleted: change.status === 'D' })
+    viewer.openDiff({ repo: repoPath(repo), directoryId:repoDirectoryId(repo), mode: group, file: change.path, deleted: change.status === 'D' })
 }
 
 /** 在 unstaged 与 untracked 合并后，单文件 diff 需要看 file.status 决定 mode：
  *  '?' → untracked（服务端走 git diff --no-index）；其余 → unstaged（git diff）。 */
 async function openUnstagedDiff(change: FileChange) {
-    if (!await confirmIfDirty()) return
     const repo = selectedRepo.value
     if (!repo) return
+    const current=git.captureRepo(props.agentId,repo)
+    if (!await confirmIfDirty() || !sameRepo(selectedRepo.value,repo) || !current()) return
     const mode = change.status === '?' ? 'untracked' : 'unstaged'
-    viewer.openDiff({ repo, mode, file: change.path, deleted: change.status === 'D' })
+    viewer.openDiff({ repo: repoPath(repo), directoryId:repoDirectoryId(repo), mode, file: change.path, deleted: change.status === 'D' })
 }
 
 /** 在 viewer 里打开"工作区当前文件"（VSCode 风格 Open File）。
@@ -184,27 +207,30 @@ async function openUnstagedDiff(change: FileChange) {
  *  由 repoJoin 直接用 entry.path，避免 "./" 前缀）。
  *  staged 模式 + deleted 状态：文件可能不在 worktree，调用方靠 disabledFor 屏蔽。 */
 async function openFile(change: FileChange) {
-    if (!await confirmIfDirty()) return
     const repo = selectedRepo.value
     if (!repo) return
+    const current=git.captureRepo(props.agentId,repo)
+    if (!await confirmIfDirty() || !sameRepo(selectedRepo.value,repo) || !current()) return
     const wsRelPath = repoJoin(repo, change.path)
-    viewer.openFile(wsRelPath)
+    viewer.openFile(wsRelPath,false,repoDirectoryId(repo))
 }
 
 async function openCommitDiff(args: { ref: string; file: string; deleted?: boolean }) {
-    if (!await confirmIfDirty()) return
     const repo = selectedRepo.value
     if (!repo) return
+    const current=git.captureRepo(props.agentId,repo)
+    if (!await confirmIfDirty() || !sameRepo(selectedRepo.value,repo) || !current()) return
     // deleted 由 HistoryList 按提交文件状态字母传入（该提交里被删除的文件不在盘上）
-    viewer.openDiff({ repo, mode: 'commit', ref: args.ref, file: args.file, deleted: args.deleted })
+    viewer.openDiff({ repo: repoPath(repo), directoryId:repoDirectoryId(repo), mode: 'commit', ref: args.ref, file: args.file, deleted: args.deleted })
 }
 
 /** commit 文件行右键"打开文件"：打开工作区当前版本（workspace 相对路径 repo/file）。 */
 async function openCommitFile(file: string) {
-    if (!await confirmIfDirty()) return
     const repo = selectedRepo.value
     if (!repo) return
-    viewer.openFile(repoJoin(repo, file))
+    const current=git.captureRepo(props.agentId,repo)
+    if (!await confirmIfDirty() || !sameRepo(selectedRepo.value,repo) || !current()) return
+    viewer.openFile(repoJoin(repo, file),false,repoDirectoryId(repo))
 }
 
 const commitsCount = computed(() => git.commits.value.length || null)
@@ -228,33 +254,36 @@ const {
 function callbacksFor(group: GitGroup, change: FileChange) {
     // 调用方（buildItemsFor / buildInlineFor）已在 repo 为空时返回 []；?? '' 仅兜底类型
     const repo = selectedRepo.value ?? ''
+    const current=git.captureRepo(props.agentId,repo)
+    const valid=()=>current()&&sameRepo(selectedRepo.value,repo)
     return {
         file: change,
         group,
         // unstaged 组：diff 按 status 选 mode；staged 组依然走 staged mode。
-        onOpenDiff: () => group === 'unstaged' ? openUnstagedDiff(change) : openDiff(group, change),
-        onOpenFile: () => openFile(change),
+        onOpenDiff: () => { if(valid()) return group === 'unstaged' ? openUnstagedDiff(change) : openDiff(group, change) },
+        onOpenFile: () => { if(valid())return openFile(change) },
         // 绝对路径 = workspaceRoot + repoJoin(repo, change.path)；root 未就绪时退回相对路径。
-        absolutePath: buildAbsolutePath(git.workspaceRoot.value, repoJoin(repo, change.path)),
+        absolutePath: buildAbsolutePath(git.workspaceRootFor(repo), repoJoin(repo, change.path)),
         // git 服务端会区分 tracked / untracked，这里一起传就行。
-        onStage: group === 'unstaged' && repo
-            ? () => git.stage(props.agentId, repo, [change.path])
+        onStage: group === 'unstaged' && repo && git.canMutate.value
+            ? async () => { if(valid()) await git.stage(props.agentId,repo,[change.path]) }
             : undefined,
-        onUnstage: group === 'staged' && repo
-            ? () => git.unstage(props.agentId, repo, [change.path])
+        onUnstage: group === 'staged' && repo && git.canMutate.value
+            ? async () => { if(valid()) await git.unstage(props.agentId,repo,[change.path]) }
             : undefined,
-        onDiscard: group === 'unstaged' && repo
+        onDiscard: group === 'unstaged' && repo && git.canMutate.value
             ? async () => {
+                if(!valid())return
                 const stagedAdds = stagedAddsSnapshot()
                 const r = await git.discard(props.agentId, repo, [change.path])
                 // epoch 失配（切 agent / 改绑 workspace）：树与 viewer 已指向新世界，
                 // 旧 workspace 的路径表不能拿来失效目录 / 关 viewer。
-                if (r.stale) return
-                await afterDiscard([change], repo, stagedAdds)
+                if (r.stale || !valid()) return
+                await afterDiscard([change], repo, stagedAdds,valid)
             }
             : undefined,
         // 右键菜单「刷新」：与空白左键刷新同语义（status+log，带 refresh=1）
-        onRefresh: repo ? () => { void loadAll(repo) } : undefined,
+        onRefresh: repo ? () => { if(valid()) void loadAll(repo) } : undefined,
     }
 }
 
@@ -308,8 +337,9 @@ const onToggleUnstagedGroup = (o: boolean) => panel.setStatusGroup('unstaged', o
             </div>
             <div v-else-if="git.statusError.value" class="px-3 py-2 text-xs text-error">
                 {{ git.statusError.value }}
+                <button v-if="git.statusErrorCode.value === 'repo_identity_changed' && selectedRepo" type="button" class="btn btn-xs btn-ghost ml-2" @click="loadAll(selectedRepo)">{{ $t('common.refresh') }}</button>
             </div>
-            <template v-else-if="git.status.value">
+            <template v-else-if="git.status.value && sameRepo(git.statusRepo,selectedRepo)">
                 <!-- Staged 在最上面（VSCode 顺序：暂存区 → 工作区改动 → 未跟踪）。
                      unstage all。受控展开状态 跳出到 panel.statusGroups。 -->
                 <StatusGroup :title="$t('workspace.staged')" :changes="git.status.value.staged"
@@ -320,7 +350,7 @@ const onToggleUnstagedGroup = (o: boolean) => panel.setStatusGroup('unstaged', o
                     @toggle="onToggleStagedGroup">
                     <template #actions>
                         <button type="button" class="btn btn-ghost btn-xs btn-square"
-                            :disabled="git.mutating.value" :aria-label="$t('workspace.git.unstageAll')"
+                            :disabled="git.mutating.value || !git.canMutate.value" :aria-label="$t('workspace.git.unstageAll')"
                             :title="$t('workspace.git.unstageAll')" @click="onUnstageAll">
                             <MinusIcon class="h-3.5 w-3.5" />
                         </button>

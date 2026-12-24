@@ -16,10 +16,10 @@ import { isLocalGateway } from "../../utils/gateway-url";
 import { errorToI18nKey } from "../../utils/workspace-binding";
 import { useWorkspaceBinding, type WorkspaceResolvePayload } from "../../composables/useWorkspaceBinding";
 
-const props = defineProps<{ modelValue: string; agentId?: string }>();
+const props = defineProps<{ modelValue: string; agentId?: string; label?: string; inputId?: string; additional?: boolean; disabled?: boolean }>();
 const emit = defineEmits<{
     (e: "update:modelValue", v: string): void;
-    (e: "validated", payload: { basename: string; result: WorkspaceResolvePayload | null }): void;
+    (e: "validated", payload: { basename: string; result: WorkspaceResolvePayload | null; path: string }): void;
 }>();
 
 const { t } = useI18n();
@@ -38,8 +38,8 @@ const onBrowse = async () => {
 };
 
 watch(() => props.modelValue, (v) => binding.setPath(v), { immediate: true });
-watch(() => [binding.basename.value, binding.result.value] as const, ([basename, result]) => {
-    emit("validated", { basename, result });
+watch(() => [binding.basename.value, binding.result.value, binding.error.value] as const, ([basename, result]) => {
+    emit("validated", { basename, result, path: binding.path.value });
 });
 
 const onInput = (e: Event) => emit("update:modelValue", (e.target as HTMLInputElement).value);
@@ -47,12 +47,12 @@ const onInput = (e: Event) => emit("update:modelValue", (e.target as HTMLInputEl
 
 <template>
     <div class="flex flex-col gap-1.5">
-        <label class="text-xs font-medium text-base-content/70">{{ t('workspaceBinding.fieldLabel') }}</label>
+        <label :for="inputId" class="text-xs font-medium text-base-content/70">{{ label ?? t('workspaceBinding.fieldLabel') }}</label>
         <div class="flex items-center gap-2 input input-bordered input-sm w-full font-mono">
             <FolderIcon class="w-4 h-4 shrink-0 opacity-50" />
-            <input type="text" class="grow bg-transparent outline-none" :value="modelValue"
+            <input :id="inputId" type="text" class="grow min-w-0 bg-transparent outline-none" :value="modelValue" :disabled="disabled"
                 :placeholder="t('workspaceBinding.placeholder')" @input="onInput" />
-            <button v-if="canBrowse" class="btn btn-ghost btn-xs shrink-0" @click="onBrowse">
+            <button v-if="canBrowse" type="button" class="btn btn-ghost btn-xs shrink-0 select-none" :disabled="disabled" @click="onBrowse">
                 {{ t('workspaceBinding.browse') }}
             </button>
             <span v-if="binding.checking.value" class="loading loading-spinner loading-xs"></span>
@@ -67,15 +67,15 @@ const onInput = (e: Event) => emit("update:modelValue", (e.target as HTMLInputEl
             <span class="flex items-center gap-1.5 text-success">
                 <CheckCircleIcon class="w-4 h-4 shrink-0" />
                 <span>{{ binding.result.value.resolved.isGit ? t('workspaceBinding.okGit') : t('workspaceBinding.okPlain') }}</span>
-                <span v-if="binding.result.value.seedcode.hasSkills
-                    || binding.result.value.seedcode.hasPrompts || binding.result.value.seedcode.hasTools"
+                <span v-if="!additional && (binding.result.value.seedcode.hasSkills
+                    || binding.result.value.seedcode.hasPrompts || binding.result.value.seedcode.hasTools)"
                     class="badge badge-ghost badge-xs font-mono">.seedcode</span>
             </span>
-            <template v-if="binding.boundAgents.value.length === 1">
+            <template v-if="!additional && binding.boundAgents.value.length === 1">
                 <span class="opacity-40">·</span>
                 <span class="text-info min-w-0 truncate">{{ t('workspaceBinding.boundSingle', { name: binding.boundAgents.value[0].name }) }}</span>
             </template>
-            <template v-else-if="binding.boundAgents.value.length > 1">
+            <template v-else-if="!additional && binding.boundAgents.value.length > 1">
                 <span class="opacity-40">·</span>
                 <span class="text-info min-w-0 truncate">{{ t('workspaceBinding.boundMultiple') }}
                     <span class="font-medium">{{ binding.boundAgents.value.map(a => a.name).join('、') }}</span></span>

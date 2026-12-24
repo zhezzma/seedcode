@@ -28,6 +28,9 @@ import {
     filterMentionEntries,
 } from '../utils/path-mention.ts'
 import { fetchTree, fetchAbsoluteTree, type TreeEntry } from './workspace-api.ts'
+import { useAgentsState } from './useAgentsState'
+import { matchAdditionalDirectory } from '../utils/markdown-file-path.ts'
+import { toSlash } from '../utils/tool-file-paths.ts'
 import { getMicrophoneErrorMessage } from '../utils/microphone-errors'
 
 export interface CommandItem {
@@ -92,6 +95,7 @@ let pathMentionEnd = -1     // token 尾（替换区间终点，即解析时光�
 let pathMentionAgentId: string | null = null
 let pathMentionSeq = 0      // 过期守卫：新输入/关闭后自增，在飞响应作废
 let pathMentionTimer: number | null = null
+let pathMentionGuard: (()=>boolean) | null = null
 
 // ——— 扩展触发补全引擎（TriggerCompletionEngine：消费扩展注册的 TriggerCompletionProvider，如 @ 提及） ———
 const triggerCompletionVisible = ref(false)
@@ -124,6 +128,7 @@ function parseTriggerToken(text: string, caret: number, trigger: string): { star
 /** 关闭文件补全面板并作废在飞请求（不戏 mentionAgentId——立刻重开会用新值覆盖） */
 const closePathMention = () => {
     pathMentionSeq++
+    pathMentionGuard = null
     if (pathMentionTimer !== null) {
         clearTimeout(pathMentionTimer)
         pathMentionTimer = null
@@ -161,6 +166,8 @@ const updatePathMention = (caret: number, agentId: string | null) => {
         // 而服务端校验与服务端同口径要求盘符后带分隔符，补回 '/'
         dirPath += '/'
     }
+    pathMentionVisible.value = false
+    pathMentionEntries.value = []
     pathMentionStart = token.start
     pathMentionEnd = token.end
     pathMentionAgentId = agentId
@@ -170,17 +177,37 @@ const updatePathMention = (caret: number, agentId: string | null) => {
     pathMentionTimer = window.setTimeout(() => {
         pathMentionTimer = null
         if (seq !== pathMentionSeq) return
-        const req: Promise<{ entries: TreeEntry[] }> = absolute
-            ? fetchAbsoluteTree(dirPath)
-            : fetchTree(agentId as string, dirPath)
+        const settings = useUiSettingsStore()
+        const gateway = () => JSON.stringify([settings.activeGatewayId, settings.apiBaseUrl, settings.token])
+        const roots = () => useAgentsState().agentsList.find(a => a.id === agentId)?.additionalDirectories ?? []
+        const scope = gateway()
+        const dirs = roots().map(d => ({id:d.id,path:d.path}))
+        const rootsKey = JSON.stringify(dirs)
+        const isCurrent = () => seq === pathMentionSeq && scope === gateway() && rootsKey === JSON.stringify(roots().map(d=>({id:d.id,path:d.path})))
+        const extraEntries = async (dir: typeof dirs[number], path: string) => {
+            const result = await fetchTree(agentId as string, path, dir.id)
+            return filterMentionEntries(result.entries, prefix).map(entry => ({
+                ...entry, path: toSlash(dir.path).replace(/\/+$/, '') + '/' + entry.path
+            }))
+        }
+        const match = absolute ? matchAdditionalDirectory(dirPath, dirs, true) : null
+        const req = absolute
+            ? match
+                ? extraEntries(dirs.find(d=>d.id===match.directoryId)!, match.path)
+                : fetchAbsoluteTree(dirPath).then(result=>filterMentionEntries(result.entries,prefix))
+            : Promise.allSettled([
+                fetchTree(agentId as string,dirPath).then(result=>filterMentionEntries(result.entries,prefix)),
+                ...dirs.map(dir=>extraEntries(dir,dirPath)),
+            ]).then(results=>results.flatMap(result=>result.status==='fulfilled'?result.value:[]))
         req.then(result => {
-            if (seq !== pathMentionSeq) return
-            const entries = filterMentionEntries(result.entries, prefix)
+            if (!isCurrent()) return
+            const entries = filterMentionEntries([...new Map(result.map(entry=>[entry.path,entry])).values()], prefix)
             if (entries.length === 0) {
                 closePathMention()
                 return
             }
             closeTriggerCompletion()
+            pathMentionGuard = isCurrent
             pathMentionEntries.value = entries
             pathMentionIndex.value = 0
             pathMentionVisible.value = true
@@ -222,6 +249,7 @@ const focusTextareaAtEnd = () => {
  *  文件补空格并收起。替换区间是解析时的光标段，光标后的木选文本保留。 */
 const confirmPathMention = (entry: TreeEntry) => {
     if (pathMentionStart < 0 || pathMentionEnd < 0) return
+    if (!pathMentionGuard?.()) { closePathMention(); return }
     const isDir = entry.type === 'dir'
     const insert = FILE_MENTION_TRIGGER + entry.path + (isDir ? '/' : ' ')
     const before = inputText.value.slice(0, pathMentionStart)

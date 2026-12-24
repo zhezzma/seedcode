@@ -4,6 +4,7 @@ export interface MarkdownFileSource {
     path: string
     scope: 'workspace' | 'agent' | 'absolute'
     agentId: string
+    directoryId?: string
     /** 会话工作目录是目录而不是 Markdown 文件。 */
     directory?: boolean
 }
@@ -11,6 +12,7 @@ export interface MarkdownFileSource {
 export interface MarkdownFileTarget {
     path: string
     scope: MarkdownFileSource['scope']
+    directoryId?: string
 }
 
 /** 保留 URL 的 fragment/query 语义，再解码文件名（包括中文、空格、%23）。 */
@@ -27,7 +29,7 @@ export function isMarkdownFileReference(href: string): boolean {
 }
 
 /** 归一化路径段，拒绝相对链接越出当前 scope；绝不自动提升为 absolute。 */
-export function resolveMarkdownFilePath(href: string, source: MarkdownFileSource): MarkdownFileTarget | null {
+export function resolveMarkdownFilePath(href: string, source: MarkdownFileSource, directories: readonly {id:string;path:string}[] = []): MarkdownFileTarget | null {
     if (!isMarkdownFileReference(href)) return null
     const raw = diskReference(href)
     if (raw.includes('\0')) return null
@@ -56,7 +58,12 @@ export function resolveMarkdownFilePath(href: string, source: MarkdownFileSource
         }
     }
     if (!parts.length) return null
-    return { path: root + parts.join('/'), scope }
+    const path=root + parts.join('/')
+    if(explicitAbsolute){
+        const extra=matchAdditionalDirectory(path,directories)
+        if(extra)return {path:extra.path,scope:'workspace',directoryId:extra.directoryId}
+    }
+    return { path, scope, ...(!explicitAbsolute&&scope==='workspace'&&source.directoryId ? {directoryId:source.directoryId} : {}) }
 }
 
 /** 会话 cwd 优先；位于 agent 工作区内时仍走受范围约束的 workspace API。 */
@@ -75,4 +82,33 @@ export function sessionMarkdownSource(agentId: string, cwd?: string, workspaceDi
         }
     }
     return { path: cwd, scope: 'absolute', agentId, directory: true }
+}
+
+/** Resolve explicit absolute references from the most specific configured root.
+ * Never guess a basename or accept parent traversal in an unnormalized path. */
+export function matchAdditionalDirectory(absolute:string,directories:readonly {id:string;path:string}[],allowRoot=false):{path:string;directoryId:string}|null{
+    // Removing trailing separators must not turn a volume root into a
+    // relative or empty path (C:/ -> C:, / -> '').
+    const normalized = (path:string) => {
+        const trimmed=toSlash(path).replace(/\/+$/,'')
+        return !trimmed ? '/' : /^[a-z]:$/i.test(trimmed) ? trimmed+'/' : trimmed
+    }
+    const slashPath=toSlash(absolute)
+    if(!isAbsolutePath(slashPath)||isAssetUrl(slashPath))return null
+    const candidate=normalized(absolute)
+    if(candidate.split('/').includes('..'))return null
+    let match:{path:string;directoryId:string;length:number}|undefined
+    for(const dir of directories){
+        if(!isAbsolutePath(dir.path))continue
+        const root=normalized(dir.path)
+        if(root==='/'&&candidate.startsWith('//'))continue
+        const windows=/^[a-z]:|^\/\//i.test(root)
+        const base=windows?root.toLowerCase():root, target=windows?candidate.toLowerCase():candidate
+        const prefix=root.endsWith('/')?root:root+'/'
+        const comparisonPrefix=windows?prefix.toLowerCase():prefix
+        const sameRoot=target===base
+        if(!(allowRoot&&sameRoot)&&(!target.startsWith(comparisonPrefix)||candidate.length<=prefix.length))continue
+        if(!match||root.length>match.length)match={path:sameRoot?'':candidate.slice(prefix.length),directoryId:dir.id,length:root.length}
+    }
+    return match?{path:match.path,directoryId:match.directoryId}:null
 }

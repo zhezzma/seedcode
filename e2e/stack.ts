@@ -12,7 +12,7 @@ import type { BrowserContext, Page } from '@playwright/test'
 const agentId = 'e2e-agent'
 const providerId = 'e2e-provider'
 const modelId = 'e2e-model'
-const extensions = ['project-runtime','familiar','deliverables','subagents','hooks','scheduler']
+const extensions = ['project-runtime','familiar','deliverables','subagents','hooks','scheduler','web-search','web-fetch']
 const delay = (ms:number) => new Promise<void>(r=>setTimeout(r,ms))
 const token = () => randomBytes(32).toString('base64url')
 const json = (res:ServerResponse, data:unknown, status=200) => {
@@ -29,6 +29,7 @@ function closeServer(server:ReturnType<typeof createServer>):Promise<void> {
 }
 async function modelProvider(){
     let requests=0
+    const contexts:string[]=[]
     const server=createServer(async(req:IncomingMessage,res:ServerResponse)=>{
         try {
             if(req.method==='GET'&&req.url==='/v1/models')return json(res,{object:'list',data:[{id:modelId,object:'model',created:0,owned_by:'e2e'}]})
@@ -39,6 +40,10 @@ async function modelProvider(){
             if(body.model!==modelId)return json(res,{error:'Unexpected E2E model'},400)
             requests++
             const messages:Array<{role?:string;content?:unknown;tool_calls?:unknown[]}>=Array.isArray(body.messages)?body.messages:[]
+            // Real provider payload for assertions; only synthetic isolated fixture data.
+            // Title generation can also stream, so preserve the isolated request contexts.
+            contexts.push(messages.filter(m=>m.role==='system'||m.role==='developer').map(m=>
+                typeof m.content==='string'?m.content:JSON.stringify(m.content??'')).join('\n'))
             const lastIndex=messages.findLastIndex(m=>m.role==='user')
             const last=messages[lastIndex]?.content
             const prompt=typeof last==='string'?last:Array.isArray(last)?last.filter(p=>p.type==='text').map(p=>p.text).join('\n'):''
@@ -64,7 +69,7 @@ async function modelProvider(){
         } catch { if(!res.headersSent)json(res,{error:'Invalid E2E model request'},400);else res.end() }
     })
     const port=await listen(server)
-    return {baseUrl:'http://127.0.0.1:'+port+'/v1',get count(){return requests},close:()=>closeServer(server)}
+    return {baseUrl:'http://127.0.0.1:'+port+'/v1',get count(){return requests},get contexts(){return contexts.slice()},close:()=>closeServer(server)}
 }
 
 function requiredDir(name:string,marker:string):string {
@@ -110,6 +115,7 @@ export interface E2EStack {
     workspaceDir:string
     agentId:string
     modelRequests:number
+    modelContexts:string[]
     request(path:string,method?:string,body?:unknown):Promise<Response>
     allowPreviewServer(server:ReturnType<typeof createServer>):void
     guardContext(context:BrowserContext):Promise<void>
@@ -248,7 +254,7 @@ export async function startStack():Promise<E2EStack>{
         await expectOk('/api/models/providers/'+providerId+'/models',{id:modelId,name:'E2E Model',reasoning:false,input:['text'],contextWindow:32768,maxTokens:4096,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}})
         await expectOk('/api/agents',{id:agentId,name:'E2E Agent',workspaceDir,defaultProvider:providerId,defaultModel:modelId,defaultThinkingLevel:'off'})
         return {
-            baseUrl,ownerToken,backupToken,dataDir,workspaceDir,agentId,request,guardContext,allowPreviewServer,get modelRequests(){return provider!.count},
+            baseUrl,ownerToken,backupToken,dataDir,workspaceDir,agentId,request,guardContext,allowPreviewServer,get modelRequests(){return provider!.count},get modelContexts(){return provider!.contexts},
             async open(page,path='/'){
                 if(!path.startsWith('/')||path.startsWith('//'))throw Error('E2E page path must be local')
                 await guardContext(page.context())

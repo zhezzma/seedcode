@@ -73,11 +73,11 @@ export interface ViewerMenuArgs {
 /** 下载文件（workspace/agent/absolute scope）：常驻 info toast 提示进行中（同 useFileActions.download）。
  *  absolute 分流在 downloadToFile 内部：/assets URL 直连公开端点，真实路径走 /api/files/download。
  *  大文件必须走流式分块（downloadToFile）：整块 blob 路径在 Android 会 OOM（见其注释）。 */
-async function downloadFlow(agentId: string, path: string, scope: 'workspace' | 'agent' | 'absolute', name: string) {
+async function downloadFlow(agentId: string, path: string, scope: 'workspace' | 'agent' | 'absolute', name: string, directoryId?: string) {
     const toast = useToast()
     const downloadingId = toast.info(tr('workspace.menu.downloading'), 0)
     try {
-        const savedPath = await downloadToFile(agentId, path, name, scope)
+        const savedPath = await downloadToFile(agentId, path, name, scope, directoryId)
         toast.remove(downloadingId)
         toast.success(`${tr('workspace.menu.downloaded')}: ${savedPath}`)
     } catch (e: any) {
@@ -145,7 +145,9 @@ export function buildViewerMenuItems(args: ViewerMenuArgs): ContextMenuItem[] {
     if (target.type === 'file' || target.type === 'agent-file' || target.type === 'absolute') {
         const scope: 'workspace' | 'agent' | 'absolute'
             = target.type === 'file' ? 'workspace' : target.type === 'agent-file' ? 'agent' : 'absolute'
-        const root = scope === 'workspace' ? agent?.workspaceDir : scope === 'agent' ? agent?.agentDir : null
+        const directoryId = target.type === 'file' ? target.directoryId : undefined
+        const root = scope === 'workspace' ? (directoryId ? agent?.additionalDirectories?.find(d=>d.id===directoryId)?.path : agent?.workspaceDir) : scope === 'agent' ? agent?.agentDir : null
+        if(directoryId && !root) return []
         // absolute 的 path 本身即绝对路径（或 /assets URL）；其余拼 root，
         // root 缺失退回相对路径（复制仍可用；本地打开不展示，同文件树 disabled:!root 语义）
         const absPath = scope === 'absolute' ? target.path : buildAbsolutePath(root ?? null, target.path)
@@ -184,7 +186,7 @@ export function buildViewerMenuItems(args: ViewerMenuArgs): ContextMenuItem[] {
                 label: tr('workspace.menu.download'),
                 icon: ArrowDownTrayIcon,
                 separator: true,
-                action: () => downloadFlow(agentId, target.path, scope, name),
+                action: () => downloadFlow(agentId, target.path, scope, name, directoryId),
             },
             ...(canLocalOpen ? localOpenItems(absPath) : []),
         ]
@@ -192,10 +194,12 @@ export function buildViewerMenuItems(args: ViewerMenuArgs): ContextMenuItem[] {
 
     // ── diff 模式：file 是 repo 相对路径；右侧是否工作区文件决定发送/本地打开门控 ──
     const wsPath = repoJoin(target.repo, target.file)
-    const absPath = buildAbsolutePath(agent?.workspaceDir ?? null, wsPath)
+    const diffRoot=target.directoryId ? agent?.additionalDirectories?.find(d=>d.id===target.directoryId)?.path : agent?.workspaceDir
+    if(target.directoryId&&!diffRoot)return []
+    const absPath = buildAbsolutePath(diffRoot ?? null, wsPath)
     // 仅 unstaged/untracked 的右侧是工作区文件；staged/commit 分别是 index/commit 内容
     const inWorktree = target.mode === 'unstaged' || target.mode === 'untracked'
-    const canLocalOpen = showLocalOpen && inWorktree && !!agent?.workspaceDir
+    const canLocalOpen = showLocalOpen && inWorktree && !!diffRoot
     return [
         {
             label: tr('workspace.menu.copyPath'),
@@ -248,7 +252,7 @@ export function resolveViewerSelectionPath(agentId: string, target: ViewerTarget
     if (!target || target.type === 'text') return null
     if (target.type === 'absolute') return target.path
     const agent = useAgentsState().agentsList.find(a => a.id === agentId)
-    const root = target.type === 'agent-file' ? agent?.agentDir : agent?.workspaceDir
+    const root = target.type === 'agent-file' ? agent?.agentDir : (target.type === 'file'||target.type==='diff') && target.directoryId ? agent?.additionalDirectories?.find(d=>d.id===target.directoryId)?.path : agent?.workspaceDir
     if (!root) return null
     return buildAbsolutePath(root, target.type === 'diff' ? repoJoin(target.repo, target.file) : target.path)
 }

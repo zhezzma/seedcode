@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "check": "npm run tcs && npm run test:e2e:types && npm test",
     "dev": "vite --host",
     "test": "node --experimental-strip-types --test \"tests/*.test.ts\"",
     "test:e2e:types": "tsc -p tsconfig.e2e.json",

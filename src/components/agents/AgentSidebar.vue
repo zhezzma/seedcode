@@ -24,7 +24,7 @@ const { t } = useI18n()
         <!-- Header -->
         <ViewHeader :title="$t('agent.title')" :is-main-page="true">
             <template #actions>
-                <button @click="emit('add')" class="btn btn-ghost btn-sm btn-circle">
+                <button @click="emit('add')" :aria-label="t('agent.addTitle')" class="btn btn-ghost btn-sm btn-circle">
                     <PlusIcon class="w-5 h-5" />
                 </button>
             </template>

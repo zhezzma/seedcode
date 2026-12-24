@@ -140,14 +140,21 @@ watch(tabs, (nextTabs) => {
 
 // Edit modal state
 const showEditModal = ref(false)
+const focusDirectories = ref(false)
 let editBaselineWorkspace: { workspaceDir?: string; workspaceDirRaw?: string | null } | null = null
 
 const openEditModal = () => {
+    focusDirectories.value = false
     editBaselineWorkspace = {
         workspaceDir: rawAgentData.value?.workspaceDir,
         workspaceDirRaw: rawAgentData.value?.workspaceDirRaw,
     }
     showEditModal.value = true
+}
+
+const openDirectoriesModal = () => {
+    openEditModal()
+    focusDirectories.value = true
 }
 
 const closeEditModal = () => {
@@ -203,7 +210,7 @@ const handleAgentSaved = () => {
                             <AgentAvatar :avatar="agent.avatar" :name="agent.name" size="lg"
                                 class="shadow-sm ring-4 ring-base-100" />
                             <!-- Edit Button -->
-                            <button @click="openEditModal"
+                            <button @click="openEditModal" :aria-label="t('agent.editTitle')"
                                 class="absolute -bottom-1 -right-1 btn btn-circle btn-xs btn-primary shadow-md group-hover:opacity-100 transition-opacity">
                                 <PencilIcon class="w-3 h-3" />
                             </button>
@@ -263,7 +270,7 @@ const handleAgentSaved = () => {
                         />
                         <keep-alive v-else>
                             <component :is="activeTabItem?.component" :agent="agent"
-                                :compact="compact" @deleted="$emit('deleted', agentId)" />
+                                :compact="compact" @deleted="$emit('deleted', agentId)" @edit-directories="openDirectoriesModal" />
                         </keep-alive>
                     </div>
                 </div>
@@ -280,7 +287,7 @@ const handleAgentSaved = () => {
         </div>
 
         <!-- Edit Agent Modal -->
-        <AgentFormModal v-if="showEditModal" :show="showEditModal" mode="edit" :agent-data="rawAgentData" @close="closeEditModal"
+        <AgentFormModal v-if="showEditModal" :show="showEditModal" mode="edit" :agent-data="rawAgentData" :focus-directories="focusDirectories" @close="closeEditModal"
             @saved="handleAgentSaved" />
     </div>
 </template>

@@ -40,6 +40,7 @@ import { useViewerSelection } from '../../composables/useViewerSelection'
 const props = defineProps<{
     agentId: string
     repo: string
+    directoryId?: string
     mode: DiffMode
     file: string
     refSha?: string
@@ -172,13 +173,14 @@ async function load() {
     const localProps = {
         agentId: props.agentId,
         repo: props.repo,
+        directoryId: props.directoryId,
         mode: props.mode,
         file: props.file,
         refSha: props.refSha,
     }
     try {
         const r = await fetchFileVersions(props.agentId, {
-            repo: props.repo,
+            repo: props.directoryId ? {directoryId:props.directoryId,path:props.repo} : props.repo,
             mode: props.mode,
             file: props.file,
             ref: props.refSha,
@@ -265,10 +267,10 @@ async function load() {
 }
 
 function isCurrent(snapshot: {
-    agentId: string; repo: string; mode: DiffMode; file: string; refSha?: string
+    agentId: string; repo: string; directoryId?: string; mode: DiffMode; file: string; refSha?: string
 }): boolean {
     return snapshot.agentId === props.agentId
-        && snapshot.repo === props.repo
+        && snapshot.repo === props.repo && snapshot.directoryId === props.directoryId
         && snapshot.mode === props.mode
         && snapshot.file === props.file
         && snapshot.refSha === props.refSha
@@ -286,6 +288,7 @@ function toggleSideBySide() {
  *  预览 after（新）侧：unstaged/untracked 是工作区文件（含未保存编辑，同 file 模式
  *  预览跟 dirty buffer 的语义）；staged/commit 是 index/commit 版本。 */
 const previewMode = ref(false)
+watch(viewer.invalidated, invalid => { if (invalid) previewMode.value = false })
 watch([previewMode, isDirty], selected.clear)
 /** modified 侧实时内容（onDidChangeContent 同步），预览渲染用。 */
 const content = ref('')
@@ -293,7 +296,7 @@ const content = ref('')
 const previewKind = computed(() => previewableExt(props.file))
 
 function togglePreview() {
-    if (previewKind.value === null) return
+    if (viewer.invalidated.value || previewKind.value === null) return
     const next = !previewMode.value
     if (next && !loading.value && modifiedModel) {
         content.value = modifiedModel.getValue()
@@ -321,7 +324,7 @@ watch(previewMode, async (on) => {
  *  快照防过期：save 网络往返期间可能切文件 / 切 agent，落地前必须校验 props 未变，
  *  否则旧内容会覆到新路径（静默数据损坏，同 WorkspaceFileView.save 的防护）。 */
 async function save(): Promise<boolean> {
-    if (!diffEditor || !editable.value || isSaving.value || loading.value) return false
+    if (viewer.invalidated.value || !diffEditor || !editable.value || isSaving.value || loading.value) return false
     if (!modifiedModel) return false
     const savedVersionId = modifiedModel.getAlternativeVersionId()
     if (savedVersionId === baselineVersionId) return true
@@ -334,16 +337,17 @@ async function save(): Promise<boolean> {
     const next = modifiedModel.getValue()
     const agentAtStart = props.agentId
     const wsPathAtStart = dirtyPath.value
+    const directoryAtStart = props.directoryId
     const seqAtStart = loadSeq
     const modelAtStart = modifiedModel
     isSaving.value = true
     try {
-        await saveFile(agentAtStart, wsPathAtStart, next, sourcePathAtStart)
+        await saveFile(agentAtStart, wsPathAtStart, next, sourcePathAtStart,directoryAtStart)
         if (
             !unmounted
             && seqAtStart === loadSeq
             && modifiedModel === modelAtStart
-            && agentAtStart === props.agentId
+            && agentAtStart === props.agentId && directoryAtStart === props.directoryId && !viewer.invalidated.value
             && wsPathAtStart === dirtyPath.value
             && requestedPathAtStart === props.sourcePath
         ) {
@@ -355,7 +359,7 @@ async function save(): Promise<boolean> {
         // 或其他文件，只要 store 仍归属本 agent 就应刷新 git；若已切 agent（ensureAgent
         // → reset 过），旧 agent 的刷新不得写进新 agent 的 store。
         if (git.currentAgentId === agentAtStart) {
-            notifyGitFileSaved({ git, agentId: agentAtStart, path: wsPathAtStart })
+            notifyGitFileSaved({ git, agentId: agentAtStart, path: wsPathAtStart, directoryId: directoryAtStart })
         }
         toast.success(t('workspace.fileSaved'))
         return true
@@ -393,7 +397,7 @@ onMounted(() => {
 })
 
 watch(
-    () => [props.agentId, props.repo, props.mode, props.file, props.refSha],
+    () => [props.agentId, props.repo, props.directoryId, props.mode, props.file, props.refSha],
     () => {
         // 同步重置 dirty/baseline：避免上一个文件的 dirty 在 fetch await 窗口内
         // 以新路径写进全局 dirty 槽（fetch 失败时不重置则永久残留）。重拉落地后
@@ -431,7 +435,7 @@ onBeforeUnmount(() => {
  *  以 git 输出为准）。失败抛错由调用方提示；后端有字节上限截断保护。 */
 async function getUnifiedDiff(): Promise<string> {
     const r = await fetchDiff(props.agentId, {
-        repo: props.repo,
+        repo: props.directoryId ? {directoryId:props.directoryId,path:props.repo} : props.repo,
         mode: props.mode,
         file: props.file,
         ref: props.refSha,
@@ -476,7 +480,7 @@ defineExpose({
                 :kind="previewKind"
                 :content="content"
                 :title="file"
-                :file-source="{ path: repo === '.' ? file : repo + '/' + file, scope: 'workspace', agentId }" />
+                :file-source="{ path: repo === '.' ? file : repo + '/' + file, scope: 'workspace', agentId, directoryId }" />
 
             <!-- 预览时用 hidden（display:none）+ 退出时显式 layout 补偿（见 previewMode watch）：
                  monaco 内部大量元素显式设置 visibility:visible，会击穿父容器的 visibility:hidden

@@ -1,6 +1,7 @@
 import { fetchRepos, fetchStatus, fetchTree, type DiffMode } from './workspace-api.ts'
 import { useConfirm } from './useConfirm.ts'
 import { i18n } from '../i18n/index.ts'
+import { matchAdditionalDirectory } from '../utils/markdown-file-path.ts'
 import {
     findRepoFor,
     isAbsolutePath,
@@ -16,8 +17,8 @@ export interface WorkspacePathViewer {
     current?: { readonly value: unknown }
     dirty?: { readonly value: { path: string } | null }
     openAbsolute(path: string): void
-    openFile(path: string): void
-    openDiff(opts: { repo: string; mode: DiffMode; file: string; deleted?: boolean }): void
+    openFile(path: string, preview?: boolean, directoryId?: string): void
+    openDiff(opts: { repo: string; directoryId?: string; mode: DiffMode; file: string; deleted?: boolean }): void
 }
 
 // 模块级缓存：跨工具卡与扩展调用共享并做并发去重
@@ -91,6 +92,7 @@ export async function openWorkspacePathWithDiff(
     getActiveAgentId: () => string,
     viewer: WorkspacePathViewer,
     isCurrent: () => boolean = () => true,
+    getDirectories: (agentId:string) => readonly {id:string;path:string}[] = () => [],
 ): Promise<boolean> {
     const targetAtStart = viewer.current?.value
     const stillCurrent = () => isCurrent() && viewer.current?.value === targetAtStart
@@ -123,6 +125,34 @@ export async function openWorkspacePathWithDiff(
         return true
     }
 
+    if(isAbs){
+        const extras=getDirectories(agentId)
+        const match=matchAdditionalDirectory(normalized,extras)
+        if(match){
+            const currentRoot = () => {
+                const current=matchAdditionalDirectory(normalized,getDirectories(agentId))
+                return current?.directoryId===match.directoryId && current.path===match.path
+            }
+            try {
+                const {repos}=await fetchRepos(agentId,{directoryId:match.directoryId})
+                if(!currentRoot())return false
+                const repo=findRepoFor(match.path,repos)
+                if(repo){
+                    const file=toRepoRelative(repo,match.path)
+                    const status=await fetchStatus(agentId,{directoryId:match.directoryId,path:repo})
+                    const mode=pickDiffMode(status,file)
+                    if(mode){
+                        if(!await canCommit()||!currentRoot())return false
+                        viewer.openDiff({repo,directoryId:match.directoryId,mode,file,deleted:mode!=='untracked'&&status[mode].some(c=>c.path===file&&c.status==='D')})
+                        return true
+                    }
+                }
+            }catch{/* Keep the authorized directory file scope, never fall back to absolute. */}
+            if(!await canCommit()||!currentRoot())return false
+            viewer.openFile(match.path,false,match.directoryId)
+            return true
+        }
+    }
     try {
         const [root, repos] = await Promise.all([ensureWorkspaceRoot(agentId), ensureRepos(agentId)])
         if (!stillCurrent() || seq !== openSeq || getActiveAgentId() !== agentId) return false

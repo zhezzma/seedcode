@@ -44,6 +44,8 @@ export type FileScope = 'workspace' | 'agent'
 
 interface BuildArgs {
     agentId: string
+    directoryId?: string
+    isCurrent?: () => boolean
     entry: TreeEntry
     scope: FileScope
     /**
@@ -137,6 +139,8 @@ function joinChild(parent: string, child: string): string {
 
 export interface RootMutationArgs {
     agentId: string
+    directoryId?: string
+    isCurrent?: () => boolean
     scope: FileScope
     /** 该能为""（根）或任意已存在目录的相对路径。 */
     parentPath: string
@@ -147,10 +151,10 @@ export interface RootMutationArgs {
  * 在 parentPath 下 prompt 创建新文件。菜单 entry-context 与根目录 toolbar 共用这个入口。
  */
 export async function runNewFileFlow(args: RootMutationArgs): Promise<void> {
-    const { agentId, scope, parentPath, onMutated } = args
+    const { agentId, scope, parentPath, onMutated, directoryId, isCurrent = () => true } = args
     const toast = useToast()
     const raw = window.prompt(tr('workspace.menu.newFilePrompt'))
-    if (raw === null) return
+    if (raw === null || !isCurrent()) return
     const name = validateChildName(raw)
     if (!name) {
         toast.error(tr('workspace.menu.invalidName'))
@@ -159,7 +163,8 @@ export async function runNewFileFlow(args: RootMutationArgs): Promise<void> {
     const childPath = joinChild(parentPath, name)
     const create = scope === 'agent' ? createAgentFile : createFile
     try {
-        await create(agentId, childPath)
+        if(directoryId) await createFile(agentId, childPath, undefined, directoryId)
+        else await create(agentId, childPath)
         if (onMutated) await onMutated(parentPath)
         toast.success(tr('workspace.menu.created'))
     } catch (e: any) {
@@ -168,10 +173,10 @@ export async function runNewFileFlow(args: RootMutationArgs): Promise<void> {
 }
 
 export async function runNewDirFlow(args: RootMutationArgs): Promise<void> {
-    const { agentId, scope, parentPath, onMutated } = args
+    const { agentId, scope, parentPath, onMutated, directoryId, isCurrent = () => true } = args
     const toast = useToast()
     const raw = window.prompt(tr('workspace.menu.newDirPrompt'))
-    if (raw === null) return
+    if (raw === null || !isCurrent()) return
     const name = validateChildName(raw)
     if (!name) {
         toast.error(tr('workspace.menu.invalidName'))
@@ -180,7 +185,8 @@ export async function runNewDirFlow(args: RootMutationArgs): Promise<void> {
     const childPath = joinChild(parentPath, name)
     const mkdir = scope === 'agent' ? createAgentDir : createDir
     try {
-        await mkdir(agentId, childPath)
+        if(directoryId) await createDir(agentId, childPath, directoryId)
+        else await mkdir(agentId, childPath)
         if (onMutated) await onMutated(parentPath)
         toast.success(tr('workspace.menu.created'))
     } catch (e: any) {
@@ -214,7 +220,7 @@ function getUploadInput(): HTMLInputElement {
  * 多文件逐个上传：单文件失败不中断其余，失败计数在末尾汇总 toast；全部成功才刷新一次父目录。
  */
 export async function runUploadFlow(args: RootMutationArgs): Promise<void> {
-    const { agentId, scope, parentPath, onMutated } = args
+    const { agentId, scope, parentPath, onMutated, directoryId, isCurrent = () => true } = args
     const toast = useToast()
     if (scope !== 'workspace') {
         toast.warning(tr('workspace.menu.upload'))
@@ -251,13 +257,15 @@ export async function runUploadFlow(args: RootMutationArgs): Promise<void> {
         input.addEventListener('cancel', onCancel)
         input.click()
     })
-    if (!files || files.length === 0) return
+    if (!files || files.length === 0 || !isCurrent()) return
 
     let ok = 0
     let failed = 0
     for (const file of files) {
+        if (!isCurrent()) break
         try {
-            await uploadFile(agentId, parentPath, file)
+            if(directoryId) await uploadFile(agentId, parentPath, file, directoryId)
+            else await uploadFile(agentId, parentPath, file)
             ok++
         } catch {
             failed++
@@ -330,7 +338,7 @@ export async function runOpenerAction(
 }
 
 export function buildFileMenuItems(args: BuildArgs): ContextMenuItem[] {
-    const { entry, scope, agentId, root, onMutated, onDeleted } = args
+    const { entry, scope, agentId, root, onMutated, onDeleted, directoryId, isCurrent = () => true } = args
     const isFile = entry.type === 'file'
     const isDir = entry.type === 'dir'
     const toast = useToast()
@@ -358,7 +366,7 @@ export function buildFileMenuItems(args: BuildArgs): ContextMenuItem[] {
     /** 文件行入口：目录 → 它自身；文件 → 其父目录（终端只能 cd 进目录）。 */
     const openInTerminal = () => openInTerminalAt(root ? buildAbsolutePath(root, parentOf(entry)) : null)
 
-    return [
+    const items: ContextMenuItem[] = [
         // 本地打开两项置于顶部（最高频动作）；root 拿不到时禁用（无法拼绝对路径）。
         ...(showLocalOpen ? [{
             label: tr('workspace.menu.openLocally'),
@@ -420,7 +428,8 @@ export function buildFileMenuItems(args: BuildArgs): ContextMenuItem[] {
                 try {
                     const data = scope === 'agent'
                         ? await fetchAgentFile(agentId, entry.path)
-                        : await fetchFile(agentId, entry.path)
+                        : await fetchFile(agentId, entry.path, directoryId)
+                    if (!isCurrent()) return
                     if (data.binary) {
                         toast.warning(tr('workspace.binaryFile'))
                         return
@@ -446,7 +455,7 @@ export function buildFileMenuItems(args: BuildArgs): ContextMenuItem[] {
                 // 完成/失败时移除，避免点击后无反馈被误认为卡死。
                 const downloadingId = toast.info(tr('workspace.menu.downloading'), 0)
                 try {
-                    const savedPath = await downloadToFile(agentId, entry.path, entry.name, scope)
+                    const savedPath = await downloadToFile(agentId, entry.path, entry.name, scope, directoryId)
                     toast.remove(downloadingId)
                     toast.success(`${tr('workspace.menu.downloaded')}: ${savedPath}`)
                 } catch (e: any) {
@@ -462,7 +471,7 @@ export function buildFileMenuItems(args: BuildArgs): ContextMenuItem[] {
             separator: true,
             disabled: !isDir,
             action: () => runNewFileFlow({
-                agentId, scope,
+                agentId, scope, directoryId, isCurrent,
                 parentPath: parentOf(entry),
                 onMutated,
             }),
@@ -472,7 +481,7 @@ export function buildFileMenuItems(args: BuildArgs): ContextMenuItem[] {
             icon: FolderPlusIcon,
             disabled: !isDir,
             action: () => runNewDirFlow({
-                agentId, scope,
+                agentId, scope, directoryId, isCurrent,
                 parentPath: parentOf(entry),
                 onMutated,
             }),
@@ -484,7 +493,7 @@ export function buildFileMenuItems(args: BuildArgs): ContextMenuItem[] {
             icon: ArrowUpOnSquareIcon,
             disabled: !isDir,
             action: () => runUploadFlow({
-                agentId, scope,
+                agentId, scope, directoryId, isCurrent,
                 parentPath: parentOf(entry),
                 onMutated,
             }),
@@ -495,7 +504,7 @@ export function buildFileMenuItems(args: BuildArgs): ContextMenuItem[] {
             separator: true,
             action: async () => {
                 const raw = window.prompt(tr('workspace.menu.renamePrompt'), entry.name)
-                if (raw === null) return
+                if (raw === null || !isCurrent()) return
                 const name = raw.trim()
                 // 纯改名：不允许路径分隔符与 . / ..（后端也拦，这里给即时反馈）。
                 if (!name || name.includes('/') || name.includes('\\') || name === '.' || name === '..') {
@@ -504,7 +513,8 @@ export function buildFileMenuItems(args: BuildArgs): ContextMenuItem[] {
                 }
                 if (name === entry.name) return
                 try {
-                    await rename(agentId, entry.path, name)
+                    if(directoryId) await renameEntry(agentId, entry.path, name, directoryId)
+                    else await rename(agentId, entry.path, name)
                     // 重命名后旧路径失效，与删除同理：刷新原父目录 + 关闭旧 viewer。
                     await mutate(parentDir(entry.path))
                     if (onDeleted) await onDeleted(entry.path)
@@ -524,9 +534,12 @@ export function buildFileMenuItems(args: BuildArgs): ContextMenuItem[] {
                     ? tr('workspace.menu.deleteDirConfirm')
                     : tr('workspace.menu.deleteFileConfirm')
                 const ok = await confirm(`${msg}\n\n${entry.path}`, tr('workspace.menu.delete'))
-                if (!ok) return
+                if (!ok || !isCurrent()) return
                 try {
-                    if (isDir) await rmDir(agentId, entry.path)
+                    if(directoryId) {
+                        if(isDir) await deleteDir(agentId, entry.path, directoryId)
+                        else await deleteFile(agentId, entry.path, directoryId)
+                    } else if (isDir) await rmDir(agentId, entry.path)
                     else await rmFile(agentId, entry.path)
                     // 关键：删除后需刷新被删者的**原父**，不是 parentOf(entry)。
                     // 对 dir 来说 parentOf 返回它自己（「在这里建子项」语义），但这个路径已不存在。
@@ -543,7 +556,8 @@ export function buildFileMenuItems(args: BuildArgs): ContextMenuItem[] {
             label: tr('common.refresh'),
             icon: ArrowPathIcon,
             separator: true,
-            action: () => { void useWorkspaceRefresh().refreshAll(agentId) },
+            action: () => { if(directoryId) void mutate(parentOf(entry)); else void useWorkspaceRefresh().refreshAll(agentId) },
         },
     ]
+    return items.map(item => item.action ? { ...item, action: () => { if (isCurrent()) return item.action?.() } } : item)
 }

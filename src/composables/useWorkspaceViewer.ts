@@ -10,11 +10,11 @@ import { computed, ref } from 'vue'
 import { isBinaryExt, type DiffMode } from './workspace-api.ts'
 
 export type ViewerTarget =
-    | { type: 'file'; path: string; preview?: boolean }
+    | { type: 'file'; path: string; preview?: boolean; directoryId?: string }
     | { type: 'agent-file'; path: string; preview?: boolean }
     | { type: 'absolute'; path: string; preview?: boolean }
     | { type: 'text'; content: string; title?: string; language?: string }
-    | { type: 'diff'; repo: string; mode: DiffMode; file: string; ref?: string }
+    | { type: 'diff'; repo: string; directoryId?: string; mode: DiffMode; file: string; ref?: string }
 
 const current = ref<ViewerTarget | null>(null)
 // 文件查看器覆盖在当前聊天上，独立导航历史，不切换会话路由或重建消息列表。
@@ -24,16 +24,16 @@ let closeHandler: (() => Promise<void>) | null = null
 
 function sameTarget(a: ViewerTarget, b: ViewerTarget): boolean {
     if (a.type !== b.type) return false
-    if ('path' in a && 'path' in b) return a.path === b.path
-    if (a.type === 'diff' && b.type === 'diff') return a.repo === b.repo && a.file === b.file && a.mode === b.mode && a.ref === b.ref
+    if ('path' in a && 'path' in b) return a.path === b.path && (a.type !== 'file' || b.type !== 'file' || a.directoryId === b.directoryId)
+    if (a.type === 'diff' && b.type === 'diff') return a.repo === b.repo && a.directoryId === b.directoryId && a.file === b.file && a.mode === b.mode && a.ref === b.ref
     if (a.type === 'text' && b.type === 'text') return a.content === b.content && a.title === b.title && a.language === b.language
     return false
 }
 
 function navigate(target: ViewerTarget) {
     const previous = current.value
-    if (previous && sameTarget(previous, target)) return
-    if (previous) {
+    if (previous && sameTarget(previous, target) && previous !== invalidatedTarget.value) return
+    if (previous && previous !== invalidatedTarget.value) {
         history.push({ ...previous })
         if (history.length > 50) history.shift()
     }
@@ -46,13 +46,15 @@ function navigate(target: ViewerTarget) {
  * 取 ref（而非仅依赖 fileView ref 链）是为了跨路由/跨 view 都能读到。
  */
 const dirty = ref<{ path: string } | null>(null)
+const invalidatedTarget = ref<ViewerTarget | null>(null)
 
 const _viewerState = {
     current,
     isActive: computed(() => current.value !== null),
     dirty,
-    openFile(path: string, preview = false) {
-        navigate(preview ? { type: 'file', path, preview } : { type: 'file', path })
+    invalidated: computed(() => !!current.value && current.value === invalidatedTarget.value),
+    openFile(path: string, preview = false, directoryId?: string) {
+        navigate({ type: 'file', path, ...(preview ? { preview } : {}), ...(directoryId !== undefined ? { directoryId } : {}) })
     },
     /** 打开 agent 配置目录下的文件（agent-tree 点击）。 */
     openAgentFile(path: string, preview = false) {
@@ -83,13 +85,13 @@ const _viewerState = {
      *  mode === 'commit' || mode === 'staged' 的二进制文件禁止静默打开当前工作区
      *  最新版（盘上文件可能已变更或被删，会误导用户），改为进入 type: 'diff' 如实
      *  展示 binaryFile 提示。 */
-    openDiff(args: { repo: string; mode: DiffMode; file: string; ref?: string; deleted?: boolean }) {
+    openDiff(args: { repo: string; directoryId?: string; mode: DiffMode; file: string; ref?: string; deleted?: boolean }) {
         if ((args.mode === 'unstaged' || args.mode === 'untracked') && !args.deleted && isBinaryExt(args.file)) {
             // 根仓库（"."）不产生 "./" 前缀（repoJoin 同语义）
-            this.openFile(args.repo === '.' ? args.file : `${args.repo}/${args.file}`)
+            this.openFile(args.repo === '.' ? args.file : `${args.repo}/${args.file}`,false,args.directoryId)
             return
         }
-        navigate({ type: 'diff', repo: args.repo, mode: args.mode, file: args.file, ref: args.ref })
+        navigate({ type: 'diff', repo: args.repo, ...(args.directoryId !== undefined ? {directoryId:args.directoryId} : {}), mode: args.mode, file: args.file, ref: args.ref })
     },
     /** WorkspaceFileView 专用：跟随自身 isDirty + path 同步。 */
     setDirty(path: string | null) {
@@ -122,11 +124,22 @@ const _viewerState = {
         else this.close() // 异步组件尚未挂载，没有编辑器内容需要确认。
         return current.value === null
     },
+    invalidateDirectory(directoryId: string) {
+        for (let index=history.length-1;index>=0;index--) {
+            const target=history[index]
+            if((target.type==='file'||target.type==='diff')&&target.directoryId===directoryId)history.splice(index,1)
+        }
+        if((current.value?.type==='file'||current.value?.type==='diff')&&current.value.directoryId===directoryId){
+            if (dirty.value) invalidatedTarget.value = current.value
+            else {current.value=null; dirty.value=null}
+        }
+    },
     close() {
         history.length = 0
         // 关闭仅清状态，不刷 git status：单纯查看（含 diff / agent-file）不会改磁盘，
         // 重拉是纯浪费。真正会改磁盘的入口（WorkspaceFileView.save）自己负责通知 git store。
         current.value = null
+        invalidatedTarget.value = null
         dirty.value = null
     },
 }

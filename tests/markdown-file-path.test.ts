@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { isMarkdownFileReference, resolveMarkdownFilePath, sessionMarkdownSource, type MarkdownFileSource } from '../src/utils/markdown-file-path.ts'
+import { isMarkdownFileReference, matchAdditionalDirectory, resolveMarkdownFilePath, sessionMarkdownSource, type MarkdownFileSource } from '../src/utils/markdown-file-path.ts'
 import { resolveMarkdownResourceUrls } from '../src/utils/media-url.ts'
 
 const skill: MarkdownFileSource = { path: 'skills/scene-production/SKILL.md', scope: 'agent', agentId: 'GYJClient' }
@@ -77,4 +77,28 @@ test('absolute images inside a known document share the same path and fragment p
     assert.match(out,/data-markdown-file-src="D:\/docs\/my%23image\.png#preview"/)
     assert.deepEqual(resolveMarkdownFilePath('D:/docs/my%23image.png#preview',skill),
         {path:'D:/docs/my#image.png',scope:'absolute'})
+})
+
+test('related directory Markdown keeps its root and absolute links choose longest segment boundary', () => {
+    const source = {path:'docs/a.md', scope:'workspace', agentId:'a',directoryId:'outer'} as const
+    const roots=[{id:'outer',path:'D:/root'},{id:'inner',path:'D:/root/nested'}]
+    assert.deepEqual(resolveMarkdownFilePath('../image.png',source,roots),{scope:'workspace',path:'image.png',directoryId:'outer'})
+    assert.equal(resolveMarkdownFilePath('../../escape.md',source,roots),null)
+    assert.deepEqual(resolveMarkdownFilePath('D:/root/nested/a.png',source,roots),{scope:'workspace',path:'a.png',directoryId:'inner'})
+    assert.deepEqual(resolveMarkdownFilePath('D:/root-other/a.png',source,roots),{scope:'absolute',path:'D:/root-other/a.png'})
+})
+
+test('volume roots retain their absolute separator and the most specific scoped match', () => {
+    const roots=[{id:'unix',path:'/'},{id:'drive',path:'C:\\'},{id:'nested',path:'C:/docs'},{id:'unc',path:'//server/share/'}]
+    assert.deepEqual(matchAdditionalDirectory('/etc/readme.md',roots),{path:'etc/readme.md',directoryId:'unix'})
+    assert.deepEqual(matchAdditionalDirectory('/',roots,true),{path:'',directoryId:'unix'})
+    assert.equal(matchAdditionalDirectory('/',roots),null)
+    assert.deepEqual(matchAdditionalDirectory('c:/',roots,true),{path:'',directoryId:'drive'})
+    assert.equal(matchAdditionalDirectory('C:/',roots),null)
+    assert.deepEqual(matchAdditionalDirectory('C:\\file.txt',roots),{path:'file.txt',directoryId:'drive'})
+    assert.deepEqual(matchAdditionalDirectory('c:/docs/file.txt',roots),{path:'file.txt',directoryId:'nested'})
+    assert.deepEqual(matchAdditionalDirectory('//SERVER/SHARE/file.txt',roots),{path:'file.txt',directoryId:'unc'})
+    assert.equal(matchAdditionalDirectory('//other/share/file.txt',roots),null)
+    assert.equal(matchAdditionalDirectory('/assets/',roots,true),null)
+    assert.deepEqual(resolveMarkdownFilePath('/etc/readme.md',skill,roots),{path:'etc/readme.md',scope:'workspace',directoryId:'unix'})
 })

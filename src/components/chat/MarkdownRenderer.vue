@@ -115,12 +115,13 @@ import { useI18n } from 'vue-i18n'
 import '../../style/code-title.css'
 import md from '../../composables/markdown'
 import { resolveMarkdownResourceUrls } from '../../utils/media-url'
-import { resolveMarkdownFilePath, type MarkdownFileSource, type MarkdownFileTarget } from '../../utils/markdown-file-path'
+import { resolveMarkdownFilePath, matchAdditionalDirectory, type MarkdownFileSource, type MarkdownFileTarget } from '../../utils/markdown-file-path'
 import { useToast } from '../../composables/useToast'
 import { useWorkspaceViewer } from '../../composables/useWorkspaceViewer'
 import { useConfirm } from '../../composables/useConfirm'
 import { useUiSettingsStore } from '../../stores/setting'
 import { fetchRawFile, mediaKindFromPath } from '../../composables/workspace-api'
+import { useAgentsState } from '../../composables/useAgentsState'
 import { getImageDimensionKey, reservedImageStyle, recordImageElementDimensions } from '../../utils/imageDimensions'
 import { pauseOtherChatMedia } from '../../utils/chat-media'
 import {
@@ -452,28 +453,31 @@ const abortInstanceAbsoluteImages = () => {
     absoluteImageAbort = null
 }
 
+const imageGatewayScope = () => JSON.stringify([settings.activeGatewayId,settings.apiBaseUrl,settings.token])
 const resetAbsoluteImages = () => {
     abortInstanceAbsoluteImages()
-    if (absoluteImageCacheBaseUrl !== settings.apiBaseUrl) {
+    if (absoluteImageCacheBaseUrl !== imageGatewayScope()) {
         abortSharedAbsoluteImageFetches()
         clearAbsoluteImageCache()
-        absoluteImageCacheBaseUrl = settings.apiBaseUrl
+        absoluteImageCacheBaseUrl = imageGatewayScope()
     }
 }
 
+const rootsFor=(agentId:string)=>useAgentsState().agentsList.find(a=>a.id===agentId)?.additionalDirectories??[]
+const directoryRoot=(agentId:string,directoryId?:string)=>directoryId?rootsFor(agentId).find(d=>d.id===directoryId)?.path:undefined
 const loadAbsoluteImage = (diskPath: string, fetchAbort: AbortController, source?: MarkdownFileSource, target?: MarkdownFileTarget): Promise<string> => {
-    const key = target && source ? JSON.stringify([target.scope, source.agentId, target.path]) : diskPath
+    const key = target && source ? JSON.stringify([target.scope, source.agentId, target.directoryId, target.path, directoryRoot(source.agentId,target.directoryId)]) : diskPath
     const existing = absoluteImageInflight.get(key)
     if (existing) return existing
-    const baseAtRequest = settings.apiBaseUrl
+    const baseAtRequest = imageGatewayScope()
     const task = (async () => {
         // 预览大小硬顶与 ToolInvocation / WorkspaceFileView 媒体分支一致；
         // 超限/不存在抛错 → catch → 静默移除
-        const options = { maxBytes: 64 * 1024 * 1024 }
+        const options = { maxBytes: 64 * 1024 * 1024, directoryId: target?.directoryId }
         const blob = target && source
             ? await fetchRawFile(source.agentId, target.path, target.scope, fetchAbort.signal, options)
             : await fetchRawFile('', diskPath, 'absolute', fetchAbort.signal, options)
-        if (fetchAbort.signal.aborted || settings.apiBaseUrl !== baseAtRequest) {
+        if (fetchAbort.signal.aborted || imageGatewayScope() !== baseAtRequest) {
             throw new DOMException('Aborted', 'AbortError')
         }
         const url = URL.createObjectURL(blob)
@@ -493,10 +497,10 @@ const hydrateAbsoluteImages = async () => {
     if (!container) return
     const targets = Array.from(container.querySelectorAll<HTMLImageElement>('img[data-absolute-src], img[data-markdown-file-src]'))
     if (targets.length === 0) return
-    if (absoluteImageCacheBaseUrl !== settings.apiBaseUrl) {
+    if (absoluteImageCacheBaseUrl !== imageGatewayScope()) {
         abortSharedAbsoluteImageFetches()
         clearAbsoluteImageCache()
-        absoluteImageCacheBaseUrl = settings.apiBaseUrl
+        absoluteImageCacheBaseUrl = imageGatewayScope()
     }
     if (!absoluteImageAbort || absoluteImageAbort.signal.aborted) {
         absoluteImageAbort = new AbortController()
@@ -509,13 +513,15 @@ const hydrateAbsoluteImages = async () => {
         const diskPath = image.getAttribute('data-absolute-src')
         const relative = image.getAttribute('data-markdown-file-src')
         const source = props.fileSource
-        const target = relative && source ? resolveMarkdownFilePath(relative, source) : null
+        const scopedAbsolute = diskPath && source ? matchAdditionalDirectory(diskPath,rootsFor(source.agentId)) : null
+        const target = relative && source ? resolveMarkdownFilePath(relative, source,rootsFor(source.agentId))
+            : scopedAbsolute ? {...scopedAbsolute,scope:'workspace' as const} : null
         const path = target?.path ?? diskPath
         if (!path) {
             image.closest('.markdown-image-preview')?.remove()
             return
         }
-        const key = target && source ? JSON.stringify([target.scope, source.agentId, path]) : path
+        const key = target && source ? JSON.stringify([target.scope, source.agentId, target.directoryId, path, directoryRoot(source.agentId,target.directoryId)]) : path
         if (target) image.setAttribute('data-markdown-image-key', key)
         let url = getCachedAbsoluteImageUrl(key)
         if (!url) {
@@ -556,7 +562,7 @@ async function openLinkedFile(file: MarkdownFileTarget) {
     if (viewer.dirty.value && !await confirm(t('workspace.unsavedChanges'), t('common.confirm'))) return
     if (viewer.current.value !== start || renderSeq !== seq) return
     if (file.scope === 'agent') viewer.openAgentFile(file.path, true)
-    else if (file.scope === 'workspace') viewer.openFile(file.path, true)
+    else if (file.scope === 'workspace') viewer.openFile(file.path, true, file.directoryId)
     else viewer.openAbsolute(file.path, true)
 }
 
@@ -592,7 +598,7 @@ const handleContentClick = (event: MouseEvent) => {
         event.preventDefault()
         event.stopPropagation()
         const href = fileLink.getAttribute('data-markdown-file-link') || ''
-        const file = resolveMarkdownFilePath(href, props.fileSource)
+        const file = resolveMarkdownFilePath(href, props.fileSource,rootsFor(props.fileSource.agentId))
         if (file) void openLinkedFile(file)
         else toast.error(t('fileViewer.loadFailed') + ': ' + href)
         return
@@ -672,14 +678,14 @@ watch(() => props.content, () => {
     scheduleRender()
 })
 
-watch([() => props.fileSource?.scope, () => props.fileSource?.agentId, () => props.fileSource?.path, () => props.fileSource?.directory], () => {
+watch([() => props.fileSource?.scope, () => props.fileSource?.agentId, () => props.fileSource?.path, () => props.fileSource?.directory, () => props.fileSource?.directoryId, () => props.fileSource ? rootsFor(props.fileSource.agentId).map(d=>d.id+":"+d.path).join("|") : ""], () => {
     cancelScheduledRender()
     ++renderSeq
     abortInstanceAbsoluteImages()
     void renderContent(props.content, true)
 })
 
-watch(() => settings.apiBaseUrl, (newBase, oldBase) => {
+watch(imageGatewayScope, (newBase, oldBase) => {
     // 服务器切换：缓存 blob 来自旧 origin，全部作废重拉（否则命中旧图）；
     // 在途旧请求与已排队的 rAF 一并中止——否则完成后把旧 origin 的 objectURL 写回缓存
     if (oldBase !== undefined && oldBase !== newBase) {

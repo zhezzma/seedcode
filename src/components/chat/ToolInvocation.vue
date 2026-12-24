@@ -13,6 +13,7 @@ import { useWorkspaceViewer } from '../../composables/useWorkspaceViewer'
 import { useChatState } from '../../composables/useChatState'
 import { fetchRawFile } from '../../composables/workspace-api.ts'
 import { extractArgsPaths } from '../../utils/tool-file-paths.ts'
+import { useAgentsState } from '../../composables/useAgentsState'
 import { openWorkspacePathWithDiff } from '../../composables/open-workspace-path.ts'
 import {
     diffEdits,
@@ -242,7 +243,7 @@ function openFilePath(path: string) {
 // ─── args 路径 → git diff 优先打开 ─────────────────────────
 
 function openPathWithDiff(rawPath: string) {
-    void openWorkspacePathWithDiff(rawPath, () => chatState.agentsSelectedId || '', wsViewer)
+    void openWorkspacePathWithDiff(rawPath, () => chatState.agentsSelectedId || '', wsViewer, undefined, id=>useAgentsState().agentsList.find(a=>a.id===id)?.additionalDirectories??[])
 }
 
 /** 预览内容 — 全屏只读展示（复用 WorkspaceViewer 的 text 模式，与打开文件体验一致）*/

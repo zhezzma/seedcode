@@ -1,3 +1,4 @@
+import { validRepoRef, type WorkspaceRepoRef } from "../utils/workspace-repo.ts"
 /**
  * Workspace 面板的全局状态：开关、宽度、tab 选中、每个 agent 最近一次选中的仓库。
  *
@@ -151,13 +152,14 @@ export function useWorkspacePanel() {
             persistPanel({ agentFilesHeight: clampPersistedHeight(h, AGENT_FILES_MIN_HEIGHT) })
         },
 
-        setRepoForAgent(agentId: string, repo: string) {
+        setRepoForAgent(agentId: string, repo: WorkspaceRepoRef) {
             const repoByAgent = { ...store.workspacePanel.repoByAgent, [agentId]: repo }
             store.workspacePanel = { ...store.workspacePanel, repoByAgent }
             store.persist()
         },
-        getRepoForAgent(agentId: string): string | null {
-            return store.workspacePanel.repoByAgent[agentId] ?? null
+        getRepoForAgent(agentId: string): WorkspaceRepoRef | null {
+            const ref = store.workspacePanel.repoByAgent[agentId]
+            return validRepoRef(ref) ? ref : null
         },
         /** 清除 agent 记住的仓库选择：改绑 workspace 后旧选择指向的是旧 workspace
          *  里的仓库，已无意义，不清会让 Git tab 对着旧路径报错。 */

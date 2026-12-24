@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { ref, watch, computed } from 'vue'
-import { useAgentsState } from '../../composables/useAgentsState'
+import { ref, watch, computed, nextTick, onBeforeUnmount } from 'vue'
+import { useAgentsState, type AgentInfo, type AdditionalDirectory } from '../../composables/useAgentsState'
 import { useModelsState } from '../../composables/useModelsState'
 import { useToast } from '../../composables/useToast'
+import { useConfirm } from '../../composables/useConfirm'
 import { useI18n } from 'vue-i18n'
+import { useUiSettingsStore } from '../../stores/setting'
 import {
     PhotoIcon,
     XMarkIcon,
@@ -15,6 +17,8 @@ import {
     LightBulbIcon
 } from '@heroicons/vue/24/outline'
 import WorkspacePathField from '../workspace/WorkspacePathField.vue'
+import type { WorkspaceResolvePayload } from '../../composables/useWorkspaceBinding'
+import AdditionalDirectoriesField from './AdditionalDirectoriesField.vue'
 import ModelSelectDropdown from '../models/ModelSelectDropdown.vue'
 import { THINKING_LEVELS } from '../../utils/thinking-levels'
 
@@ -22,7 +26,8 @@ import { THINKING_LEVELS } from '../../utils/thinking-levels'
 const props = defineProps<{
     show: boolean
     mode: 'add' | 'edit'
-    agentData?: any
+    agentData?: AgentInfo
+    focusDirectories?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -33,7 +38,29 @@ const emit = defineEmits<{
 const agentsState = useAgentsState()
 const modelsState = useModelsState()
 const toast = useToast()
+const confirm = useConfirm()
 const { t } = useI18n()
+const settingsStore = useUiSettingsStore()
+// A form is bound to the server that provided its draft. Never submit a draft
+// after switching gateway, address, or credential, even within the same tick.
+const gatewayIdentity = () => JSON.stringify([settingsStore.activeGatewayId, settingsStore.apiBaseUrl, settingsStore.token])
+let openGateway: string | null = null
+let openGeneration = 0
+const formActive = ref(false)
+const formIsCurrent = (generation = openGeneration) => props.show && formActive.value
+    && generation === openGeneration && openGateway === gatewayIdentity()
+function invalidateForm() {
+    if (confirmingClose.value && confirm.show && confirm.title === t('additionalDirectories.discardTitle')) confirm.cancel()
+    formActive.value = false
+    openGateway = null
+    openGeneration++
+}
+watch(gatewayIdentity, () => {
+    if (!formActive.value) return
+    invalidateForm()
+    emit('close')
+}, { flush: 'sync' })
+onBeforeUnmount(invalidateForm)
 
 
 
@@ -56,6 +83,19 @@ const formData = ref({
 
 // Workspace 联动预填（spec §5.1）：校验通过后按 basename 预填 id/name，
 // 仅当对应字段为空且未被用户手动改过时生效（touched 脏标记防覆盖）。
+const additionalDirectories = ref<AdditionalDirectory[]>([])
+const originalDirectories = ref<AdditionalDirectory[]>([])
+const directoriesValid = ref(true)
+const directoryField = ref<InstanceType<typeof AdditionalDirectoriesField> | null>(null)
+const directorySection = ref<HTMLElement | null>(null)
+const resolvedPrimaryPath = ref('')
+const confirmingClose = ref(false)
+const directoriesChanged = computed(() => additionalDirectories.value.length !== originalDirectories.value.length
+    || additionalDirectories.value.some((directory, index) => {
+        const original = originalDirectories.value[index]
+        return !original || directory.id !== original.id || directory.name.trim() !== original.name || directory.path.trim() !== original.path
+    }))
+
 const idTouched = ref(false)
 const nameTouched = ref(false)
 
@@ -65,7 +105,9 @@ const slugOf = (b: string) => b.replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+
 // id 会进对外 sessionId（`${agentId}-<convId>`）与 per-session 目录名，非法字符后端直接拒绝
 const AGENT_ID_RE = /^[A-Za-z][A-Za-z0-9_-]*$/
 
-const onWorkspaceValidated = ({ basename }: { basename: string }) => {
+const onWorkspaceValidated = ({ basename, result }: { basename: string; result: WorkspaceResolvePayload | null }) => {
+    if (!formIsCurrent()) return
+    resolvedPrimaryPath.value = result?.resolved.path ?? ''
     if (!basename) return
     // 字段联动（spec §5.1）：仅当字段为空且未被手动改过时预填
     if (props.mode === 'add' && !idTouched.value && !formData.value.id) {
@@ -83,6 +125,16 @@ const fileInput = ref<HTMLInputElement | null>(null)
 // Watch for show changes to reset/populate form
 watch(() => props.show, (newVal) => {
     if (newVal) {
+        openGateway = gatewayIdentity()
+        openGeneration++
+        formActive.value = true
+        isBusy.value = false
+        confirmingClose.value = false
+        const generation = openGeneration
+        originalDirectories.value = props.mode === 'edit' ? (props.agentData?.additionalDirectories ?? []).map(row => ({ ...row })) : []
+        additionalDirectories.value = originalDirectories.value.map(row => ({ ...row }))
+        directoriesValid.value = originalDirectories.value.length === 0
+        resolvedPrimaryPath.value = props.mode === 'edit' ? props.agentData?.workspaceDir ?? '' : ''
         // Reset file input
         if (fileInput.value) fileInput.value.value = ''
 
@@ -119,14 +171,24 @@ watch(() => props.show, (newVal) => {
             idTouched.value = false
             nameTouched.value = false
         }
-    }
+        if (props.focusDirectories) void nextTick(() => {
+            const section = directorySection.value
+            if (!formIsCurrent(generation) || !section) return
+            section.scrollIntoView({ block: 'start' })
+            section.querySelector<HTMLButtonElement>('button:not([disabled])')?.focus({ preventScroll: true })
+        })
+    } else invalidateForm()
 }, { immediate: true })
 
 // 智能体 ID 规则已上移至 slugOf 附近（预填联动同源使用）
 
+const primaryChanged = computed(() => formData.value.workspaceDir.trim() !== (props.mode === 'edit'
+    ? props.agentData?.workspaceDirRaw?.trim() || ''
+    : ''))
 const isFormValid = computed(() => {
+    if (!formIsCurrent()) return false
     if (props.mode === 'add' && !AGENT_ID_RE.test(formData.value.id.trim())) return false
-    return true
+    return !(directoriesChanged.value || primaryChanged.value) || directoriesValid.value
 })
 
 const submitLabel = computed(() => {
@@ -137,8 +199,18 @@ const headerTitle = computed(() => {
     return props.mode === 'add' ? t('agent.addTitle') : t('agent.editTitle')
 })
 
-const handleClose = () => {
-    emit('close')
+const handleClose = async () => {
+    const generation = openGeneration
+    if (!formIsCurrent(generation) || isBusy.value || confirmingClose.value) return
+    if (directoriesChanged.value) {
+        confirmingClose.value = true
+        try {
+            if (!await confirm.confirm(t('additionalDirectories.discardText'), t('additionalDirectories.discardTitle'), { danger: true })) return
+        } finally {
+            if (generation === openGeneration) confirmingClose.value = false
+        }
+    }
+    if (formIsCurrent(generation)) emit('close')
 }
 
 // Model selection helper
@@ -167,10 +239,12 @@ const selectedModelValue = computed({
 })
 
 const triggerFileInput = () => {
-    fileInput.value?.click()
+    if (formIsCurrent()) fileInput.value?.click()
 }
 
 const handleFileChange = (event: Event) => {
+    const generation = openGeneration
+    if (!formIsCurrent(generation)) return
     const input = event.target as HTMLInputElement
     if (input.files && input.files[0]) {
         const file = input.files[0]
@@ -178,14 +252,15 @@ const handleFileChange = (event: Event) => {
 
         const reader = new FileReader()
         reader.onload = (e) => {
-            formData.value.avatarPreview = e.target?.result as string
+            if (formIsCurrent(generation) && formData.value.avatarFile === file) formData.value.avatarPreview = e.target?.result as string
         }
         reader.readAsDataURL(file)
     }
 }
 
 const submitForm = async () => {
-    if (!isFormValid.value) return
+    const generation = openGeneration
+    if (!formIsCurrent(generation) || !isFormValid.value || isBusy.value || confirmingClose.value) return
     isBusy.value = true
     try {
         const data = new FormData()
@@ -215,18 +290,26 @@ const submitForm = async () => {
             data.append('avatar', formData.value.avatarFile)
         }
 
+        if (directoriesChanged.value) {
+            const rows = directoryField.value?.directoriesForSave()
+            if (!rows) throw new Error(t('additionalDirectories.invalid'))
+            data.append('additionalDirectories', JSON.stringify(rows))
+        }
+
+        if (!formIsCurrent(generation)) return
         if (props.mode === 'add') {
             await agentsState.createAgent(data)
         } else {
             await agentsState.updateAgent(data)
         }
 
+        if (!formIsCurrent(generation)) return
         emit('saved', formData.value.id)
         emit('close')
     } catch (e: any) {
-        toast.error(e.message || String(e))
+        if (formIsCurrent(generation)) toast.error(e.message || String(e))
     } finally {
-        isBusy.value = false
+        if (generation === openGeneration) isBusy.value = false
     }
 }
 
@@ -251,7 +334,7 @@ const submitForm = async () => {
                             t('agent.addTitle') }}</p>
                     </div>
                 </div>
-                <button class="btn btn-ghost btn-sm btn-circle" @click="handleClose">
+                <button class="btn btn-ghost btn-sm btn-circle" :disabled="isBusy || confirmingClose" :aria-label="t('common.close')" @click="handleClose">
                     <XMarkIcon class="w-5 h-5" />
                 </button>
             </div>
@@ -301,8 +384,8 @@ const submitForm = async () => {
                                 <input v-model="formData.id" type="text" :placeholder="t('agent.form.idPlaceholder')"
                                     class="input input-bordered w-full font-mono text-sm focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all"
                                     :disabled="mode === 'edit'" @input="idTouched = true"
-                                    :class="{ 'input-error': mode === 'add' && !isFormValid && formData.id.length > 0 }" />
-                                <label class="label" v-if="mode === 'add' && idTouched && formData.id && !isFormValid">
+                                    :class="{ 'input-error': mode === 'add' && !AGENT_ID_RE.test(formData.id.trim()) && formData.id.length > 0 }" />
+                                <label class="label" v-if="mode === 'add' && idTouched && formData.id && !AGENT_ID_RE.test(formData.id.trim())">
                                     <span class="label-text-alt text-error">{{ t('agent.form.idError') }}</span>
                                 </label>
                             </div>
@@ -327,6 +410,13 @@ const submitForm = async () => {
                         <WorkspacePathField v-model="formData.workspaceDir"
                             :agent-id="mode === 'edit' ? agentData?.id : undefined"
                             @validated="onWorkspaceValidated" />
+                    </div>
+
+                    <div ref="directorySection" class="scroll-mt-3">
+                        <AdditionalDirectoriesField ref="directoryField" v-model="additionalDirectories"
+                        :original-directories="originalDirectories" :agent-id="mode === 'edit' ? agentData?.id : undefined"
+                        :primary-path="resolvedPrimaryPath || (mode === 'edit' && !formData.workspaceDir && !agentData?.workspaceDirRaw ? agentData?.workspaceDir : undefined)"
+                        :disabled="isBusy || confirmingClose" @valid="directoriesValid = $event" />
                     </div>
 
                     <!-- Description -->
@@ -376,17 +466,17 @@ const submitForm = async () => {
             <!-- Footer -->
             <div
                 class="px-6 py-4 border-t border-base-300 flex justify-end gap-3 bg-base-100 sticky bottom-0 z-20 shrink-0">
-                <button class="btn btn-ghost hover:bg-base-200" @click="handleClose">{{ t('common.cancel') }}</button>
+                <button class="btn btn-ghost hover:bg-base-200" :disabled="isBusy || confirmingClose" @click="handleClose">{{ t('common.cancel') }}</button>
                 <button class="btn btn-primary min-w-[120px] shadow-lg shadow-primary/20" @click="submitForm"
-                    :disabled="!isFormValid || isBusy">
+                    :disabled="!isFormValid || isBusy || confirmingClose">
                     <span v-if="isBusy" class="loading loading-spinner text-primary-content"></span>
                     {{ submitLabel }}
                 </button>
             </div>
         </div>
 
-        <form method="dialog" class="modal-backdrop">
-            <button class="cursor-default" @click="handleClose">close</button>
+        <form class="modal-backdrop" @submit.prevent="handleClose">
+            <button type="submit" class="cursor-default" :disabled="isBusy || confirmingClose">close</button>
         </form>
     </dialog>
 </template>

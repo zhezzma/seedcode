@@ -52,6 +52,7 @@ const props = defineProps<{
     /** 默认 workspace；走 /file。agent 走 /agent-file，对应 paths.agentDir(id) 下的配置文件。
      *  absolute 走 /api/files/open，任意绝对路径（工具调用返回的真实文件系统路径）。 */
     scope?: 'workspace' | 'agent' | 'absolute'
+    directoryId?: string
     /** 通过文档链接打开时，直接展示可预览格式。 */
     initialPreview?: boolean
     /** 强制只读（text 预览模式传 true）。默认 false，文件模式可编辑。 */
@@ -68,11 +69,11 @@ const scope = computed(() => props.scope ?? 'workspace')
 const fetchByScope = (id: string, p: string) =>
     scope.value === 'agent' ? fetchAgentFile(id, p)
         : scope.value === 'absolute' ? fetchAbsoluteFile(p)
-            : fetchFile(id, p)
+            : fetchFile(id, p, props.directoryId)
 const saveByScope = (id: string, p: string, content: string, expectedSourcePath: string) =>
     scope.value === 'agent' ? saveAgentFile(id, p, content, expectedSourcePath)
         : scope.value === 'absolute' ? saveAbsoluteFile(p, content)
-            : saveFile(id, p, content, expectedSourcePath)
+            : saveFile(id, p, content, expectedSourcePath, props.directoryId)
 
 const { t } = useI18n()
 const toast = useToast()
@@ -93,6 +94,7 @@ const mediaObjectUrl = ref<string | null>(null)
 /** 预览模式（html/svg iframe、md 渲染器）—— true 时预览渲染替换编辑器。
  *  父组件通过 togglePreview() 控制。 */
 const previewMode = ref(false)
+watch(viewer.invalidated, invalid => { if(invalid) previewMode.value=false })
 /** 当前预览/加载内容（仅在 load/save 与 previewMode=true 时同步，避免每次击键 O(N) 拼接全文） */
 const content = ref('')
 /** dirty 态：O(1) 比对 model.getAlternativeVersionId() !== baselineVersionId */
@@ -306,6 +308,7 @@ async function loadFile(path: string) {
             // 预览大小硬顶：超限不整段 blob() 进 WebView 内存（移动端 OOM/长白屏），
             // 引导走下载（下载通道无限制）。音频产物远小于此，只拦工作区大视频。
             const blob = await fetchRawFile(props.agentId, path, scope.value, abort.signal, {
+                directoryId: props.directoryId,
                 maxBytes: 64 * 1024 * 1024,
             })
             // 过期响应守卫：卸载、被更新的加载取代或本次加载已被中止
@@ -384,6 +387,7 @@ async function save(): Promise<boolean> {
     if (!model) return false
     // 快照防过期：仅当 await 后未卸载、loadSeq/model/模式与 props 均未变，才可以把中途的 savedVersionId 记录为新 baseline。
     const pathAtStart = props.path
+    const directoryAtStart = props.directoryId
     const agentAtStart = props.agentId
     const scopeAtStart = scope.value
     const seqAtStart = loadSeq
@@ -398,7 +402,7 @@ async function save(): Promise<boolean> {
             && seqAtStart === loadSeq
             && !isTextMode.value
             && editor?.getModel() === modelAtStart
-            && pathAtStart === props.path
+            && pathAtStart === props.path && directoryAtStart === props.directoryId && !viewer.invalidated.value
             && agentAtStart === props.agentId
             && scopeAtStart === scope.value
             && requestedPathAtStart === props.sourcePath
@@ -412,7 +416,7 @@ async function save(): Promise<boolean> {
         // agent（save 网络往返期间可能已切 agent，此时组件已卸载、props 冻结）。
         // 归属门控与 fire-and-forget 语义见 notifyGitFileSaved（utils/gitSaveRefresh）。
         if (scopeAtStart === 'workspace' && git.currentAgentId === agentAtStart) {
-            notifyGitFileSaved({ git, agentId: agentAtStart, path: pathAtStart })
+            notifyGitFileSaved({ git, agentId: agentAtStart, path: pathAtStart, directoryId: directoryAtStart })
         }
         toast.success(t('workspace.fileSaved'))
         return true
@@ -461,7 +465,7 @@ onMounted(() => {
 // 同步重置 isDirty/baselineVersionId/content：避免上一个文件的 dirty 状态在 fetch await 窗口内被
 // `[isDirty, props.path]` watcher 误认为新文件的 dirty → viewer.dirty 错挂。
 // 预览模式也重置：避免从 html 切到别的文件后 Preview 按钮消失但 iframe 残留。
-watch(() => [props.agentId, props.path, scope.value, isTextMode.value], () => {
+watch(() => [props.agentId, props.path, scope.value, props.directoryId, isTextMode.value], () => {
     if (isTextMode.value) return // text 模式不 fetch
     isDirty.value = false
     baselineVersionId = 0
@@ -559,7 +563,7 @@ defineExpose({
                 :kind="previewKind"
                 :content="content"
                 :title="path"
-                :file-source="{ path, scope, agentId }" />
+                :file-source="{ path, scope, agentId, directoryId }" />
 
             <!-- 编辑器：默认容器；媒体 / previewMode 时隐藏，不卸载以避免重创建成本 -->
             <div ref="containerRef" class="h-full w-full"

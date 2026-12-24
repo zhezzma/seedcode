@@ -1,3 +1,4 @@
+import { repoDirectoryId, repoPath, repoRef, sameRepo, type WorkspaceRepoRef } from "./workspace-repo.ts"
 /**
  * 编辑器保存工作区文件后的 git 刷新通知（fire-and-forget）。
  *
@@ -13,12 +14,12 @@
 /** notifyGitFileSaved 透入的 git store 最小面（useWorkspaceGit 返回值的子集）。 */
 export interface GitSaveRefreshStore {
     /** 当前打开 status 的 repo；null = Git tab 未打开过。 */
-    statusRepo: string | null
+    statusRepo: WorkspaceRepoRef | null
     /** 已加载的 repo 列表（RepoSelector 下拉的 dirty 徽标数据源）。 */
-    repos: { value: { path: string }[] }
+    repos: { value: { path: string;directoryId?:string }[] }
     /** 可选：是否有在飞 loadRepos（若在飞，不跳过 loadRepos，借 reposSeq++ 作废旧慢响应）。 */
     reposLoading?: { value: boolean }
-    loadStatus(agentId: string, repo: string): Promise<unknown>
+    loadStatus(agentId: string, repo: WorkspaceRepoRef): Promise<unknown>
     loadRepos(agentId: string): Promise<unknown>
 }
 
@@ -41,14 +42,15 @@ export function notifyGitFileSaved(args: {
     git: GitSaveRefreshStore
     agentId: string
     path: string
+    directoryId?:string
 }): void {
-    const { git, agentId, path } = args
+    const { git, agentId, path, directoryId } = args
     const repo = git.statusRepo
-    const matchedStatus = repo !== null && pathBelongsToRepo(path, repo)
-    const matchedRepos = git.repos.value.filter(r => pathBelongsToRepo(path, r.path))
+    const matchedStatus = repo !== null && repoDirectoryId(repo)===directoryId && pathBelongsToRepo(path, repoPath(repo))
+    const matchedRepos = git.repos.value.filter(r => r.directoryId===directoryId && pathBelongsToRepo(path, r.path))
     const statusCoversRepos = matchedStatus
         && matchedRepos.length > 0
-        && matchedRepos.every(r => r.path === repo)
+        && matchedRepos.every(r => sameRepo(repoRef(r),repo))
         && !git.reposLoading?.value
 
     if (matchedStatus) {

@@ -1,4 +1,6 @@
 import { createServer } from 'node:http'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import type { Page } from '@playwright/test'
 import { test, expect } from './fixtures'
@@ -155,7 +157,7 @@ test('port panel opens loopback preview directly on desktop and via private rela
     }
 })
 
-test('Familiar binds an agent, records an activity, shows the empty file ledger and persists customization', async ({ page, stack }) => {
+test('Familiar binds an agent, records an activity, independently saves four documents and avatar, and reads automatic memory', async ({ page, stack, isMobile }, testInfo) => {
     test.setTimeout(90_000)
     await stack.open(page)
     if ((page.viewportSize()?.width ?? 0) < 1024) {
@@ -186,10 +188,149 @@ test('Familiar binds an agent, records an activity, shows the empty file ledger 
     await page.getByRole('button', { name: /^(Files|文件)$/ }).last().click()
     await expect(page.getByText(/Documents, images and demos explicitly delivered by Familiar appear here|暂无交付成果/)).toBeVisible()
     await page.getByRole('button', { name: /^(Customize|自定义)$/ }).click()
+    const avatarEntry = page.getByRole('button', { name: 'Avatar', exact: true })
+    const automaticEntry = page.getByRole('button', { name: /Automatic memories/ })
+    const documentEntry = (filename: string) => page.getByRole('button', { name: new RegExp(filename.replace('.', '\\.')) })
+    await expect(page.getByRole('searchbox', { name: 'Search memory' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Quick note', exact: true })).toHaveCount(0)
+    await expect(avatarEntry).toBeVisible()
+    if (isMobile) {
+        await expect(page.getByText('Activity created', { exact: true })).not.toBeVisible({ timeout: 10000 })
+        await page.screenshot({ path: testInfo.outputPath('customization.png') })
+    }
+    const discardDraft = async () => {
+        const discard = page.locator('dialog[open]').filter({ has: page.getByRole('heading', { name: 'Discard unsaved changes?' }) })
+        await expect(discard).toBeVisible()
+        await discard.getByRole('button', { name: 'Discard', exact: true }).click()
+    }
+    await avatarEntry.click()
+    let avatar = page.getByRole('dialog', { name: 'Avatar', exact: true })
+    await expect(avatar).toBeVisible()
+    if (isMobile) await avatar.screenshot({ path: testInfo.outputPath('avatar.png') })
+    await avatar.getByRole('button', { name: 'Flame', exact: true }).click()
+    await page.keyboard.press('Escape')
+    await discardDraft()
+    await expect(avatar).not.toBeVisible()
+    expect((await readState()).config).toMatchObject({ name, avatarId: 'owl' })
+    await avatarEntry.click()
+    avatar = page.getByRole('dialog', { name: 'Avatar', exact: true })
+    await expect(avatar.getByRole('button', { name: 'Flame', exact: true })).toHaveAttribute('aria-pressed', 'false')
+    await avatar.getByRole('button', { name: 'Flame', exact: true }).click()
+    await avatar.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(avatar).not.toBeVisible()
+    expect((await readState()).config).toMatchObject({ name, avatarId: 'flame' })
+
+    const documentsRoute = '/api/extensions/familiar/documents/'
+    const readDocument = async (id: string) => {
+        const response = await stack.request(documentsRoute + id)
+        expect(response.ok).toBeTruthy()
+        return (await response.json()).payload as { id: string; content: string; revision: string }
+    }
+    const openDocument = async (filename: string) => {
+        await documentEntry(filename).click()
+        const dialog = page.getByRole('dialog', { name: filename, exact: true })
+        await expect(dialog).toBeVisible()
+        await expect(dialog.getByRole('button', { name: 'Edit', exact: true })).toBeEnabled()
+        return dialog
+    }
+    const identityBefore = await readDocument('identity')
+    expect(identityBefore.content).toContain('Name: ' + name)
+    const identity = await openDocument('IDENTITY.md')
+    if (isMobile) await identity.screenshot({ path: testInfo.outputPath('identity.png') })
+    await identity.getByRole('button', { name: 'Edit', exact: true }).click()
+    await identity.getByRole('textbox', { name: 'Markdown document' }).fill('Name: Discarded Companion')
+    await identity.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await discardDraft()
+    expect(await readDocument('identity')).toEqual(identityBefore)
+    await identity.getByRole('button', { name: 'Edit', exact: true }).click()
     const updated = 'E2E Updated Companion'
-    await page.getByRole('textbox', { name: /^(Name|名称)$/ }).fill(updated)
-    await page.getByRole('button', { name: /^(Save changes|保存修改)$/ }).click()
-    await expect.poll(async () => (await readState()).config.name).toBe(updated)
+    const identityText = 'Name: ' + updated + '\n\n# Role\nE2E companion identity'
+    await identity.getByRole('textbox', { name: 'Markdown document' }).fill(identityText)
+    await identity.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(identity.getByText('E2E companion identity', { exact: true })).toBeVisible()
+    await expect.poll(async () => (await readState()).config).toMatchObject({ name: updated, avatarId: 'flame' })
+    expect((await readDocument('identity')).content).toBe(identityText)
+    await identity.getByRole('button', { name: 'Close', exact: true }).click()
+    await expect(identity).not.toBeVisible()
+
+    for (const [id, filename, content] of [
+        ['soul', 'SOUL.md', '# Behavior\nE2E behavior content'],
+        ['user', 'USER.md', '# User\nE2E user profile'],
+    ]) {
+        const dialog = await openDocument(filename)
+        await dialog.getByRole('button', { name: 'Edit', exact: true }).click()
+        await dialog.getByRole('textbox', { name: 'Markdown document' }).fill(content)
+        await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+        await expect(dialog.getByRole('button', { name: 'Edit', exact: true })).toBeEnabled()
+        expect((await readDocument(id)).content).toBe(content)
+        await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+    }
+
+    // Real concurrent write leaves the old editor draft intact (CAS conflict).
+    // Reload is explicit and confirms discarding the unsaved content.
+    const memory = await openDocument('MEMORY.md')
+    await memory.getByRole('button', { name: 'Edit', exact: true }).click()
+    const memoryDraft = memory.getByRole('textbox', { name: 'Markdown document' })
+    await memoryDraft.fill('Uncommitted E2E memory draft')
+    const memoryBefore = await readDocument('memory')
+    const concurrentText = '# Memory\nNewer saved memory'
+    const concurrent = await stack.request(documentsRoute + 'memory', 'PUT', { content: concurrentText, revision: memoryBefore.revision })
+    expect(concurrent.ok).toBeTruthy()
+    const rejected = page.waitForResponse(r => new URL(r.url()).pathname === documentsRoute + 'memory' && r.request().method() === 'PUT')
+    await memory.getByRole('button', { name: 'Save', exact: true }).click()
+    expect((await rejected).status()).toBe(409)
+    await expect(memory.getByRole('alert')).toBeVisible()
+    await expect(memoryDraft).toHaveValue('Uncommitted E2E memory draft')
+    expect((await readDocument('memory')).content).toBe(concurrentText)
+    await memory.getByRole('button', { name: 'Reload', exact: true }).click()
+    await discardDraft()
+    await expect(memory.getByText('Newer saved memory', { exact: true })).toBeVisible()
+    await memory.getByRole('button', { name: 'Edit', exact: true }).click()
+    const manualContent = '# Memory\nE2E memorable fact\n\n' + Array.from({ length: 50 }, (_, i) => '- Saved item ' + i).join('\n')
+    await memoryDraft.fill(manualContent)
+    await memory.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(memory.getByRole('button', { name: 'Edit', exact: true })).toBeEnabled()
+    expect((await readDocument('memory')).content).toBe(manualContent)
+    await memory.getByRole('button', { name: 'Close', exact: true }).click()
+
+    // Seed old automatic memory material inside this test's private temporary
+    // DATA_DIR. The real host must still read it; no manual-mutation API exists.
+    const automaticDir = join(stack.dataDir, 'extension-data', 'familiar', 'memory')
+    const scenes = join(automaticDir, 'scene_blocks')
+    mkdirSync(scenes, { recursive: true })
+    const storedScene = '# E2E scene\nFull captured scene content'
+    const now = Date.now()
+    const storedRecord = JSON.stringify([{ id: 'e2e-record', kind: 'fact', topic: 'e2e topic', key: 'e2e key',
+        content: 'Original organized memory', createdAt: now, updatedAt: now, source: { kind: 'manual', ts: now } }])
+    const storedEpisode = JSON.stringify({ id: 'e2e-episode', ts: now, agentId: stack.agentId,
+        sessionId: (await readState()).config.sessionId, user: 'E2E captured question', assistant: 'E2E full captured reply' }) + '\n'
+    writeFileSync(join(scenes, 'e2e-scene.md'), storedScene)
+    writeFileSync(join(automaticDir, 'records.json'), storedRecord)
+    writeFileSync(join(automaticDir, 'episodes.jsonl'), storedEpisode)
+    await automaticEntry.click()
+    const automatic = page.getByRole('dialog', { name: 'Automatic memories', exact: true })
+    await expect(automatic).toBeVisible()
+    await automatic.getByText('Organized memories', { exact: true }).click()
+    await expect(automatic.getByText('Original organized memory', { exact: true }).first()).toBeVisible()
+    await automatic.getByText(/e2e topic/).click()
+    await expect(automatic.getByText('Original organized memory', { exact: true }).last()).toBeVisible()
+    await automatic.getByText('Captured turns', { exact: true }).click()
+    await automatic.getByText('E2E captured question', { exact: true }).first().click()
+    await expect(automatic.getByText('E2E full captured reply', { exact: true })).toBeVisible()
+    await automatic.getByText('Scene memories', { exact: true }).click()
+    await automatic.getByRole('button', { name: /E2E scene/ }).click()
+    await expect(automatic.getByText('Full captured scene content', { exact: true })).toBeVisible()
+    await expect(automatic.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0)
+    await expect(automatic.getByRole('button', { name: 'Delete scene memory' })).toHaveCount(0)
+    await automatic.getByRole('button', { name: 'Back', exact: true }).click()
+    await expect(automatic.getByRole('button', { name: /Add organized memory|Delete memory|Save memory/ })).toHaveCount(0)
+    await expect(automatic.getByRole('searchbox')).toHaveCount(0)
+    if (isMobile) await automatic.screenshot({ path: testInfo.outputPath('automatic-readonly.png') })
+    await automatic.getByRole('button', { name: 'Close', exact: true }).click()
+    await expect(automatic).not.toBeVisible()
+    expect(readFileSync(join(scenes, 'e2e-scene.md'), 'utf8')).toBe(storedScene)
+    expect(readFileSync(join(automaticDir, 'records.json'), 'utf8')).toBe(storedRecord)
+    expect(readFileSync(join(automaticDir, 'episodes.jsonl'), 'utf8')).toBe(storedEpisode)
     await page.reload()
     await page.getByRole('button', { name: /^(Open Familiar panel|打开陪伴精灵面板)/ }).click()
     await expect(page.getByText(title, { exact: true }).first()).toBeVisible()

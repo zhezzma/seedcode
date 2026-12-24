@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createPinia, setActivePinia } from 'pinia'
 
+const fixtureIdentity='a'.repeat(64)
 const originalFetch = globalThis.fetch
 const originalLocalStorage = globalThis.localStorage
 
@@ -24,7 +25,9 @@ function mockRoutes(routes: Record<string, () => unknown>) {
     globalThis.fetch = (async (url: string) => {
         for (const pattern in routes) {
             if (url.includes(pattern)) {
-                return new Response(JSON.stringify({ ok: true, payload: routes[pattern]() }), { status: 200 })
+                const payload=routes[pattern]()
+                if(url.includes("/repo/status") && payload && typeof payload==="object")Object.assign(payload,{repoIdentity:fixtureIdentity})
+                return new Response(JSON.stringify({ ok: true, payload }), { status: 200 })
             }
         }
         return new Response(JSON.stringify({ ok: false, error: 'not mocked: ' + url }), { status: 500 })
@@ -36,6 +39,15 @@ async function setupSettings() {
     const settings = useUiSettingsStore()
     settings.apiBaseUrl = 'http://localhost'
     settings.token = 't'
+}
+
+// A user action now requires verified native repo identity. Fixtures that bypass
+// loadStatus explicitly install the status snapshot the UI would already hold.
+function verifyMutationFixture(git:any, repo:string){
+    if(git.currentAgentId!=='coder')git.ensureAgent('coder')
+    if(git.statusRepo!==repo||!git.statusData)git.statusData={branch:"main",upstream:null,head:"abc",ahead:0,behind:0,staged:[],unstaged:[],untracked:[],repoIdentity:fixtureIdentity}
+    else git.statusData={...git.statusData,repoIdentity:fixtureIdentity}
+    git.statusRepo=repo
 }
 
 test.beforeEach(() => {
@@ -66,7 +78,7 @@ test('loadStatus 拉某仓库 status', async () => {
     await setupSettings()
     mockRoutes({
         '/workspace/repo/status': () => ({
-            branch: 'main', upstream: null, head: 'abc', ahead: 0, behind: 0,
+            repoIdentity:fixtureIdentity, branch: 'main', upstream: null, head: 'abc', ahead: 0, behind: 0,
             staged: [{ path: 'a.ts', status: 'M' }],
             unstaged: [],
             untracked: [],
@@ -296,7 +308,7 @@ test('save 后在 statusRepo 匹配时重拉 status（新契约：只有磁盘�
         '/workspace/file?': () => { saveCalls++; return { ok: true } },
         '/workspace/repo/status': () => {
             statusCalls++
-            return { branch: 'main', upstream: null, head: 'h', ahead: 0, behind: 0, staged: [], unstaged: [], untracked: [] }
+            return { repoIdentity:fixtureIdentity, branch: 'main', upstream: null, head: 'h', ahead: 0, behind: 0, staged: [], unstaged: [], untracked: [] }
         },
     })
     const { useWorkspaceGit } = await import('../src/composables/useWorkspaceGit.ts')
@@ -371,7 +383,7 @@ function setupMutationRoutes() {
             { name: 'r1', path: 'r1', branch: 'main', head: 'abc', dirty: 0, ahead: 0, behind: 0 },
         ] } },
         '/workspace/repo/status': () => { counts.status++; return {
-            branch: 'main', upstream: null, head: 'abc', ahead: 0, behind: 0,
+            repoIdentity:fixtureIdentity, branch: 'main', upstream: null, head: 'abc', ahead: 0, behind: 0,
             staged: [], unstaged: [], untracked: [],
         } },
         '/workspace/repo/log': () => { counts.log++; return { commits: [] } },
@@ -401,11 +413,11 @@ test('commit：同仓且在 reposData 时跳过全仓 loadRepos，由 loadStatus
             counts.status++
             return committed
                 ? {
-                    branch: 'main', upstream: 'origin/main', head: 'commit-head', ahead: 1, behind: 0,
+                    repoIdentity:fixtureIdentity, branch: 'main', upstream: 'origin/main', head: 'commit-head', ahead: 1, behind: 0,
                     staged: [], unstaged: [{ path: 'b.ts', status: 'M' }], untracked: [],
                 }
                 : {
-                    branch: 'main', upstream: 'origin/main', head: 'old-head', ahead: 0, behind: 1,
+                    repoIdentity:fixtureIdentity, branch: 'main', upstream: 'origin/main', head: 'old-head', ahead: 0, behind: 1,
                     staged: [{ path: 'a.ts', status: 'M' }], unstaged: [{ path: 'b.ts', status: 'M' }], untracked: [],
                 }
         },
@@ -423,6 +435,7 @@ test('commit：同仓且在 reposData 时跳过全仓 loadRepos，由 loadStatus
     const reposBefore = counts.repos
     const statusBefore = counts.status
     const logBefore = counts.log
+    verifyMutationFixture(git,'r1')
     await git.commit('coder', 'r1', 'msg')
     assert.equal(counts.commit, 1)
     assert.equal(counts.repos, reposBefore, '同仓且已在 reposData 时跳过全仓 loadRepos，避免多仓扫描')
@@ -452,11 +465,11 @@ test('sync：同仓且在 reposData 时跳过全仓 loadRepos，由 loadStatus -
             counts.status++
             return synced
                 ? {
-                    branch: 'main', upstream: 'origin/main', head: 'synced-head', ahead: 0, behind: 0,
+                    repoIdentity:fixtureIdentity, branch: 'main', upstream: 'origin/main', head: 'synced-head', ahead: 0, behind: 0,
                     staged: [], unstaged: [], untracked: [],
                 }
                 : {
-                    branch: 'main', upstream: 'origin/main', head: 'local-head', ahead: 2, behind: 3,
+                    repoIdentity:fixtureIdentity, branch: 'main', upstream: 'origin/main', head: 'local-head', ahead: 2, behind: 3,
                     staged: [], unstaged: [{ path: 'a.ts', status: 'M' }], untracked: [],
                 }
         },
@@ -472,6 +485,7 @@ test('sync：同仓且在 reposData 时跳过全仓 loadRepos，由 loadStatus -
     const reposBefore = counts.repos
     const statusBefore = counts.status
     const logBefore = counts.log
+    verifyMutationFixture(git,'r1')
     await git.sync('coder', 'r1')
     assert.equal(counts.sync, 1)
     assert.equal(counts.repos, reposBefore, '同仓且已在 reposData 时跳过全仓 loadRepos')
@@ -500,11 +514,11 @@ test('discard：同仓且在 reposData 时跳过全仓 loadRepos，由 loadStatu
             counts.status++
             return discarded
                 ? {
-                    branch: 'main', upstream: 'origin/main', head: 'abc', ahead: 1, behind: 0,
+                    repoIdentity:fixtureIdentity, branch: 'main', upstream: 'origin/main', head: 'abc', ahead: 1, behind: 0,
                     staged: [{ path: 's.ts', status: 'M' }], unstaged: [], untracked: [],
                 }
                 : {
-                    branch: 'main', upstream: 'origin/main', head: 'abc', ahead: 1, behind: 0,
+                    repoIdentity:fixtureIdentity, branch: 'main', upstream: 'origin/main', head: 'abc', ahead: 1, behind: 0,
                     staged: [{ path: 's.ts', status: 'M' }],
                     unstaged: [{ path: 'a.ts', status: 'M' }],
                     untracked: [{ path: 'u.ts', status: '?' }],
@@ -520,6 +534,7 @@ test('discard：同仓且在 reposData 时跳过全仓 loadRepos，由 loadStatu
     await git.loadStatus('coder', 'r1')
     const reposBefore = counts.repos
     const statusBefore = counts.status
+    verifyMutationFixture(git,'r1')
     await git.discard('coder', 'r1', ['a.ts', 'u.ts'])
     assert.equal(counts.discard, 1)
     assert.equal(counts.repos, reposBefore, '同仓且已在 reposData 时跳过全仓 loadRepos')
@@ -558,8 +573,8 @@ test('mutation 竞态：在飞慢 loadRepos 不得回滚 mutation 后的 repos �
             return new Response(JSON.stringify({
                 ok: true,
                 payload: committed
-                    ? { branch: 'main', upstream: 'origin/main', head: 'v2', ahead: 1, behind: 0, staged: [], unstaged: [], untracked: [] }
-                    : { branch: 'main', upstream: 'origin/main', head: 'v1', ahead: 0, behind: 0, staged: [{ path: 'a.ts', status: 'M' }], unstaged: [{ path: 'b.ts', status: 'M' }], untracked: [] },
+                    ? { repoIdentity:fixtureIdentity, branch: 'main', upstream: 'origin/main', head: 'v2', ahead: 1, behind: 0, staged: [], unstaged: [], untracked: [] }
+                    : { repoIdentity:fixtureIdentity, branch: 'main', upstream: 'origin/main', head: 'v1', ahead: 0, behind: 0, staged: [{ path: 'a.ts', status: 'M' }], unstaged: [{ path: 'b.ts', status: 'M' }], untracked: [] },
             }), { status: 200 })
         }
         if (url.includes('/workspace/repo/log')) {
@@ -584,6 +599,7 @@ test('mutation 竞态：在飞慢 loadRepos 不得回滚 mutation 后的 repos �
     assert.equal(git.reposLoading.value, true)
 
     // 2) 执行 commit：由于 _reposLoading 为 true，不跳过 loadRepos（用 reposSeq++ 作废慢请求）
+    verifyMutationFixture(git,'r1')
     await git.commit('coder', 'r1', 'feat: v2')
     assert.equal(reposCall, 3, '有在飞 loadRepos 时 mutation 必须触发新 loadRepos 作废旧慢响应')
     assert.equal(git.repos.value[0].head, 'v2')
@@ -632,7 +648,7 @@ test('mutation 竞态：loadStatus 期间用户切仓，兜底重拉 loadRepos �
                 }
                 return new Response(JSON.stringify({
                     ok: true,
-                    payload: { branch: 'main', upstream: 'origin/main', head: 'v1', ahead: 0, behind: 0, staged: [{ path: 'a.ts', status: 'M' }], unstaged: [{ path: 'b.ts', status: 'M' }], untracked: [] },
+                    payload: { repoIdentity:fixtureIdentity, branch: 'main', upstream: 'origin/main', head: 'v1', ahead: 0, behind: 0, staged: [{ path: 'a.ts', status: 'M' }], unstaged: [{ path: 'b.ts', status: 'M' }], untracked: [] },
                 }), { status: 200 })
             }
             return new Response(JSON.stringify({
@@ -659,6 +675,7 @@ test('mutation 竞态：loadStatus 期间用户切仓，兜底重拉 loadRepos �
     const reposBefore = reposCall
 
     // 1) 发起 commit(r1)：初始 canSyncSummary = true，未直接拉 repos，而是等 loadStatus(r1)
+    verifyMutationFixture(git,'r1')
     const commitPromise = git.commit('coder', 'r1', 'feat: v2')
     // 等待 apiCommit 完成并进入 loadStatus(r1) 挂起态
     await new Promise(resolve => setTimeout(resolve, 0))
@@ -672,7 +689,7 @@ test('mutation 竞态：loadStatus 期间用户切仓，兜底重拉 loadRepos �
     // 3) 释放 r1 的挂起 loadStatus：它因 seq/repo 失效未调用 syncRepoSummary，触发兜底 loadRepos
     resolveR1PostCommitStatus!(new Response(JSON.stringify({
         ok: true,
-        payload: { branch: 'main', upstream: 'origin/main', head: 'v2', ahead: 1, behind: 0, staged: [], unstaged: [], untracked: [] },
+        payload: { repoIdentity:fixtureIdentity, branch: 'main', upstream: 'origin/main', head: 'v2', ahead: 1, behind: 0, staged: [], unstaged: [], untracked: [] },
     }), { status: 200 }))
     await commitPromise
 
@@ -691,14 +708,17 @@ test('commit/sync/discard 回退：未加载 repos 或仓不在 reposData 时回
     git.reset()
     git.currentAgentId = 'coder'
     // 场景 1：reposData 为空 / statusRepo 为 null -> 必须回退 loadRepos
+    verifyMutationFixture(git,'r1')
     await git.commit('coder', 'r1', 'msg')
     assert.equal(counts.repos, 1, 'reposData 未加载时 commit 必须回退 loadRepos')
     // 场景 2：嵌套仓不在 reposData -> 即使 statusRepo 匹配也回退 loadRepos
     await git.loadStatus('coder', 'nested/repo')
     const reposBeforeSync = counts.repos
+    verifyMutationFixture(git,'nested/repo')
     await git.sync('coder', 'nested/repo')
     assert.equal(counts.repos, reposBeforeSync + 1, '仓不在 reposData 时 sync 必须回退 loadRepos')
     const reposBeforeDiscard = counts.repos
+    verifyMutationFixture(git,'nested/repo')
     await git.discard('coder', 'nested/repo', ['a.ts'])
     assert.equal(counts.repos, reposBeforeDiscard + 1, '仓不在 reposData 时 discard 必须回退 loadRepos')
 })
@@ -710,7 +730,9 @@ test('stage / unstage 不重拉 repos（dirty 是去重路径总数，桶间搬�
     const git = useWorkspaceGit()
     git.reset()
     git.currentAgentId = 'coder'
+    verifyMutationFixture(git,'r1')
     await git.stage('coder', 'r1', ['a.ts'])
+    verifyMutationFixture(git,'r1')
     await git.unstage('coder', 'r1')
     assert.equal(counts.stage, 1)
     assert.equal(counts.unstage, 1)
@@ -778,6 +800,7 @@ test('_mutating 期间 stage/unstage/discard 抛错（不静默 no-op，与 comm
     const { useWorkspaceGit } = await import('../src/composables/useWorkspaceGit.ts')
     const git = useWorkspaceGit()
     git.reset()
+    verifyMutationFixture(git,'r1')
     const inFlight = git.stage('coder', 'r1', ['a.ts'])
     // 窗口期内再发 mutation：必须 reject（调用方的 catch 会 toast，且 discard 的
     // afterDiscard 副作用钩子依赖「discard 确实发生了」这个前提），不能静默吞。
@@ -817,7 +840,7 @@ test('loadStatus 透传 refresh 选项（手动刷新让服务端先 fetch upstr
         urls.push(String(url))
         return new Response(JSON.stringify({
             ok: true,
-            payload: { branch: 'main', upstream: null, head: 'h', ahead: 0, behind: 0, staged: [], unstaged: [], untracked: [] },
+            payload: { repoIdentity:fixtureIdentity, branch: 'main', upstream: null, head: 'h', ahead: 0, behind: 0, staged: [], unstaged: [], untracked: [] },
         }), { status: 200 })
     }) as any
     const { useWorkspaceGit } = await import('../src/composables/useWorkspaceGit.ts')
@@ -863,6 +886,7 @@ test('commit 在 agent 切换（epoch 变化）后返回 stale 标记，caller �
     const { useWorkspaceGit } = await import('../src/composables/useWorkspaceGit.ts')
     const git = useWorkspaceGit()
     git.reset()
+    verifyMutationFixture(git,'r1')
     const p = git.commit('coder', 'r1', 'msg')
     git.reset()   // 模拟 agent 切换
     resolveCommit!(new Response(JSON.stringify({
@@ -886,6 +910,7 @@ test('sync 在 agent 切换（epoch 变化）后同样返回 stale 标记', asyn
     const { useWorkspaceGit } = await import('../src/composables/useWorkspaceGit.ts')
     const git = useWorkspaceGit()
     git.reset()
+    verifyMutationFixture(git,'r1')
     const p = git.sync('coder', 'r1')
     git.reset()
     resolveSync!(new Response(JSON.stringify({
@@ -914,6 +939,7 @@ test('discard 在 agent 切换/改绑（epoch 变化）后同样返回 stale 标
     const { useWorkspaceGit } = await import('../src/composables/useWorkspaceGit.ts')
     const git = useWorkspaceGit()
     git.reset()
+    verifyMutationFixture(git,'r1')
     const p = git.discard('coder', 'r1', ['a.ts'])
     // 模拟同 agent 改绑 workspace（AgentOverview 调 reset，不动 currentAgentId）：
     // afterDiscard 的 currentAgentId 归属复查拦不住这种场景，必须靠 stale 标记
@@ -960,7 +986,7 @@ test('load 的同步归属守护：store 已归属别的 agent 时 no-op（不�
     const counts = { repos: 0, status: 0, log: 0 }
     mockRoutes({
         '/workspace/repos': () => { counts.repos++; return { repos: [] } },
-        '/workspace/repo/status': () => { counts.status++; return { branch: 'main', upstream: null, head: 'h', ahead: 0, behind: 0, staged: [], unstaged: [], untracked: [] } },
+        '/workspace/repo/status': () => { counts.status++; return { repoIdentity:fixtureIdentity, branch: 'main', upstream: null, head: 'h', ahead: 0, behind: 0, staged: [], unstaged: [], untracked: [] } },
         '/workspace/repo/log': () => { counts.log++; return { commits: [] } },
     })
     const { useWorkspaceGit } = await import('../src/composables/useWorkspaceGit.ts')
@@ -998,7 +1024,7 @@ test('同 repo 并发 loadStatus：后发起者胜（慢的旧响应不覆盖新
             // 第二次（快，新意图：discard 后重拉）：立即返回新数据
             return new Response(JSON.stringify({
                 ok: true,
-                payload: { branch: 'main', upstream: null, head: 'new', ahead: 0, behind: 0, staged: [], unstaged: [], untracked: [] },
+                payload: { repoIdentity:fixtureIdentity, branch: 'main', upstream: null, head: 'new', ahead: 0, behind: 0, staged: [], unstaged: [], untracked: [] },
             }), { status: 200 })
         }
         return new Response('', { status: 500 })
@@ -1016,7 +1042,7 @@ test('同 repo 并发 loadStatus：后发起者胜（慢的旧响应不覆盖新
     // 慢的旧响应后到：不得覆盖
     pendings[0]!(new Response(JSON.stringify({
         ok: true,
-        payload: { branch: 'main', upstream: null, head: 'old', ahead: 0, behind: 0, staged: [], unstaged: [], untracked: [] },
+        payload: { repoIdentity:fixtureIdentity, branch: 'main', upstream: null, head: 'old', ahead: 0, behind: 0, staged: [], unstaged: [], untracked: [] },
     }), { status: 200 }))
     await slowOld
     assert.equal(git.status.value?.head, 'new', '慢的旧响应必须被 seq 丢弃，不得回退到旧数据')
@@ -1062,7 +1088,7 @@ test('mutation 在飞期间切仓库：statusRepo 不被旧仓库回写（错位
         '/workspace/repos': () => { counts.repos++; return { repos: [] } },
         '/workspace/repo/status': () => {
             counts.status++
-            return { branch: 'main', upstream: null, head: 'h', ahead: 0, behind: 0, staged: [], unstaged: [], untracked: [] }
+            return { repoIdentity:fixtureIdentity, branch: 'main', upstream: null, head: 'h', ahead: 0, behind: 0, staged: [], unstaged: [], untracked: [] }
         },
         '/workspace/repo/discard': () => {
             counts.discard++
@@ -1077,6 +1103,7 @@ test('mutation 在飞期间切仓库：statusRepo 不被旧仓库回写（错位
     await git.loadStatus('coder', 'r1')
     const before = { ...counts }
 
+    verifyMutationFixture(git,'r1')
     const p = git.discard('coder', 'r1', ['a.ts'])
     // discard 在飞：用户在 RepoSelector 切到 r2（onPickRepo → loadAll）
     await git.loadStatus('coder', 'r2')
@@ -1094,7 +1121,7 @@ test('commit 在飞期间切仓库：log/status 都不回拉旧仓库，repos �
     const counts = { repos: 0, status: 0, log: 0, commit: 0 }
     mockRoutes({
         '/workspace/repos': () => { counts.repos++; return { repos: [] } },
-        '/workspace/repo/status': () => { counts.status++; return { branch: 'main', upstream: null, head: 'h', ahead: 0, behind: 0, staged: [], unstaged: [], untracked: [] } },
+        '/workspace/repo/status': () => { counts.status++; return { repoIdentity:fixtureIdentity, branch: 'main', upstream: null, head: 'h', ahead: 0, behind: 0, staged: [], unstaged: [], untracked: [] } },
         '/workspace/repo/log': () => { counts.log++; return { commits: [] } },
         '/workspace/repo/commit': () => { counts.commit++; return { ok: true, head: 'abc1234', output: '' } },
     })
@@ -1106,6 +1133,7 @@ test('commit 在飞期间切仓库：log/status 都不回拉旧仓库，repos �
     await git.loadLog('coder', 'r1')
     const before = { ...counts }
 
+    verifyMutationFixture(git,'r1')
     const p = git.commit('coder', 'r1', 'msg')
     // commit 在飞：用户在 RepoSelector 切到 r2。真实路径 onPickRepo → loadAll 是
     // Promise.all 同时发起（同一 tick 置位 statusRepo/commitsRepo），测试必须
@@ -1226,7 +1254,7 @@ test('只读快照（statusData / commitsData / commitFilesData）使用 markRaw
             { name: 'r1', path: 'r1', branch: 'main', head: 'old', dirty: 0, ahead: 0, behind: 0 },
         ] }),
         '/workspace/repo/status': () => ({
-            branch: 'main', upstream: null, head: 'new', ahead: 1, behind: 0,
+            repoIdentity:fixtureIdentity, branch: 'main', upstream: null, head: 'new', ahead: 1, behind: 0,
             staged: [{ path: 'a.ts', status: 'M' }], unstaged: [], untracked: [],
         }),
         '/workspace/repo/log': () => ({

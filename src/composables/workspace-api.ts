@@ -1,3 +1,4 @@
+import { repoPath, repoDirectoryId, type WorkspaceRepoRef } from "../utils/workspace-repo.ts"
 /**
  * Workspace 面板专用的强类型 API wrapper。
  *
@@ -122,6 +123,9 @@ export interface TreeResult {
 }
 
 export interface RepoSummary {
+    directoryId?: string
+    directoryName?: string
+    repoIdentity?: string
     name: string
     path: string
     branch: string | null
@@ -141,6 +145,7 @@ export interface FileChange {
 }
 
 export interface RepoStatus {
+    repoIdentity?:string
     branch: string | null
     upstream: string | null
     head: string | null
@@ -197,47 +202,55 @@ export interface FileVersions {
 }
 
 const base = (agentId: string) => `/api/agents/${encodeURIComponent(agentId)}/workspace`
+/** Additional roots use only the configured stable directory id. */
+function directoryQuery(directoryId?: string, existing = true): string {
+    return directoryId === undefined ? '' : `${existing ? '&' : '?'}directoryId=${encodeURIComponent(directoryId)}`
+}
 
-export function fetchTree(agentId: string, path: string): Promise<TreeResult> {
+
+export function fetchTree(agentId: string, path: string, directoryId?: string): Promise<TreeResult> {
     const qs = path ? `?path=${encodeURIComponent(path)}` : ''
-    return wsGet<TreeResult>(`${base(agentId)}/tree${qs}`)
+    return wsGet<TreeResult>(`${base(agentId)}/tree${qs}${directoryQuery(directoryId, !!qs)}`)
 }
 
 export function fetchRepos(
     agentId: string,
-    opts?: { refresh?: boolean },
+    opts?: { refresh?: boolean; directoryId?: string },
 ): Promise<{ repos: RepoSummary[] }> {
     // refresh=1：服务端先对各仓 git fetch 刷 upstream 再返回（走网络）。仅 git 面板
     // 挂载/手动刷新传；工具卡点击链路只用它做仓库发现，保持纯本地不碰网络。
     const qs = opts?.refresh ? "?refresh=1" : ""
-    return wsGet(`${base(agentId)}/repos${qs}`)
+    return wsGet(`${base(agentId)}/repos${qs}${directoryQuery(opts?.directoryId, !!qs)}`)
 }
 
 export function fetchStatus(
     agentId: string,
-    repo: string,
-    opts?: { refresh?: boolean },
+    repo: WorkspaceRepoRef,
+    opts?: { refresh?: boolean; expectedRepoIdentity?:string },
 ): Promise<RepoStatus> {
-    const params = new URLSearchParams({ repo })
+    const params = new URLSearchParams({ repo: repoPath(repo) })
     // refresh=1：服务端先 git fetch 刷 upstream 再返回（走网络）。仅手动刷新时传，
     // 否则 ↓behind 永远基于上次 fetch 的本地 remote-tracking ref，恒为旧值。
+    if (repoDirectoryId(repo) !== undefined) params.set('directoryId', repoDirectoryId(repo)!)
     if (opts?.refresh) params.set('refresh', '1')
+    if(opts?.expectedRepoIdentity)params.set('expectedRepoIdentity',opts.expectedRepoIdentity)
     return wsGet(`${base(agentId)}/repo/status?${params.toString()}`)
 }
 
 export function fetchLog(
     agentId: string,
-    repo: string,
+    repo: WorkspaceRepoRef,
     opts?: { limit?: number; skip?: number },
 ): Promise<{ commits: CommitMeta[] }> {
-    const params = new URLSearchParams({ repo })
+    const params = new URLSearchParams({ repo: repoPath(repo) })
+    if (repoDirectoryId(repo) !== undefined) params.set('directoryId', repoDirectoryId(repo)!)
     if (opts?.limit !== undefined) params.set('limit', String(opts.limit))
     if (opts?.skip !== undefined) params.set('skip', String(opts.skip))
     return wsGet(`${base(agentId)}/repo/log?${params.toString()}`)
 }
 
 export interface DiffArgs {
-    repo: string
+    repo: WorkspaceRepoRef
     mode: DiffMode
     file: string
     ref?: string
@@ -245,25 +258,26 @@ export interface DiffArgs {
 
 export function fetchDiff(agentId: string, args: DiffArgs): Promise<DiffResult> {
     const params = new URLSearchParams({
-        repo: args.repo,
+        repo: repoPath(args.repo),
         mode: args.mode,
         file: args.file,
     })
+    if (repoDirectoryId(args.repo) !== undefined) params.set('directoryId', repoDirectoryId(args.repo)!)
     if (args.ref) params.set('ref', args.ref)
     return wsGet(`${base(agentId)}/repo/diff?${params.toString()}`)
 }
 
 export function fetchCommitFiles(
     agentId: string,
-    repo: string,
+    repo: WorkspaceRepoRef,
     ref: string,
 ): Promise<{ ref: string; files: CommitFile[] }> {
-    return wsGet(`${base(agentId)}/repo/commit/files?repo=${encodeURIComponent(repo)}&ref=${encodeURIComponent(ref)}`)
+    return wsGet(`${base(agentId)}/repo/commit/files?repo=${encodeURIComponent(repoPath(repo))}&ref=${encodeURIComponent(ref)}${directoryQuery(repoDirectoryId(repo))}`)
 }
 
 /** 读取单个文件内容（agent-scoped，resolveSafe 保护）。 */
-export function fetchFile(agentId: string, path: string): Promise<FileContent> {
-    return wsGet<FileContent>(`${base(agentId)}/file?path=${encodeURIComponent(path)}`)
+export function fetchFile(agentId: string, path: string, directoryId?: string): Promise<FileContent> {
+    return wsGet<FileContent>(`${base(agentId)}/file?path=${encodeURIComponent(path)}${directoryQuery(directoryId)}`)
 }
 
 type FileScope = 'workspace' | 'agent' | 'absolute'
@@ -278,6 +292,7 @@ function rawRequestTarget(
     path: string,
     scope: FileScope,
     kind: 'raw' | 'download',
+    directoryId?: string,
 ): { url: string; headers: Record<string, string> | undefined } {
     if (scope === 'absolute') {
         const isAssetUrl = path.startsWith('/assets/')
@@ -290,7 +305,7 @@ function rawRequestTarget(
     }
     const endpoint = scope === 'agent' ? `agent-${kind}` : kind
     return {
-        url: `${baseUrl()}${base(agentId)}/${endpoint}?path=${encodeURIComponent(path)}`,
+        url: `${baseUrl()}${base(agentId)}/${endpoint}?path=${encodeURIComponent(path)}${directoryQuery(scope === "workspace" ? directoryId : undefined)}`,
         headers: authHeaders(),
     }
 }
@@ -303,9 +318,9 @@ export async function fetchRawFile(
     path: string,
     scope: FileScope = 'workspace',
     signal?: AbortSignal,
-    options?: { maxBytes?: number },
+    options?: { maxBytes?: number; directoryId?: string },
 ): Promise<Blob> {
-    const { url, headers } = rawRequestTarget(agentId, path, scope, 'raw')
+    const { url, headers } = rawRequestTarget(agentId, path, scope, 'raw', options?.directoryId)
     const response = await fetch(url, { method: 'GET', headers, signal })
     await assertOk(response)
     // content-length 预检：大文件不整段 blob() 进 WebView 内存（移动端 OOM/长白屏）。
@@ -366,8 +381,9 @@ export async function downloadToFile(
     path: string,
     fileName: string,
     scope: FileScope = 'workspace',
+    directoryId?: string,
 ): Promise<string> {
-    const { url, headers } = rawRequestTarget(agentId, path, scope, 'download')
+    const { url, headers } = rawRequestTarget(agentId, path, scope, 'download', directoryId)
     return saveUrlToSystemFile(url, headers, fileName)
 }
 
@@ -379,9 +395,10 @@ export async function uploadFile(
     agentId: string,
     parentPath: string,
     file: File,
+    directoryId?: string,
 ): Promise<{ path: string; bytes: number }> {
     const qs = parentPath ? `?path=${encodeURIComponent(parentPath)}` : ''
-    const url = `${baseUrl()}${base(agentId)}/upload${qs}`
+    const url = `${baseUrl()}${base(agentId)}/upload${qs}${directoryQuery(directoryId, !!qs)}`
     const form = new FormData()
     form.append('file', file)
     const response = await fetch(url, { method: 'POST', headers: authHeaders(), body: form })
@@ -413,8 +430,9 @@ export function saveFile(
     path: string,
     content: string,
     expectedSourcePath?: string,
+    directoryId?: string,
 ): Promise<{ path: string; bytes: number }> {
-    return wsPut(`${base(agentId)}/file?path=${encodeURIComponent(path)}`, { content, expectedSourcePath })
+    return wsPut(`${base(agentId)}/file?path=${encodeURIComponent(path)}${directoryQuery(directoryId)}`, { content, expectedSourcePath })
 }
 
 /** 创建新文件（workspace scope）。content 默认 ""，路径已存在 → 409。 */
@@ -422,26 +440,28 @@ export function createFile(
     agentId: string,
     path: string,
     content?: string,
+    directoryId?: string,
 ): Promise<{ path: string; bytes: number }> {
-    return wsPost(`${base(agentId)}/file?path=${encodeURIComponent(path)}`, { content: content ?? '' })
+    return wsPost(`${base(agentId)}/file?path=${encodeURIComponent(path)}${directoryQuery(directoryId)}`, { content: content ?? '' })
 }
 
 /** 创建目录（workspace scope）。mkdir -p 语义，已存在 idempotent。 */
 export function createDir(
     agentId: string,
     path: string,
+    directoryId?: string,
 ): Promise<{ path: string; alreadyExists: boolean }> {
-    return wsPost(`${base(agentId)}/dir?path=${encodeURIComponent(path)}`)
+    return wsPost(`${base(agentId)}/dir?path=${encodeURIComponent(path)}${directoryQuery(directoryId)}`)
 }
 
 /** 删除普通文件（workspace scope）。 */
-export function deleteFile(agentId: string, path: string): Promise<{ path: string }> {
-    return wsDelete(`${base(agentId)}/file?path=${encodeURIComponent(path)}`)
+export function deleteFile(agentId: string, path: string, directoryId?: string): Promise<{ path: string }> {
+    return wsDelete(`${base(agentId)}/file?path=${encodeURIComponent(path)}${directoryQuery(directoryId)}`)
 }
 
 /** 递归删除目录（workspace scope）。 */
-export function deleteDir(agentId: string, path: string): Promise<{ path: string }> {
-    return wsDelete(`${base(agentId)}/dir?path=${encodeURIComponent(path)}`)
+export function deleteDir(agentId: string, path: string, directoryId?: string): Promise<{ path: string }> {
+    return wsDelete(`${base(agentId)}/dir?path=${encodeURIComponent(path)}${directoryQuery(directoryId)}`)
 }
 
 /** 同目录内重命名文件或目录（workspace scope）。newName 须为单个路径段。
@@ -450,8 +470,9 @@ export function renameEntry(
     agentId: string,
     path: string,
     newName: string,
+    directoryId?: string,
 ): Promise<{ path: string; oldPath: string }> {
-    return wsPost(`${base(agentId)}/rename?path=${encodeURIComponent(path)}`, { newName })
+    return wsPost(`${base(agentId)}/rename?path=${encodeURIComponent(path)}${directoryQuery(directoryId)}`, { newName })
 }
 
 /** 读 agent 配置目录子项 (workspace/sessions 在顶层被后端过滤)。 */
@@ -537,25 +558,25 @@ export function renameAgentEntry(
 // files 缺省 = 全部；discard 是危险操作，调用者负责 confirm。
 
 /** git add -A。files 为空指全部（unstaged + untracked + deleted）。 */
-export function stageFiles(agentId: string, repo: string, files?: string[]): Promise<{ ok: true }> {
+export function stageFiles(agentId: string, repo: WorkspaceRepoRef, files?: string[], expectedRepoIdentity?:string): Promise<{ ok: true }> {
     return wsPost(
-        `${base(agentId)}/repo/stage?repo=${encodeURIComponent(repo)}`,
+        `${base(agentId)}/repo/stage?repo=${encodeURIComponent(repoPath(repo))}${directoryQuery(repoDirectoryId(repo))}${expectedRepoIdentity ? "&expectedRepoIdentity="+encodeURIComponent(expectedRepoIdentity) : ""}`,
         files === undefined ? undefined : { files },
     )
 }
 
 /** git reset HEAD --。files 为空指取消全部暂存。 */
-export function unstageFiles(agentId: string, repo: string, files?: string[]): Promise<{ ok: true }> {
+export function unstageFiles(agentId: string, repo: WorkspaceRepoRef, files?: string[], expectedRepoIdentity?:string): Promise<{ ok: true }> {
     return wsPost(
-        `${base(agentId)}/repo/unstage?repo=${encodeURIComponent(repo)}`,
+        `${base(agentId)}/repo/unstage?repo=${encodeURIComponent(repoPath(repo))}${directoryQuery(repoDirectoryId(repo))}${expectedRepoIdentity ? "&expectedRepoIdentity="+encodeURIComponent(expectedRepoIdentity) : ""}`,
         files === undefined ? undefined : { files },
     )
 }
 
 /** 丢弃修改。全部：chekout -- . + clean -fd；指定：tracked 走 restore，untracked 删文件。 */
-export function discardFiles(agentId: string, repo: string, files?: string[]): Promise<{ ok: true }> {
+export function discardFiles(agentId: string, repo: WorkspaceRepoRef, files?: string[], expectedRepoIdentity?:string): Promise<{ ok: true }> {
     return wsPost(
-        `${base(agentId)}/repo/discard?repo=${encodeURIComponent(repo)}`,
+        `${base(agentId)}/repo/discard?repo=${encodeURIComponent(repoPath(repo))}${directoryQuery(repoDirectoryId(repo))}${expectedRepoIdentity ? "&expectedRepoIdentity="+encodeURIComponent(expectedRepoIdentity) : ""}`,
         files === undefined ? undefined : { files },
     )
 }
@@ -563,11 +584,12 @@ export function discardFiles(agentId: string, repo: string, files?: string[]): P
 /** git commit -m。message 为空 / 空白 → 400；nothing-to-commit 等错误 → 400 + 消息透明。 */
 export function commitChanges(
     agentId: string,
-    repo: string,
+    repo: WorkspaceRepoRef,
     message: string,
+    expectedRepoIdentity?:string,
 ): Promise<{ ok: true; head: string | null; output: string }> {
     return wsPost(
-        `${base(agentId)}/repo/commit?repo=${encodeURIComponent(repo)}`,
+        `${base(agentId)}/repo/commit?repo=${encodeURIComponent(repoPath(repo))}${directoryQuery(repoDirectoryId(repo))}${expectedRepoIdentity ? "&expectedRepoIdentity="+encodeURIComponent(expectedRepoIdentity) : ""}`,
         { message },
     )
 }
@@ -576,18 +598,20 @@ export function commitChanges(
  *  无上游分支 → 400；pull 冲突 → stderr 首行透明返回。 */
 export function syncRepo(
     agentId: string,
-    repo: string,
+    repo: WorkspaceRepoRef,
+    expectedRepoIdentity?:string,
 ): Promise<{ ok: true; head: string | null; pulled: string; pushed: boolean; pushOutput: string }> {
-    return wsPost(`${base(agentId)}/repo/sync?repo=${encodeURIComponent(repo)}`)
+    return wsPost(`${base(agentId)}/repo/sync?repo=${encodeURIComponent(repoPath(repo))}${directoryQuery(repoDirectoryId(repo))}${expectedRepoIdentity ? "&expectedRepoIdentity="+encodeURIComponent(expectedRepoIdentity) : ""}`)
 }
 
 /** 拉 diff 两侧完整文本，供 monaco diff editor 使用。 */
 export function fetchFileVersions(agentId: string, args: DiffArgs): Promise<FileVersions> {
     const params = new URLSearchParams({
-        repo: args.repo,
+        repo: repoPath(args.repo),
         mode: args.mode,
         file: args.file,
     })
+    if (repoDirectoryId(args.repo) !== undefined) params.set('directoryId', repoDirectoryId(args.repo)!)
     if (args.ref) params.set('ref', args.ref)
     return wsGet<FileVersions>(`${base(agentId)}/repo/file-versions?${params.toString()}`)
 }

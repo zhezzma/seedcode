@@ -6,7 +6,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const client = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const extensionIds = ['project-runtime', 'familiar', 'deliverables', 'subagents', 'hooks', 'scheduler']
+const extensionIds = ['project-runtime', 'familiar', 'deliverables', 'subagents', 'hooks', 'scheduler', 'web-search', 'web-fetch']
 function verifyCheckout(repo: string, required: string[]) {
     if (!required.every(p => existsSync(join(repo, p)))) {
         throw new Error('E2E checkout/dependencies missing: ' + repo + '. Install repository dependencies and use sibling checkouts.')

@@ -25,6 +25,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
     (e: 'deleted'): void
+    (e: 'edit-directories'): void
 }>()
 
 const toast = useToast()
@@ -441,6 +442,19 @@ const handleDeleteAgent = async () => {
                                 </div>
                                 <button class="btn btn-ghost btn-xs shrink-0"
                                     @click="showWorkspaceDialog = true">{{ $t('workspaceBinding.editBinding') }}</button>
+                            </div>
+                        </li>
+                        <li class="p-4 bg-base-200 min-w-0 flex flex-col gap-2">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="font-medium text-base-content/90">{{ $t('additionalDirectories.title') }}</span>
+                                <button type="button" class="btn btn-ghost btn-xs shrink-0 select-none"
+                                    :aria-label="$t('additionalDirectories.title') + ': ' + $t('additionalDirectories.manage')"
+                                    @click="emit('edit-directories')">{{ $t('additionalDirectories.manage') }}</button>
+                            </div>
+                            <p v-if="!agent.additionalDirectories?.length" class="text-xs text-base-content/60">{{ $t('additionalDirectories.empty') }}</p>
+                            <div v-for="directory in agent.additionalDirectories ?? []" :key="directory.id" class="flex flex-col gap-0.5 min-w-0">
+                                <span class="text-sm font-medium truncate" :title="directory.name">{{ directory.name }}</span>
+                                <code class="text-xs break-all text-base-content/65" :title="directory.path">{{ directory.path }}</code>
                             </div>
                         </li>
                         <li class="flex items-center justify-between p-4 bg-base-200">

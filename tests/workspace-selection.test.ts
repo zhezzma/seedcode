@@ -124,7 +124,7 @@ test('dirty editor and working-tree diff cannot save an old buffer under a new r
         const isDirty = { value: true }
         const calls: string[] = []
         const ctx = {
-            editor: {}, diffEditor: {}, editable: { value: true },
+            editor: {}, diffEditor: {}, editable: { value: true }, viewer: { invalidated: { value: false } },
             loading: { value: false }, isReadOnly: { value: false }, isSaving: { value: false }, isDirty,
             loadedSourcePath: '/old/a.ts', loadedRequestedPath: '/old/a.ts', props: { sourcePath: '/new/a.ts' },
             modifiedModel: { getAlternativeVersionId: () => 2 }, baselineVersionId: 1,

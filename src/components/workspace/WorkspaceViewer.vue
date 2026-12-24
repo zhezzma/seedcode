@@ -60,7 +60,16 @@ const diffViewRef = useTemplateRef<InstanceType<typeof WorkspaceDiffEditor>>('di
 
 const target = computed(() => viewer.current.value)
 const agentRoot = computed(() => useAgentsState().agentsList.find(a => a.id === props.agentId))
-const sourcePath = computed(() => resolveViewerSelectionPath(props.agentId, target.value))
+const sourcePath = computed(() => viewer.invalidated.value ? null : resolveViewerSelectionPath(props.agentId, target.value))
+watch(() => agentRoot.value?.additionalDirectories?.map(d=>({id:d.id,path:d.path})) ?? [], (next, previous) => {
+    for(const old of previous ?? []) if(!next.some(d=>d.id===old.id&&d.path===old.path)){
+        const current=viewer.current.value
+        if((current?.type==='file'||current?.type==='diff')&&current.directoryId===old.id&&viewer.dirty.value)
+            useToast().warning(t('workspace.sourcePathChanged'))
+        viewer.invalidateDirectory(old.id)
+    }
+}, {flush:'sync'})
+
 
 /** file / agent-file / absolute / text 共用同一个 WorkspaceFileView 实例，
  *  避免跨 scope / text 切换时反复销毁重建 Monaco Editor。 */
@@ -73,6 +82,7 @@ const fileViewProps = computed(() => {
             path: tgt.path,
             sourcePath: sourcePath.value,
             scope: 'workspace' as const,
+            directoryId: tgt.directoryId,
             initialPreview: tgt.preview,
             content: undefined,
             language: undefined,
@@ -123,14 +133,15 @@ const fileViewProps = computed(() => {
 const breadcrumb = computed(() => {
     const tgt = target.value
     if (!tgt) return ''
-    if (tgt.type === 'file') return tgt.path
+    if (tgt.type === 'file') return tgt.directoryId ? `${agentRoot.value?.additionalDirectories?.find(d=>d.id===tgt.directoryId)?.name ?? tgt.directoryId} / ${tgt.path}` : tgt.path
     if (tgt.type === 'agent-file') return `agent / ${tgt.path}`
     if (tgt.type === 'absolute') return tgt.path
     if (tgt.type === 'text') return tgt.title || t('fileViewer.preview')
     if (tgt.type === 'diff') {
         const sha = tgt.ref ? ` @ ${tgt.ref.slice(0, 7)}` : ''
         // 根仓库（"."）不显示 ". /" 前缀（repoJoin 同语义）；子仓保留 "repo / file" 排版
-        return tgt.repo === '.' ? `${tgt.file}${sha}` : `${tgt.repo} / ${tgt.file}${sha}`
+        const prefix=tgt.directoryId ? `${agentRoot.value?.additionalDirectories?.find(d=>d.id===tgt.directoryId)?.name ?? tgt.directoryId} / ` : ''
+        return prefix + (tgt.repo === '.' ? `${tgt.file}${sha}` : `${tgt.repo} / ${tgt.file}${sha}`)
     }
     return ''
 })
@@ -142,7 +153,8 @@ const breadcrumbShort = computed(() => {
     if (tgt.type === 'text') return tgt.title || t('fileViewer.preview')
     const p = tgt.type === 'diff' ? tgt.file : tgt.path
     const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'))
-    return i === -1 ? p : p.slice(i + 1)
+    const short=i === -1 ? p : p.slice(i + 1)
+    return (tgt.type === 'file'||tgt.type === 'diff') && tgt.directoryId ? `${agentRoot.value?.additionalDirectories?.find(d=>d.id===tgt.directoryId)?.name ?? tgt.directoryId} / ${short}` : short
 })
 
 // ── file 模式按钮状态：通过 fileViewRef.value 直接读 expose 的 ref ──
@@ -153,7 +165,7 @@ const fileIsDirty = computed(() => fileViewRef.value?.isDirty ?? false)
 const fileIsSaving = computed(() => fileViewRef.value?.isSaving ?? false)
 const fileIsReadOnly = computed(() => fileViewRef.value?.isReadOnly ?? false)
 const fileSaveDisabled = computed(() =>
-    fileIsReadOnly.value || fileIsSaving.value || !fileIsDirty.value,
+    viewer.invalidated.value || fileIsReadOnly.value || fileIsSaving.value || !fileIsDirty.value,
 )
 
 // 预览按钮：仅在当前文件是 .html/.htm/.md/.markdown/.svg 时显示。
@@ -164,7 +176,7 @@ const previewKind = computed(() => {
     if (!tgt || (tgt.type !== 'file' && tgt.type !== 'agent-file' && tgt.type !== 'absolute')) return null
     return previewableExt(tgt.path)
 })
-const showPreviewButton = computed(() => previewKind.value !== null)
+const showPreviewButton = computed(() => !viewer.invalidated.value && previewKind.value !== null)
 const filePreviewMode = computed(() => fileViewRef.value?.previewMode ?? false)
 
 // diff 模式预览按钮：file 是 repo 相对路径，扩展名命中（html/md/svg）即可预览 after（新）侧；
@@ -175,7 +187,7 @@ const diffPreviewKind = computed(() => {
     if (tgt?.type !== 'diff') return null
     return previewableExt(tgt.file)
 })
-const showDiffPreviewButton = computed(() => diffPreviewKind.value !== null)
+const showDiffPreviewButton = computed(() => !viewer.invalidated.value && diffPreviewKind.value !== null)
 const diffPreviewMode = computed(() => diffViewRef.value?.previewMode ?? false)
 
 // ── diff 模式按钮状态 ──
@@ -187,7 +199,7 @@ const diffIsReadOnly = computed(() => diffViewRef.value?.isReadOnly ?? true)
 const diffIsDirty = computed(() => diffViewRef.value?.isDirty ?? false)
 const diffIsSaving = computed(() => diffViewRef.value?.isSaving ?? false)
 const diffSaveDisabled = computed(() =>
-    diffIsReadOnly.value || diffIsSaving.value || !diffIsDirty.value)
+    viewer.invalidated.value || diffIsReadOnly.value || diffIsSaving.value || !diffIsDirty.value)
 
 async function confirmDiscardIfDirty(): Promise<boolean> {
     if (isFileMode.value) {
@@ -237,12 +249,13 @@ async function onClickSaveDiff() {
 
 // ── ⋮ 更多菜单：复用单例 ContextMenu（与文件树 kebab 同链路），菜单工厂见 useViewerActions ──
 const ctxMenu = useContextMenu()
+watch(viewer.invalidated, invalid => { if (invalid) ctxMenu.close() })
 
 /** 内容 getter 取编辑器实时值（含未保存修改）；onClose 走本组件 confirm-aware close，
  *  发送类动作关 viewer 时 dirty buffer 不静默丢弃。 */
 function onMoreMenuClick(e: MouseEvent) {
     const tgt = target.value
-    if (!tgt) return
+    if (!tgt || viewer.invalidated.value) return
     ctxMenu.openAtElement(
         buildViewerMenuItems({
             agentId: props.agentId,
@@ -385,8 +398,8 @@ watch(target, () => {
                      dirty 点放 truncate 元素外（shrink-0），路径截断时不被一起裁掉。
                      移动端只显示文件名（全路径截断后可读性差），PC 端显示全路径 -->
                 <div class="flex-1 min-w-0 flex items-center gap-1 max-w-[150px] lg:max-w-none">
-                    <span class="min-w-0 truncate text-sm font-mono text-base-content/70 lg:hidden" :title="breadcrumbShort">{{ breadcrumbShort }}</span>
-                    <span class="min-w-0 truncate text-sm font-mono text-base-content/70 hidden lg:inline" :title="breadcrumb">{{ breadcrumb }}</span>
+                    <span class="min-w-0 truncate text-sm font-mono text-base-content/70 lg:hidden" :title="sourcePath ?? breadcrumbShort">{{ breadcrumbShort }}</span>
+                    <span class="min-w-0 truncate text-sm font-mono text-base-content/70 hidden lg:inline" :title="sourcePath ?? breadcrumb">{{ breadcrumb }}</span>
                     <span v-if="(isFileMode && fileIsDirty) || diffIsDirty" class="text-warning shrink-0">●</span>
                 </div>
             </template>
@@ -458,7 +471,7 @@ watch(target, () => {
                      复用单例 ContextMenu（与文件树 kebab 同链路）；a11y 同 FileTreeNode kebab -->
                 <button type="button" class="btn btn-ghost btn-sm btn-circle shrink-0"
                     :aria-label="$t('workspace.menu.more')" :title="$t('workspace.menu.more')"
-                    aria-haspopup="menu" @click="onMoreMenuClick">
+                    aria-haspopup="menu" :disabled="viewer.invalidated.value" @click="onMoreMenuClick">
                     <EllipsisVerticalIcon class="h-5 w-5" />
                 </button>
                 <button type="button" class="btn btn-ghost btn-sm btn-circle shrink-0"
@@ -471,7 +484,7 @@ watch(target, () => {
         <div class="flex-1 min-h-0 overflow-hidden">
             <WorkspaceFileView v-if="fileViewProps" ref="fileViewRef" v-bind="fileViewProps" />
             <WorkspaceDiffEditor v-else-if="target?.type === 'diff'" ref="diffViewRef" :agent-id="agentId"
-                :repo="target.repo" :mode="target.mode" :file="target.file" :ref-sha="target.ref" :source-path="sourcePath" />
+                :repo="target.repo" :directory-id="target.directoryId" :mode="target.mode" :file="target.file" :ref-sha="target.ref" :source-path="sourcePath" />
         </div>
     </div>
 </template>
