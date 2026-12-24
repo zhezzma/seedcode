@@ -140,21 +140,14 @@ watch(tabs, (nextTabs) => {
 
 // Edit modal state
 const showEditModal = ref(false)
-const focusDirectories = ref(false)
 let editBaselineWorkspace: { workspaceDir?: string; workspaceDirRaw?: string | null } | null = null
 
 const openEditModal = () => {
-    focusDirectories.value = false
     editBaselineWorkspace = {
         workspaceDir: rawAgentData.value?.workspaceDir,
         workspaceDirRaw: rawAgentData.value?.workspaceDirRaw,
     }
     showEditModal.value = true
-}
-
-const openDirectoriesModal = () => {
-    openEditModal()
-    focusDirectories.value = true
 }
 
 const closeEditModal = () => {
@@ -168,7 +161,7 @@ watch(() => props.agentId, () => {
 
 const handleAgentSaved = () => {
     // AgentFormModal (mode="edit") 调用 updateAgent 已就地更新 agentsState.agentsList[index]，无需重拉全量列表；
-    // 若编辑修改/清空了 workspaceDir，同步执行与 AgentOverview.onWorkspaceUpdated 一致的工作区清理。
+    // 若编辑修改/清空了 workspaceDir，同步执行工作区清理。
     const next = rawAgentData.value
     const prev = editBaselineWorkspace
     editBaselineWorkspace = null
@@ -270,7 +263,7 @@ const handleAgentSaved = () => {
                         />
                         <keep-alive v-else>
                             <component :is="activeTabItem?.component" :agent="agent"
-                                :compact="compact" @deleted="$emit('deleted', agentId)" @edit-directories="openDirectoriesModal" />
+                                :compact="compact" @deleted="$emit('deleted', agentId)" />
                         </keep-alive>
                     </div>
                 </div>
@@ -287,7 +280,7 @@ const handleAgentSaved = () => {
         </div>
 
         <!-- Edit Agent Modal -->
-        <AgentFormModal v-if="showEditModal" :show="showEditModal" mode="edit" :agent-data="rawAgentData" :focus-directories="focusDirectories" @close="closeEditModal"
+        <AgentFormModal v-if="showEditModal" :show="showEditModal" mode="edit" :agent-data="rawAgentData" @close="closeEditModal"
             @saved="handleAgentSaved" />
     </div>
 </template>

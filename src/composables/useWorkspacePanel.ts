@@ -17,6 +17,8 @@ import {
     WORKSPACE_HISTORY_MIN_HEIGHT,
     WORKSPACE_AGENT_FILES_DEFAULT_HEIGHT,
     WORKSPACE_AGENT_FILES_MIN_HEIGHT,
+    WORKSPACE_ADDITIONAL_DIRECTORIES_DEFAULT_HEIGHT,
+    WORKSPACE_ADDITIONAL_DIRECTORIES_MIN_HEIGHT,
     type BuiltinWorkspacePanelTab,
     type ExtensionWorkspacePanelTab,
     type WorkspacePanelTab,
@@ -72,6 +74,8 @@ export const HISTORY_MIN_HEIGHT = WORKSPACE_HISTORY_MIN_HEIGHT
 export const HISTORY_DEFAULT_HEIGHT = WORKSPACE_HISTORY_DEFAULT_HEIGHT
 export const AGENT_FILES_MIN_HEIGHT = WORKSPACE_AGENT_FILES_MIN_HEIGHT
 export const AGENT_FILES_DEFAULT_HEIGHT = WORKSPACE_AGENT_FILES_DEFAULT_HEIGHT
+export const ADDITIONAL_DIRECTORIES_MIN_HEIGHT = WORKSPACE_ADDITIONAL_DIRECTORIES_MIN_HEIGHT
+export const ADDITIONAL_DIRECTORIES_DEFAULT_HEIGHT = WORKSPACE_ADDITIONAL_DIRECTORIES_DEFAULT_HEIGHT
 
 /** 持久化高度的恢复/写入 clamp：除下限外还按视口 clamp 上限——大屏持久化的高度
  *  到小窗恢复时不应撑爆面板（拖动时的动态上限在组件内按父容器算，恢复时无 DOM
@@ -94,7 +98,8 @@ function persistPanel(patch: Partial<{
     tab: WorkspacePanelTab
     historyHeight: number
     agentFilesHeight: number
-    bottomSections: Partial<{ history: boolean; agentFiles: boolean }>
+    additionalDirectoriesHeight: number
+    bottomSections: Partial<{ history: boolean; agentFiles: boolean; workspaceFiles: boolean; additionalDirectories: boolean }>
     statusGroups: Partial<{ staged: boolean; unstaged: boolean }>
 }>) {
     const store = useUiSettingsStore()
@@ -152,6 +157,12 @@ export function useWorkspacePanel() {
             persistPanel({ agentFilesHeight: clampPersistedHeight(h, AGENT_FILES_MIN_HEIGHT) })
         },
 
+        additionalDirectoriesHeight: computed(() =>
+            resolvePersistedHeight(store.workspacePanel.additionalDirectoriesHeight, ADDITIONAL_DIRECTORIES_DEFAULT_HEIGHT, ADDITIONAL_DIRECTORIES_MIN_HEIGHT)),
+        setAdditionalDirectoriesHeight(h: number) {
+            persistPanel({ additionalDirectoriesHeight: clampPersistedHeight(h, ADDITIONAL_DIRECTORIES_MIN_HEIGHT) })
+        },
+
         setRepoForAgent(agentId: string, repo: WorkspaceRepoRef) {
             const repoByAgent = { ...store.workspacePanel.repoByAgent, [agentId]: repo }
             store.workspacePanel = { ...store.workspacePanel, repoByAgent }
@@ -174,7 +185,7 @@ export function useWorkspacePanel() {
         // 跳出可折叠区域的开关状态与 setter，供 WorkspaceTabFiles / WorkspaceTabGit 使用。
         // 快照为 computed，避免组件直接依赖 store 实例的 reactive proxy。
         bottomSections: computed(() => store.workspacePanel.bottomSections),
-        setBottomSection(key: 'history' | 'agentFiles', open: boolean) {
+        setBottomSection(key: 'history' | 'agentFiles' | 'workspaceFiles' | 'additionalDirectories', open: boolean) {
             persistPanel({ bottomSections: { [key]: open } })
         },
 

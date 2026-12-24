@@ -23,19 +23,19 @@ test('ModelsView: ModelDetail 绑定 :key="selectedProviderId" 防切换提供�
         'ModelDetail must key on selectedProviderId so switching providers resets modal/sync state')
 })
 
-test('Models/Prompts/WorkspaceBindDialog 弹窗按需挂载 v-if + open 属性 + 无原生 confirm/alert', () => {
+test('Models/Prompts/AgentFormModal 弹窗按需挂载 v-if + open 属性 + 无原生 confirm/alert', () => {
     const detailSource = readFileSync(detailPath, 'utf8')
     const providerFormSource = readFileSync(path.resolve(testDir, '../src/components/models/ProviderFormModal.vue'), 'utf8')
     const modelFormSource = readFileSync(path.resolve(testDir, '../src/components/models/ModelFormModal.vue'), 'utf8')
     const oauthPanelSource = readFileSync(path.resolve(testDir, '../src/components/models/OAuthFlowPanel.vue'), 'utf8')
     const promptModalSource = readFileSync(path.resolve(testDir, '../src/components/prompts/PromptEditorModal.vue'), 'utf8')
-    const bindDialogSource = readFileSync(path.resolve(testDir, '../src/components/workspace/WorkspaceBindDialog.vue'), 'utf8')
+    const agentFormSource = readFileSync(path.resolve(testDir, '../src/components/agents/AgentFormModal.vue'), 'utf8')
 
     for (const [name, src] of [
         ['ProviderFormModal', providerFormSource],
         ['ModelFormModal', modelFormSource],
         ['PromptEditorModal', promptModalSource],
-        ['WorkspaceBindDialog', bindDialogSource],
+        ['AgentFormModal', agentFormSource],
     ]) {
         assert.match(src, /<dialog v-if="show" class="modal modal-open" open>/, `${name} must use v-if="show" and native open attr`)
         assert.match(src, /immediate:\s*true/, `${name} show watcher must use immediate: true`)

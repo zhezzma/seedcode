@@ -12,13 +12,14 @@
  *
  * Toolbar 提供根目录下的「新建文件 / 新建目录」入口，与右键菜单走同一组 runNew* 流程。
  */
-import { onMounted, computed, watch, provide } from 'vue'
+import { onMounted, computed, watch, provide, ref } from 'vue'
+import { useElementSize } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
-import { DocumentPlusIcon, FolderPlusIcon, ArrowUpOnSquareIcon } from '@heroicons/vue/24/outline'
+import { DocumentPlusIcon, FolderPlusIcon, ArrowUpOnSquareIcon, ChevronRightIcon, ChevronDownIcon } from '@heroicons/vue/24/outline'
 import { useWorkspaceTree } from '../../composables/useWorkspaceTree'
 import { useAgentFiles } from '../../composables/useAgentFiles'
 import { useWorkspaceViewer } from '../../composables/useWorkspaceViewer'
-import { useWorkspacePanel, AGENT_FILES_MIN_HEIGHT } from '../../composables/useWorkspacePanel'
+import { useWorkspacePanel, AGENT_FILES_MIN_HEIGHT, ADDITIONAL_DIRECTORIES_MIN_HEIGHT } from '../../composables/useWorkspacePanel'
 import { useWorkspaceRefresh } from '../../composables/useWorkspaceRefresh'
 import { useWorkspaceGit } from '../../composables/useWorkspaceGit'
 import { useContextMenu } from '../../composables/useContextMenu'
@@ -42,9 +43,66 @@ const git = useWorkspaceGit()
 const ctxMenu = useContextMenu()
 const toast = useToast()
 const { confirm } = useConfirm()
-const { t, locale } = useI18n()
+const { t } = useI18n()
 const settings=useUiSettingsStore()
 const additionalDirectories=computed(()=>useAgentsState().agentsList.find(a=>a.id===props.agentId)?.additionalDirectories??[])
+const workspaceOpen = computed(() => panel.bottomSections.value.workspaceFiles ?? true)
+const additionalOpen = computed(() => panel.bottomSections.value.additionalDirectories ?? true)
+// The two bottom sections share one real height budget. Workspace (or its
+// empty spacer when collapsed) takes the remaining space and never scrolls
+// the section headers away. Each handle exchanges height with the nearest
+// expanded section above it; no non-adjacent divider moves.
+const filesRoot = ref<HTMLElement | null>(null)
+const workspaceHeader = ref<HTMLElement | null>(null)
+const additionalSection = ref<InstanceType<typeof CollapsibleSection> | null>(null)
+const agentSection = ref<InstanceType<typeof CollapsibleSection> | null>(null)
+const { height: filesHeight } = useElementSize(filesRoot)
+const { height: workspaceHeaderHeight } = useElementSize(workspaceHeader, undefined, { box: 'border-box' })
+const relatedVisible = computed(() => additionalDirectories.value.length > 0 && additionalOpen.value)
+const agentOpen = computed(() => panel.bottomSections.value.agentFiles)
+const bodySpace = computed(() => Math.max(0, Math.floor(filesHeight.value - workspaceHeaderHeight.value
+    - (additionalSection.value?.chromeHeight ?? 0) - (agentSection.value?.chromeHeight ?? 0))))
+const budget = computed(() => bodySpace.value - (workspaceOpen.value ? Math.min(160, Math.floor(bodySpace.value * 0.4)) : 0))
+const minimums = computed(() => {
+    const related = relatedVisible.value ? ADDITIONAL_DIRECTORIES_MIN_HEIGHT : 0
+    const agent = agentOpen.value ? AGENT_FILES_MIN_HEIGHT : 0
+    const total = related + agent
+    if (total <= budget.value) return { related, agent }
+    const relatedMin = Math.floor(budget.value * related / total)
+    return { related: relatedMin, agent: budget.value - relatedMin }
+})
+const heights = ref({ related: 0, agent: 0 })
+const agentDragHeight = ref<number | null>(null)
+const relatedHeight = computed(() => relatedVisible.value && agentDragHeight.value !== null
+    ? heights.value.related + heights.value.agent - agentDragHeight.value : heights.value.related)
+const agentResizeMax = computed(() => relatedVisible.value
+    ? heights.value.agent + heights.value.related - minimums.value.related : budget.value)
+watch([budget, relatedVisible, agentOpen], () => {
+    const min = minimums.value
+    const wantedRelated = relatedVisible.value ? Math.max(min.related, panel.additionalDirectoriesHeight.value) : 0
+    const wantedAgent = agentOpen.value ? Math.max(min.agent, panel.agentFilesHeight.value) : 0
+    if (wantedRelated + wantedAgent <= budget.value) {
+        heights.value = { related: wantedRelated, agent: wantedAgent }
+        return
+    }
+    const room = budget.value - min.related - min.agent
+    const relatedExtra = wantedRelated - min.related
+    const agentExtra = wantedAgent - min.agent
+    const share = relatedExtra + agentExtra > 0 ? Math.round(room * relatedExtra / (relatedExtra + agentExtra)) : 0
+    heights.value = { related: min.related + share, agent: min.agent + room - share }
+}, { immediate: true })
+function resizeRelated(height: number) {
+    heights.value.related = height
+    panel.setAdditionalDirectoriesHeight(height)
+}
+function resizeAgent(height: number) {
+    if (relatedVisible.value) {
+        heights.value.related += heights.value.agent - height
+        panel.setAdditionalDirectoriesHeight(heights.value.related)
+    }
+    heights.value.agent = height
+    panel.setAgentFilesHeight(height)
+}
 // 空白左键刷新与面板右键菜单/文件行菜单共用同一套全量刷新
 const { refreshAll } = useWorkspaceRefresh()
 
@@ -204,18 +262,21 @@ function onBlankAreaClick(e: MouseEvent) {
 </script>
 
 <template>
-    <div class="flex flex-col h-full text-sm">
+    <div ref="filesRoot" data-testid="workspace-files-layout" class="flex flex-col h-full min-h-0 overflow-hidden text-sm">
         <!-- Workspace section header：左侧标题 + 右侧 + 文件 / + 目录。
              视觉与底部 CollapsibleSection 的 header 一致，让两块感觉成对。 -->
-        <div class="flex items-stretch bg-base-300/50 border-b border-base-300 shrink-0">
-            <div
-                class="flex-1 flex items-center gap-1 px-2 py-1.5 text-xs font-semibold uppercase tracking-wide text-base-content/70 select-none">
+        <div ref="workspaceHeader" class="flex items-stretch bg-base-300/50 border-b border-base-300 shrink-0">
+            <button type="button" :aria-label="$t('workspace.workspace')" :aria-expanded="workspaceOpen"
+                class="flex-1 flex items-center gap-1 px-2 py-1.5 hover:bg-base-300 text-xs font-semibold uppercase tracking-wide text-base-content/70 select-none"
+                @click="panel.setBottomSection('workspaceFiles', !workspaceOpen)">
+                <ChevronDownIcon v-if="workspaceOpen" class="h-3.5 w-3.5 shrink-0" />
+                <ChevronRightIcon v-else class="h-3.5 w-3.5 shrink-0" />
                 <span class="flex-1 text-left truncate">{{ $t('workspace.workspace') }}</span>
                 <span v-if="workspaceFilesCount !== null && workspaceFilesCount > 0"
                     class="text-[10px] font-mono normal-case text-base-content/50 shrink-0">
                     {{ workspaceFilesCount }}
                 </span>
-            </div>
+            </button>
             <div class="flex items-center gap-0.5 pr-1 shrink-0">
                 <button type="button" class="btn btn-ghost btn-xs btn-square"
                     :aria-label="$t('workspace.menu.newFile')" :title="$t('workspace.menu.newFile')"
@@ -236,7 +297,7 @@ function onBlankAreaClick(e: MouseEvent) {
         </div>
 
         <!-- 主区：workspace 目录树（flex-1 + 内部滚动）；点空白处刷新 -->
-        <div class="flex-1 min-h-0 overflow-y-auto" @pointerdown="onBlankAreaPointerDown"
+        <div v-show="workspaceOpen" data-testid="workspace-primary-body" class="flex-1 min-h-0 overflow-y-auto" @pointerdown="onBlankAreaPointerDown"
             @click.self="onBlankAreaClick">
             <div v-if="tree.isLoading('') && !rootResult" class="p-3 text-base-content/60">
                 <span class="loading loading-spinner loading-xs mr-2" />{{ $t('common.loading') }}
@@ -253,13 +314,24 @@ function onBlankAreaClick(e: MouseEvent) {
             </div>
         </div>
 
+        <!-- 关联目录与 Agent 配置采用同一个可拖拽折叠组件，关闭时保留各目录的展开状态。 -->
+        <div v-if="!workspaceOpen" class="flex-1 min-h-0" aria-hidden="true" />
+        <CollapsibleSection v-if="additionalDirectories.length" ref="additionalSection" data-testid="workspace-related-section"
+            :title="$t('additionalDirectories.title')" :open="additionalOpen" :count="additionalDirectories.length"
+            :height="relatedHeight" :min-height="minimums.related" :max-resize-height="budget - heights.agent" resizable keep-mounted
+            @toggle="(o: boolean) => panel.setBottomSection('additionalDirectories', o)"
+            @resize="resizeRelated">
+            <AdditionalDirectorySection v-for="directory in additionalDirectories"
+                :key="JSON.stringify([settings.activeGatewayId,settings.apiBaseUrl,settings.token,agentId,directory.id,directory.path])"
+                :agent-id="agentId" :directory="directory" />
+        </CollapsibleSection>
         <!-- 底部：Agent 配置目录折叠区，actions slot 把 + 文件 / + 目录 放进 header；
              resizable = 顶部 handle 可拖动调整高度（持久化到 settings store），与 Git tab History 区同模式 -->
-        <CollapsibleSection :title="$t('workspace.agentFiles')"
+        <CollapsibleSection ref="agentSection" data-testid="workspace-agent-section" :title="$t('workspace.agentFiles')"
             :open="panel.bottomSections.value.agentFiles" :count="agentFilesCount"
-            :height="panel.agentFilesHeight.value" :min-height="AGENT_FILES_MIN_HEIGHT" resizable
+            :height="heights.agent" :min-height="minimums.agent" :max-resize-height="agentResizeMax" resizable
             @toggle="(o: boolean) => panel.setBottomSection('agentFiles', o)"
-            @resize="(h: number) => panel.setAgentFilesHeight(h)">
+            @resize-preview="agentDragHeight = $event" @resize="resizeAgent">
             <template #actions>
                 <button type="button" class="btn btn-ghost btn-xs btn-square"
                     :aria-label="$t('workspace.menu.newFile')" :title="$t('workspace.menu.newFile')"
@@ -291,13 +363,5 @@ function onBlankAreaClick(e: MouseEvent) {
                 </div>
             </div>
         </CollapsibleSection>
-        <div v-if="additionalDirectories.length" class="shrink-0 max-h-[45%] overflow-y-auto border-t border-base-300">
-            <div class="bg-base-300/50 px-2 py-1.5 text-xs font-semibold uppercase tracking-wide text-base-content/70">
-                {{ locale.startsWith('zh') ? '关联目录' : 'Additional directories' }}
-            </div>
-            <AdditionalDirectorySection v-for="directory in additionalDirectories"
-                :key="JSON.stringify([settings.activeGatewayId,settings.apiBaseUrl,settings.token,agentId,directory.id,directory.path])"
-                :agent-id="agentId" :directory="directory" />
-        </div>
     </div>
 </template>

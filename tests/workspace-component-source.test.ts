@@ -718,16 +718,14 @@ test('HomeView: PC panel 与 drawer panel 双实例互斥', () => {
     assert.match(src, /if \(open && isMobile\.value\) mobilePanelMounted\.value = true/, 'drawer lazy-mount must be gated by isMobile')
 })
 
-test('AgentOverview & AgentDetail: 改绑 workspace 后通过 resetWorkspaceStateForAgent 完成 6 步清理', () => {
+test('AgentDetail: 改绑 workspace 后通过 resetWorkspaceStateForAgent 完成 6 步清理', () => {
     const overviewSrc = read('src/components/agents/tabs/AgentOverview.vue')
     const detailSrc = read('src/components/agents/AgentDetail.vue')
     const refreshSrc = read('src/composables/useWorkspaceRefresh.ts')
 
-    assert.match(overviewSrc, /onWorkspaceUpdated[\s\S]*?resetWorkspaceStateForAgent\(props\.agent\.id/, 'AgentOverview must delegate rebind cleanup to resetWorkspaceStateForAgent')
-    assert.match(overviewSrc, /onDirtyViewer:\s*\(path\)\s*=>\s*toast\.warning\(t\('workspace\.discardedDirty'/, 'AgentOverview must pass onDirtyViewer warning callback')
-    assert.doesNotMatch(overviewSrc, /useWorkspaceTree|useWorkspaceGit|useAgentFiles|useWorkspaceViewer|useWorkspacePanel|clearWorkspacePathCaches/, 'AgentOverview must not duplicate store/cache cleanup imports')
-
-    assert.match(detailSrc, /resetWorkspaceStateForAgent\(next\.id/, 'AgentDetail must also delegate workspace rebind cleanup to resetWorkspaceStateForAgent')
+    assert.doesNotMatch(overviewSrc, /WorkspaceBindDialog|resetWorkspaceStateForAgent|useWorkspaceTree|useWorkspaceGit|useAgentFiles|useWorkspaceViewer|useWorkspacePanel|clearWorkspacePathCaches/, 'AgentOverview does not provide duplicate workspace settings')
+    assert.match(detailSrc, /resetWorkspaceStateForAgent\(next\.id/, 'AgentDetail must delegate workspace rebind cleanup to resetWorkspaceStateForAgent')
+    assert.match(detailSrc, /onDirtyViewer:\s*\(path\)\s*=>\s*toast\.warning\(t\('workspace\.discardedDirty'/, 'AgentDetail must pass dirty viewer warning callback')
 
     const fnMatch = refreshSrc.match(/export function resetWorkspaceStateForAgent[\s\S]*?\n\}/)
     assert.ok(fnMatch, 'useWorkspaceRefresh must define resetWorkspaceStateForAgent')
@@ -822,4 +820,21 @@ test('invalidated extra-root viewer disables both file and diff Save', () => {
     const src = read('src/components/workspace/WorkspaceViewer.vue')
     assert.match(src, /const fileSaveDisabled = computed\(\(\) =>\s*viewer\.invalidated\.value \|\|/)
     assert.match(src, /const diffSaveDisabled = computed\(\(\) =>\s*viewer\.invalidated\.value \|\|/)
+})
+test('Files tab exposes three independent foldable sections in workspace, related directories, agent config order', () => {
+    const src = read('src/components/workspace/WorkspaceTabFiles.vue')
+    const workspace = src.indexOf('aria-expanded="workspaceOpen"')
+    const related = src.indexOf('data-testid="workspace-related-section"')
+    const agent = src.indexOf('data-testid="workspace-agent-section"')
+    assert.ok(workspace >= 0 && related > workspace && agent > related)
+    assert.match(src, /v-show="workspaceOpen"/)
+    assert.match(src, /data-testid="workspace-files-layout" class="flex flex-col h-full min-h-0 overflow-hidden/)
+    assert.match(src, /agentResizeMax[\s\S]*?heights\.value\.agent \+ heights\.value\.related - minimums\.value\.related/)
+    assert.match(src, /:open="additionalOpen"[\s\S]*?resizable keep-mounted/)
+    assert.match(src, /setAdditionalDirectoriesHeight\(height\)/)
+    assert.match(read('src/components/workspace/CollapsibleSection.vue'), /v-if="open \|\| keepMounted" v-show="open"/)
+    assert.match(src, /setBottomSection\('workspaceFiles', !workspaceOpen\)/)
+    assert.match(src, /setBottomSection\('additionalDirectories', o\)/)
+    assert.match(read('src/stores/setting.ts'), /workspaceFiles: true,\s*additionalDirectories: true,/)
+    assert.match(read('src/components/workspace/CollapsibleSection.vue'), /:aria-expanded="open"/)
 })

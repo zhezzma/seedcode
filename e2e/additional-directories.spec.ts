@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import type { Page } from '@playwright/test'
+import type { Page, Locator } from '@playwright/test'
 import { test, expect } from './fixtures'
 import type { E2EStack } from './stack'
 
@@ -86,7 +86,188 @@ test('additional roots use exact scoped paths while the primary workspace stays 
     const group = page.getByText('Additional directories', { exact: true })
     if (!await group.isVisible()) await page.getByTitle('Workspace (Ctrl+B)', { exact: true }).click()
     await expect(group).toBeVisible()
+    const workspaceHeader = page.getByRole('button', { name: 'Workspace', exact: true })
+    const associatedHeader = page.getByRole('button', { name: 'Additional directories', exact: true })
+    const agentHeader = page.getByRole('button', { name: /^Agent Config/ })
+    await expect(workspaceHeader).toHaveAttribute('aria-expanded', 'true')
+    await expect(associatedHeader).toHaveAttribute('aria-expanded', 'true')
+    await expect(agentHeader).toHaveAttribute('aria-expanded', 'false')
+    const headerY = await Promise.all([workspaceHeader, associatedHeader, agentHeader].map(async h => (await h.boundingBox())!.y))
+    expect(headerY).toEqual([...headerY].sort((a, b) => a - b))
+    const primary = page.getByTitle('shared.md', { exact: true })
+    await expect(primary).toBeVisible()
+    await workspaceHeader.click()
+    await expect(workspaceHeader).toHaveAttribute('aria-expanded', 'false')
+    await expect(primary).not.toBeVisible()
+    await workspaceHeader.click()
+    await expect(primary).toBeVisible()
     const firstRoot = page.getByTestId('additional-directory-' + dirs[0].id)
+    await expect(firstRoot).toBeVisible()
+    const relatedSection = page.getByTestId('workspace-related-section')
+    const agentSection = page.getByTestId('workspace-agent-section')
+    const handle = relatedSection.getByRole('separator', { name: 'Additional directories' })
+    const body = relatedSection.locator('[data-section-body]')
+    const agentHandle = agentSection.getByRole('separator')
+    const agentBody = agentSection.locator('[data-section-body]')
+    const layout = page.getByTestId('workspace-files-layout')
+    const primaryBody = page.getByTestId('workspace-primary-body')
+    const box = async (locator: Locator) => (await locator.boundingBox())!
+    const savedHeight = (key: string) => page.evaluate(key => JSON.parse(localStorage.getItem('openclaw_config') || '{}').workspacePanel?.[key] as number, key)
+    async function assertLayout(primaryOpen = true) {
+        const outer = await box(layout)
+        for (const header of [workspaceHeader, associatedHeader, agentHeader]) {
+            const h = await box(header)
+            expect(h.y).toBeGreaterThanOrEqual(outer.y - 1)
+            expect(h.y + h.height).toBeLessThanOrEqual(outer.y + outer.height + 1)
+        }
+        expect(await layout.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1)
+        if (primaryOpen) expect((await box(primaryBody)).height).toBeGreaterThan(40)
+    }
+    async function movePointer(x: number, y: number, delta: number, check: () => Promise<void>) {
+        if (isMobile) {
+            const touch = await page.context().newCDPSession(page)
+            try {
+                await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+                await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y + delta }] })
+                await check()
+                await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+            } finally { await touch.detach() }
+        } else {
+            await page.mouse.move(x, y)
+            await page.mouse.down()
+            await page.mouse.move(x, y + delta, { steps: 4 })
+            await check()
+            await page.mouse.up()
+        }
+    }
+    async function drag(handle: Locator, body: Locator, delta: number, key: string, other?: Locator, adjacent = false) {
+        const beforeBody = await box(body)
+        const beforeHandle = await box(handle)
+        const otherBox = other ? await box(other) : null
+        const otherHeight = otherBox?.height ?? null
+        const fixedHandle = adjacent ? await box(page.getByTestId('workspace-related-section').getByRole('separator')) : null
+        const fixedPrimary = adjacent && await primaryBody.isVisible() ? await box(primaryBody) : null
+        const outer = await box(layout)
+        const x = beforeHandle.x + beforeHandle.width / 2
+        const y = beforeHandle.y + beforeHandle.height / 2
+        const check = async () => {
+            await expect.poll(async () => Math.abs((await box(handle)).y - beforeHandle.y - delta)).toBeLessThanOrEqual(2)
+            await expect.poll(async () => Math.abs((await box(body)).height - beforeBody.height + delta)).toBeLessThanOrEqual(2)
+            if (other) expect(Math.abs((await box(other)).height - otherHeight! - (adjacent ? delta : 0))).toBeLessThanOrEqual(2)
+            if (other && !adjacent) expect(await box(other)).toEqual(otherBox)
+            if (fixedHandle) expect(Math.abs((await box(page.getByTestId('workspace-related-section').getByRole('separator'))).y - fixedHandle.y)).toBeLessThanOrEqual(2)
+            if (fixedPrimary) expect(await box(primaryBody)).toEqual(fixedPrimary)
+            expect(await box(layout)).toEqual(outer)
+        }
+        await movePointer(x, y, delta, check)
+        await check()
+        const finalHeight = Math.round((await box(body)).height)
+        await expect.poll(() => savedHeight(key)).toBe(finalHeight)
+        if (adjacent && other) {
+            const finalOtherHeight = Math.round((await box(other)).height)
+            await expect.poll(() => savedHeight('additionalDirectoriesHeight')).toBe(finalOtherHeight)
+        }
+    }
+    // Original two-area layout: the middle handle must follow the pointer.
+    await drag(handle, body, -36, 'additionalDirectoriesHeight')
+    const resizedHeight = (await box(body)).height
+    await firstRoot.getByRole('button', { name: dirs[0].name }).click()
+    await expect(firstRoot.getByTitle('shared.md', { exact: true })).toBeVisible()
+    await associatedHeader.click()
+    await expect(associatedHeader).toHaveAttribute('aria-expanded', 'false')
+    await expect(firstRoot).not.toBeVisible()
+    await associatedHeader.click()
+    await expect(firstRoot.getByTitle('shared.md', { exact: true })).toBeVisible()
+    await expect.poll(async () => (await box(body)).height).toBe(resizedHeight)
+
+    // Three sections expanded: the top divider trades workspace/related;
+    // the lower divider trades related/agent while the upper divider stays put.
+    await agentHeader.click()
+    await expect(agentHeader).toHaveAttribute('aria-expanded', 'true')
+    await expect(agentHandle).toBeVisible()
+    await assertLayout()
+    await drag(agentHandle, agentBody, 32, 'agentFilesHeight', body, true)
+    await drag(agentHandle, agentBody, -24, 'agentFilesHeight', body, true)
+    await drag(handle, body, 24, 'additionalDirectoriesHeight', agentBody)
+    await drag(handle, body, -16, 'additionalDirectoriesHeight', agentBody)
+    await assertLayout()
+
+    // Collapsing the primary section leaves a flexible spacer, not a top-pinned
+    // fixed stack; neither handle changes direction or loses its movement.
+    const panelBeforeCollapse = await box(layout)
+    await workspaceHeader.click()
+    await expect(primaryBody).not.toBeVisible()
+    expect(await box(layout)).toEqual(panelBeforeCollapse)
+    await drag(agentHandle, agentBody, 16, 'agentFilesHeight', body, true)
+    await drag(agentHandle, agentBody, -16, 'agentFilesHeight', body, true)
+    await drag(handle, body, 16, 'additionalDirectoriesHeight', agentBody)
+    await drag(handle, body, -16, 'additionalDirectoriesHeight', agentBody)
+    await assertLayout(false)
+    await workspaceHeader.click()
+    await expect(primaryBody).toBeVisible()
+    expect(await box(layout)).toEqual(panelBeforeCollapse)
+    await assertLayout()
+
+    // Shrink the actual viewport while both sections remain open, then
+    // restore it: layout clamps, saved user preferences do not change.
+    const viewport = page.viewportSize()!
+    const relatedPreference = await savedHeight('additionalDirectoriesHeight')
+    const agentPreference = await savedHeight('agentFilesHeight')
+    await page.setViewportSize({ width: viewport.width, height: 500 })
+    await expect.poll(async () => (await box(layout)).height).toBeLessThan(viewport.height)
+    await assertLayout()
+    expect(await savedHeight('additionalDirectoriesHeight')).toBe(relatedPreference)
+    expect(await savedHeight('agentFilesHeight')).toBe(agentPreference)
+    await page.setViewportSize(viewport)
+    await expect.poll(async () => Math.round((await box(agentBody)).height)).toBe(agentPreference)
+    await expect.poll(async () => Math.round((await box(body)).height)).toBe(relatedPreference)
+    await assertLayout()
+
+    // Reproduce the reported failure: enlarge the middle section to its
+    // maximum with Agent collapsed, then reopen Agent and drag its divider.
+    // The maximum must clamp at the panel's actual height rather than overflow.
+    await agentHeader.click()
+    await expect(agentHandle).toHaveCount(0)
+    const limitOuter = await box(layout)
+    const limitHandle = await box(handle)
+    const limitBody = await box(body)
+    const limitX = limitHandle.x + limitHandle.width / 2
+    const limitY = limitHandle.y + limitHandle.height / 2
+    const requested = limitOuter.y + 2 - limitY
+    const checkLimit = async () => {
+        await expect.poll(async () => (await box(body)).height).toBeGreaterThan(limitBody.height + 40)
+        const moved = (await box(handle)).y - limitHandle.y
+        const gained = (await box(body)).height - limitBody.height
+        expect(moved).toBeLessThan(-40)
+        expect(moved).toBeGreaterThan(requested + 20)
+        expect(Math.abs(moved + gained)).toBeLessThanOrEqual(2)
+        expect(await box(layout)).toEqual(limitOuter)
+        await assertLayout()
+    }
+    await movePointer(limitX, limitY, requested, checkLimit)
+    await checkLimit()
+    await agentHeader.click()
+    await expect(agentHandle).toBeVisible()
+    // Let actual chrome measurements settle before testing the adjacent bounds.
+    await expect.poll(async () => await layout.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1)
+    expect(await box(layout)).toEqual(limitOuter)
+    await assertLayout()
+    await drag(agentHandle, agentBody, -20, 'agentFilesHeight', body, true)
+    await drag(agentHandle, agentBody, 20, 'agentFilesHeight', body, true)
+    await assertLayout()
+
+    // With the middle section folded the lower handle restores the old
+    // workspace/Agent behavior, keeping the same fixed panel bounds.
+    await associatedHeader.click()
+    await expect(handle).toHaveCount(0)
+    await drag(agentHandle, agentBody, 16, 'agentFilesHeight')
+    await drag(agentHandle, agentBody, -16, 'agentFilesHeight')
+    await assertLayout()
+    await associatedHeader.click()
+    await expect(firstRoot.getByTitle('shared.md', { exact: true })).toBeVisible()
+    await agentHeader.click()
+    await expect(agentHeader).toHaveAttribute('aria-expanded', 'false')
+    await expect(agentHandle).toHaveCount(0)
     if (!await firstRoot.isVisible()) await group.click()
     async function openShared(dir: AdditionalDirectory, title: string) {
         const region = page.getByTestId('additional-directory-' + dir.id)
@@ -130,8 +311,13 @@ test('agent UI manages additional directories without replacing the custom prima
     const thirdPath = join(dirname(stack.workspaceDir), 'relocated-fixture')
     mkdirSync(thirdPath)
     await stack.open(page, '/agents?agentId=' + encodeURIComponent(stack.agentId))
-    const manage = page.getByRole('button', { name: 'Additional directories: Manage' })
+    const manage = page.getByRole('button', { name: 'Edit Agent', exact: true })
     await expect(manage).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Additional directories: Manage' })).toHaveCount(0)
+    await expect(page.getByText('Agent Dir', { exact: true })).toBeVisible()
+    for (const label of ['Workspace Path', 'Additional directories', 'Main Model', 'Thinking Level']) {
+        await expect(page.getByText(label, { exact: true })).toHaveCount(0)
+    }
     const modal = page.locator('dialog[open]').filter({ has: page.getByRole('region', { name: 'Additional directories' }) })
     async function openForm() {
         await manage.click()
@@ -151,6 +337,8 @@ test('agent UI manages additional directories without replacing the custom prima
         return savedDirs()
     }
     let field = await openForm()
+    await expect(modal.getByText('Default Model', { exact: true })).toBeVisible()
+    await expect(modal.getByText('Thinking Level', { exact: true })).toBeVisible()
     for (let i = 0; i < dirs.length; i++) {
         await field.getByRole('button', { name: 'Add directory', exact: true }).click()
         const row = field.getByRole('group', { name: 'Additional directory ' + (i + 1) })

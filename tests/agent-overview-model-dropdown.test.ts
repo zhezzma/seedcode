@@ -9,47 +9,18 @@ const componentPath = path.resolve(testDir, '../src/components/agents/tabs/Agent
 const dropdownPath = path.resolve(testDir, '../src/components/models/ModelSelectDropdown.vue')
 const skillsPath = path.resolve(testDir, '../src/components/agents/tabs/AgentSkills.vue')
 const source = readFileSync(componentPath, 'utf8')
+const formSource = readFileSync(path.resolve(testDir, '../src/components/agents/AgentFormModal.vue'), 'utf8')
 const dropdownSource = readFileSync(dropdownPath, 'utf8')
 const skillsSource = readFileSync(skillsPath, 'utf8')
 
-test('agent overview reuses the shared ModelSelectDropdown -> ModelSelectMenuContent instead of a native select', () => {
-    assert.match(
-        source,
-        /import ModelSelectDropdown from /,
-        'AgentOverview should import the shared ModelSelectDropdown component',
-    )
-
-    assert.match(
-        source,
-        /<ModelSelectDropdown[\s\S]*@select="handleAgentModelSelect"/s,
-        'AgentOverview should render ModelSelectDropdown and wire it to a local select handler',
-    )
-
-    assert.match(
-        dropdownSource,
-        /const dropdownOpen = ref\(false\)/,
-        'ModelSelectDropdown should manage its own dropdown open state',
-    )
-
-    assert.match(
-        dropdownSource,
-        /<ModelSelectMenuContent[\s\S]*@select="handleSelect"/s,
-        'ModelSelectDropdown should delegate menu content to ModelSelectMenuContent',
-    )
-
-    assert.doesNotMatch(
-        source,
-        /<select v-model="currentModel"/,
-        'AgentOverview should no longer use a native select for model selection',
-    )
-})
-
-test('agent overview basic info card keeps dropdowns visible outside the card bounds', () => {
-    assert.match(
-        source,
-        /class="card bg-base-200 shadow-sm overflow-visible"/,
-        'AgentOverview should avoid clipping the shared model dropdown with overflow-hidden',
-    )
+test('agent form is the single location for workspace, related directories, default model and thinking level', () => {
+    assert.doesNotMatch(source, /<ModelSelectDropdown|<WorkspaceBindDialog|agent\.workspace'|additionalDirectories\.title|agent\.mainModel|v-model="defaultThinkingLevel"/)
+    assert.match(formSource, /<WorkspacePathField v-model="formData\.workspaceDir"/)
+    assert.match(formSource, /<AdditionalDirectoriesField/)
+    assert.match(formSource, /<ModelSelectDropdown v-model="selectedModelValue"/)
+    assert.match(formSource, /<select v-model="formData\.defaultThinkingLevel"/)
+    assert.match(dropdownSource, /const dropdownOpen = ref\(false\)/)
+    assert.match(dropdownSource, /<ModelSelectMenuContent[\s\S]*@select="handleSelect"/s)
 })
 
 test('shared ModelSelectDropdown computes mobile fixed positioning and uses responsive desktop positioning', () => {

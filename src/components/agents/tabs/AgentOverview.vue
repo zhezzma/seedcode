@@ -2,18 +2,12 @@
 import { computed, ref } from 'vue'
 import { useToast } from '../../../composables/useToast'
 
-import { useModelsState } from '../../../composables/useModelsState'
 import { AgentInfo, useAgentsState } from '../../../composables/useAgentsState'
 import { useI18n } from 'vue-i18n'
 import {
     FingerPrintIcon,
     ExclamationTriangleIcon,
 } from '@heroicons/vue/24/outline'
-import ModelSelectDropdown from '../../models/ModelSelectDropdown.vue'
-import { isModelAvailable } from '../../models/model-label'
-import WorkspaceBindDialog from '../../workspace/WorkspaceBindDialog.vue'
-import { resetWorkspaceStateForAgent } from '../../../composables/useWorkspaceRefresh'
-import { THINKING_LEVELS } from '../../../utils/thinking-levels'
 
 
 // Props
@@ -25,28 +19,12 @@ const props = defineProps<{
 
 const emit = defineEmits<{
     (e: 'deleted'): void
-    (e: 'edit-directories'): void
 }>()
 
 const toast = useToast()
 const agentsState = useAgentsState()
-const modelsState = useModelsState()
 
 const { t } = useI18n()
-
-// Workspace rebind dialog
-const showWorkspaceDialog = ref(false)
-// 改绑 workspace 后强制失效 workspace store：ensureAgent 只认 agentId，
-// 同 agent 改绑（W1→W2）是 no-op，旧 workspace 的树/git 缓存会一直活到手动刷新。
-const onWorkspaceUpdated = async () => {
-    await agentsState.loadAgents()
-    resetWorkspaceStateForAgent(props.agent.id, {
-        onDirtyViewer: (path) => toast.warning(t('workspace.discardedDirty', { path })),
-    })
-    toast.success(t('workspaceBinding.rebindDone'))
-}
-
-
 
 // 局部工厂：统一智能体单字段 PATCH + 错误 toast 样板
 async function patchAgent(patch: Partial<Omit<AgentInfo, 'id' | 'maxTurns'>> & { maxTurns?: number | null }) {
@@ -58,7 +36,7 @@ async function patchAgent(patch: Partial<Omit<AgentInfo, 'id' | 'maxTurns'>> & {
 }
 
 function makeAgentSetting<
-    K extends 'defaultThinkingLevel' | 'steeringMode' | 'followUpMode' | 'afterFailedRun' | 'toolExecution' | 'modelScope',
+    K extends 'steeringMode' | 'followUpMode' | 'afterFailedRun' | 'toolExecution' | 'modelScope',
 >(
     key: K,
     fallback: NonNullable<AgentInfo[K]>,
@@ -69,35 +47,8 @@ function makeAgentSetting<
     })
 }
 
-// Current model binding — uses agent.defaultModel via updateAgent API
-const currentModel = computed({
-    get: () => {
-        if (props.agent?.defaultProvider && props.agent?.defaultModel) {
-            return `${props.agent.defaultProvider}/${props.agent.defaultModel}`
-        }
-        return ''
-    },
-    set: (val: string) => {
-        const [provider, ...rest] = val.split('/')
-        const model = rest.join('/')
-        void patchAgent({ defaultModel: model, defaultProvider: provider })
-    }
-})
-
-// Top-level alias so Vue auto-unwraps in template
-const availableModels = modelsState.availableModels
-
-const isCurrentModelAvailable = computed(() =>
-    isModelAvailable(availableModels.value, currentModel.value),
-)
-
-const handleAgentModelSelect = (modelId: string) => {
-    currentModel.value = modelId
-}
-
-// 队列/执行/范围/思考等级回退值对齐服务端 DEFAULT_AGENT_CONFIG / 框架默认
+// 队列/执行/范围回退值对齐服务端 DEFAULT_AGENT_CONFIG / 框架默认
 // （steering/followUp 缺省 one-at-a-time，afterFailedRun 缺省 keep，toolExecution 缺省 parallel，modelScope 缺省 session）
-const defaultThinkingLevel = makeAgentSetting('defaultThinkingLevel', 'high')
 const steeringMode = makeAgentSetting('steeringMode', 'one-at-a-time')
 const followUpMode = makeAgentSetting('followUpMode', 'one-at-a-time')
 const afterFailedRun = makeAgentSetting('afterFailedRun', 'keep')
@@ -433,57 +384,11 @@ const handleDeleteAgent = async () => {
                 </h4>
                 <div class="card bg-base-200 shadow-sm overflow-visible">
                     <ul class="divide-y divide-base-300">
-                        <li class="flex items-center justify-between p-4 bg-base-200 gap-2">
-                            <span class="w-32 shrink-0 font-medium text-base-content/90">{{ $t('agent.workspace') }}</span>
-                            <div class="flex items-center gap-2 min-w-0">
-                                <div class="font-mono text-xs bg-base-300 px-2 py-1 rounded text-base-content/70 truncate max-w-[160px] md:max-w-sm"
-                                    :title="agent.workspaceDir">
-                                    {{ agent.workspaceDir || '-' }}
-                                </div>
-                                <button class="btn btn-ghost btn-xs shrink-0"
-                                    @click="showWorkspaceDialog = true">{{ $t('workspaceBinding.editBinding') }}</button>
-                            </div>
-                        </li>
-                        <li class="p-4 bg-base-200 min-w-0 flex flex-col gap-2">
-                            <div class="flex items-center justify-between gap-2">
-                                <span class="font-medium text-base-content/90">{{ $t('additionalDirectories.title') }}</span>
-                                <button type="button" class="btn btn-ghost btn-xs shrink-0 select-none"
-                                    :aria-label="$t('additionalDirectories.title') + ': ' + $t('additionalDirectories.manage')"
-                                    @click="emit('edit-directories')">{{ $t('additionalDirectories.manage') }}</button>
-                            </div>
-                            <p v-if="!agent.additionalDirectories?.length" class="text-xs text-base-content/60">{{ $t('additionalDirectories.empty') }}</p>
-                            <div v-for="directory in agent.additionalDirectories ?? []" :key="directory.id" class="flex flex-col gap-0.5 min-w-0">
-                                <span class="text-sm font-medium truncate" :title="directory.name">{{ directory.name }}</span>
-                                <code class="text-xs break-all text-base-content/65" :title="directory.path">{{ directory.path }}</code>
-                            </div>
-                        </li>
                         <li class="flex items-center justify-between p-4 bg-base-200">
                             <span class="w-32 shrink-0 font-medium text-base-content/90">{{ $t('agent.agentDir') }}</span>
                             <div class="font-mono text-xs bg-base-300 px-2 py-1 rounded text-base-content/70 truncate max-w-[200px] md:max-w-md"
                                 :title="agent.agentDir">
                                 {{ agent.agentDir || '-' }}
-                            </div>
-                        </li>
-                        <li class="flex items-center justify-between p-4 bg-base-200">
-                            <span class="w-32 shrink-0 font-medium text-base-content/90">{{ $t('agent.mainModel') }}</span>
-
-                            <ModelSelectDropdown :available-models="availableModels"
-                                :model-value="currentModel"
-                                variant="pill"
-                                :placeholder="$t('agent.selectModel')"
-                                :title="$t('agent.selectModel')"
-                                :unknown-suffix="$t('agent.unknownModel')"
-                                :show-unknown-current="!isCurrentModelAvailable && !!currentModel"
-                                @select="handleAgentModelSelect" />
-                        </li>
-                        <li class="flex items-center justify-between p-4 bg-base-200">
-                            <span class="w-32 shrink-0 font-medium text-base-content/90">{{ $t('chat.thinkingLevel') }}</span>
-                            <div class="flex-1 max-w-[250px] flex flex-col items-end gap-1">
-                                <select v-model="defaultThinkingLevel" class="select select-bordered select-sm w-full font-sans">
-                                    <option v-for="level in THINKING_LEVELS" :key="level" :value="level">
-                                        {{ $t(`chat.thinkingLevels.${level}`) }}
-                                    </option>
-                                </select>
                             </div>
                         </li>
                         <li class="flex items-center justify-between p-4 bg-base-200">
@@ -752,10 +657,6 @@ const handleDeleteAgent = async () => {
                     <button>close</button>
                 </form>
             </dialog>
-
-            <WorkspaceBindDialog v-if="showWorkspaceDialog" :show="showWorkspaceDialog" :agent-id="agent.id"
-                :initial-path="agent.workspaceDirRaw || agent.workspaceDir || ''"
-                @close="showWorkspaceDialog = false" @updated="onWorkspaceUpdated" />
 
             <!-- Danger Zone -->
             <div class="space-y-2 pt-6 border-t border-base-300">

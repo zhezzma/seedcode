@@ -230,24 +230,26 @@ test('Familiar binds an agent, records an activity, independently saves four doc
         await documentEntry(filename).click()
         const dialog = page.getByRole('dialog', { name: filename, exact: true })
         await expect(dialog).toBeVisible()
-        await expect(dialog.getByRole('button', { name: 'Edit', exact: true })).toBeEnabled()
+        await expect(dialog.getByRole('textbox', { name: 'Markdown document' })).toBeEditable()
+        await expect(dialog.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0)
         return dialog
     }
     const identityBefore = await readDocument('identity')
     expect(identityBefore.content).toContain('Name: ' + name)
-    const identity = await openDocument('IDENTITY.md')
+    let identity = await openDocument('IDENTITY.md')
     if (isMobile) await identity.screenshot({ path: testInfo.outputPath('identity.png') })
-    await identity.getByRole('button', { name: 'Edit', exact: true }).click()
     await identity.getByRole('textbox', { name: 'Markdown document' }).fill('Name: Discarded Companion')
     await identity.getByRole('button', { name: 'Cancel', exact: true }).click()
     await discardDraft()
     expect(await readDocument('identity')).toEqual(identityBefore)
-    await identity.getByRole('button', { name: 'Edit', exact: true }).click()
+    await expect(identity).not.toBeVisible()
+    identity = await openDocument('IDENTITY.md')
     const updated = 'E2E Updated Companion'
     const identityText = 'Name: ' + updated + '\n\n# Role\nE2E companion identity'
     await identity.getByRole('textbox', { name: 'Markdown document' }).fill(identityText)
     await identity.getByRole('button', { name: 'Save', exact: true }).click()
-    await expect(identity.getByText('E2E companion identity', { exact: true })).toBeVisible()
+    await expect(identity.getByRole('textbox', { name: 'Markdown document' })).toHaveValue(identityText)
+    await expect(identity.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
     await expect.poll(async () => (await readState()).config).toMatchObject({ name: updated, avatarId: 'flame' })
     expect((await readDocument('identity')).content).toBe(identityText)
     await identity.getByRole('button', { name: 'Close', exact: true }).click()
@@ -258,10 +260,9 @@ test('Familiar binds an agent, records an activity, independently saves four doc
         ['user', 'USER.md', '# User\nE2E user profile'],
     ]) {
         const dialog = await openDocument(filename)
-        await dialog.getByRole('button', { name: 'Edit', exact: true }).click()
         await dialog.getByRole('textbox', { name: 'Markdown document' }).fill(content)
         await dialog.getByRole('button', { name: 'Save', exact: true }).click()
-        await expect(dialog.getByRole('button', { name: 'Edit', exact: true })).toBeEnabled()
+        await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
         expect((await readDocument(id)).content).toBe(content)
         await dialog.getByRole('button', { name: 'Close', exact: true }).click()
     }
@@ -269,7 +270,6 @@ test('Familiar binds an agent, records an activity, independently saves four doc
     // Real concurrent write leaves the old editor draft intact (CAS conflict).
     // Reload is explicit and confirms discarding the unsaved content.
     const memory = await openDocument('MEMORY.md')
-    await memory.getByRole('button', { name: 'Edit', exact: true }).click()
     const memoryDraft = memory.getByRole('textbox', { name: 'Markdown document' })
     await memoryDraft.fill('Uncommitted E2E memory draft')
     const memoryBefore = await readDocument('memory')
@@ -284,12 +284,11 @@ test('Familiar binds an agent, records an activity, independently saves four doc
     expect((await readDocument('memory')).content).toBe(concurrentText)
     await memory.getByRole('button', { name: 'Reload', exact: true }).click()
     await discardDraft()
-    await expect(memory.getByText('Newer saved memory', { exact: true })).toBeVisible()
-    await memory.getByRole('button', { name: 'Edit', exact: true }).click()
+    await expect(memoryDraft).toHaveValue(concurrentText)
     const manualContent = '# Memory\nE2E memorable fact\n\n' + Array.from({ length: 50 }, (_, i) => '- Saved item ' + i).join('\n')
     await memoryDraft.fill(manualContent)
     await memory.getByRole('button', { name: 'Save', exact: true }).click()
-    await expect(memory.getByRole('button', { name: 'Edit', exact: true })).toBeEnabled()
+    await expect(memory.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
     expect((await readDocument('memory')).content).toBe(manualContent)
     await memory.getByRole('button', { name: 'Close', exact: true }).click()
 

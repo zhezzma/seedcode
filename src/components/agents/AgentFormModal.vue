@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, computed, nextTick, onBeforeUnmount } from 'vue'
+import { ref, watch, computed, onBeforeUnmount } from 'vue'
 import { useAgentsState, type AgentInfo, type AdditionalDirectory } from '../../composables/useAgentsState'
 import { useModelsState } from '../../composables/useModelsState'
 import { useToast } from '../../composables/useToast'
@@ -27,7 +27,6 @@ const props = defineProps<{
     show: boolean
     mode: 'add' | 'edit'
     agentData?: AgentInfo
-    focusDirectories?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -87,7 +86,6 @@ const additionalDirectories = ref<AdditionalDirectory[]>([])
 const originalDirectories = ref<AdditionalDirectory[]>([])
 const directoriesValid = ref(true)
 const directoryField = ref<InstanceType<typeof AdditionalDirectoriesField> | null>(null)
-const directorySection = ref<HTMLElement | null>(null)
 const resolvedPrimaryPath = ref('')
 const confirmingClose = ref(false)
 const directoriesChanged = computed(() => additionalDirectories.value.length !== originalDirectories.value.length
@@ -130,7 +128,6 @@ watch(() => props.show, (newVal) => {
         formActive.value = true
         isBusy.value = false
         confirmingClose.value = false
-        const generation = openGeneration
         originalDirectories.value = props.mode === 'edit' ? (props.agentData?.additionalDirectories ?? []).map(row => ({ ...row })) : []
         additionalDirectories.value = originalDirectories.value.map(row => ({ ...row }))
         directoriesValid.value = originalDirectories.value.length === 0
@@ -171,12 +168,6 @@ watch(() => props.show, (newVal) => {
             idTouched.value = false
             nameTouched.value = false
         }
-        if (props.focusDirectories) void nextTick(() => {
-            const section = directorySection.value
-            if (!formIsCurrent(generation) || !section) return
-            section.scrollIntoView({ block: 'start' })
-            section.querySelector<HTMLButtonElement>('button:not([disabled])')?.focus({ preventScroll: true })
-        })
     } else invalidateForm()
 }, { immediate: true })
 
@@ -412,7 +403,7 @@ const submitForm = async () => {
                             @validated="onWorkspaceValidated" />
                     </div>
 
-                    <div ref="directorySection" class="scroll-mt-3">
+                    <div>
                         <AdditionalDirectoriesField ref="directoryField" v-model="additionalDirectories"
                         :original-directories="originalDirectories" :agent-id="mode === 'edit' ? agentData?.id : undefined"
                         :primary-path="resolvedPrimaryPath || (mode === 'edit' && !formData.workspaceDir && !agentData?.workspaceDirRaw ? agentData?.workspaceDir : undefined)"
@@ -444,7 +435,7 @@ const submitForm = async () => {
                             variant="input" :placeholder="t('agent.form.modelPlaceholder')" clearable include-provider />
                     </div>
 
-                    <!-- 思考等级：与 AgentOverview 设置页同款枚举（off..max） -->
+                    <!-- 思考等级（off..max） -->
                     <div class="form-control w-full">
                         <label class="label pt-0 pb-1.5">
                             <span class="label-text font-bold text-sm flex items-center gap-1.5 opacity-80">

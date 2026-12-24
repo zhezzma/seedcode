@@ -13,6 +13,7 @@
  * 父组件持有 open 状态（受控），方便持久化到 settings store。
  */
 import { computed, ref, onUnmounted } from 'vue'
+import { useElementSize } from '@vueuse/core'
 import { ChevronRightIcon, ChevronDownIcon } from '@heroicons/vue/24/outline'
 
 const props = withDefaults(defineProps<{
@@ -28,22 +29,34 @@ const props = withDefaults(defineProps<{
     minHeight?: number
     /** 开启后 body 顶部渲染拖动 handle，拖动调整高度，mouseup 时 emit resize。 */
     resizable?: boolean
+    /** 折叠时保留内部树的组件实例与展开状态。 */
+    keepMounted?: boolean
+    /** Shared vertical budget supplied by the parent when multiple sections resize. */
+    maxResizeHeight?: number
 }>(), {
     count: null,
     maxHeight: 240,
     height: null,
     minHeight: 100,
     resizable: false,
+    keepMounted: false,
 })
 
-const emit = defineEmits<{ toggle: [open: boolean]; resize: [height: number] }>()
+const emit = defineEmits<{ toggle: [open: boolean]; resize: [height: number]; resizePreview: [height: number | null] }>()
 
 // ── resizable 拖动 ─────────────────────────────────────────────
 // 拖动期间用 dragHeight 驱动 UI（避免每帧 emit）；null 表示未在拖动。
 const rootRef = ref<HTMLElement | null>(null)
+const headerRef = ref<HTMLElement | null>(null)
+const handleRef = ref<HTMLElement | null>(null)
+const { height: headerHeight } = useElementSize(headerRef)
+const { height: handleHeight } = useElementSize(handleRef)
+const chromeHeight = computed(() => 1 + headerHeight.value + (props.resizable && props.open ? handleHeight.value : 0))
+defineExpose({ chromeHeight })
 const dragHeight = ref<number | null>(null)
 let dragStartY = 0
 let dragStartHeight = 0
+let dragPointerId: number | null = null
 /** 上方（RepoSelector + commit bar / 状态区）至少保留的空间。 */
 const RESERVED_ABOVE = 160
 
@@ -54,6 +67,7 @@ const bodyStyle = computed(() => ({ height: `${effectiveHeight.value}px` }))
  *  父容器本身过矮（不足以容纳下限 + 保留空间）时以父容器为硬上限——
  *  下限不再优先于上限，避免溢出把状态区挤没；置不到父容器时不设限。 */
 function clampHeight(h: number): number {
+    if (props.maxResizeHeight !== undefined) return Math.max(0, Math.min(props.maxResizeHeight, Math.max(props.minHeight, h)))
     const parentH = rootRef.value?.parentElement?.clientHeight ?? 0
     if (parentH <= 0) return Math.max(props.minHeight, h)
     return Math.min(parentH, Math.max(props.minHeight, Math.min(parentH - RESERVED_ABOVE, h)))
@@ -68,6 +82,8 @@ function detachResizeListeners() {
 // pointer 事件（鼠标 + 触屏统一）：拖动开始才挂全局监听，结束即卸——不拖动的
 // section（resizable=false / 未展开）零全局监听开销，也不会因错过 pointerup 悬挂
 function onResizePointerDown(e: PointerEvent) {
+    if (dragPointerId !== null || !e.isPrimary || e.button !== 0) return
+    dragPointerId = e.pointerId
     dragStartY = e.clientY
     dragStartHeight = effectiveHeight.value
     dragHeight.value = dragStartHeight
@@ -80,23 +96,28 @@ function onResizePointerDown(e: PointerEvent) {
     e.preventDefault()
 }
 function onPointerMove(e: PointerEvent) {
-    if (dragHeight.value === null) return
+    if (dragHeight.value === null || e.pointerId !== dragPointerId) return
     // handle 在区块顶部：鼠标/手指向上 → 高度增加
     dragHeight.value = clampHeight(dragStartHeight + (dragStartY - e.clientY))
+    emit('resizePreview', dragHeight.value)
 }
-function onPointerUp() {
-    if (dragHeight.value === null) return
+function onPointerUp(e: PointerEvent) {
+    if (dragHeight.value === null || e.pointerId !== dragPointerId) return
+    dragPointerId = null
     const h = dragHeight.value
     dragHeight.value = null
     document.body.style.cursor = ''
     detachResizeListeners()
     if (h !== dragStartHeight) emit('resize', h)
+    emit('resizePreview', null)
 }
-function onPointerCancel() {
-    if (dragHeight.value === null) return
+function onPointerCancel(e: PointerEvent) {
+    if (dragHeight.value === null || e.pointerId !== dragPointerId) return
+    dragPointerId = null
     dragHeight.value = null
     document.body.style.cursor = ''
     detachResizeListeners()
+    emit('resizePreview', null)
 }
 
 function onHeaderClick() {
@@ -114,14 +135,17 @@ onUnmounted(() => {
     <div ref="rootRef" class="border-t border-base-300 shrink-0">
         <!-- 拖动 handle：仅 resizable 且展开时显示；位于 title 上方（区块顶边界），
              向上拖增大 body 高度；pointer 事件鼠标/触屏统一，touch-none 阻止拖动时页面滚动 -->
-        <div v-if="resizable && open"
-            class="h-1 cursor-row-resize hover:bg-primary/40 transition-colors shrink-0 touch-none"
-            :class="{ 'bg-primary/40': dragHeight !== null }" @pointerdown="onResizePointerDown" />
+        <div v-if="resizable && open" ref="handleRef"
+            role="separator" aria-orientation="horizontal" :aria-label="title"
+            class="h-2 flex items-center justify-center cursor-row-resize hover:bg-primary/40 transition-colors shrink-0 touch-none"
+            :class="{ 'bg-primary/40': dragHeight !== null }" @pointerdown="onResizePointerDown">
+            <span class="h-0.5 w-8 rounded-full bg-base-content/20 pointer-events-none" />
+        </div>
         <!-- header：toggle button + 可选 actions slot 平级；统一 bg-base-200/50 看上去是一行 -->
-        <div class="flex items-stretch bg-base-300/50">
+        <div ref="headerRef" class="flex items-stretch bg-base-300/50">
             <button type="button"
                 class="flex-1 flex items-center gap-1 px-2 py-1.5 hover:bg-base-300 text-xs font-semibold uppercase tracking-wide text-base-content/70 select-none"
-                @click="onHeaderClick">
+                :aria-label="title" :aria-expanded="open" @click="onHeaderClick">
                 <ChevronDownIcon v-if="open" class="h-3.5 w-3.5 shrink-0" />
                 <ChevronRightIcon v-else class="h-3.5 w-3.5 shrink-0" />
                 <span class="flex-1 text-left truncate">{{ title }}</span>
@@ -134,7 +158,7 @@ onUnmounted(() => {
                 <slot name="actions" />
             </div>
         </div>
-        <div v-if="open" class="overflow-y-auto" :style="bodyStyle">
+        <div v-if="open || keepMounted" v-show="open" data-section-body class="overflow-y-auto" :style="bodyStyle">
             <slot />
         </div>
     </div>
