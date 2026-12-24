@@ -174,6 +174,7 @@ export interface TraceDrawerOptions {
     fetchEntries(tabId: string, offset: number): Promise<{ entries: unknown[]; total?: number; status?: string; done?: boolean; turns?: number }>
     subscribeDelta?(onDelta: (tabId: string, delta?: TraceDrawerDeltaPayload) => void, drawerCtx?: ExtensionHostContext): () => void
     headerView?: ExtensionViewModule<{ tab: TraceDrawerTab }>
+    footerView?: ExtensionViewModule<{ tab: TraceDrawerTab }>
 }
 
 export interface TriggerCompletionItem {

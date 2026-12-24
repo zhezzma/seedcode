@@ -42,6 +42,7 @@ export interface ActiveModalState {
 export interface ActiveTraceDrawerState {
     extensionId: string
     options: TraceDrawerOptions
+    isCurrent?: () => boolean
     scopeRef?: object
     isolated?: boolean
     fromGlobalView?: boolean

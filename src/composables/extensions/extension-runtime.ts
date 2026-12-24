@@ -565,6 +565,7 @@ export function createHostContext(
         instanceDisposers?: Set<() => void>
         activationDisposers?: Set<() => void>
         closeSelf?: () => void
+        isCurrent?: () => boolean
         /** 为 true 时使用实例自有作用域（不进入全局聊天 agent 裁剪表，供 AgentDetail 跨 agent 视图使用）。 */
         isolatedScope?: boolean
         /** 复用已有的作用域实例（用于隔离作用域打开的 modal/drawer 共享同一 scope.shared 与生命周期）。 */
@@ -605,6 +606,7 @@ export function createHostContext(
     }
 
     const assertActive = () => {
+        if (opts?.isCurrent && !opts.isCurrent()) throw new Error('Extension view is no longer current')
         if (scope.disposed) {
             throw new Error(`Extension "${extensionId}" is disabled`)
         }
@@ -675,6 +677,7 @@ export function createHostContext(
                 const base = resolveGatewayBaseUrl()
                 const { target, isRelative, sameOrigin } = checkResolveExtensionApiPath(extensionId, rawPath, base)
                 if (isLocalServerBooting()) await waitForLocalServerReady()
+                assertActive()
                 const headers = new Headers(init?.headers)
                 const token = getAuthToken()
                 if (token && !headers.has('Authorization') && sameOrigin) {
@@ -817,10 +820,15 @@ export function createHostContext(
                 }
             },
             openTraceDrawer: (options) => {
-                if (scope.disposed) return () => {}
+                if (scope.disposed || (opts?.isCurrent && !opts.isCurrent())) return () => {}
+                const settings = useUiSettingsStore()
+                const { activeGatewayId, apiBaseUrl, token } = settings
                 const entry = {
                     extensionId,
                     options,
+                    isCurrent: (): boolean => activeTraceDrawer.value === entry
+                        && settings.activeGatewayId === activeGatewayId
+                        && settings.apiBaseUrl === apiBaseUrl && settings.token === token,
                     scopeRef: scope,
                     isolated: isIsolatedOverlay,
                     fromGlobalView,

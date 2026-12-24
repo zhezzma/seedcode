@@ -6,7 +6,7 @@
  * 2. activeDrawer：桌面端右侧滑出 Drawer / 移动端全屏层；
  * 3. activeTraceDrawer：按需懒加载挂载 ExtensionTraceDrawer 通用只读轨迹回放抽屉。
  */
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { XMarkIcon } from '@heroicons/vue/24/outline'
 import {
     activeDrawer,
@@ -16,9 +16,15 @@ import {
 import { hasOpenNativeDialog } from '../../extensions/host-capabilities'
 import { useMediaPreview } from '../../composables/useMediaPreview'
 import ExtensionViewHost from './ExtensionViewHost.vue'
+import { useUiSettingsStore } from '../../stores/setting'
 
 const ExtensionTraceDrawer = defineAsyncComponent(() => import('./ExtensionTraceDrawer.vue'))
 const traceDrawerRef = ref<{ cleanup?: () => void } | null>(null)
+const settings = useUiSettingsStore()
+// Invalidate immediately, before the asynchronous manifest teardown or leave transition.
+watch(() => [settings.activeGatewayId, settings.apiBaseUrl, settings.token], () => {
+    activeTraceDrawer.value = null
+}, { flush: 'sync' })
 
 const onTraceDrawerBeforeLeave = () => {
     traceDrawerRef.value?.cleanup?.()

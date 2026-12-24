@@ -37,6 +37,7 @@ const props = defineProps<{
     viewProps?: Record<string, unknown>
     shadowDom?: boolean
     closeSelf?: () => void
+    isCurrent?: () => boolean
     /** 可选活跃守卫（如 AgentDetail 按目标 agentId 独立拉取的 agent-tab，不依赖全局聊天 agent 清单）。 */
     isActive?: () => boolean
     /** 显式隔离作用域（跨 Agent 独立面板场景）；未传时默认共享全局扩展作用域。 */
@@ -133,6 +134,7 @@ function doMount(
         const ctx = createHostContext(extId, {
             instanceDisposers,
             closeSelf: props.closeSelf,
+            isCurrent: props.isCurrent,
             isolatedScope: isolated,
             existingScopeRef: props.existingScopeRef,
             fromGlobalView: isGlobalView,
@@ -255,6 +257,7 @@ watch(
         () => props.module,
         () => props.isolated,
         () => props.existingScopeRef,
+        () => props.isCurrent,
         () => props.fromGlobalView,
         () => props.shadowDom,
         () => props.entry?.shadowDom,

@@ -878,6 +878,7 @@ fn spawn_child(
         .current_dir(server_dir)
         .env("PORT", port.to_string())
         .env("BEARER_TOKEN", token)
+        .env("SEEDAGENT_LOCAL_BACKUP_TOKEN", local_backup_token())
         .env("DATA_DIR", data_dir)
         .env("NODE_ENV", "production")
         // 单文件 bundle 部署：显式指定代码根，供服务端定位 .env 与资源
@@ -1202,6 +1203,27 @@ fn run_loop(app: AppHandle) {
             }
         }
     }
+}
+
+/// Per-desktop-process capability, never part of ServerStatus, desktop.json or logs.
+#[cfg(desktop)]
+fn local_backup_token() -> &'static str {
+    static TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TOKEN.get_or_init(|| uuid::Uuid::new_v4().to_string()).as_str()
+}
+
+/// Only the bundled desktop's running local server may expose its native backup capability.
+#[tauri::command]
+pub fn server_backup_token(state: tauri::State<'_, ServerManager>) -> Result<String, String> {
+    #[cfg(desktop)]
+    {
+        if state.is_bundled() && state.status().state == ServerPhase::Running {
+            return Ok(local_backup_token().to_string());
+        }
+    }
+    #[cfg(mobile)]
+    let _ = state;
+    Err("Local desktop backup is unavailable".into())
 }
 
 #[tauri::command]

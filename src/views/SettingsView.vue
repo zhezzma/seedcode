@@ -34,6 +34,8 @@ import {
     QueueListIcon,
 } from '@heroicons/vue/24/outline'
 import ViewHeader from '@/components/ViewHeader.vue'
+import LocalBackupPanel from '../components/settings/LocalBackupPanel.vue'
+import { isDesktopTauri } from '../utils/environment'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 import { useTTS } from '../composables/useTTS'
@@ -695,6 +697,8 @@ const logout = async () => {
                                 </div>
                                 <ChevronRightIcon class="h-5 w-5 text-base-content/40" />
                             </li>
+
+                            <LocalBackupPanel v-if="isDesktopTauri && localServer.bundled && configStore.activeGateway?.type === 'local'" />
 
                             <li class="flex items-center justify-between p-4">
                                 <div class="flex items-center gap-3">

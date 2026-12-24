@@ -913,18 +913,37 @@ const confirmRename = async () => {
     }
 }
 
+let infoVersion = 0
+let infoController: AbortController | undefined
+const closeSessionInfo = () => {
+    infoVersion++
+    infoController?.abort()
+    infoController = undefined
+    infoModalOpen.value = false
+    infoLoading.value = false
+    infoSession.value = null
+}
+watch([gatewayEpoch, () => configStore.activeGatewayId, () => configStore.apiBaseUrl, () => configStore.token], closeSessionInfo, { flush: 'sync' })
+onBeforeUnmount(closeSessionInfo)
 const openSessionInfo = async (session: { key: string, label: string }) => {
+    closeSessionInfo()
+    const version = infoVersion
+    const controller = infoController = new AbortController()
     infoModalOpen.value = true
     infoLoading.value = true
-    infoSession.value = sessionsState.findSessionLocal(session.key) || null
     try {
-        const detail = await sessionsState.getSessionById(session.key, { forceRefresh: true })
-        if (detail) infoSession.value = detail
+        // This is a modal-only read; no stale response can upsert another gateway's session rows.
+        const detail = await apiGet<SessionRow>(`/api/sessions/${encodeURIComponent(session.key)}/info`, true, controller.signal)
+        if (version === infoVersion) infoSession.value = detail ?? null
+    } catch {
+        if (version === infoVersion) infoSession.value = null
     } finally {
-        infoLoading.value = false
+        if (version === infoVersion) {
+            infoController = undefined
+            infoLoading.value = false
+        }
     }
 }
-
 const handleSessionMenuSelect = async (session: { key: string, label: string, deleteAction?: SessionDeleteActionMeta }, action: string) => {
     if (action === 'rename') {
         await startRename(session)
@@ -1312,7 +1331,7 @@ const handleExtPageClick = (entry: ExtensionUiManifestEntry) => {
     </Teleport>
 
     <SessionInfoModal :open="infoModalOpen" :session="infoSession" :loading="infoLoading"
-        @close="infoModalOpen = false" />
+        @close="closeSessionInfo" />
 
 </template>
 

@@ -300,7 +300,7 @@ function applyPushedTraceDelta(tabId: string, delta: TraceDrawerDeltaPayload): b
 
 async function loadTraceEntries(tabId: string, reset: boolean) {
     const opts = props.drawer.options
-    if (unmounted || !tabId) return
+    if (unmounted || !tabId || props.drawer.isCurrent?.() === false) return
     if (!reset && (traceLoading.value || traceIncrementalInFlight)) {
         traceDeltaPending = true
         return
@@ -327,7 +327,7 @@ async function loadTraceEntries(tabId: string, reset: boolean) {
     }
     try {
         const res = await opts.fetchEntries(tabId, reqOffset)
-        if (unmounted || seq !== traceFetchSeq) return
+        if (unmounted || seq !== traceFetchSeq || props.drawer.isCurrent?.() === false) return
         traceLoadError.value = ''
         traceErrorStatus.value = 0
         // 避免陈旧的 fetchEntries 响应覆盖在途期间已到达的实时 subscribeDelta 状态/终态/轮次
@@ -374,7 +374,7 @@ async function loadTraceEntries(tabId: string, reset: boolean) {
         }
         if (reset) syncTraceReconcile()
     } catch (e: any) {
-        if (unmounted || seq !== traceFetchSeq) return
+        if (unmounted || seq !== traceFetchSeq || props.drawer.isCurrent?.() === false) return
         traceLoadError.value = e?.message || t('agentTrace.loadFailed')
         traceErrorStatus.value = typeof e?.code === 'number' ? e.code : 0
         // 首拉遇到瞬时网络错误（非 404）且任务仍活跃时继续启动定时对账，避免抽屉永久停摆
@@ -439,12 +439,13 @@ watch(
                 existingScopeRef: next.scopeRef,
                 isolatedScope: next.isolated,
                 fromGlobalView: next.fromGlobalView,
+                isCurrent: next.isCurrent,
             })
             // 忽略注册瞬间同步重放的缓存事件（刚发出的 reset=true 全量拉取已覆盖 offset=0）
             let subscribing = true
             try {
                 traceUnsubDelta = next.options.subscribeDelta((tabId, delta) => {
-                    if (subscribing || unmounted) return
+                    if (subscribing || unmounted || next.isCurrent?.() === false) return
                     if (typeof delta?.status === 'string' || typeof delta?.done === 'boolean') {
                         traceLiveStatusSeq.set(tabId, (traceLiveStatusSeq.get(tabId) ?? 0) + 1)
                     }
@@ -531,7 +532,8 @@ defineExpose({ cleanup })
 <template>
     <div class="fixed inset-0 z-[125] flex items-end sm:items-stretch sm:justify-end">
         <div class="fixed inset-0 bg-black/40" @click="emit('close')"></div>
-        <div class="relative z-10 w-full h-[85vh] rounded-t-2xl sm:rounded-none sm:h-full sm:w-[680px] bg-base-100 border-t sm:border-t-0 sm:border-l border-base-300 shadow-2xl flex flex-col overflow-hidden">
+        <div class="relative z-10 w-full rounded-t-2xl sm:rounded-none sm:h-full sm:w-[680px] bg-base-100 border-t sm:border-t-0 sm:border-l border-base-300 shadow-2xl flex flex-col overflow-hidden"
+             :class="drawer.options.footerView ? 'h-[85dvh]' : 'h-[85vh]'">
             <!-- 移动端顶部拖拽关闭条 -->
             <div class="sm:hidden flex justify-center pt-2.5 pb-1 shrink-0 cursor-pointer"
                 role="button"
@@ -580,6 +582,7 @@ defineExpose({ cleanup })
                     view-id="trace-header"
                     :view-props="{ tab: effectiveTraceTab }"
                     :existing-scope-ref="drawer.scopeRef"
+                    :is-current="drawer.isCurrent"
                     :isolated="Boolean(drawer.isolated)"
                     :from-global-view="Boolean(drawer.fromGlobalView)"
                 />
@@ -625,6 +628,18 @@ defineExpose({ cleanup })
                         @read-aloud="readAloudTraceMessage"
                     />
                 </div>
+            </div>
+            <div v-if="drawer.options.footerView && effectiveTraceTab" class="shrink-0">
+                <ExtensionViewHost
+                    :module="drawer.options.footerView"
+                    :extension-id="drawer.extensionId"
+                    view-id="trace-footer"
+                    :view-props="{ tab: effectiveTraceTab }"
+                    :existing-scope-ref="drawer.scopeRef"
+                    :is-current="drawer.isCurrent"
+                    :isolated="Boolean(drawer.isolated)"
+                    :from-global-view="Boolean(drawer.fromGlobalView)"
+                />
             </div>
         </div>
     </div>

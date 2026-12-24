@@ -667,13 +667,15 @@ const sendMessage = async (message?: string, attachments?: ChatAttachment[], ses
     // 且半截流无人追平。见过流事件：只重置流状态并重挂 attach 以 message_state 对齐
     // 服务端真实状态；未见流事件：维持「回滚末条无 entryId 的 user 消息」的现有口径
     let sawStreamEvent = false
+    let reportedStreamError = false
 
     const sse = startChatSSE(
         sessionId,
         body,
         (event) => {
             sawStreamEvent = true
-            handleSSEEvent(event.event, event.data, targetKey)
+            if (event.event === 'error') reportedStreamError = true
+            handleSSEEvent(event.event, event.data, targetKey, { reportedStreamError })
         },
         (error) => {
             // 未见流事件 = HTTP 级失败（网络断开/服务重启/双窗口并发首发 409）：流未建立，
@@ -868,7 +870,7 @@ function replaceHistoryToolBlock(sd: ChatSessionData, origBlock: any, nextBlock:
 // - 每次对话开始时，服务器会先通过 message_start/message_end 回显用户发送的消息（role: user）
 // - 然后才开始推送 assistant 的响应（message_start + text_delta/thinking_delta + message_end）
 // - Gemini 等模型可能在一个 turn 内发生多次 message_start/message_end（分别对应 thinking、工具调用、回复等）
-const handleSSEEvent = (eventType: string, data: any, targetKey: string, options?: { skipSettledRefresh?: boolean }) => {
+const handleSSEEvent = (eventType: string, data: any, targetKey: string, options?: { skipSettledRefresh?: boolean; reportedStreamError?: boolean }) => {
     // 高频增量事件走单帧 rAF 合帧缓冲（无 rAF 环境直接同步落盘）；
     // 任意非增量事件到达前同步 flush，严格保持事件间顺序（含 message_end 固化与 tool_execution_start 活跃权转移）
     if (eventType === 'text_delta' || eventType === 'thinking_delta') {
@@ -1225,7 +1227,15 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
         case 'done':
             // 会话彻底结束（包括所有重试完成后）
             resetStreamState(sessionData)
-            if (typeof data?.reason === 'string' && data.reason.trim()) {
+            const submission = data?.submission
+            if (submission && data?.sessionId === targetKey) {
+                // Transport completion is not an assistant reply. The native receipt decides.
+                if (submission.status === 'unanswered' && submission.reason !== 'aborted' && !options?.reportedStreamError) {
+                    const reason = typeof submission.reason === 'string' ? submission.reason.trim() : ''
+                    const key = reason ? 'chat.submissionUnansweredReason' : 'chat.submissionUnanswered'
+                    useToast().error((i18n.global as any).t(key, { reason }), 5000)
+                }
+            } else if (!submission && typeof data?.reason === 'string' && data.reason.trim()) {
                 useToast().info(data.reason.trim(), 3000)
             }
             // 空闲 attach 的 done（见 attachToSessionIfNeeded）：历史刚全量加载过，
@@ -1581,6 +1591,7 @@ function beginBranchRewriteSSE(
 ): void {
     const sessionData = getSessionData(targetKey)
     let sawStreamEvent = false
+    let reportedStreamError = false
 
     opts.beginOptimistic(sessionData)
     clearDeltaBuffer(targetKey)
@@ -1611,7 +1622,8 @@ function beginBranchRewriteSSE(
     const sse = opts.startSSE(
         (event) => {
             sawStreamEvent = true
-            handleSSEEvent(event.event, event.data, targetKey)
+            if (event.event === 'error') reportedStreamError = true
+            handleSSEEvent(event.event, event.data, targetKey, { reportedStreamError })
         },
         (error) => {
             if (sawStreamEvent) {

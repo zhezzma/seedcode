@@ -53,7 +53,7 @@ test('handleSSEEvent 接受 skipSettledRefresh 选项，done 分支据此跳过�
     const fn = extractConst(chatStateSource, 'handleSSEEvent')
 
     // 签名带可选 options
-    assert.match(fn, /options\?: \{ skipSettledRefresh\?: boolean \}/, 'handleSSEEvent 应接受 skipSettledRefresh 选项')
+    assert.match(fn, /options\?: \{ skipSettledRefresh\?: boolean; reportedStreamError\?: boolean \}/, 'handleSSEEvent 应接受 skipSettledRefresh 选项')
 
     // done 分支内：resetStreamState 无条件在前，跳过判断在后（流状态清理不能省）
     const doneIdx = fn.indexOf("case 'done':")
@@ -174,7 +174,7 @@ test('回归：非 attach 的 SSE 流（sendMessage/retry/edit 共享骨架）�
     const skeleton = chatStateSource.slice(skeletonStart, skeletonEnd)
     assert.ok(!skeleton.includes('skipSettledRefresh'), '骨架（retry/edit 共用）的 done 必须触发全量刷新，不得跳过')
     // 精确匹配无第四参的调用形态：多传任何实参都会导致本正则失配而报警
-    assert.match(skeleton, /\n\s*handleSSEEvent\(event\.event, event\.data, targetKey\)\s*\n/, '骨架的 handleSSEEvent 调用不得携带 options（第四参）')
+    assert.match(skeleton, /handleSSEEvent\(event\.event, event\.data, targetKey, \{ reportedStreamError \}\)/, "branch rewrite retains error deduplication without skipping refresh")
 })
 
 // ==================== WS 报告通知旁路（idle 期后台报告的对话列表到达线） ====================
@@ -513,6 +513,35 @@ emit('attach', 'done', {})
 sse.dones.attach()
 await flushMicrotasks()
 console.log('EMPTY_TREE_S5 init=' + s5AfterInit + ' total=' + apiCounts.s5Entries)
+
+// Exercise native receipts through the real send callback and a mocked transport.
+await chat.setSessionKey('S1')
+emit('attach', 'message_state', { deltaMessages: [], isStreaming: false })
+emit('attach', 'done', {})
+sse.dones.attach()
+await flushMicrotasks()
+const { useToast } = await import('${'${TOAST_SRC}'}')
+const toast = useToast()
+async function nativeDone(status: string, reason?: string, previousError = false, sessionId = 'S1') {
+    toast.clear()
+    apiCounts.messages = 0
+    await chat.sendMessage('mock submit')
+    if (previousError) emit('chat', 'error', { error: 'provider said no' })
+    emit('chat', 'done', { sessionId, submission: { id: 1, conversationId: 2, status, reason } })
+    sse.dones.chat()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const result = { errors: toast.toasts.value.filter((t: any) => t.type === 'error').map((t: any) => t.message), messages: apiCounts.messages, count: sd1.chatMessages.length }
+    toast.clear()
+    return result
+}
+const replies = [
+    await nativeDone('unanswered', 'model_error'),
+    await nativeDone('unanswered', 'aborted'),
+    await nativeDone('unanswered', 'model_error', true),
+    await nativeDone('unanswered', 'model_error', false, 'different'),
+    await nativeDone('done'),
+]
+console.log('NATIVE_RECEIPTS ' + JSON.stringify(replies))
 `
 
 async function runBehaviorHarness(): Promise<Record<string, string>> {
@@ -521,6 +550,7 @@ async function runBehaviorHarness(): Promise<Record<string, string>> {
         .replace(/\$\{MSGS_SRC\}/g, srcPath('src/composables/useChatMessages.ts'))
         .replace(/\$\{STORE_SRC\}/g, srcPath('src/stores/setting.ts'))
         .replace(/\$\{SESSIONS_SRC\}/g, srcPath('src/composables/useSessionsState.ts'))
+        .replace(/\$\{TOAST_SRC\}/g, srcPath('src/composables/useToast.ts'))
 
     const r = await build({
         stdin: {
@@ -576,6 +606,13 @@ test('行为级：A3 空闲缓存会话切回跳过冗余 /messages（按需 /en
     )
     assert.equal(lines.NO_BRANCHING_S3, 'entries=0', `不支持 branching 的会话切回不得请求 /entries: ${lines.NO_BRANCHING_S3}`)
     assert.equal(lines.FORBIDDEN_TREE_S4, 'init=1 total=1', `深链 403 会话切回不得反复触发 /entries 403: ${lines.FORBIDDEN_TREE_S4}`)
+    assert.deepEqual(JSON.parse(lines.NATIVE_RECEIPTS), [
+        { errors: ['chat.submissionUnansweredReason'], messages: 1, count: 2 },
+        { errors: [], messages: 1, count: 2 },
+        { errors: ['provider said no'], messages: 1, count: 2 },
+        { errors: [], messages: 1, count: 2 },
+        { errors: [], messages: 1, count: 2 },
+    ])
     assert.equal(lines.EMPTY_TREE_S5, 'init=1 total=1', `已显式拉取无树的会话切回不得反复触发 /entries: ${lines.EMPTY_TREE_S5}`)
 })
 

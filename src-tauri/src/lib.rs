@@ -783,6 +783,7 @@ pub fn run() {
             notify::notify_disconnect,
             notify::notify_check,
             server::server_status,
+            server::server_backup_token,
             server::server_restart
         ])
         .build(tauri::generate_context!())
