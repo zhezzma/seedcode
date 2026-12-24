@@ -157,6 +157,87 @@ test('port panel opens loopback preview directly on desktop and via private rela
     }
 })
 
+test('current session directory is in model context and a managed PTY serves a detected private preview there', async ({ page, stack, isMobile }) => {
+    test.setTimeout(120_000)
+    await stack.open(page)
+    const sidebar = page.locator('[aria-label="Open sidebar"]:visible')
+    if (await sidebar.count()) await sidebar.click()
+    await page.getByRole('button', { name: 'New Chat', exact: true }).click()
+    const composer = page.locator('textarea:visible:not([readonly])')
+    await expect(composer).toBeEditable()
+    const prompt = 'E2E session directory preview'
+    await composer.fill(prompt)
+    if (isMobile) {
+        const send = composer.locator('..').getByRole('button', { name: '', exact: true })
+        await expect(send).toHaveCount(1)
+        await send.click()
+    } else await composer.press('Control+Enter')
+    await expect(page).toHaveURL(/\/chat\/[^/?]+/)
+    await expect(page.getByText('E2E reply: ' + prompt, { exact: true })).toBeVisible()
+    const sessionId = decodeURIComponent(new URL(page.url()).pathname.split('/chat/')[1]!)
+    const sessionRoot = join(stack.dataDir, 'agents', stack.agentId, 'sessions', sessionId)
+    expect(stack.modelContexts.some(context => context.includes(sessionRoot))).toBe(true)
+
+    const terminals = '/api/extensions/project-runtime/agents/' + stack.agentId + '/terminals'
+    const ports = '/api/extensions/project-runtime/agents/' + stack.agentId + '/ports'
+    const response = await stack.request(terminals, 'POST', { sessionId, cwdScope: 'session', requestId: 'e2e-session-preview', name: 'Session preview' })
+    expect(response.status).toBe(201)
+    const terminal = (await response.json()).payload as { id: string; cwd: string; sessionId: string }
+    expect(terminal.sessionId).toBe(sessionId)
+    const normalized = (path: string) => process.platform === 'win32' ? path.replaceAll('\\', '/').toLowerCase() : path
+    expect(normalized(terminal.cwd)).toBe(normalized(sessionRoot))
+    const marker = 'E2E-SESSION-PREVIEW-CONTENT'
+    try {
+        // Files are written only inside this isolated session. The server child
+        // is launched through the real PTY, not through a mock port scanner.
+        writeFileSync(join(sessionRoot, 'index.html'), '<!doctype html><h1>' + marker + '</h1>')
+        writeFileSync(join(sessionRoot, 'preview-fixture.mjs'), [
+            "import { createServer } from 'node:http';",
+            "import { readFileSync } from 'node:fs';",
+            "const server = createServer((_req,res) => { res.setHeader('content-type','text/html'); res.end(readFileSync('index.html')); });",
+            "server.listen(0,'127.0.0.1',()=>console.log('E2E-SESSION-PORT='+server.address().port));",
+        ].join('\n'))
+        const command = process.platform === 'win32'
+            ? "& '" + process.execPath.replaceAll("'", "''") + "' './preview-fixture.mjs'\r"
+            : "'" + process.execPath.replaceAll("'", "'\\''") + "' './preview-fixture.mjs'\r"
+        const sent = await stack.request(terminals + '/' + terminal.id + '/input', 'POST', { data: command })
+        expect(sent.ok).toBe(true)
+        let port = 0
+        await expect.poll(async () => {
+            const r = await stack.request(terminals + '/' + terminal.id + '/output?from=0')
+            if (!r.ok) return false
+            const payload = (await r.json()).payload
+            const output = Buffer.from(payload.dataBase64, 'base64').toString('utf8')
+            port = Number(/E2E-SESSION-PORT=(\d+)/.exec(output)?.[1] ?? 0)
+            return port > 1024 && port <= 65535
+        }, { timeout: 25_000 }).toBe(true)
+        const managed = async () => {
+            const r = await stack.request(ports)
+            if (!r.ok) return false
+            const p = (await r.json()).payload
+            return p.available && p.ports.some((item: { terminalId: string; sessionId?: string; port: number }) =>
+                item.terminalId === terminal.id && item.sessionId === sessionId && item.port === port)
+        }
+        await expect.poll(managed, { timeout: 30_000 }).toBe(true)
+        const direct = await fetch('http://127.0.0.1:' + port + '/')
+        expect(await direct.text()).toContain(marker)
+        await selectWorkspaceTab(page, TAB_PORTS)
+        const preview = page.getByRole('button', { name: 'Preview port ' + port, exact: true })
+        await expect(preview).toBeVisible({ timeout: 20_000 })
+        if (isMobile) {
+            await preview.click()
+            const frame = page.locator('iframe[title="Web preview"]')
+            await expect(frame).toHaveAttribute('src', /\/extension-private\/project-runtime\/[A-Za-z0-9_-]{43}\//)
+            await expect(frame.contentFrame().getByRole('heading', { name: marker })).toBeVisible()
+        }
+    } finally {
+        const stopped = await stack.request(terminals + '/' + terminal.id + '/stop', 'POST')
+        expect(stopped.ok).toBe(true)
+        const removed = await stack.request(terminals + '/' + terminal.id, 'DELETE')
+        expect(removed.ok).toBe(true)
+    }
+})
+
 test('Familiar binds an agent, records an activity, independently saves four documents and avatar, and reads automatic memory', async ({ page, stack, isMobile }, testInfo) => {
     test.setTimeout(90_000)
     await stack.open(page)
