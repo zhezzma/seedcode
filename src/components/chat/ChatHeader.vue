@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import {
     Bars3Icon,
     ArrowPathIcon,
@@ -10,7 +10,7 @@ import {
 import SidebarToggleIcon from '../icons/SidebarToggleIcon.vue'
 import { isConnected } from '../../composables/notify-server-connection'
 import { useWorkspacePanel } from '../../composables/useWorkspacePanel'
-import { isDesktopTauri } from '../../utils/environment'
+import { statusTooltipSpace, statusTooltipLeft } from '../../utils/header-status-tooltip'
 
 import ViewHeader from '../ViewHeader.vue'
 import SessionCompactionModal from './SessionCompactionModal.vue'
@@ -44,14 +44,73 @@ const statusTipHover = ref(false)
 const statusTipVisible = computed(() => showStatusTip.value || statusTipHover.value)
 const onStatusPointerEnter = (e: PointerEvent) => { if (e.pointerType !== 'touch') statusTipHover.value = true }
 const onStatusPointerLeave = (e: PointerEvent) => { if (e.pointerType !== 'touch') statusTipHover.value = false }
-/** 状态 tooltip 对齐与限宽（包含块为 ViewHeader 的全宽 .navbar）：
- *  - 默认靠右留 0.5rem，限宽取 24rem 与顶栏宽减 1rem 的较小值（移动端不溢屏、桌面窄 ChatArea 不被 MainLayout overflow-hidden 裁切）
- *  - Desktop Tauri 且右侧未开面板时，ViewHeader 预留了 pr-[144px] 给悬浮窗口键，tooltip 同步左移 144px 对齐 actions 且扣除右侧预留避免左溢 */
-const statusTipAlignClass = computed(() =>
-    !props.panelVisible && isDesktopTauri
-        ? 'right-[144px] max-w-[min(24rem,calc(100%-144px-0.5rem))]'
-        : 'right-2 max-w-[min(24rem,calc(100%-1rem))]',
-)
+/** Measure the indicator in the full-width header, then clamp the natural-width bubble. */
+const statusTipAnchor = ref<HTMLElement>()
+const statusTipEl = ref<HTMLElement>()
+let statusTipObserver: ResizeObserver | undefined
+let statusTipFrame = 0
+
+function positionStatusTip() {
+    const anchor = statusTipAnchor.value, tip = statusTipEl.value
+    const header = anchor?.closest<HTMLElement>('.navbar')
+    if (!anchor || !tip || !header || !statusTipVisible.value) return
+    const rect = anchor.getBoundingClientRect()
+    const bounds = header.getBoundingClientRect()
+    const viewport = window.visualViewport
+    const left = viewport?.offsetLeft ?? 0
+    const top = viewport?.offsetTop ?? 0
+    const space = statusTooltipSpace(bounds, {
+        left, right: left + (viewport?.width ?? document.documentElement.clientWidth),
+        top, bottom: top + (viewport?.height ?? window.innerHeight),
+    }, rect)
+    if (space.width <= 0 || space.height <= 0) { tip.style.visibility = 'hidden'; return }
+    tip.style.maxWidth = Math.min(space.width, 24 * parseFloat(getComputedStyle(document.documentElement).fontSize)) + 'px'
+    tip.style.maxHeight = space.height + 'px'
+    const width = tip.getBoundingClientRect().width
+    tip.style.left = statusTooltipLeft(rect, space, width) - bounds.left - header.clientLeft + 'px'
+    tip.style.top = space.top - bounds.top - header.clientTop + 'px'
+    tip.style.visibility = 'visible'
+}
+
+function scheduleStatusTipPosition() {
+    if (!statusTipVisible.value || statusTipFrame) return
+    statusTipFrame = requestAnimationFrame(() => {
+        statusTipFrame = 0
+        positionStatusTip()
+    })
+}
+
+function stopStatusTipPositioning() {
+    if (statusTipFrame) cancelAnimationFrame(statusTipFrame)
+    statusTipFrame = 0
+    statusTipObserver?.disconnect()
+    statusTipObserver = undefined
+    window.removeEventListener('resize', scheduleStatusTipPosition)
+    window.removeEventListener('scroll', scheduleStatusTipPosition, true)
+    window.visualViewport?.removeEventListener('resize', scheduleStatusTipPosition)
+    window.visualViewport?.removeEventListener('scroll', scheduleStatusTipPosition)
+    if (statusTipEl.value) statusTipEl.value.style.visibility = 'hidden'
+}
+
+// ViewHeader moves the actions slot when its centered layout changes.
+// Rebind even if the click-pinned visibility flag remains true.
+watch([statusTipVisible, statusTipAnchor, statusTipEl], ([visible]) => {
+    stopStatusTipPositioning()
+    if (!visible) return
+    const anchor = statusTipAnchor.value, tip = statusTipEl.value
+    const header = anchor?.closest<HTMLElement>('.navbar')
+    if (!anchor || !tip || !header) return
+    if (typeof ResizeObserver !== 'undefined') {
+        statusTipObserver = new ResizeObserver(scheduleStatusTipPosition)
+        for (const el of [anchor, anchor.parentElement, header, tip]) if (el) statusTipObserver.observe(el)
+    }
+    window.addEventListener('resize', scheduleStatusTipPosition)
+    window.addEventListener('scroll', scheduleStatusTipPosition, true)
+    window.visualViewport?.addEventListener('resize', scheduleStatusTipPosition)
+    window.visualViewport?.addEventListener('scroll', scheduleStatusTipPosition)
+    positionStatusTip()
+}, { flush: 'post' })
+onBeforeUnmount(stopStatusTipPositioning)
 /** 会话级压缩设置弹窗（pi-durable 1.5.1；仅既有会话可开——新会话页无 sessionId）。 */
 const compactionModalOpen = ref(false)
 
@@ -175,7 +234,7 @@ defineExpose({
         <template #actions>
             <div class="flex items-center lg:gap-5">
                 <!-- Connection Status Indicator -->
-                <div class="flex items-center" @click.stop="showTitleTip = false; showStatusTip = !showStatusTip" role="button"
+                <div ref="statusTipAnchor" class="flex items-center" @click.stop="showTitleTip = false; showStatusTip = !showStatusTip" role="button"
                     tabindex="0" :aria-expanded="statusTipVisible"
                     aria-describedby="chat-status-tooltip"
                     :aria-label="isConnected ? $t('common.connected') : $t('common.disconnected')"
@@ -190,13 +249,13 @@ defineExpose({
                      包含块为 ViewHeader 全宽 .navbar（而非绿点或窄 actions 容器）：
                      w-max 保证短文本按自然宽度单行展开、不塌缩成窄列；
                      max-w 基于顶栏 100% 宽度钳制 + wrap-anywhere，长行/超长 token 均在容器内安全断行 -->
-                <div id="chat-status-tooltip" role="tooltip" :aria-hidden="!statusTipVisible" @click.stop
-                    class="absolute top-full mt-1 w-max
+                <div id="chat-status-tooltip" role="tooltip" ref="statusTipEl" :aria-hidden="!statusTipVisible" @click.stop
+                    style="visibility: hidden" class="absolute top-full left-2 w-max max-w-[calc(100%-1rem)] overflow-y-auto
                             transition-opacity duration-200
                             bg-base-300 text-base-content border border-base-content/15 text-xs rounded-lg px-3 py-2
                             shadow-xl wrap-anywhere z-50"
                     :class="[
-                        statusTipAlignClass,
+
                         showStatusTip
                             ? 'opacity-100'
                             : statusTipHover
