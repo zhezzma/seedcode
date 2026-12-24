@@ -8,7 +8,9 @@ import { useModelsState } from '../composables/useModelsState'
 import type { KnownApi } from '../types/chat'
 import { useAgentsState } from '../composables/useAgentsState'
 import { useAppInit } from '../composables/useAppInit'
-import { isTauri } from '../utils/environment'
+import { isTauri, isDesktopTauri } from '../utils/environment'
+import { initializeFreshCredentials, canContinueInitialCredentials } from '../utils/setup-credential-migration'
+import { canManageCredentials, credentialProtectionStatus, runCredentialProtection, sameCredentialGateway, secureCredentialGateway, type CredentialGateway, type CredentialProtectionStatus } from '../utils/credential-protection'
 import { addPairedGateway, defaultSetupGateway, DeviceRequestError, deviceLabel, normalizeDeviceGateway, pairingErrorKey, pairingFromAddress, redeemGatewayPairing } from '../utils/device-pairing'
 
 import {
@@ -26,7 +28,8 @@ import {
 } from '@heroicons/vue/24/outline'
 
 const router = useRouter()
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const tr = (zh: string, en: string) => locale.value.toLowerCase().startsWith('zh') ? zh : en
 const configStore = useUiSettingsStore()
 const modelsState = useModelsState()
 const agentsState = useAgentsState()
@@ -58,6 +61,59 @@ const gatewayName = ref('')
 const isLocalMode = computed(() => effectiveGatewayMode() === 'local')
 const showRemoteForm = ref(!isLocalMode.value)
 
+// Native status decides whether the installation is genuinely fresh. The
+// optional password never enters the gateway store or an HTTP request.
+const setupEncryptionEligible = computed(() => isDesktopTauri && localServer.bundled && isLocalMode.value && !showRemoteForm.value && currentStep.value === 1)
+const freshEncryption = ref(false)
+const checkingFresh = ref(false)
+const setupEncryptionPassword = ref('')
+const setupEncryptionConfirmation = ref('')
+const setupEncryptionRetry = ref(false)
+const setupEncryptionObserved = ref<'plaintext'|'enabled'>()
+const validSetupEncryption = computed(() => canContinueInitialCredentials(setupEncryptionPassword.value, setupEncryptionConfirmation.value, setupEncryptionRetry.value))
+function resolveSetupEncryptionRetry() { setupEncryptionRetry.value = false; clearSetupEncryption(); error.value = '' }
+let freshRevision = 0
+let setupDisposed = false
+function clearSetupEncryption() { setupEncryptionPassword.value = ''; setupEncryptionConfirmation.value = '' }
+async function checkFreshEncryption() {
+    const rev = ++freshRevision
+    freshEncryption.value = false
+    setupEncryptionObserved.value = undefined
+    checkingFresh.value = false
+    if (!setupEncryptionEligible.value || localServer.state !== 'running') {
+        clearSetupEncryption()
+        return
+    }
+    checkingFresh.value = true
+    try {
+        const { invoke } = await import('@tauri-apps/api/core')
+        if (!setupEncryptionEligible.value || rev !== freshRevision) return
+        const status = await invoke<{ fresh?: boolean; state?: string; busy?: boolean }>('credential_migration_status')
+        if (!setupDisposed && rev === freshRevision && setupEncryptionEligible.value) {
+            freshEncryption.value = status.fresh === true && status.state === 'plaintext' && status.busy === false
+            if (status.busy === false && (status.state === 'plaintext' || status.state === 'enabled')) setupEncryptionObserved.value = status.state
+        }
+    } catch { /* Setup remains available when the native optional feature is unavailable. */ }
+    finally { if (!setupDisposed && rev === freshRevision) checkingFresh.value = false }
+}
+watch([setupEncryptionEligible, () => localServer.state], () => { void checkFreshEncryption() }, { immediate: true })
+onUnmounted(() => { setupDisposed = true; freshRevision++; clearSetupEncryption() })
+
+function waitForFreshRestart(previousPid: number | null): Promise<void> {
+    // Native returns only after its restart operation, but the event carrying
+    // the refreshed gateway can arrive later. Do not request models on the old child.
+    const ready = () => localServer.state === 'running' && !!localServer.url && !!localServer.token && (previousPid == null || localServer.pid !== previousPid)
+    if (ready()) return Promise.resolve()
+    return new Promise((resolve, reject) => {
+        const stop = watch([() => localServer.state, () => localServer.pid, () => localServer.url, () => localServer.token], () => {
+            if (ready()) { clearTimeout(timer); stop(); resolve() }
+            else if (localServer.state === 'failed') { clearTimeout(timer); stop(); reject(new Error('Local server restart failed')) }
+        })
+        const timer = setTimeout(() => { stop(); reject(new Error('Local server restart was not confirmed')) }, 15_000)
+    })
+}
+
+
 // Step 2: Model State
 const modelProviderId = ref('openai')
 const customProviderId = ref('')
@@ -65,6 +121,68 @@ const modelBaseUrl = ref('https://api.openai.com/v1')
 const modelApiKey = ref('')
 const modelApiType = ref<KnownApi>('openai-completions')
 const modelIsSubmitting = ref(false)
+const modelEncryptionPassword = ref('')
+const modelEncryptionConfirmation = ref('')
+const modelEncryptionStatus = ref<CredentialProtectionStatus>()
+const checkingModelEncryption = ref(false)
+const modelEncryptionUncertain = ref(false)
+const modelEncryptionRetry = ref(false)
+const modelEncryptionObserved = ref<'plaintext'|'enabled'>()
+function resolveModelEncryptionRetry() { modelEncryptionRetry.value = false; clearModelEncryption(); error.value = '' }
+let modelEncryptionGateway: CredentialGateway | undefined
+let modelEncryptionAbort: AbortController | undefined
+const validModelEncryption = computed(() => canContinueInitialCredentials(modelEncryptionPassword.value, modelEncryptionConfirmation.value, modelEncryptionRetry.value))
+function clearModelEncryption() { modelEncryptionPassword.value = ''; modelEncryptionConfirmation.value = '' }
+async function checkModelEncryption() {
+    modelEncryptionAbort?.abort()
+    modelEncryptionGateway = undefined; modelEncryptionStatus.value = undefined; modelEncryptionObserved.value = undefined; checkingModelEncryption.value = false
+    clearModelEncryption()
+    const selected = configStore.activeGateway
+    if (currentStep.value !== 2 || selected?.type !== 'remote') return
+    const gateway = {...selected}, active = new AbortController()
+    modelEncryptionAbort = active; checkingModelEncryption.value = true
+    try {
+        const status = await credentialProtectionStatus(gateway,active.signal)
+        if (!active.signal.aborted && sameCredentialGateway(gateway,configStore.activeGateway)) {
+            if (status.fresh && status.state === 'plaintext' && canManageCredentials(gateway,status)) {
+                modelEncryptionGateway = gateway; modelEncryptionStatus.value = status
+            }
+            if (!status.busy && (status.state === 'plaintext' || status.state === 'enabled')) {
+                if (status.state === 'plaintext' || status.recoveryConfigured) {
+                    modelEncryptionUncertain.value = false
+                    modelEncryptionObserved.value = status.state
+                }
+            }
+        }
+    } catch { /* Optional feature unavailable; never infer successful encryption. */ }
+    finally { if (modelEncryptionAbort === active) checkingModelEncryption.value = false }
+}
+watch(() => [currentStep.value,configStore.activeGateway?.id,configStore.activeGateway?.apiBaseUrl,configStore.activeGateway?.token],() => {
+    modelEncryptionUncertain.value = modelEncryptionRetry.value; void checkModelEncryption()
+},{flush:'sync'})
+onUnmounted(() => { modelEncryptionAbort?.abort(); clearModelEncryption() })
+
+async function enableBeforeModel() {
+    if (!modelEncryptionPassword.value && !modelEncryptionConfirmation.value) return
+    const gateway = modelEncryptionGateway, before = modelEncryptionStatus.value, active = new AbortController()
+    if (!validModelEncryption.value || !gateway || !before || !sameCredentialGateway(gateway,configStore.activeGateway))
+        throw Error(tr('请刷新加密状态并检查密码。','Refresh encryption status and check your password.'))
+    modelEncryptionAbort?.abort(); modelEncryptionAbort = active
+    const operation = {action:'enable' as const,confirmed:true as const,password:modelEncryptionPassword.value}
+    clearModelEncryption()
+    modelEncryptionRetry.value = true
+    modelEncryptionUncertain.value = true
+    try {
+        const current = await credentialProtectionStatus(gateway,active.signal)
+        if (!current.fresh || current.state !== 'plaintext' || !canManageCredentials(gateway,current))
+            throw Error('Encryption not available')
+        const result = await runCredentialProtection(gateway,current,operation,active.signal,()=>{})
+        if (!result.acknowledged || active.signal.aborted || !sameCredentialGateway(gateway,configStore.activeGateway)) throw Error('Encryption operation not confirmed')
+        modelEncryptionStatus.value = undefined; modelEncryptionUncertain.value = false; modelEncryptionRetry.value = false
+    } catch {
+        throw Error(tr('未确认加密成功。请刷新加密状态后再继续，不会保存模型密钥。','Encryption not confirmed. Refresh encryption status before continuing; the model key has not been saved.'))
+    } finally { operation.password = ''; clearModelEncryption() }
+}
 
 const providerOptions: Array<{ id: string, name: string, baseUrl: string, api: KnownApi }> = [
     { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', api: 'openai-completions' },
@@ -114,9 +232,30 @@ const handleFileChange = (event: Event) => {
 
 // 本地模式：服务端由 Rust 托管，无需手填地址；就绪后写 local 条目并进入后续步骤
 const handleLocalSubmit = async () => {
-    if (isLoading.value) return
+    if (isLoading.value || !validSetupEncryption.value) return
     isLoading.value = true
     error.value = ''
+
+    // Empty input intentionally skips native initialization. A rejected
+    // password is never silently treated as consent to continue in plaintext.
+    if (setupEncryptionPassword.value || setupEncryptionConfirmation.value) {
+        const password = setupEncryptionPassword.value, confirmation = setupEncryptionConfirmation.value
+        const eligible = setupEncryptionEligible.value && freshEncryption.value && localServer.state === 'running'
+        const previousPid = localServer.pid
+        setupEncryptionRetry.value = true
+        clearSetupEncryption()
+        try {
+            const { invoke } = await import('@tauri-apps/api/core')
+            await initializeFreshCredentials(password, confirmation, eligible && setupEncryptionEligible.value, invoke, () => waitForFreshRestart(previousPid))
+            setupEncryptionRetry.value = false
+        } catch {
+            error.value = tr('未能确认凭据加密完成，请检查本地服务状态后重试。', 'Credential encryption could not be confirmed. Check the local server and retry.')
+            isLoading.value = false
+            void checkFreshEncryption()
+            return
+        } finally { clearSetupEncryption() }
+        if (setupDisposed) return
+    }
 
     try {
         const profileName = gatewayName.value.trim()
@@ -264,6 +403,7 @@ const checkNextSteps = async () => {
 // --- Step 2: Model Logic ---
 
 const handleModelSubmit = async () => {
+    if (modelIsSubmitting.value || checkingModelEncryption.value || modelEncryptionUncertain.value || !validModelEncryption.value) return
     const isCustom = modelProviderId.value === 'custom'
     const finalProviderId = isCustom ? customProviderId.value.trim() : modelProviderId.value
 
@@ -276,6 +416,7 @@ const handleModelSubmit = async () => {
     error.value = ''
 
     try {
+        await enableBeforeModel()
         // Save provider
         // 仅对自定义 provider 显式传 authMode（内置 provider 不发 authMode，避免服务端 400 拒绝）：
         // - 本地免 key 预设（ollama）留空 key 视为 keyless（authMode: 'none'）；
@@ -449,9 +590,24 @@ const handleAgentSubmit = async () => {
                         <p class="label text-xs opacity-60 whitespace-normal break-words">{{ $t('gateway.serverNamePlaceholder') }}</p>
                     </fieldset>
 
+                    <fieldset v-if="freshEncryption" class="fieldset min-w-0 space-y-1">
+                        <legend class="fieldset-legend text-sm font-medium">
+                            <KeyIcon class="w-4 h-4 inline mr-1" />{{ tr('凭据加密（可选，推荐）', 'Credential encryption (optional, recommended)') }}
+                        </legend>
+                        <input v-model="setupEncryptionPassword" type="password" autocomplete="new-password" maxlength="1024" class="input w-full" :disabled="isLoading" :placeholder="tr('设置加密密码（至少 12 个字符）', 'Encryption password (at least 12 characters)')" :aria-label="tr('加密密码', 'Encryption password')" />
+                        <input v-if="setupEncryptionPassword || setupEncryptionConfirmation" v-model="setupEncryptionConfirmation" type="password" autocomplete="new-password" maxlength="1024" class="input w-full" :disabled="isLoading" :placeholder="tr('再次输入加密密码', 'Confirm encryption password')" :aria-label="tr('确认加密密码', 'Confirm encryption password')" />
+                        <p class="label text-xs opacity-60 whitespace-normal break-words">{{ tr('留空可跳过，之后也能在设置中启用。保留加密数据目录并记住密码，即可恢复凭据。', 'Leave blank to skip and enable from Settings later. Keep the encrypted data directory and remember your password to recover credentials.') }}</p>
+                        <p v-if="setupEncryptionConfirmation && !validSetupEncryption" class="text-xs text-error">{{ tr('密码至少 12 个字符且两次输入必须一致。', 'Use at least 12 characters and matching passwords.') }}</p>
+                    </fieldset>
+
+                    <div v-if="setupEncryptionRetry && !isLoading" class="space-y-2 text-sm text-warning" role="status">
+                        <p>{{ tr('上次加密未确认。请重试，或明确选择继续。','Previous encryption was not confirmed. Retry or explicitly choose to continue.') }}</p>
+                        <button v-if="setupEncryptionObserved" type="button" class="btn btn-outline btn-sm w-full" :disabled="checkingFresh" @click="resolveSetupEncryptionRetry">{{ setupEncryptionObserved === 'enabled' ? tr('使用已加密状态继续','Continue with encryption enabled') : tr('明确跳过加密','Explicitly skip encryption') }}</button>
+                        <button v-else type="button" class="btn btn-outline btn-sm w-full" :disabled="checkingFresh" @click="checkFreshEncryption">{{ tr('刷新加密状态','Refresh encryption status') }}</button>
+                    </div>
                     <button type="button" @click="handleLocalSubmit"
                         class="btn btn-primary btn-block gap-2 h-12 text-base shadow-lg hover:shadow-primary/25 transition-all"
-                        :disabled="isLoading || localServer.state !== 'running'">
+                        :disabled="isLoading || checkingFresh || !validSetupEncryption || localServer.state !== 'running'">
                         <span v-if="isLoading || localServer.state !== 'running'"
                             class="loading loading-spinner loading-sm"></span>
                         <template v-else>
@@ -589,9 +745,21 @@ const handleAgentSubmit = async () => {
                         </div>
                     </fieldset>
 
+                    <fieldset v-if="modelEncryptionStatus" class="fieldset min-w-0 space-y-1">
+                        <legend class="fieldset-legend text-sm font-medium">{{ tr('凭据加密（推荐，可选）','Credential encryption (recommended, optional)') }}</legend>
+                        <p class="text-xs text-base-content/70">{{ tr('设置密码后，服务器将先启用加密再保存模型密钥。留空则跳过。','Set a password to encrypt credentials before saving the model key. Leave blank to skip.') }}</p>
+                        <p v-if="modelEncryptionGateway && (!secureCredentialGateway(modelEncryptionGateway) || !modelEncryptionStatus.secure)" class="text-xs text-warning">{{ tr('当前使用 HTTP，密码可能被截获。建议在可信网络中操作。','This HTTP connection may expose your password. Use a trusted network.') }}</p>
+                        <input v-model="modelEncryptionPassword" type="password" autocomplete="new-password" maxlength="1024" class="input w-full" :disabled="modelIsSubmitting" :placeholder="tr('加密密码（至少 12 个字符）','Encryption password (at least 12 characters)')" />
+                        <input v-if="modelEncryptionPassword || modelEncryptionConfirmation" v-model="modelEncryptionConfirmation" type="password" autocomplete="new-password" maxlength="1024" class="input w-full" :disabled="modelIsSubmitting" :placeholder="tr('确认加密密码','Confirm encryption password')" />
+                    </fieldset>
+                    <button v-if="modelEncryptionUncertain && !modelIsSubmitting" type="button" class="btn btn-outline btn-sm w-full" :disabled="checkingModelEncryption" @click="checkModelEncryption">{{ tr('刷新加密状态','Refresh encryption status') }}</button>
+                    <div v-if="modelEncryptionRetry && !modelEncryptionUncertain && !modelIsSubmitting" class="space-y-2 text-sm text-warning" role="status">
+                        <p>{{ tr('上次加密未确认。请重试，或明确选择继续。','Previous encryption was not confirmed. Retry or explicitly choose to continue.') }}</p>
+                        <button v-if="modelEncryptionObserved" type="button" class="btn btn-outline btn-sm w-full" :disabled="checkingModelEncryption" @click="resolveModelEncryptionRetry">{{ modelEncryptionObserved === 'enabled' ? tr('使用已加密状态继续','Continue with encryption enabled') : tr('明确跳过加密','Explicitly skip encryption') }}</button>
+                    </div>
                     <button @click="handleModelSubmit"
                         class="btn btn-primary btn-block h-12 shadow-lg hover:shadow-primary/25 transition-all"
-                        :disabled="modelIsSubmitting">
+                        :disabled="modelIsSubmitting || checkingModelEncryption || modelEncryptionUncertain || !validModelEncryption">
                         <span v-if="modelIsSubmitting" class="loading loading-spinner loading-sm"></span>
                         {{ $t('setup.modelStep.next') }}
                     </button>

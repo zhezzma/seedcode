@@ -9,6 +9,9 @@ use std::sync::Mutex;
 #[cfg(desktop)]
 use std::time::Duration;
 use tauri::AppHandle;
+
+#[path = "credential_migration.rs"]
+pub mod credential_migration;
 #[cfg(desktop)]
 use tauri::{Emitter, Manager};
 
@@ -218,6 +221,8 @@ struct SupervisorInner {
     intent: u8,
     /// 监控线程存活标志：启动置位、所有退出路径复位；与 `status.state` 同锁更新
     monitor_running: bool,
+    credential_maintenance: bool,
+    shutting_down: bool,
     /// 当前活跃子进程的单一受锁终止句柄：任何终止路径均先 `take()` 再锁外杀树，
     /// 保证至多终止一次；Windows 下父进程崩溃/强杀时同样由 OS 关闭 Job 句柄触发杀树
     active_child: Option<ActiveChild>,
@@ -416,6 +421,7 @@ impl ServerManager {
     fn stop_and_terminate(&self) {
         let handle = {
             let mut guard = self.status.lock().unwrap_or_else(|e| e.into_inner());
+            guard.shutting_down = true;
             guard.intent = INTENT_STOP;
             self.wake.notify_all();
             guard.active_child.take()
@@ -439,7 +445,7 @@ impl ServerManager {
         }
         let action = {
             let mut inner = self.status.lock().unwrap_or_else(|e| e.into_inner());
-            if inner.intent == INTENT_STOP || !inner.status.bundled {
+            if inner.intent == INTENT_STOP || inner.credential_maintenance || inner.shutting_down || !inner.status.bundled {
                 RestartAction::None
             } else if inner.status.state == ServerPhase::Failed {
                 if !inner.monitor_running {
@@ -511,6 +517,7 @@ impl Drop for MonitorGuard<'_> {
         if let Some(mgr) = self.0.take() {
             let mut inner = mgr.status.lock().unwrap_or_else(|e| e.into_inner());
             inner.monitor_running = false;
+            mgr.wake.notify_all();
         }
     }
 }
@@ -533,6 +540,7 @@ fn finish_failed(
         inner.monitor_running = false;
         let stale_child = inner.active_child.take();
         guard.0 = None;
+        mgr.wake.notify_all();
         (snapshot, stale_child)
     };
     drop(stale_child);
@@ -743,6 +751,8 @@ pub fn init(app: &AppHandle) -> ServerManager {
             },
             intent: INTENT_RUN,
             monitor_running: false,
+            credential_maintenance: false,
+            shutting_down: false,
             active_child: None,
         });
 
@@ -879,6 +889,7 @@ fn spawn_child(
         .env("PORT", port.to_string())
         .env("BEARER_TOKEN", token)
         .env("SEEDAGENT_LOCAL_BACKUP_TOKEN", local_backup_token())
+        .env("SEEDAGENT_RESTART_MODE", "supervised")
         .env("DATA_DIR", data_dir)
         .env("NODE_ENV", "production")
         // 单文件 bundle 部署：显式指定代码根，供服务端定位 .env 与资源
@@ -909,7 +920,7 @@ pub fn start_background(app: &AppHandle) {
                 return;
             }
             let mut guard = mgr.status.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.monitor_running {
+            if guard.monitor_running || guard.credential_maintenance || guard.shutting_down || guard.intent != INTENT_RUN {
                 return;
             }
             guard.monitor_running = true;
@@ -1597,6 +1608,8 @@ mod tests {
                 },
                 intent: INTENT_RUN,
                 monitor_running: false,
+                credential_maintenance: false,
+                shutting_down: false,
                 active_child: None,
             }),
             wake: Condvar::new(),
@@ -1646,6 +1659,8 @@ mod tests {
                 },
                 intent: INTENT_RUN,
                 monitor_running: true,
+                credential_maintenance: false,
+                shutting_down: false,
                 active_child: None,
             }),
             wake: Condvar::new(),

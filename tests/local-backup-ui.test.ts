@@ -18,11 +18,11 @@ async function failed(err: Error, operation = "restore") {
     let calls = 0
     const state = {
         canRun:{value:true}, mode:{value:operation}, archive:{value:"fixture.seedbackup"}, parent:{value:"D:/fixture"}, targetDirectory:{value:"D:/new"},
-        password:{value:"synthetic password"}, confirmation:{value:"synthetic password"}, acknowledged:{value:true},
+        password:{value:"synthetic password"}, confirmation:{value:"synthetic password"}, credentialPassword:{value:""}, needsCredentialPassword:{value:false}, retainedRestoreTarget:{value:""}, acknowledged:{value:true},
         available:{value:true}, running:{value:false}, error:{value:""}, summary:{value:null},
         BackupRequestError, tr:(zh:string)=>zh,
         request:async()=> { calls++;throw err },
-        clearSecrets:()=>{state.password.value="";state.confirmation.value=""},
+        clearSecrets:()=>{state.password.value="";state.confirmation.value="";state.credentialPassword.value=""},
     }
     await makeRun(state)()
     assert.equal(calls,1,"no automatic retry")
@@ -55,4 +55,23 @@ test("stable overlap and size codes give relevant guidance rather than interpret
     const size=await failed(new BackupRequestError(422,"irrelevant English text","backup_config_too_large"))
     assert.equal(size.available.value,true)
     assert.match(size.error.value,/32 MiB/)
+})
+
+test("restore requests the original encryption password only if the archive password cannot unlock credentials", async () => {
+    const state=await failed(new BackupRequestError(409,"recovery needed","backup_credential_password_required"))
+    assert.equal(state.needsCredentialPassword.value,true)
+    assert.equal(state.available.value,true)
+    assert.equal(state.credentialPassword.value,"")
+    assert.match(state.error.value,/原加密密码/)
+})
+
+test("published restore with key-install failure retains the target and forbids retry",async()=>{
+    const state=await failed(new BackupRequestError(409,"key unavailable","backup_credential_key_install_failed"))
+    assert.equal(state.retainedRestoreTarget.value,"D:/new")
+    assert.equal(state.available.value,false)
+    assert.equal(state.needsCredentialPassword.value,false)
+    assert.match(state.error.value,/recover-key/)
+    assert.match(state.error.value,/D:\/new/)
+    assert.match(source,/targetDirectory.value !== retainedRestoreTarget.value/)
+    assert.match(source,/retainedRestoreNotice && !error/)
 })

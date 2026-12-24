@@ -35,6 +35,7 @@ import {
 } from '@heroicons/vue/24/outline'
 import ViewHeader from '@/components/ViewHeader.vue'
 import LocalBackupPanel from '../components/settings/LocalBackupPanel.vue'
+import CredentialProtectionPanel from '../components/settings/CredentialProtectionPanel.vue'
 import DeviceManagementPanel from '../components/settings/DeviceManagementPanel.vue'
 import { addPairedGateway, deviceLabel, normalizeDeviceGateway, pairingFromAddress, redeemGatewayPairing } from '../utils/device-pairing'
 import { isDesktopTauri } from '../utils/environment'
@@ -761,6 +762,7 @@ const logout = async () => {
                                 </button>
                             </li>
                             <LocalBackupPanel v-if="isDesktopTauri && localServer.bundled && configStore.activeGateway?.type === 'local'" />
+                            <CredentialProtectionPanel v-if="configStore.activeGateway" />
 
                             <li class="flex items-center justify-between p-4">
                                 <div class="flex items-center gap-3">

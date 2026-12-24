@@ -56,6 +56,7 @@ tauri-plugin-websocket = { version = "2", default-features = false, features = [
 # 托盘图标与系统文件夹选择器仅桌面端使用，移出移动端依赖面
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
+tauri-plugin-http = { version = "2", features = ["blocking"] }
 arboard = "3"
 # seedui:// 协议 handler 路径 percent 解码（仅桌面构建编译，web-static.ts 对齐）
 percent-encoding = "2"

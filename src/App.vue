@@ -5,11 +5,12 @@ import { useUiSettingsStore } from './stores/setting'
 import MessagePlugin from './components/MessagePlugin.vue'
 import ConfirmPlugin from './components/ConfirmPlugin.vue'
 import WindowControls from './components/WindowControls.vue'
+import CredentialMigrationPanel from './components/settings/CredentialMigrationPanel.vue'
 import { useAppInit } from './composables/useAppInit'
 import { ApiError } from './composables/api-client'
 import { useSessionsState } from './composables/useSessionsState'
 import { isForegroundReloadSuppressed, shouldReloadAfterForeground } from './composables/useNotificationReloadGuard'
-import { isTauri, isMobile } from './utils/environment'
+import { isTauri, isMobile, isDesktopTauri } from './utils/environment'
 import { localServer, isLocalServerBooting, isLocalServerBootFailed, restartLocalServer } from './composables/local-server'
 
 // 内置服务端启动门控：local 模式下端口监听前 UI 照常渲染，仅盖淡磨砂 veil（数据加载已在 useAppInit 暂停）；
@@ -178,6 +179,7 @@ onUnmounted(() => {
             <p v-if="localServer.lastError" class="text-sm text-base-content/60 text-center max-w-md">{{ localServer.lastError }}</p>
             <div class="flex gap-2 mt-2">
                 <button class="btn btn-primary btn-sm" @click="onBootRestart">{{ $t('settings.restartServer') }}</button>
+                <CredentialMigrationPanel v-if="isDesktopTauri && localServer.bundled" standalone />
             </div>
         </div>
         <div v-else-if="bootGateVisible" class="absolute inset-0 z-40 bg-base-100/30 backdrop-blur-[2px] pointer-events-none"></div>

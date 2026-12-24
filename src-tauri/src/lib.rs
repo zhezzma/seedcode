@@ -784,7 +784,9 @@ pub fn run() {
             notify::notify_check,
             server::server_status,
             server::server_backup_token,
-            server::server_restart
+            server::server_restart,
+            server::credential_migration::credential_migration_status,
+            server::credential_migration::credential_migrate
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

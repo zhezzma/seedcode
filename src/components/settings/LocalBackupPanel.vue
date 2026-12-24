@@ -33,6 +33,9 @@ const archive = ref('')
 const directoryName = ref('')
 const password = ref('')
 const confirmation = ref('')
+const credentialPassword = ref('')
+const needsCredentialPassword = ref(false)
+const retainedRestoreTarget = ref('')
 const acknowledged = ref(false)
 const checking = ref(false)
 const available = ref(false)
@@ -51,12 +54,15 @@ const targetDirectory = computed(() => {
     const separator = parent.value.includes('\\') ? '\\' : '/'
     return parent.value.replace(/[\\/]+$/, '') + separator + directoryName.value
 })
+const retainedRestoreNotice = computed(() => retainedRestoreTarget.value && targetDirectory.value === retainedRestoreTarget.value
+    ? tr('此目录的加密数据已保留，请使用原加密密码执行 recover-key，不要重复恢复。', 'Encrypted data was retained in this directory. Recover the key with recover-key and the original encryption password; do not restore again.') : '')
 const canRun = computed(() => available.value && !checking.value && !serverBusy.value && !running.value
     && localServer.state === 'running'
     && password.value.length >= 12 && password.value.length <= 1024
     && (mode.value === 'create'
         ? !!parent.value && password.value === confirmation.value
-        : !!archive.value && !!targetDirectory.value && acknowledged.value))
+        : !!archive.value && !!targetDirectory.value && targetDirectory.value !== retainedRestoreTarget.value && acknowledged.value
+            && (!needsCredentialPassword.value || [...credentialPassword.value].length >= 12)))
 
 /** Deliberately bypass the mutable gateway API client. The capability and password may
  * only be sent to the bundled local child, never a remote URL or a redirect. */
@@ -98,6 +104,7 @@ async function request<T>(action: 'status' | 'create' | 'restore', body?: Record
 function clearSecrets() {
     password.value = ''
     confirmation.value = ''
+    credentialPassword.value = ''
 }
 
 async function refreshStatus() {
@@ -115,6 +122,7 @@ async function refreshStatus() {
 }
 
 function openPanel() {
+    needsCredentialPassword.value = false
     dialog.value?.showModal()
     void refreshStatus()
 }
@@ -127,6 +135,7 @@ function closePanel() {
 
 function setMode(next: 'create' | 'restore') {
     if (running.value || mode.value === next) return
+    needsCredentialPassword.value = false
     mode.value = next
     parent.value = ''
     archive.value = ''
@@ -145,7 +154,7 @@ async function pick(kind: 'parent' | 'archive') {
             ? { directory: false, multiple: false, filters: [{ name: 'SeedCode Backup', extensions: ['seedbackup'] }] }
             : { directory: true, multiple: false })
         if (typeof picked !== 'string') return
-        if (kind === 'archive') archive.value = picked
+        if (kind === 'archive') { archive.value = picked; needsCredentialPassword.value = false; credentialPassword.value = '' }
         else parent.value = picked
     } catch (err) {
         error.value = err instanceof Error ? err.message : String(err)
@@ -157,7 +166,8 @@ async function run() {
     const operation = mode.value
     const body: Record<string, string> = operation === 'create'
         ? { directory: parent.value, password: password.value }
-        : { file: archive.value, targetDirectory: targetDirectory.value, password: password.value }
+        : { file: archive.value, targetDirectory: targetDirectory.value, password: password.value,
+            ...(needsCredentialPassword.value ? { credentialPassword: credentialPassword.value } : {}) }
     running.value = true
     error.value = ''
     summary.value = null
@@ -168,7 +178,17 @@ async function run() {
         const code = err instanceof BackupRequestError ? err.code : undefined
         const message = err instanceof Error ? err.message : String(err)
         // A definitive input/verification rejection leaves the server available for a manual retry.
-        if (code === 'backup_workspace_overlap') {
+        if (code === 'backup_credential_key_install_failed' && operation === 'restore') {
+            // The server already published the encrypted data. Do not retry
+            // restoration into that directory; recover the key offline instead.
+            retainedRestoreTarget.value = body.targetDirectory!
+            needsCredentialPassword.value = false
+            available.value = false
+            error.value = tr('已保留恢复目录中的加密数据，但本机密钥安装失败。请勿重复恢复到此目录；停止该目录对应的服务后，使用原加密密码执行 recover-key 恢复密钥。目录：', 'Encrypted data was retained, but local key installation failed. Do not restore to this directory again. Stop its server and use the original encryption password with recover-key. Directory: ') + retainedRestoreTarget.value
+        } else if (code === 'backup_credential_password_required') {
+            needsCredentialPassword.value = true
+            error.value = tr('此备份中的凭据使用了不同的加密密码，请输入原加密密码后重试。', 'This backup requires its original credential encryption password. Enter it and try again.')
+        } else if (code === 'backup_workspace_overlap') {
             error.value = tr('工作区与持久数据目录重叠。请将工作区移出数据目录后刷新状态再备份。', message)
             available.value = false
         } else if (code === 'backup_config_too_large') {
@@ -253,6 +273,11 @@ async function run() {
                     <input id="backup-password" v-model="password" :disabled="running" type="password" autocomplete="new-password"
                         maxlength="1024" class="input input-bordered input-sm w-full" />
                 </div>
+                <div v-if="mode === 'restore' && needsCredentialPassword" class="space-y-1">
+                    <label class="text-xs font-medium" for="backup-credential-password">{{ tr('原数据加密密码', 'Original credential encryption password') }}</label>
+                    <input id="backup-credential-password" v-model="credentialPassword" :disabled="running" type="password" autocomplete="off"
+                        maxlength="1024" class="input input-bordered input-sm w-full" />
+                </div>
                 <div v-if="mode === 'create'" class="space-y-1">
                     <label class="text-xs font-medium" for="backup-confirm-password">{{ tr('确认密码', 'Confirm password') }}</label>
                     <input id="backup-confirm-password" v-model="confirmation" :disabled="running" type="password" autocomplete="new-password"
@@ -267,6 +292,7 @@ async function run() {
                     <span class="loading loading-spinner loading-sm shrink-0" />
                     <span>{{ tr('正在处理，请勿退出客户端或重复提交。', 'Processing. Do not exit the client or submit again.') }}</span>
                 </div>
+                <p v-if="retainedRestoreNotice && !error" role="alert" class="text-sm text-warning break-words">{{ retainedRestoreNotice }}</p>
                 <div v-if="error" role="alert" class="rounded-lg bg-error/10 text-error p-3 text-sm break-words">
                     <p>{{ error }}</p>
                     <p v-if="!available" class="text-xs mt-1">{{ tr('如果连接中断，请先刷新状态并检查目标目录，不要直接重试。', 'If the connection was interrupted, refresh status and check the destination before retrying.') }}</p>
