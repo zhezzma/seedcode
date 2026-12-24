@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ChevronRightIcon, ShieldCheckIcon } from '@heroicons/vue/24/outline'
+import { ChevronDownIcon, ChevronRightIcon, ShieldCheckIcon } from '@heroicons/vue/24/outline'
 import { useUiSettingsStore } from '../../stores/setting'
 import { canManageCredentials, credentialProtectionStatus, CredentialOperationError, credentialRejectionMessage, runCredentialProtection, sameCredentialGateway, secureCredentialGateway, type CredentialGateway, type CredentialProtectionOperation, type CredentialProtectionStatus } from '../../utils/credential-protection'
 
@@ -19,6 +19,9 @@ const confirmed = ref(false)
 const error = ref('')
 const success = ref(false)
 const backupPath = ref('')
+const filesExpanded = ref(false)
+const showInventory = computed(() => !!status.value && !status.value.busy && status.value.reason !== 'owner-required' &&
+    (status.value.state === 'plaintext' || status.value.state === 'enabled'))
 let pinned: CredentialGateway | undefined
 let controller: AbortController | undefined
 const current = () => config.activeGateway
@@ -39,7 +42,7 @@ const stateLabel = computed(() => {
 function clearSecrets() { password.value = ''; confirmation.value = ''; oldPassword.value = ''; confirmed.value = false }
 function close() {
     controller?.abort(); controller = undefined; pinned = undefined; phase.value = 'idle'; status.value = undefined
-    clearSecrets(); action.value = undefined; success.value = false; error.value = ''; backupPath.value = ''; dialog.value?.close()
+    clearSecrets(); action.value = undefined; success.value = false; error.value = ''; backupPath.value = ''; filesExpanded.value = false; dialog.value?.close()
 }
 watch(() => [current()?.id,current()?.apiBaseUrl,current()?.token],() => { if (pinned && !sameCredentialGateway(pinned,current())) close() },{flush:'sync'})
 onUnmounted(close)
@@ -47,7 +50,7 @@ async function refresh() {
     if (busy.value || !current()) return
     pinned = {...current()!}; controller?.abort()
     const gateway = pinned, active = new AbortController()
-    controller = active; phase.value = 'checking'; status.value = undefined; action.value = undefined; error.value = ''; success.value = false; backupPath.value = ''; clearSecrets()
+    controller = active; phase.value = 'checking'; filesExpanded.value = false; status.value = undefined; action.value = undefined; error.value = ''; success.value = false; backupPath.value = ''; clearSecrets()
     try {
         const next = await credentialProtectionStatus(gateway,active.signal)
         if (!active.signal.aborted && sameCredentialGateway(gateway,current())) status.value = next
@@ -56,7 +59,7 @@ async function refresh() {
     } finally { if (controller === active) phase.value = 'idle' }
 }
 function open() { dialog.value?.showModal(); void refresh() }
-function select(next: CredentialProtectionOperation['action']) { clearSecrets(); error.value = ''; success.value = false; backupPath.value = ''; action.value = next }
+function select(next: CredentialProtectionOperation['action']) { filesExpanded.value = false; clearSecrets(); error.value = ''; success.value = false; backupPath.value = ''; action.value = next }
 async function run() {
     if (!valid.value || !pinned || !status.value || !sameCredentialGateway(pinned,current()) || !action.value) return
     const gateway = pinned, before = status.value, active = new AbortController()
@@ -143,6 +146,29 @@ async function run() {
                         </div>
                     </div>
                 </template>
+                <div v-if="showInventory && !busy && status" class="border-t border-base-300 pt-2">
+                    <template v-if="status.files">
+                        <button type="button" class="flex w-full min-h-10 items-center justify-between gap-2 rounded-lg px-1 text-left text-sm hover:bg-base-200"
+                            :aria-expanded="filesExpanded" aria-controls="credential-protection-files" @click="filesExpanded = !filesExpanded">
+                            <span class="font-medium">{{ status.state === 'plaintext' ? tr('预计加密的文件','Files to protect') : tr('当前受保护的文件','Protected files') }}<span class="ml-2 text-xs font-normal text-base-content/65">{{ status.files.length }}</span></span>
+                            <ChevronDownIcon class="size-4 shrink-0 text-base-content/60 transition-transform" :class="{ 'rotate-180': filesExpanded }" />
+                        </button>
+                        <div v-if="filesExpanded" id="credential-protection-files" class="space-y-2 pb-1">
+                            <p class="text-xs text-base-content/65">{{ tr('路径相对于服务器数据目录。聊天记录和普通工作区文件不在凭据加密范围内。','Paths are relative to the server data directory. Chat history and ordinary workspace files are not covered by credential encryption.') }}</p>
+                            <p v-if="!status.files.length" class="text-sm text-base-content/70">{{ tr('当前没有需要列出的文件。','No files to list at present.') }}</p>
+                            <ul v-else class="divide-y divide-base-300 text-sm" role="list">
+                                <li v-for="file in status.files" :key="file.path" class="min-w-0 py-2">
+                                    <code class="block break-all text-xs">{{ file.path }}</code>
+                                    <span v-if="file.scope === 'extensions'" class="block mt-1 text-xs text-base-content/70">{{ tr('仅扩展配置字段加密。','Only extension configuration fields are encrypted.') }}</span>
+                                    <span v-else-if="file.scope === 'wechat-peers'" class="block mt-1 text-xs text-base-content/70">{{ tr('仅微信会话凭据记录加密。','Only WeChat peer credential records are encrypted.') }}</span>
+                                    <span v-else class="block mt-1 text-xs text-base-content/70">{{ tr('整个文件加密。','Whole file encrypted.') }}</span>
+                                </li>
+                            </ul>
+                            <p v-if="status.state === 'enabled'" class="text-xs text-base-content/65">{{ tr('另有 credential-seal.json 保存受保护的密钥及恢复元数据，不计入以上文件。','Separately, credential-seal.json stores protected-key and recovery metadata; it is not counted above.') }}</p>
+                        </div>
+                    </template>
+                    <p v-else class="px-1 py-2 text-xs text-base-content/65">{{ tr('暂时无法获取文件清单。可刷新状态或更新服务端。','File inventory is unavailable. Refresh or update the server.') }}</p>
+                </div>
                 <div class="modal-action">
                     <button class="btn btn-ghost btn-sm" type="button" :disabled="busy" @click="refresh">{{ tr('刷新','Refresh') }}</button>
                     <button class="btn btn-sm" type="button" @click="close">{{ tr('关闭','Close') }}</button>

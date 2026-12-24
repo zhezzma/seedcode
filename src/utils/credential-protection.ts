@@ -1,6 +1,10 @@
 import { normalizeDeviceGateway } from './device-pairing.ts'
 
 export interface CredentialGateway { id: string; apiBaseUrl: string; token: string }
+export interface CredentialProtectionFile {
+    path: string
+    scope: 'file' | 'extensions' | 'wechat-peers'
+}
 export interface CredentialProtectionStatus {
     state: 'plaintext' | 'enabled' | 'migrating' | 'locked'
     fresh: boolean
@@ -10,6 +14,7 @@ export interface CredentialProtectionStatus {
     secure: boolean
     reason?: string
     blockedExtensions?: string[]
+    files?: CredentialProtectionFile[]
     bootId: string
     revision: string
 }
@@ -68,7 +73,18 @@ export async function credentialProtectionStatus(gateway: CredentialGateway, sig
         !['fresh','recoveryConfigured','busy','canManage','secure'].every(key => typeof status[key as keyof CredentialProtectionStatus] === 'boolean') ||
         typeof status.bootId !== 'string' || !status.bootId ||
         typeof status.revision !== 'string' || status.blockedExtensions !== undefined && (!Array.isArray(status.blockedExtensions) || !status.blockedExtensions.every(item => typeof item === 'string'))) throw new CredentialOperationError(502)
-    return status
+    // Inventory is supplementary and may be absent on older servers or temporarily
+    // unreadable. Do not render malformed or non-owner inventory.
+    const { files, ...rest } = status
+    if (!status.busy && status.reason !== 'owner-required' &&
+        (status.state === 'plaintext' || status.state === 'enabled') &&
+        Array.isArray(files) && files.length <= 10_000 &&
+        files.every(file => file && typeof file.path === 'string' && file.path.length > 0 && file.path.length <= 4096 &&
+            !/[\\:\u0000-\u001f\u007f]/.test(file.path) && file.path.split('/').every(part => part && part !== '.' && part !== '..') &&
+            ['file','extensions','wechat-peers'].includes(file.scope))) {
+        return { ...rest, files: files.map(({path,scope}) => ({path,scope})) }
+    }
+    return rest as CredentialProtectionStatus
 }
 export function credentialRejectionMessage(error: CredentialOperationError, tr: (zh: string, en: string) => string): string {
     switch (error.code) {

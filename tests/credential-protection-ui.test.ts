@@ -103,3 +103,38 @@ test('shows safe specific rejection codes and does not retry or surface server-s
         assert.match(credentialRejectionMessage(new CredentialOperationError(409,'unknown'),(_zh,en)=>en),/HTTP 409/)
     } finally {globalThis.fetch=original}
 })
+test('optional inventory preserves existing files and scopes only when safe to display; old servers remain compatible',async()=>{
+    const original=globalThis.fetch
+    const files=[
+        {path:'application.json',scope:'extensions',ignored:'not displayed'},
+        {path:'extension-data/channel-wechat/state.sqlite',scope:'wechat-peers'},
+        {path:'mcp/oauth/example.json',scope:'file'}
+    ]
+    try {
+        for(const snapshot of [plaintext,enabled,{...enabled,canManage:false,reason:'extension-update-required'}]){
+            globalThis.fetch=async()=>ok({...snapshot,files})
+            assert.deepEqual((await credentialProtectionStatus(gateway,new AbortController().signal)).files,files.map(({path,scope})=>({path,scope})))
+        }
+        globalThis.fetch=async()=>ok({...plaintext,files:[]})
+        assert.deepEqual((await credentialProtectionStatus(gateway,new AbortController().signal)).files,[])
+        for(const snapshot of [plaintext,{...plaintext,files:[{path:'foo.json',scope:'unknown'}]},{...plaintext,files:[null]},...['/foo.json','C:/foo.json','../foo.json','a/../foo.json','a\\foo.json'].map(path=>({...plaintext,files:[{path,scope:'file'}]})),{...enabled,files,busy:true},{...enabled,files,state:'locked'},{...enabled,files,state:'migrating'},{...enabled,files,canManage:false,reason:'owner-required'}]){
+            globalThis.fetch=async()=>ok(snapshot)
+            assert.equal((await credentialProtectionStatus(gateway,new AbortController().signal)).files,undefined)
+        }
+    } finally {globalThis.fetch=original}
+})
+test('inventory disclosure shows exact paths, distinct scopes and empty/unavailable states without exposing secrets',()=>{
+    const panel=readFileSync(new URL('../src/components/settings/CredentialProtectionPanel.vue',import.meta.url),'utf8')
+    assert.match(panel,/filesExpanded = ref\(false\)/)
+    assert.match(panel,/:aria-expanded="filesExpanded"/)
+    assert.match(panel,/v-if="filesExpanded"/)
+    assert.match(panel,/status\.files\.length/)
+    assert.match(panel,/v-for="file in status.files"/)
+    assert.match(panel,/\{\{ file.path \}\}/)
+    assert.match(panel,/file.scope === 'extensions'/)
+    assert.match(panel,/file.scope === 'wechat-peers'/)
+    assert.match(panel,/credential-seal.json stores protected-key and recovery metadata; it is not counted above/)
+    assert.match(panel,/No files to list at present/)
+    assert.match(panel,/File inventory is unavailable/)
+    assert.match(panel,/Chat history and ordinary workspace files are not covered/)
+})

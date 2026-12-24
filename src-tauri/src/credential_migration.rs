@@ -48,6 +48,8 @@ mod desktop {
 
     const MARKER: &str = "credential-seal.json";
     const SYNC_PENDING: &str = "credential-sync-pending.json";
+    const SNAPSHOT_PENDING: &str = "credential-snapshot-sync-pending.json";
+    const JOIN_PENDING: &str = "credential-join-pending.json";
     const LOCKED: &str = "locked";
 
     fn local(mgr: &ServerManager) -> Result<(&Path, &Path), String> {
@@ -75,9 +77,35 @@ mod desktop {
         }
     }
 
+    // Snapshot owns its nested credential sync journal; a join is an unrelated
+    // transaction and cannot safely be recovered alongside either sync journal.
+    fn pending_recovery(root: &Path) -> Result<Option<&'static str>, &'static str> {
+        let sync = present(&root.join(SYNC_PENDING));
+        let snapshot = present(&root.join(SNAPSHOT_PENDING));
+        let join = present(&root.join(JOIN_PENDING));
+        if join && (sync || snapshot) {
+            return Err(
+                "Conflicting credential recovery journals; retain all files and resolve offline",
+            );
+        }
+        Ok(if snapshot {
+            Some("sync-snapshot")
+        } else if join {
+            Some("join")
+        } else if sync {
+            Some("sync")
+        } else {
+            None
+        })
+    }
+
+    fn has_pending_recovery(root: &Path) -> bool {
+        !matches!(pending_recovery(root), Ok(None))
+    }
+
     // Read metadata only. A running server has checked its actual key before its port opens.
     fn marker_status(root: &Path) -> (&'static str, bool, bool, bool) {
-        let pending = present(&root.join(SYNC_PENDING));
+        let pending = has_pending_recovery(root);
         let file = root.join(MARKER);
         let marker = match fs::symlink_metadata(&file) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -270,7 +298,7 @@ mod desktop {
                     .mgr
                     .data_dir
                     .as_ref()
-                    .is_some_and(|root| !present(&root.join(SYNC_PENDING)))
+                    .is_some_and(|root| !has_pending_recovery(root))
                 && matches!(status_offline(self.mgr), "plaintext" | "enabled");
             let mut inner = self.mgr.status.lock().unwrap_or_else(|e| e.into_inner());
             if restart_safe && !inner.shutting_down && !inner.monitor_running {
@@ -594,7 +622,7 @@ mod desktop {
             "import-and-migrate" => "使用已有密钥启用加密 / Join encrypted credentials",
             "resume" => "继续中断的迁移 / Resume migration",
             "recover" => "恢复本机密钥 / Recover local key",
-            "recover-sync" => "恢复中断的同步 / Recover interrupted sync",
+            "recover-sync" => "恢复中断的凭据操作 / Recover interrupted credential operation",
             "set-recovery-password" => "设置恢复密码 / Set recovery password",
             "change-password" => "修改恢复密码 / Change recovery password",
             _ => return Err("Unsupported credential operation".into()),
@@ -646,9 +674,11 @@ mod desktop {
         if action == "recover" && (!marker_present || pending) {
             return Err("No protected credential marker to recover".into());
         }
-        if action == "recover-sync" && !pending {
-            return Err("No interrupted credential synchronization".into());
-        }
+        let recovery_command = if action == "recover-sync" {
+            Some(pending_recovery(root)?.ok_or("No interrupted credential operation")?)
+        } else {
+            None
+        };
         if change && !recovery_configured {
             return Err("No existing recovery password to change".into());
         }
@@ -802,11 +832,21 @@ mod desktop {
                 &["--password-stdin"],
                 change_payload.as_deref(),
             )?,
-            "recover-sync" => cli_ok(&mgr, "sync", &["--recover"], None)?,
+            "recover-sync" => {
+                if pending_recovery(root)? != recovery_command {
+                    return Err("Credential recovery state changed; refresh before retrying".into());
+                }
+                cli_ok(
+                    &mgr,
+                    recovery_command.ok_or("No interrupted credential operation")?,
+                    &["--recover"],
+                    None,
+                )?;
+            }
             "recover" => {}
             _ => unreachable!(),
         }
-        if status_offline(&mgr) != "enabled" || present(&root.join(SYNC_PENDING)) {
+        if status_offline(&mgr) != "enabled" || has_pending_recovery(root) {
             return Err(
                 "Credential protection is not ready; the local server remains stopped".into(),
             );
@@ -842,6 +882,33 @@ mod desktop {
             assert_eq!(marker_status(&root), ("enabled", true, false, true));
             fs::write(root.join(SYNC_PENDING), "{}").unwrap();
             assert_eq!(marker_status(&root), ("locked", true, true, true));
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn recovery_dispatch_prioritizes_snapshot_and_rejects_conflicting_join() {
+            let root =
+                std::env::temp_dir().join(format!("seed-native-recovery-{}", uuid::Uuid::new_v4()));
+            fs::create_dir(&root).unwrap();
+            assert_eq!(pending_recovery(&root), Ok(None));
+            fs::write(root.join(SYNC_PENDING), "{}").unwrap();
+            assert_eq!(pending_recovery(&root), Ok(Some("sync")));
+            fs::write(root.join(SNAPSHOT_PENDING), "{}").unwrap();
+            assert_eq!(pending_recovery(&root), Ok(Some("sync-snapshot")));
+            fs::remove_file(root.join(SYNC_PENDING)).unwrap();
+            assert_eq!(pending_recovery(&root), Ok(Some("sync-snapshot")));
+            assert_eq!(marker_status(&root), ("locked", false, true, false));
+            fs::write(root.join(JOIN_PENDING), "{}").unwrap();
+            assert!(pending_recovery(&root).is_err());
+            assert!(has_pending_recovery(&root));
+            fs::remove_file(root.join(SNAPSHOT_PENDING)).unwrap();
+            assert_eq!(pending_recovery(&root), Ok(Some("join")));
+            assert_eq!(marker_status(&root), ("locked", false, true, false));
+            fs::write(root.join(SYNC_PENDING), "{}").unwrap();
+            assert!(pending_recovery(&root).is_err());
+            fs::remove_file(root.join(SYNC_PENDING)).unwrap();
+            fs::remove_file(root.join(JOIN_PENDING)).unwrap();
+            assert!(!has_pending_recovery(&root));
             fs::remove_dir_all(root).unwrap();
         }
 

@@ -54,7 +54,7 @@ const canRun = computed(() => isLocal() && available.value && !busy.value && con
     && (!needsBackup.value || !!backupDirectory.value))
 const badge = computed(() => status.value?.state === 'enabled' ? 'badge-success' : status.value?.state === 'locked' ? 'badge-error' : 'badge-warning')
 const stateLabel = computed(() => {
-    if(status.value?.syncPending) return tr('同步未完成', 'Synchronization interrupted')
+    if(status.value?.syncPending) return tr('凭据操作未完成', 'Credential operation interrupted')
     switch(status.value?.state) {
         case 'enabled': return tr('已启用', 'Enabled')
         case 'plaintext': return tr('未启用', 'Not enabled')
@@ -184,7 +184,7 @@ async function run() {
                                 <span><span class="font-medium text-sm">{{ tr('使用已有主密钥', 'Use an existing master key') }}</span><span class="block text-xs text-base-content/60 mt-1">{{ tr('已有另一台电脑的加密数据目录和加密密码，需要同步同一套凭据。', 'Use an encrypted data folder and encryption password from another computer to synchronize the same credentials.') }}</span></span>
                             </label>
                         </div>
-                        <p v-else-if="action === 'recover-sync'" class="text-sm text-base-content/70">{{ tr('上次凭据同步尚未完成，将使用已验证的本地回滚记录恢复，不需要远程数据。', 'The previous credential synchronization was interrupted. Restore using its verified local rollback record; no remote data is needed.') }}</p>
+                        <p v-else-if="action === 'recover-sync'" class="text-sm text-base-content/70">{{ tr('上次凭据同步或密钥域合并尚未完成，将使用本地恢复记录恢复，不需要远端数据。', 'A credential sync or key-domain join was interrupted. Recover using its local recovery record; no remote data is needed.') }}</p>
                         <p v-else-if="status.state === 'migrating'" class="text-sm text-base-content/70">{{ tr('上一次加密尚未完成。继续加密不会重置原有主密钥，也不会重新创建备份。', 'The previous encryption operation was interrupted. Continue without replacing the original key or creating a second backup.') }}</p>
                         <p v-else class="text-sm text-base-content/70">{{ tr('输入此前设置的加密密码，从保留的本地加密数据中恢复主密钥，然后重新启动服务。不会覆盖已有主密钥。', 'Enter the encryption password set earlier. Restore the master key from retained local encrypted data before restarting the server. The existing key will not be overwritten.') }}</p>
                     </div>
@@ -209,7 +209,7 @@ async function run() {
                             <p v-else class="text-xs text-base-content/60">{{ tr('请记住加密密码。只要保留原加密数据目录，密码即可恢复主密钥。若原主密钥丢失且忘记密码，将无法恢复。', 'Remember this encryption password. As long as the original encrypted data directory is retained, it can restore the master key. If the original key and the password are both lost, the credentials cannot be recovered.') }}</p>
                         </div>
                         <label class="flex items-start gap-2 rounded-lg bg-base-200 p-3 cursor-pointer"><input type="checkbox" class="checkbox checkbox-sm mt-0.5 shrink-0" v-model="confirmed" :disabled="busy" />
-                            <span class="text-sm">{{ changingPassword ? tr('我确认备份使用旧加密密码，同意停止本地服务并修改加密密码。', 'I understand the backup uses the old encryption password and authorize stopping the local server and changing the password.') : needsBackup ? tr('我理解备份与凭据恢复使用此密码，同意停止本地服务并启用加密。', 'I understand the backup uses this encryption password and authorize stopping the local server and enabling encryption.') : action === 'recover-sync' ? tr('我确认从本地回滚记录恢复未完成的同步。', 'I authorize rollback of the interrupted local sync.') : tr('我确认使用匹配的主密钥，恢复加密访问本地凭据加密。', 'I confirm the matching master key and authorize recovery of local credential protection.') }}</span>
+                            <span class="text-sm">{{ changingPassword ? tr('我确认备份使用旧加密密码，同意停止本地服务并修改加密密码。', 'I understand the backup uses the old encryption password and authorize stopping the local server and changing the password.') : needsBackup ? tr('我理解备份与凭据恢复使用此密码，同意停止本地服务并启用加密。', 'I understand the backup uses this encryption password and authorize stopping the local server and enabling encryption.') : action === 'recover-sync' ? tr('我确认使用本地恢复记录恢复未完成的凭据操作。', 'I authorize recovery of the interrupted local credential operation.') : tr('我确认使用匹配的主密钥，恢复加密访问本地凭据加密。', 'I confirm the matching master key and authorize recovery of local credential protection.') }}</span>
                         </label>
                     </div>
                 </template>
