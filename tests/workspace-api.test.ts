@@ -626,3 +626,19 @@ test('useWorkspaceBinding 契约：ApiError 按 errorCode / 网关状态码分�
     assert.doesNotMatch(src, /msg\.includes\(/)
     // 行为级回归（真实 useWorkspaceBinding + api-client，esbuild 打桩）见 tests/workspace-binding-state.test.ts
 })
+
+test('viewer saves send expected absolute source path, while other callers need no expected path', async () => {
+    const bodies: unknown[] = []
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+        bodies.push(JSON.parse(String(init?.body)))
+        return new Response(JSON.stringify({ ok: true, payload: { path: 'a.ts', bytes: 1 } }), { status: 200 })
+    }) as any
+    await api.saveFile('coder', 'nested/a.ts', 'x', 'D:\\old\\nested\\a.ts')
+    await api.saveAgentFile('coder', 'a.ts', 'x', 'D:\\agent\\a.ts')
+    await api.saveFile('coder', 'a.ts', 'x')
+    assert.deepEqual(bodies, [
+        { content: 'x', expectedSourcePath: 'D:\\old\\nested\\a.ts' },
+        { content: 'x', expectedSourcePath: 'D:\\agent\\a.ts' },
+        { content: 'x' },
+    ])
+})

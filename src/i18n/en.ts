@@ -1046,6 +1046,7 @@ export default {
         diffSplitSelectOriginal: 'Split (select original lines)',
         diffInline: 'Inline',
         diffNoChanges: 'Both sides are identical',
+        sourcePathChanged: 'The file location changed. Unsaved edits are preserved; restore the original workspace or copy the edits before reopening.',
         discardedDirty: 'Discarded unsaved changes: {path}',
         agentFiles: 'Agent Config',
         noAgentFiles: 'No editable config files',

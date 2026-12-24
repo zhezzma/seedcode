@@ -16,7 +16,7 @@ export function useViewerSelection() {
         return selection.value
     }
     function bind(editor: monaco.editor.IStandaloneCodeEditor, allowed: () => boolean,
-        flags: () => Pick<ViewerSelection, 'dirty' | 'truncated' | 'side'>): monaco.IDisposable {
+        flags: () => Pick<ViewerSelection, 'dirty' | 'truncated' | 'side' | 'sourcePath'>): monaco.IDisposable {
         const readSelection = () => {
             if (!allowed()) return clear()
             const model = editor.getModel()

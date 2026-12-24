@@ -3,6 +3,8 @@ import type { ViewerTarget } from '../composables/useWorkspaceViewer.ts'
 export interface ViewerSelection {
     /** Snapshot includes exact selected text, even if disk/index has since changed. */
     text: string
+    /** Absolute path captured with the loaded model, never resolved after closing the viewer. */
+    sourcePath?: string
     range?: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number }
     side?: 'original' | 'modified'
     rendered?: boolean
@@ -39,4 +41,10 @@ export function formatSelectionReference(target: ViewerTarget, path: string, sel
     const snapshot = selection.dirty ? 'Unsaved editor buffer' : 'Loaded snapshot'
     const fence = '`'.repeat(Math.max(3, 1 + (selection.text.match(/`+/g) ?? []).reduce((max, run) => Math.max(max, run.length), 0)))
     return `\nSelected excerpt\nPath: ${JSON.stringify(path)}\nSource: ${source}\nRange: ${location}\nSnapshot: ${snapshot}${selection.truncated ? ' (truncated file)' : ''}. The excerpt below is the selected text, not a claim about the current disk contents.\n${fence}\n${selection.text}\n${fence}\n`
+}
+
+/** A loaded selection may only be cited under the same resolved path. */
+export function formatLoadedSelectionReference(target: ViewerTarget, currentPath: string | null, selection: ViewerSelection): string | undefined {
+    if (!currentPath || selection.sourcePath !== currentPath) return undefined
+    return formatSelectionReference(target, selection.sourcePath, selection)
 }

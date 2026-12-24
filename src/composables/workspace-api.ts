@@ -179,6 +179,7 @@ export interface CommitFile {
 
 export interface FileContent {
     path: string
+    sourcePath?: string
     binary: boolean
     truncated: boolean
     content: string
@@ -187,6 +188,7 @@ export interface FileContent {
 export interface FileVersions {
     mode: DiffMode
     file: string
+    sourcePath: string
     binary: boolean
     truncated: boolean
     /** before/after 为 null 表示该侧不存在（新增/删除）。binary=true 时两侧均为 null。 */
@@ -410,8 +412,9 @@ export function saveFile(
     agentId: string,
     path: string,
     content: string,
+    expectedSourcePath?: string,
 ): Promise<{ path: string; bytes: number }> {
-    return wsPut(`${base(agentId)}/file?path=${encodeURIComponent(path)}`, { content })
+    return wsPut(`${base(agentId)}/file?path=${encodeURIComponent(path)}`, { content, expectedSourcePath })
 }
 
 /** 创建新文件（workspace scope）。content 默认 ""，路径已存在 → 409。 */
@@ -489,8 +492,9 @@ export function saveAgentFile(
     agentId: string,
     path: string,
     content: string,
+    expectedSourcePath?: string,
 ): Promise<{ path: string; bytes: number }> {
-    return wsPut(`${base(agentId)}/agent-file?path=${encodeURIComponent(path)}`, { content })
+    return wsPut(`${base(agentId)}/agent-file?path=${encodeURIComponent(path)}`, { content, expectedSourcePath })
 }
 
 /** 创建新文件（agent scope）。顶层拒 workspace/ 与 sessions/。 */

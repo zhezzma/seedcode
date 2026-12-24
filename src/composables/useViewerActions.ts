@@ -33,7 +33,7 @@ import {
 } from './useFileActions'
 import { repoJoin } from './useWorkspaceGit'
 import type { ViewerTarget } from './useWorkspaceViewer'
-import { formatSelectionReference, type ViewerSelection } from '../utils/viewer-selection'
+import { formatLoadedSelectionReference, type ViewerSelection } from '../utils/viewer-selection'
 import { useAgentsState } from './useAgentsState'
 import {
     DocumentDuplicateIcon,
@@ -243,15 +243,19 @@ export function buildViewerMenuItems(args: ViewerMenuArgs): ContextMenuItem[] {
     ]
 }
 
-/** Append evidence to the existing draft, never send a turn or re-read a historical diff as a live path. */
-export function appendViewerSelection(agentId: string, target: ViewerTarget, selection: ViewerSelection): boolean {
-    if (target.type === 'text') return false
+/** Resolve the exact path before the viewer loads; an unavailable root is not a relative-path fallback. */
+export function resolveViewerSelectionPath(agentId: string, target: ViewerTarget | null): string | null {
+    if (!target || target.type === 'text') return null
+    if (target.type === 'absolute') return target.path
     const agent = useAgentsState().agentsList.find(a => a.id === agentId)
-    const path = target.type === 'diff'
-        ? buildAbsolutePath(agent?.workspaceDir ?? null, repoJoin(target.repo, target.file))
-        : target.type === 'absolute' ? target.path
-            : buildAbsolutePath((target.type === 'agent-file' ? agent?.agentDir : agent?.workspaceDir) ?? null, target.path)
-    const reference = formatSelectionReference(target, path, selection)
+    const root = target.type === 'agent-file' ? agent?.agentDir : agent?.workspaceDir
+    if (!root) return null
+    return buildAbsolutePath(root, target.type === 'diff' ? repoJoin(target.repo, target.file) : target.path)
+}
+
+/** Append evidence to the existing draft, never send a turn or re-read a historical diff as a live path. */
+export function appendViewerSelection(target: ViewerTarget, path: string, selection: ViewerSelection): boolean {
+    const reference = formatLoadedSelectionReference(target, path, selection)
     if (!reference) return false
     useChatInput().appendText(reference)
     useToast().success(tr('workspace.menu.selectionAdded'))

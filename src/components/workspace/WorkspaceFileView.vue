@@ -46,6 +46,7 @@ const props = defineProps<{
     /** workspace 相对路径 (scope=workspace) 或 agentDir 相对路径 (scope=agent)。
      *  text 模式无路径，传空串（isTextMode 由 content 判定，不走 loadFile）。 */
     path: string
+    sourcePath: string | null
     /** 直接传入内容（text 只读预览模式），优先于 path：有 content 则跳过 fetch 直接展示。 */
     content?: string
     /** 默认 workspace；走 /file。agent 走 /agent-file，对应 paths.agentDir(id) 下的配置文件。
@@ -68,10 +69,10 @@ const fetchByScope = (id: string, p: string) =>
     scope.value === 'agent' ? fetchAgentFile(id, p)
         : scope.value === 'absolute' ? fetchAbsoluteFile(p)
             : fetchFile(id, p)
-const saveByScope = (id: string, p: string, content: string) =>
-    scope.value === 'agent' ? saveAgentFile(id, p, content)
+const saveByScope = (id: string, p: string, content: string, expectedSourcePath: string) =>
+    scope.value === 'agent' ? saveAgentFile(id, p, content, expectedSourcePath)
         : scope.value === 'absolute' ? saveAbsoluteFile(p, content)
-            : saveFile(id, p, content)
+            : saveFile(id, p, content, expectedSourcePath)
 
 const { t } = useI18n()
 const toast = useToast()
@@ -114,12 +115,16 @@ let loadSeq = 0
 let unmounted = false
 
 const selected = useViewerSelection()
+let loadedSourcePath: string | null = null
+let loadedRequestedPath: string | null = null
+watch(() => props.sourcePath, selected.clear, { flush: 'sync' })
 const previewRef = useTemplateRef<InstanceType<typeof WorkspacePreviewPane>>('previewRef')
-const canSelect = () => !unmounted && !isTextMode.value && !loading.value && !error.value && !isBinary.value && !mediaKind.value
+const canSelect = () => !!loadedSourcePath && !!loadedRequestedPath && loadedRequestedPath === props.sourcePath
+    && !unmounted && !isTextMode.value && !loading.value && !error.value && !isBinary.value && !mediaKind.value
 function onPreviewSelection(text: string) {
     if (!canSelect() || !previewMode.value || !text) return selected.clear()
     const snapshot = content.value
-    selected.set({ text, rendered: true, dirty: isDirty.value, truncated: isTruncated.value },
+    selected.set({ text, rendered: true, sourcePath: loadedSourcePath!, dirty: isDirty.value, truncated: isTruncated.value },
         () => canSelect() && previewMode.value && content.value === snapshot && previewRef.value?.getSelectionText() === text)
 }
 watch([previewMode, isDirty], selected.clear)
@@ -139,7 +144,7 @@ async function ensureEditor(seq: number): Promise<MonacoSetup | null> {
             ...setup.MONACO_FILE_EDITOR_OPTIONS,
         })
         // Ctrl/Cmd+S → save。Monaco 默认会把 Ctrl+S 给 cmd palette 用，addCommand 直接覆盖。
-        selectionDisposer = selected.bind(editor, () => canSelect() && !previewMode.value, () => ({ dirty: isDirty.value, truncated: isTruncated.value }))
+        selectionDisposer = selected.bind(editor, () => canSelect() && !previewMode.value, () => ({ sourcePath: loadedSourcePath!, dirty: isDirty.value, truncated: isTruncated.value }))
         editor.addCommand(setup.monaco.KeyMod.CtrlCmd | setup.monaco.KeyCode.KeyS, () => {
             save()
         })
@@ -200,6 +205,8 @@ function getContent(): string {
  *  由 isTextMode 分支调用（工具结果预览 / 代码块全屏）。 */
 async function loadText() {
     selected.clear()
+    loadedSourcePath = null
+    loadedRequestedPath = null
     const seq = ++loadSeq
     loading.value = !editor || !monacoSetup
     const wasHidden = isBinary.value || mediaKind.value !== null || previewMode.value
@@ -256,6 +263,9 @@ async function loadText() {
 
 async function loadFile(path: string) {
     selected.clear()
+    loadedSourcePath = null
+    loadedRequestedPath = null
+    const sourcePathAtLoad = props.sourcePath
     const seq = ++loadSeq
     if (!path) {
         loading.value = false
@@ -343,6 +353,8 @@ async function loadFile(path: string) {
         baselineVersionId = model.getAlternativeVersionId()
         isDirty.value = false
         content.value = data.content
+        loadedRequestedPath = sourcePathAtLoad
+        loadedSourcePath = scope.value === 'absolute' ? data.path : data.sourcePath ?? null
         previewMode.value = Boolean(props.initialPreview && !data.truncated && previewableExt(path))
         attachModelChangeListener()
         // truncated 文件强制只读，正常文件可编辑
@@ -362,6 +374,12 @@ async function save(): Promise<boolean> {
     if (!editor || isSaving.value || loading.value) return false
     if (isReadOnly.value) return false
     if (!isDirty.value) return true
+    const sourcePathAtStart = loadedSourcePath
+    if (!sourcePathAtStart || !loadedRequestedPath || loadedRequestedPath !== props.sourcePath) {
+        toast.error(t('workspace.sourcePathChanged'))
+        return false
+    }
+    const requestedPathAtStart = loadedRequestedPath
     const model = editor.getModel()
     if (!model) return false
     // 快照防过期：仅当 await 后未卸载、loadSeq/model/模式与 props 均未变，才可以把中途的 savedVersionId 记录为新 baseline。
@@ -374,7 +392,7 @@ async function save(): Promise<boolean> {
     const next = model.getValue()
     isSaving.value = true
     try {
-        await saveByScope(agentAtStart, pathAtStart, next)
+        await saveByScope(agentAtStart, pathAtStart, next, sourcePathAtStart)
         if (
             !unmounted
             && seqAtStart === loadSeq
@@ -383,6 +401,7 @@ async function save(): Promise<boolean> {
             && pathAtStart === props.path
             && agentAtStart === props.agentId
             && scopeAtStart === scope.value
+            && requestedPathAtStart === props.sourcePath
         ) {
             baselineVersionId = savedVersionId
             isDirty.value = modelAtStart.getAlternativeVersionId() !== baselineVersionId

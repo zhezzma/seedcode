@@ -40,8 +40,9 @@ import { previewableExt } from '../../composables/workspace-api'
 import { useWorkspaceViewer } from '../../composables/useWorkspaceViewer'
 import { useConfirm } from '../../composables/useConfirm'
 import { useContextMenu } from '../../composables/useContextMenu'
-import { appendViewerSelection, buildViewerMenuItems } from '../../composables/useViewerActions'
+import { appendViewerSelection, buildViewerMenuItems, resolveViewerSelectionPath } from '../../composables/useViewerActions'
 import { useToast } from '../../composables/useToast'
+import { useAgentsState } from '../../composables/useAgentsState'
 
 const props = defineProps<{
     agentId: string
@@ -58,6 +59,8 @@ const fileViewRef = useTemplateRef<InstanceType<typeof WorkspaceFileView>>('file
 const diffViewRef = useTemplateRef<InstanceType<typeof WorkspaceDiffEditor>>('diffViewRef')
 
 const target = computed(() => viewer.current.value)
+const agentRoot = computed(() => useAgentsState().agentsList.find(a => a.id === props.agentId))
+const sourcePath = computed(() => resolveViewerSelectionPath(props.agentId, target.value))
 
 /** file / agent-file / absolute / text 共用同一个 WorkspaceFileView 实例，
  *  避免跨 scope / text 切换时反复销毁重建 Monaco Editor。 */
@@ -68,6 +71,7 @@ const fileViewProps = computed(() => {
         return {
             agentId: props.agentId,
             path: tgt.path,
+            sourcePath: sourcePath.value,
             scope: 'workspace' as const,
             initialPreview: tgt.preview,
             content: undefined,
@@ -79,6 +83,7 @@ const fileViewProps = computed(() => {
         return {
             agentId: props.agentId,
             path: tgt.path,
+            sourcePath: sourcePath.value,
             scope: 'agent' as const,
             initialPreview: tgt.preview,
             content: undefined,
@@ -92,6 +97,7 @@ const fileViewProps = computed(() => {
         return {
             agentId: '',
             path: tgt.path,
+            sourcePath: sourcePath.value,
             scope: 'absolute' as const,
             initialPreview: tgt.preview,
             content: undefined,
@@ -104,6 +110,7 @@ const fileViewProps = computed(() => {
         return {
             agentId: '',
             path: '',
+            sourcePath: null,
             scope: 'workspace' as const,
             content: tgt.content,
             language: tgt.language,
@@ -194,7 +201,7 @@ async function confirmDiscardIfDirty(): Promise<boolean> {
     return true
 }
 
-async function close(back = false, afterClose?: () => void): Promise<void> {
+async function close(back = false, afterClose?: () => void, beforeClose?: () => boolean): Promise<void> {
     // 保存进行中先等落地：此时 isDirty 仍为 true，直接弹「丢弃确认」的话，
     // 用户确认丢弃的却是已写盘的改动（保存续体照常完成）—— 语义矛盾。
     // 轮询等待即可（本地保存通常亚秒级）；上限 10s 防网络挂起永久卡住关闭。
@@ -211,6 +218,7 @@ async function close(back = false, afterClose?: () => void): Promise<void> {
     if (viewer.current.value !== startTarget) return
     if (!await confirmDiscardIfDirty()) return
     if (viewer.current.value !== startTarget) return
+    if (beforeClose && !beforeClose()) return
     if (back) viewer.back()
     else viewer.close()
     afterClose?.()
@@ -257,7 +265,8 @@ const chatInput = useChatInput()
 let draftEpoch = 0
 // Synchronous scope epoch catches even a switch away and back while confirming unsaved edits.
 watch([() => route.path, () => props.agentId, () => chatInput.getDraftKey(),
-    () => settings.activeGatewayId, () => settings.apiBaseUrl, () => settings.token],
+    () => settings.activeGatewayId, () => settings.apiBaseUrl, () => settings.token,
+    () => agentRoot.value?.workspaceDir, () => agentRoot.value?.agentDir],
     () => { draftEpoch += 1 }, { flush: 'sync' })
 async function onReferenceSelection() {
     if (selectionBusy.value) return
@@ -271,7 +280,8 @@ async function onReferenceSelection() {
         return
     }
     const current = tgt.type === 'diff' ? diffViewRef.value?.getSelection() : fileViewRef.value?.getSelection()
-    if (!current) {
+    const path = current?.sourcePath
+    if (!current || !path || !sourcePath.value) {
         useToast().error(t('workspace.menu.selectionExpired'))
         return
     }
@@ -279,8 +289,11 @@ async function onReferenceSelection() {
     try {
         // Capture before closing: successful close unmounts the model. Cancellation changes neither draft nor selection.
         await close(false, () => {
-            if (epoch !== draftEpoch || agentId !== props.agentId || draftKey !== chatInput.getDraftKey()
-                || !appendViewerSelection(agentId, tgt, current)) useToast().error(t('workspace.menu.selectionExpired'))
+            if (!appendViewerSelection(tgt, path, current)) useToast().error(t('workspace.menu.selectionExpired'))
+        }, () => {
+            if (epoch === draftEpoch && agentId === props.agentId && draftKey === chatInput.getDraftKey()) return true
+            useToast().error(t('workspace.menu.selectionExpired'))
+            return false
         })
     } finally { selectionBusy.value = false }
 }
@@ -458,7 +471,7 @@ watch(target, () => {
         <div class="flex-1 min-h-0 overflow-hidden">
             <WorkspaceFileView v-if="fileViewProps" ref="fileViewRef" v-bind="fileViewProps" />
             <WorkspaceDiffEditor v-else-if="target?.type === 'diff'" ref="diffViewRef" :agent-id="agentId"
-                :repo="target.repo" :mode="target.mode" :file="target.file" :ref-sha="target.ref" />
+                :repo="target.repo" :mode="target.mode" :file="target.file" :ref-sha="target.ref" :source-path="sourcePath" />
         </div>
     </div>
 </template>

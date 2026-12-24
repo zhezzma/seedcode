@@ -1046,6 +1046,7 @@ export default {
         diffSplitSelectOriginal: '并排（选择原始侧行）',
         diffInline: '内联',
         diffNoChanges: '两侧内容一致',
+        sourcePathChanged: '文件位置已变化。未保存的修改仍然保留；请恢复原工作区，或复制修改内容后重新打开文件。',
         discardedDirty: '已丢弃未保存的改动：{path}',
         agentFiles: 'Agent 配置',
         noAgentFiles: '暂无可编辑的配置文件',

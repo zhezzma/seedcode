@@ -43,6 +43,7 @@ const props = defineProps<{
     mode: DiffMode
     file: string
     refSha?: string
+    sourcePath: string | null
 }>()
 
 const { t } = useI18n()
@@ -84,12 +85,16 @@ const isDirty = ref(false)
 let baselineVersionId = 0
 
 const selected = useViewerSelection()
+let loadedSourcePath: string | null = null
+let loadedRequestedPath: string | null = null
+watch(() => props.sourcePath, selected.clear, { flush: 'sync' })
 const previewRef = useTemplateRef<InstanceType<typeof WorkspacePreviewPane>>('previewRef')
-const canSelect = () => !unmounted && !loading.value && !error.value && !!result.value && !result.value.binary
+const canSelect = () => !!loadedSourcePath && !!loadedRequestedPath && loadedRequestedPath === props.sourcePath
+    && !unmounted && !loading.value && !error.value && !!result.value && !result.value.binary
 function onPreviewSelection(text: string) {
     if (!canSelect() || !previewMode.value || result.value?.after === null || !text) return selected.clear()
     const snapshot = content.value
-    selected.set({ text, rendered: true, side: 'modified', dirty: isDirty.value, truncated: result.value?.truncated },
+    selected.set({ text, rendered: true, sourcePath: loadedSourcePath!, side: 'modified', dirty: isDirty.value, truncated: result.value?.truncated },
         () => canSelect() && previewMode.value && content.value === snapshot && previewRef.value?.getSelectionText() === text)
 }
 
@@ -155,6 +160,9 @@ function disposeEditor() {
 
 async function load() {
     selected.clear()
+    loadedSourcePath = null
+    loadedRequestedPath = null
+    const sourcePathAtLoad = props.sourcePath
     for (const disposable of selectionDisposers.splice(0)) disposable.dispose()
     const seq = ++loadSeq
     loading.value = true
@@ -225,12 +233,14 @@ async function load() {
         prevModified?.dispose()
         selectionDisposers.push(
             selected.bind(diffEditor.getOriginalEditor(), () => canSelect() && !previewMode.value && result.value?.before !== null,
-                () => ({ dirty: false, truncated: result.value?.truncated, side: 'original' })),
+                () => ({ sourcePath: loadedSourcePath!, dirty: false, truncated: result.value?.truncated, side: 'original' })),
             selected.bind(diffEditor.getModifiedEditor(), () => canSelect() && !previewMode.value && result.value?.after !== null,
-                () => ({ dirty: isDirty.value, truncated: result.value?.truncated, side: 'modified' })),
+                () => ({ sourcePath: loadedSourcePath!, dirty: isDirty.value, truncated: result.value?.truncated, side: 'modified' })),
         )
         result.value = r
         content.value = r.after ?? ''
+        loadedRequestedPath = sourcePathAtLoad
+        loadedSourcePath = r.sourcePath
         // load 落地后按门控恢复可编辑（创建时是只读，fetch 期间输入不被打丢）
         diffEditor.updateOptions({ readOnly: !editable.value })
         // dirty 基线重置：记录新 model 版本号；监听须在 createModel 之后 attach，
@@ -315,6 +325,12 @@ async function save(): Promise<boolean> {
     if (!modifiedModel) return false
     const savedVersionId = modifiedModel.getAlternativeVersionId()
     if (savedVersionId === baselineVersionId) return true
+    const sourcePathAtStart = loadedSourcePath
+    if (!sourcePathAtStart || !loadedRequestedPath || loadedRequestedPath !== props.sourcePath) {
+        toast.error(t('workspace.sourcePathChanged'))
+        return false
+    }
+    const requestedPathAtStart = loadedRequestedPath
     const next = modifiedModel.getValue()
     const agentAtStart = props.agentId
     const wsPathAtStart = dirtyPath.value
@@ -322,13 +338,14 @@ async function save(): Promise<boolean> {
     const modelAtStart = modifiedModel
     isSaving.value = true
     try {
-        await saveFile(agentAtStart, wsPathAtStart, next)
+        await saveFile(agentAtStart, wsPathAtStart, next, sourcePathAtStart)
         if (
             !unmounted
             && seqAtStart === loadSeq
             && modifiedModel === modelAtStart
             && agentAtStart === props.agentId
             && wsPathAtStart === dirtyPath.value
+            && requestedPathAtStart === props.sourcePath
         ) {
             baselineVersionId = savedVersionId
             isDirty.value = modifiedModel.getAlternativeVersionId() !== baselineVersionId
