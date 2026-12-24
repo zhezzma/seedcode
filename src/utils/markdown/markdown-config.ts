@@ -51,6 +51,7 @@ function wrapHighlightWithLru(
 
 
 export interface MarkdownConfigOptions {
+    portable?: boolean
     onCopySuccess?: (text: string, element: HTMLElement) => void
     onFullscreen?: (text: string, element: HTMLElement) => void
 }
@@ -61,7 +62,7 @@ export function createMarkdownItInstance(options: MarkdownConfigOptions = {}): M
         breaks: true,
     }).disable('code') // disable('code')告诉 markdown-it 实例，让它忽略"缩进代码块"的解析规则。
 
-    md.use(mdct, {
+    if (!options.portable) md.use(mdct, {
         svg: `<svg fill="none" viewBox="0 0 24 24" width="1em" height="1em"><path fill="currentColor" d="M2 2h13v5.5h-2V4H4v9h3.5v2H2V2zm7 7h13v13H9V9zm2 2v9h9v-9h-9z"></path></svg>`,
         onCopySuccess: options.onCopySuccess,
         onFullscreen: options.onFullscreen,
@@ -71,9 +72,12 @@ export function createMarkdownItInstance(options: MarkdownConfigOptions = {}): M
         md.options.highlight = wrapHighlightWithLru(md.options.highlight)
     }
     md.use(mila, { attrs: { target: '_blank', rel: 'noopener' } })
-    md.use(katexPlugin, { throwOnError: false, errorColor: " #cc0000", enableBareBlocks: true, enableMathBlockInHtml: false, enableMathInlineInHtml: false, enableFencedBlocks: true });
-    md.use(markdownItMermaid)
-    md.use(markdownItCarousel)
+    const mathOptions = { throwOnError: false, errorColor: " #cc0000", enableBareBlocks: true, enableMathBlockInHtml: false, enableMathInlineInHtml: false, enableFencedBlocks: true, ...(options.portable ? { output: "mathml" } : {}) }
+    md.use(katexPlugin, mathOptions)
+    if (!options.portable) {
+        md.use(markdownItMermaid)
+        md.use(markdownItCarousel)
+    }
 
     return md
 }

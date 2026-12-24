@@ -278,8 +278,7 @@ test('additional roots use exact scoped paths while the primary workspace stays 
         await file.click()
         const viewer = page.getByRole('region', { name: /shared\.md$/i })
         await expect(viewer).toBeVisible()
-        const preview = viewer.getByTitle('Preview', { exact: true })
-        if (await preview.isVisible()) await preview.click()
+        await expect(viewer.locator('.markdown-body')).toBeVisible()
         await expect(viewer.getByRole('heading', { name: title, exact: true })).toBeVisible()
         return viewer
     }

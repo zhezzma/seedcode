@@ -299,6 +299,8 @@ export interface ExtensionHostContext {
         openWorkspaceTab(viewId: string): void
         openExternalLink(url: string): void
         writeClipboard(text: string): Promise<boolean>
+        renderMarkdown(content: string): Promise<string>
+        getMarkdownEditorAssets(): Promise<{ script: string; style: string }>
         bindExclusiveMedia(el: HTMLMediaElement): () => void
         takeAudioControl?(onStop: () => void): () => void
         setConnectionTooltipLines(sessionKey: string | undefined, lines: string[]): void

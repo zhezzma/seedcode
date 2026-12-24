@@ -27,6 +27,8 @@ import {
     DocumentCheckIcon,
     EyeIcon,
     EyeSlashIcon,
+    CodeBracketIcon,
+    DocumentTextIcon,
     ViewColumnsIcon,
     Bars3Icon,
     EllipsisVerticalIcon,
@@ -178,6 +180,10 @@ const previewKind = computed(() => {
 })
 const showPreviewButton = computed(() => !viewer.invalidated.value && previewKind.value !== null)
 const filePreviewMode = computed(() => fileViewRef.value?.previewMode ?? false)
+const fileVisualMarkdown = computed(() => fileViewRef.value?.visualMarkdown ?? false)
+const filePreviewLabel = computed(() => previewKind.value === 'md' && !fileIsReadOnly.value
+    ? (filePreviewMode.value ? t('workspace.markdownSource') : t('workspace.markdownVisual'))
+    : (filePreviewMode.value ? t('workspace.previewExit') : t('workspace.preview')))
 
 // diff 模式预览按钮：file 是 repo 相对路径，扩展名命中（html/md/svg）即可预览 after（新）侧；
 // staged/commit 只读 diff 同样可预览（after = index/commit 版本），
@@ -404,66 +410,58 @@ watch(target, () => {
                 </div>
             </template>
             <template #actions>
-                <button v-if="selected" type="button" class="btn btn-ghost btn-sm gap-1 shrink-0 text-primary"
+                <button v-if="selected" type="button" class="btn btn-ghost btn-sm btn-circle shrink-0"
                     :disabled="selectionBusy" :title="$t('workspace.menu.referenceSelection')"
                     :aria-label="$t('workspace.menu.referenceSelection')"
                     @pointerdown.prevent @mousedown.prevent @click="onReferenceSelection">
-                    <ChatBubbleLeftEllipsisIcon class="h-4 w-4" />
-                    <span class="hidden md:inline text-xs">{{ $t('workspace.menu.referenceSelection') }}</span>
+                    <ChatBubbleLeftEllipsisIcon class="h-5 w-5" />
                 </button>
                 <!-- file 模式：Save + （按需）Preview；workspace 与 agent 两种 scope 共用 -->
                 <template v-if="isFileMode">
-                    <button v-if="showPreviewButton" class="btn btn-sm gap-1"
-                        :class="filePreviewMode ? 'btn-primary' : 'btn-ghost'"
-                        :title="filePreviewMode ? $t('workspace.previewExit') : $t('workspace.preview')"
+                    <button v-if="showPreviewButton" class="btn btn-ghost btn-sm btn-circle shrink-0"
+                        :title="filePreviewLabel" :aria-label="filePreviewLabel"
                         @click="onClickPreview">
-                        <EyeSlashIcon v-if="filePreviewMode" class="h-4 w-4" />
-                        <EyeIcon v-else class="h-4 w-4" />
-                        <span class="hidden md:inline text-xs">
-                            {{ filePreviewMode ? $t('workspace.previewExit') : $t('workspace.preview') }}
-                        </span>
+                        <CodeBracketIcon v-if="previewKind === 'md' && !fileIsReadOnly && filePreviewMode" class="h-5 w-5" />
+                        <DocumentTextIcon v-else-if="previewKind === 'md' && !fileIsReadOnly" class="h-5 w-5" />
+                        <EyeSlashIcon v-else-if="filePreviewMode" class="h-5 w-5" />
+                        <EyeIcon v-else class="h-5 w-5" />
                     </button>
-                    <button class="btn btn-sm gap-1"
-                        :class="fileIsDirty && !fileIsReadOnly ? 'btn-primary' : 'btn-ghost'"
-                        :disabled="fileSaveDisabled" :title="$t('workspace.save') + ' (Ctrl+S)'"
+                    <button v-if="showPreviewButton && previewKind === 'md' && !fileIsReadOnly && filePreviewMode"
+                        class="btn btn-ghost btn-sm btn-circle shrink-0"
+                        :title="fileVisualMarkdown ? $t('workspace.markdownReader') : $t('workspace.markdownVisual')"
+                        :aria-label="fileVisualMarkdown ? $t('workspace.markdownReader') : $t('workspace.markdownVisual')"
+                        @click="fileVisualMarkdown ? fileViewRef?.showMarkdownReader() : fileViewRef?.showMarkdownVisual()">
+                        <EyeIcon v-if="fileVisualMarkdown" class="h-5 w-5" />
+                        <DocumentTextIcon v-else class="h-5 w-5" />
+                    </button>
+                    <button class="btn btn-ghost btn-sm btn-circle shrink-0"
+                        :disabled="fileSaveDisabled" :title="$t('workspace.save') + ' (Ctrl+S)'" :aria-label="fileIsSaving ? $t('workspace.saving') : $t('workspace.save')"
                         @click="onClickSave">
-                        <DocumentCheckIcon class="h-4 w-4" />
-                        <span class="hidden md:inline text-xs">
-                            {{ fileIsSaving ? $t('workspace.saving') : $t('workspace.save') }}
-                        </span>
+                        <DocumentCheckIcon class="h-5 w-5" />
                     </button>
                 </template>
 
                 <!-- diff 模式按钮：Preview（按需）+ Save（仅可编辑）+ Split / Inline 切换；
                      复制类动作在下方 ⋮ 菜单（复制路径/diff/内容、下载 .patch） -->
                 <template v-else-if="target?.type === 'diff'">
-                    <button v-if="showDiffPreviewButton" class="btn btn-sm gap-1"
-                        :class="diffPreviewMode ? 'btn-primary' : 'btn-ghost'"
+                    <button v-if="showDiffPreviewButton" class="btn btn-ghost btn-sm btn-circle shrink-0"
                         :title="diffPreviewMode ? $t('workspace.previewExit') : $t('workspace.preview')"
+                        :aria-label="diffPreviewMode ? $t('workspace.previewExit') : $t('workspace.preview')"
                         @click="onClickDiffPreview">
-                        <EyeSlashIcon v-if="diffPreviewMode" class="h-4 w-4" />
-                        <EyeIcon v-else class="h-4 w-4" />
-                        <span class="hidden md:inline text-xs">
-                            {{ diffPreviewMode ? $t('workspace.previewExit') : $t('workspace.preview') }}
-                        </span>
+                        <EyeSlashIcon v-if="diffPreviewMode" class="h-5 w-5" />
+                        <EyeIcon v-else class="h-5 w-5" />
                     </button>
-                    <button v-if="diffIsEditable" class="btn btn-sm gap-1"
-                        :class="diffIsDirty && !diffIsReadOnly ? 'btn-primary' : 'btn-ghost'"
-                        :disabled="diffSaveDisabled" :title="$t('workspace.save') + ' (Ctrl+S)'"
+                    <button v-if="diffIsEditable" class="btn btn-ghost btn-sm btn-circle shrink-0"
+                        :disabled="diffSaveDisabled" :title="$t('workspace.save') + ' (Ctrl+S)'" :aria-label="diffIsSaving ? $t('workspace.saving') : $t('workspace.save')"
                         @click="onClickSaveDiff">
-                        <DocumentCheckIcon class="h-4 w-4" />
-                        <span class="hidden md:inline text-xs">
-                            {{ diffIsSaving ? $t('workspace.saving') : $t('workspace.save') }}
-                        </span>
+                        <DocumentCheckIcon class="h-5 w-5" />
                     </button>
-                    <button class="btn btn-ghost btn-sm gap-1"
+                    <button class="btn btn-ghost btn-sm btn-circle shrink-0"
                         :title="diffSideBySide ? $t('workspace.diffInline') : $t('workspace.diffSplitSelectOriginal')"
+                        :aria-label="diffSideBySide ? $t('workspace.diffInline') : $t('workspace.diffSplitSelectOriginal')"
                         @click="onClickToggleSplit">
-                        <ViewColumnsIcon v-if="!diffSideBySide" class="h-4 w-4" />
-                        <Bars3Icon v-else class="h-4 w-4" />
-                        <span class="hidden md:inline text-xs">
-                            {{ diffSideBySide ? $t('workspace.diffInline') : $t('workspace.diffSplit') }}
-                        </span>
+                        <ViewColumnsIcon v-if="!diffSideBySide" class="h-5 w-5" />
+                        <Bars3Icon v-else class="h-5 w-5" />
                     </button>
                 </template>
 

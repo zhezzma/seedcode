@@ -12,7 +12,8 @@
  * - HTML 预览（previewMode）用 iframe srcdoc 盖在编辑器之上，内容跟 dirty buffer
  * - SVG 预览（previewMode）源码包成完整 HTML 文档走 iframe srcdoc + 空 sandbox
  *   （无 allow-scripts / allow-same-origin，内嵌脚本/事件处理器一律不执行，比 HTML 更严格）
- * - Markdown 预览（previewMode）复用 chat 的 MarkdownRenderer，与其共享同一个
+ * - 普通 Markdown 默认只读渲染，按需切换 Milkdown 视觉编辑或 Monaco 源码。
+ * - Markdown 只读预览复用 chat 的 MarkdownRenderer，与其共享同一个
  *   agent-output 信任边界：markdown-it 默认 html=false 转义裸 HTML / 禁 javascript: scheme，
  *   但 mermaid securityLevel:'loose'、v-html 渲染到主文档是已知风险点（跟 chat 等价）；
  *   文件预览携带源路径和 scope，使本地链接/图片按真实文件目录解析。
@@ -38,6 +39,7 @@ import { notifyGitFileSaved } from '../../utils/gitSaveRefresh'
 import { languageFromPath, guessLanguageFromContent, resolveLanguageId } from './monaco-languages'
 import { loadMonacoSetup, type MonacoSetup } from './monaco-loader'
 import WorkspacePreviewPane from './WorkspacePreviewPane.vue'
+import WorkspaceVisualMarkdown from './WorkspaceVisualMarkdown.vue'
 import { useViewerSelection } from '../../composables/useViewerSelection'
 
 const props = defineProps<{
@@ -54,7 +56,7 @@ const props = defineProps<{
     scope?: 'workspace' | 'agent' | 'absolute'
     directoryId?: string
     /** 通过文档链接打开时，直接展示可预览格式。 */
-    initialPreview?: boolean
+    initialPreview?: boolean | 'visual'
     /** 强制只读（text 预览模式传 true）。默认 false，文件模式可编辑。 */
     readonly?: boolean
     /** text 模式的语言标签（markdown fence 的 info string，如 'python'）。
@@ -94,12 +96,14 @@ const mediaObjectUrl = ref<string | null>(null)
 /** 预览模式（html/svg iframe、md 渲染器）—— true 时预览渲染替换编辑器。
  *  父组件通过 togglePreview() 控制。 */
 const previewMode = ref(false)
+const visualMarkdown = ref(false)
 watch(viewer.invalidated, invalid => { if(invalid) previewMode.value=false })
 /** 当前预览/加载内容（仅在 load/save 与 previewMode=true 时同步，避免每次击键 O(N) 拼接全文） */
 const content = ref('')
 /** dirty 态：O(1) 比对 model.getAlternativeVersionId() !== baselineVersionId */
 const isDirty = ref(false)
 let baselineVersionId = 0
+let baselineMarkdown = ''
 /** 只读条件：强制 readonly / 二进制 / 截断 / load 失败 / 媒体 */
 const isReadOnly = computed(() => props.readonly || isBinary.value || isTruncated.value || mediaKind.value !== null || error.value !== null)
 
@@ -121,13 +125,27 @@ let loadedSourcePath: string | null = null
 let loadedRequestedPath: string | null = null
 watch(() => props.sourcePath, selected.clear, { flush: 'sync' })
 const previewRef = useTemplateRef<InstanceType<typeof WorkspacePreviewPane>>('previewRef')
+const visualRef = useTemplateRef<InstanceType<typeof WorkspaceVisualMarkdown>>('visualRef')
+function applyVisualContent(text: string) {
+    if (!visualMarkdown.value || !previewMode.value || loading.value || isReadOnly.value || viewer.invalidated.value) return
+    const model = editor?.getModel()
+    if (!model) return
+    const value = model.getValue(undefined, true).startsWith('\uFEFF') ? text.replace(/^\uFEFF/, '') : text
+    if (model.getValue() !== value) {
+        model.pushEditOperations([], [{ range: model.getFullModelRange(), text: value }], () => null)
+    }
+}
+function flushVisualContent() {
+    const value = visualRef.value?.getMarkdown()
+    if (value !== undefined) applyVisualContent(value)
+}
 const canSelect = () => !!loadedSourcePath && !!loadedRequestedPath && loadedRequestedPath === props.sourcePath
     && !unmounted && !isTextMode.value && !loading.value && !error.value && !isBinary.value && !mediaKind.value
 function onPreviewSelection(text: string) {
     if (!canSelect() || !previewMode.value || !text) return selected.clear()
     const snapshot = content.value
     selected.set({ text, rendered: true, sourcePath: loadedSourcePath!, dirty: isDirty.value, truncated: isTruncated.value },
-        () => canSelect() && previewMode.value && content.value === snapshot && previewRef.value?.getSelectionText() === text)
+        () => canSelect() && previewMode.value && content.value === snapshot && (visualMarkdown.value ? visualRef.value?.getSelectionText() : previewRef.value?.getSelectionText()) === text)
 }
 watch([previewMode, isDirty], selected.clear)
 
@@ -190,7 +208,9 @@ function attachModelChangeListener() {
     modelChangeDisposer = editor.onDidChangeModelContent(() => {
         const model = editor?.getModel()
         if (!model) return
-        isDirty.value = model.getAlternativeVersionId() !== baselineVersionId
+        isDirty.value = previewableExt(props.path) === 'md'
+            ? model.getValue(undefined, true) !== baselineMarkdown
+            : model.getAlternativeVersionId() !== baselineVersionId
         if (previewMode.value) {
             content.value = model.getValue()
         }
@@ -200,6 +220,7 @@ function attachModelChangeListener() {
 /** 按需读取实时全文（供父组件 ⋮ 菜单复制/发送用，避免每次击键 getValue()）。 */
 function getContent(): string {
     if (loading.value || isBinary.value || mediaKind.value !== null || error.value !== null) return ''
+    flushVisualContent()
     return editor?.getValue() ?? content.value
 }
 
@@ -355,10 +376,16 @@ async function loadFile(path: string) {
         }
         baselineVersionId = model.getAlternativeVersionId()
         isDirty.value = false
-        content.value = data.content
+        baselineMarkdown = model.getValue(undefined, true)
+        // Monaco owns the BOM separately; don't pass it into the visual editor.
+        content.value = model.getValue()
         loadedRequestedPath = sourcePathAtLoad
         loadedSourcePath = scope.value === 'absolute' ? data.path : data.sourcePath ?? null
-        previewMode.value = Boolean(props.initialPreview && !data.truncated && previewableExt(path))
+        const kind = previewableExt(path)
+        // Markdown opens in the rich read-only renderer unless visual edit or source
+        // mode was explicitly selected in the navigation history.
+        previewMode.value = !data.truncated && Boolean(kind === 'md' ? props.initialPreview !== false : props.initialPreview && kind)
+        visualMarkdown.value = previewMode.value && kind === 'md' && props.initialPreview === 'visual' && !isReadOnly.value
         attachModelChangeListener()
         // truncated 文件强制只读，正常文件可编辑
         editor.updateOptions({ readOnly: isReadOnly.value })
@@ -376,12 +403,13 @@ async function save(): Promise<boolean> {
     // 直接取 editor.getValue() 写出去会把旧内容覆到新路径 → 静默数据损坏。
     if (!editor || isSaving.value || loading.value) return false
     if (isReadOnly.value) return false
-    if (!isDirty.value) return true
     const sourcePathAtStart = loadedSourcePath
     if (!sourcePathAtStart || !loadedRequestedPath || loadedRequestedPath !== props.sourcePath) {
         toast.error(t('workspace.sourcePathChanged'))
         return false
     }
+    flushVisualContent()
+    if (!isDirty.value) return true
     const requestedPathAtStart = loadedRequestedPath
     const model = editor.getModel()
     if (!model) return false
@@ -409,7 +437,10 @@ async function save(): Promise<boolean> {
             && requestedPathAtStart === props.sourcePath
         ) {
             baselineVersionId = savedVersionId
-            isDirty.value = modelAtStart.getAlternativeVersionId() !== baselineVersionId
+            baselineMarkdown = next
+            isDirty.value = previewableExt(pathAtStart) === 'md'
+                ? modelAtStart.getValue(undefined, true) !== baselineMarkdown
+                : modelAtStart.getAlternativeVersionId() !== baselineVersionId
             content.value = previewMode.value ? modelAtStart.getValue() : next
         }
         // 通知 git store：保存改了 worktree → status 与 repos 下拉摘要都可能变。
@@ -435,12 +466,31 @@ const previewKind = computed(() => previewableExt(props.path))
 
 function togglePreview() {
     if (previewKind.value === null) return
+    flushVisualContent()
     const next = !previewMode.value
     if (next && !loading.value && editor) {
         content.value = editor.getValue()
     }
     previewMode.value = next
-    viewer.setPreviewMode(next)
+    visualMarkdown.value = next && previewKind.value === 'md' && !isReadOnly.value
+    viewer.setPreviewMode(previewKind.value === 'md' && next && visualMarkdown.value ? 'visual' : next)
+}
+
+function showMarkdownReader() {
+    if (previewKind.value !== 'md' || loading.value) return
+    flushVisualContent()
+    content.value = editor?.getValue() ?? content.value
+    visualMarkdown.value = false
+    previewMode.value = true
+    viewer.setPreviewMode(true)
+}
+
+function showMarkdownVisual() {
+    if (previewKind.value !== 'md' || loading.value || isReadOnly.value) return
+    content.value = editor?.getValue() ?? content.value
+    visualMarkdown.value = true
+    previewMode.value = true
+    viewer.setPreviewMode('visual')
 }
 
 // 容器尺寸变化时（splitter 拖动 / 父级 flex 变化）通知 monaco 重排
@@ -518,6 +568,9 @@ defineExpose({
     isReadOnly,
     mediaKind,
     previewMode,
+    visualMarkdown,
+    showMarkdownReader,
+    showMarkdownVisual,
     togglePreview,
     content,
     getContent,
@@ -559,6 +612,9 @@ defineExpose({
             </div>
 
             <!-- HTML / SVG / Markdown 预览（统一沙箱策略见 WorkspacePreviewPane） -->
+            <WorkspaceVisualMarkdown v-else-if="previewMode && visualMarkdown && previewKind === 'md'" ref="visualRef" :key="scope + ':' + agentId + ':' + (directoryId || '') + ':' + path"
+                :content="content" :readonly="isReadOnly || viewer.invalidated.value"
+                :file-source="{ path, scope, agentId, directoryId }" @change="applyVisualContent" @save="save" @selection-change="onPreviewSelection" />
             <WorkspacePreviewPane v-else-if="previewMode && previewKind" ref="previewRef"
                 @selection-change="onPreviewSelection"
                 :kind="previewKind"

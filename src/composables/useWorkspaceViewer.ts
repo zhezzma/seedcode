@@ -92,10 +92,11 @@ const _viewerState = {
         dirty.value = path ? { path } : null
     },
     /** 记录用户手动切换的预览模式，以便返回时恢复。 */
-    setPreviewMode(preview: boolean) {
+    setPreviewMode(preview: boolean | 'visual' | undefined) {
         const target = current.value
         if (target && 'path' in target) {
-            if (preview) target.preview = true
+            if (preview === undefined) delete target.preview
+            else if (preview || /\.(md|markdown)$/i.test(target.path)) target.preview = preview
             else delete target.preview
         }
     },

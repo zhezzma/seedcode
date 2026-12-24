@@ -99,12 +99,13 @@ function diffActionsBlock(src: string): string {
     return m[1]
 }
 
-test('Viewer: diff 模式工具栏提供 Save 按钮（仅可编辑时显示，dirty 高亮 / saving 态）', () => {
+test('Viewer: diff 模式工具栏提供 Save 按钮（仅可编辑时显示，dirty 时启用 / saving 态）', () => {
     const src = read('src/components/workspace/WorkspaceViewer.vue')
     const block = diffActionsBlock(src)
     assert.match(block, /diffIsEditable/, 'Save button must be gated by diffIsEditable')
     assert.match(block, /onClickSaveDiff/, 'Save button must call onClickSaveDiff')
-    assert.match(block, /diffIsDirty/, 'Save button must highlight when dirty')
+    assert.match(block, /diffSaveDisabled/, 'Save icon must reflect dirty and saving through disabled state')
+    assert.match(src, /const diffSaveDisabled = computed\(\(\) =>[\s\S]*?!diffIsDirty\.value\)/, 'Save is enabled only when dirty and editable')
     assert.match(block, /diffIsSaving/, 'Save button must show saving state')
 })
 

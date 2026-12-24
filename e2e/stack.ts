@@ -12,7 +12,7 @@ import type { BrowserContext, Page } from '@playwright/test'
 const agentId = 'e2e-agent'
 const providerId = 'e2e-provider'
 const modelId = 'e2e-model'
-const extensions = ['project-runtime','familiar','deliverables','subagents','hooks','scheduler','web-search','web-fetch','audio-gen']
+const extensions = ['project-runtime','familiar','deliverables','subagents','hooks','scheduler','web-search','web-fetch','audio-gen','spaces']
 const delay = (ms:number) => new Promise<void>(r=>setTimeout(r,ms))
 const token = () => randomBytes(32).toString('base64url')
 const json = (res:ServerResponse, data:unknown, status=200) => {

@@ -918,6 +918,18 @@ export function createHostContext(
                     return false
                 }
             },
+            renderMarkdown: async (content) => {
+                if (scope.disposed) throw new Error("Extension disposed")
+                const { renderPortableMarkdown } = await import("../../utils/markdown/portable-markdown")
+                if (scope.disposed) throw new Error("Extension disposed")
+                return renderPortableMarkdown(content)
+            },
+            getMarkdownEditorAssets: async () => {
+                if (scope.disposed) throw new Error("Extension disposed")
+                const { getMarkdownEditorAssets } = await import("../../utils/markdown/editor-loader")
+                if (scope.disposed) throw new Error("Extension disposed")
+                return getMarkdownEditorAssets()
+            },
             bindExclusiveMedia: (el) => {
                 if (scope.disposed) return () => {}
                 el.setAttribute('data-ext-exclusive-media', '1')
