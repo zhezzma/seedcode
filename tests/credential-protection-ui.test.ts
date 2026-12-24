@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { credentialOperationComplete, credentialProtectionStatus, runCredentialProtection, secureCredentialGateway, sameCredentialGateway, type CredentialProtectionStatus } from '../src/utils/credential-protection.ts'
+import { CredentialOperationError, credentialRejectionMessage, credentialOperationComplete, credentialProtectionStatus, runCredentialProtection, secureCredentialGateway, sameCredentialGateway, type CredentialProtectionStatus } from '../src/utils/credential-protection.ts'
 const gateway={id:'local',apiBaseUrl:'http://127.0.0.1:18789',token:'synthetic-owner'}
 const plaintext:CredentialProtectionStatus={state:'plaintext',fresh:false,recoveryConfigured:false,busy:false,canManage:true,secure:true,bootId:'old',revision:'a'}
 const enabled:CredentialProtectionStatus={...plaintext,state:'enabled',recoveryConfigured:true,bootId:'new',revision:'b'}
@@ -84,5 +84,22 @@ test('lost acknowledgement cannot be presented as a verified submitted password 
         const panel=readFileSync(new URL('../src/components/settings/CredentialProtectionPanel.vue',import.meta.url),'utf8')
         assert.match(panel,/success.value = result.acknowledged/)
         assert.match(panel,/submitted password is not verified/)
+    } finally {globalThis.fetch=original}
+})
+
+test('shows safe specific rejection codes and does not retry or surface server-supplied text',async()=>{
+    const original=globalThis.fetch;let calls=0
+    try {
+        globalThis.fetch=async()=>{calls++;return Response.json({ok:false,errorCode:'backup_workspace_overlap',error:'do not expose this raw text'}, {status:409})}
+        const op={action:'enable' as const,confirmed:true as const,password:'synthetic password'}
+        await assert.rejects(runCredentialProtection(gateway,plaintext,op,new AbortController().signal,()=>{},0,1), (error:unknown)=>{
+            assert.ok(error instanceof CredentialOperationError)
+            assert.equal(error.code,'backup_workspace_overlap')
+            assert.match(credentialRejectionMessage(error,(_zh,en)=>en),/overlaps a separate workspace/)
+            assert.doesNotMatch(error.message,/do not expose/)
+            return true
+        })
+        assert.equal(calls,1);assert.equal(op.password,'')
+        assert.match(credentialRejectionMessage(new CredentialOperationError(409,'unknown'),(_zh,en)=>en),/HTTP 409/)
     } finally {globalThis.fetch=original}
 })

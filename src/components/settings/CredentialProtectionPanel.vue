@@ -3,7 +3,7 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronRightIcon, ShieldCheckIcon } from '@heroicons/vue/24/outline'
 import { useUiSettingsStore } from '../../stores/setting'
-import { canManageCredentials, credentialProtectionStatus, CredentialOperationError, runCredentialProtection, sameCredentialGateway, secureCredentialGateway, type CredentialGateway, type CredentialProtectionOperation, type CredentialProtectionStatus } from '../../utils/credential-protection'
+import { canManageCredentials, credentialProtectionStatus, CredentialOperationError, credentialRejectionMessage, runCredentialProtection, sameCredentialGateway, secureCredentialGateway, type CredentialGateway, type CredentialProtectionOperation, type CredentialProtectionStatus } from '../../utils/credential-protection'
 
 const { locale } = useI18n()
 const tr = (zh:string,en:string) => locale.value.toLowerCase().startsWith('zh') ? zh : en
@@ -74,7 +74,7 @@ async function run() {
         if (controller !== active || active.signal.aborted) return
         status.value = undefined; action.value = undefined
         error.value = cause instanceof CredentialOperationError && cause.status >= 400 && cause.status < 500
-            ? tr('操作被服务器拒绝。请确认当前权限、密码和服务器任务状态，然后刷新。','Server rejected the operation. Check permissions, password and active tasks, then refresh.')
+            ? credentialRejectionMessage(cause,tr)
             : tr('尚未确认操作结果。服务器可能仍在处理，请稍后刷新；不要重复提交密码。','Operation not confirmed. The server may still be processing. Refresh later; do not submit the password again.')
     } finally {
         if (controller === active) { phase.value = 'idle'; clearSecrets() }
