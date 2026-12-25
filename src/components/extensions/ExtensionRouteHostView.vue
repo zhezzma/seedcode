@@ -6,21 +6,28 @@
  * >60s reload() 与切网关时动态路由尚未就绪导致的白屏问题。
  */
 import { computed, ref, shallowRef, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRouter, type LocationQuery } from 'vue-router'
 import {
     manifestError,
     manifestRefreshing,
     refreshExtensionUiManifest,
-} from '../composables/extensions/extension-runtime'
-import { findExtensionViewById, manifestLoaded } from '../extensions/extension-registry'
-import { resolveLocalizedLabel } from '../extensions/types'
-import { useUiSettingsStore } from '../stores/setting'
-import { useChatState } from '../composables/useChatState'
-import ViewHeader from '../components/ViewHeader.vue'
-import ExtensionViewHost from '../components/extensions/ExtensionViewHost.vue'
-import { NEW_SESSION_PATH } from '../utils/route-helpers'
+} from '../../composables/extensions/extension-runtime'
+import { findExtensionViewById, manifestLoaded } from '../../extensions/extension-registry'
+import { resolveLocalizedLabel } from '../../extensions/types'
+import { useUiSettingsStore } from '../../stores/setting'
+import { useChatState } from '../../composables/useChatState'
+import ViewHeader from '../ViewHeader.vue'
+import ExtensionViewHost from './ExtensionViewHost.vue'
+import { NEW_SESSION_PATH } from '../../utils/route-helpers'
 
-const route = useRoute()
+const props = defineProps<{
+    extId: string
+    viewId: string
+    path: string
+    query: LocationQuery
+    routeActive: boolean
+    headerTarget: string
+}>()
 const router = useRouter()
 const configStore = useUiSettingsStore()
 const chatState = useChatState()
@@ -29,8 +36,8 @@ const retrying = ref(false)
 
 const ROUTABLE_SLOTS = new Set(['sidebar-page', 'create-action', 'page'])
 
-const extId = computed(() => String(route.params.extId ?? ''))
-const viewId = computed(() => String(route.params.viewId ?? ''))
+const extId = computed(() => props.extId)
+const viewId = computed(() => props.viewId)
 const entry = computed(() => {
     const found = findExtensionViewById(extId.value, viewId.value)
     if (!found || found.mode !== 'bundle' || !ROUTABLE_SLOTS.has(found.slot)) return undefined
@@ -39,7 +46,7 @@ const entry = computed(() => {
 const ready = computed(() => Boolean(entry.value) || manifestLoaded.value)
 const normalizedQuery = computed<Record<string, string>>(() => {
     const q: Record<string, string> = {}
-    for (const [k, v] of Object.entries(route.query)) {
+    for (const [k, v] of Object.entries(props.query)) {
         if (typeof v === 'string') q[k] = v
         else if (Array.isArray(v) && typeof v[0] === 'string') q[k] = v[0]
     }
@@ -52,7 +59,7 @@ const canonicalQueryKey = computed(() =>
         .join('&'),
 )
 // Bind dynamic titles to current route path, canonical query, and bundle hash (ignore #fragment changes).
-const titleContextKey = computed(() => `${route.path}\0${canonicalQueryKey.value}\0${entry.value?.hash ?? ''}`)
+const titleContextKey = computed(() => `${props.path}\0${canonicalQueryKey.value}\0${entry.value?.hash ?? ''}`)
 const dynamicTitle = shallowRef<{ key: string; text: string } | null>(null)
 const pageTitle = computed(() => {
     if (dynamicTitle.value?.key === titleContextKey.value && dynamicTitle.value.text) return dynamicTitle.value.text
@@ -63,13 +70,17 @@ const pageTitle = computed(() => {
 const routeViewProps = computed(() => {
     const key = titleContextKey.value
     return {
-        routeQuery: entry.value?.slot === 'page' ? normalizedQuery.value : route.query,
+        routeQuery: entry.value?.slot === 'page' ? normalizedQuery.value : props.query,
+        routeActive: props.routeActive,
+        headerTarget: '#' + props.headerTarget,
         setTitle: (title: string) => {
             if (key !== titleContextKey.value) return
             dynamicTitle.value = { key, text: typeof title === 'string' ? title.trim() : '' }
         },
     }
 })
+
+const isForeground = () => props.routeActive
 
 async function retryLoad() {
     retrying.value = true
@@ -81,9 +92,9 @@ async function retryLoad() {
 }
 
 watch(
-    () => [extId.value, viewId.value, entry.value, manifestLoaded.value, manifestRefreshing.value, manifestError.value],
+    () => [props.routeActive, extId.value, viewId.value, entry.value, manifestLoaded.value, manifestRefreshing.value, manifestError.value],
     () => {
-        if (manifestRefreshing.value) return
+        if (!props.routeActive || manifestRefreshing.value) return
         if (manifestLoaded.value && !entry.value && !manifestError.value) {
             void router.replace(NEW_SESSION_PATH)
         }
@@ -96,7 +107,9 @@ watch(
     <div class="h-full w-full flex flex-col min-h-0" :data-seed-ext-scope="extId">
         <ViewHeader v-if="ready && entry" :title="pageTitle" is-main-page wc-pad>
             <template #actions>
-                <div id="seed-ext-route-actions" class="flex items-center gap-3"></div>
+                <div :id="routeActive ? 'seed-ext-route-actions' : undefined" class="flex items-center gap-3">
+                    <div :id="headerTarget" class="flex items-center gap-3"></div>
+                </div>
             </template>
         </ViewHeader>
         <div v-if="!ready || (!entry && manifestRefreshing)" class="flex-1 flex items-center justify-center">
@@ -114,6 +127,7 @@ watch(
             :key="`${entry.extensionId}:${entry.id}:${entry.hash ?? ''}`"
             :entry="entry"
             :view-props="routeViewProps"
+            :is-foreground="isForeground"
             class="flex-1 min-h-0 flex flex-col"
         />
     </div>

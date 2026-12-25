@@ -209,6 +209,10 @@ export interface ExtensionViewMountHandle<P = Record<string, unknown>> {
 }
 
 export interface ExtensionViewModule<P = Record<string, unknown>> {
+    /** Opt in to bounded, live route instance retention. Cached views receive routeActive and a unique headerTarget. */
+    retainRoute?: boolean
+    /** Pure synchronous navigation from validated extension shared state; undefined opens the entry page. */
+    resolveNavigation?(ctx: ExtensionHostContext): string | undefined
     activate?(ctx: ExtensionHostContext): void | (() => void)
     open?(ctx: ExtensionHostContext): void | Promise<void>
     mount?(

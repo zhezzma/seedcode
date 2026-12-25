@@ -162,7 +162,7 @@ test('when agent manifest is loaded before global manifest, list/route/active re
 
 test('sidebar-section, page setTitle, and cross-route fillInput wiring guards', () => {
     const sidebarSrc = readFileSync(resolve('src/components/AppSidebar.vue'), 'utf-8')
-    const routeHostSrc = readFileSync(resolve('src/views/ExtensionRouteHostView.vue'), 'utf-8')
+    const routeHostSrc = readFileSync(resolve('src/components/extensions/ExtensionRouteHostView.vue'), 'utf-8')
     const runtimeSrc = readFileSync(resolve('src/composables/extensions/extension-runtime.ts'), 'utf-8')
     const chatInputSrc = readFileSync(resolve('src/composables/useChatInput.ts'), 'utf-8')
     const homeViewSrc = readFileSync(resolve('src/views/HomeView.vue'), 'utf-8')

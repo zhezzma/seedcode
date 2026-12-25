@@ -43,7 +43,9 @@ import { useChatState } from '../composables/useChatState'
 import { useAgentsState } from '../composables/useAgentsState'
 import { useUiSettingsStore } from '../stores/setting'
 import { useI18n } from 'vue-i18n'
-import { gatewayEpoch, invokeCreateActionView } from '../composables/extensions/extension-runtime'
+import { createHostContext, gatewayEpoch, getExtensionScopeEpoch, invokeCreateActionView } from '../composables/extensions/extension-runtime'
+import { getLoadedViewModule } from '../composables/extensions/bundle-cache'
+import { isConnected } from '../composables/notify-server-connection'
 import { activeDrawer, activeModal, activeTraceDrawer, getExtensionViewsBySlot, isExtensionViewActive } from '../extensions/extension-registry'
 import { hasOpenNativeDialog } from '../utils/dialog-registry'
 import { sanitizeExtensionSvg } from '../extensions/extension-guards'
@@ -1075,8 +1077,51 @@ const handleNavClick = (item: NavItem) => {
     }
 }
 
+// Fast redirects are only eligible after a real entry-page visit in the current
+// connection. A disconnect/account change invalidates them so the extension can revalidate.
+const redirectScopes = new Map<string, number>()
+function resolveEntryChatRoute(entry: ExtensionUiManifestEntry) {
+    if (!isExtensionViewActive(entry)) return undefined
+    const mod = getLoadedViewModule(entry)
+    if (!mod?.resolveNavigation) return undefined
+    try {
+        const target = mod.resolveNavigation(createHostContext(entry.extensionId))
+        const resolved = target ? router.resolve(target) : undefined
+        return resolved?.name === 'chat' && typeof resolved.params.sessionkey === 'string' ? resolved : undefined
+    } catch {
+        // The entry page remains the authoritative initializer.
+        return undefined
+    }
+}
+watch(() => [isConnected.value, gatewayEpoch.value, configStore.activeGatewayId, configStore.apiBaseUrl, configStore.token],
+    () => redirectScopes.clear(), { flush: 'sync' })
+watch(() => [route.name, route.params.extId, route.params.viewId, route.params.sessionkey] as const,
+    (next, previous) => {
+        if (!isConnected.value || previous[0] !== 'extension-view' || next[0] !== 'chat'
+            || typeof previous[1] !== 'string' || typeof previous[2] !== 'string' || typeof next[3] !== 'string') return
+        const entry = sidebarPageViews.value.find(view => view.extensionId === previous[1] && view.id === previous[2])
+        // Leaving an entry for an unrelated conversation while its initializer
+        // is still loading (especially after reconnect) is not a validated redirect.
+        if (entry && resolveEntryChatRoute(entry)?.params.sessionkey === next[3]) {
+            redirectScopes.set(JSON.stringify([entry.extensionId, entry.id]), getExtensionScopeEpoch(entry.extensionId))
+        }
+    }, { flush: 'sync' })
+
 const handleExtPageClick = (entry: ExtensionUiManifestEntry) => {
-    router.push({ name: 'extension-view', params: { extId: entry.extensionId, viewId: entry.id } })
+    const key = JSON.stringify([entry.extensionId, entry.id])
+    if (isConnected.value && redirectScopes.get(key) === getExtensionScopeEpoch(entry.extensionId)) {
+        const resolved = resolveEntryChatRoute(entry)
+        if (resolved && typeof resolved.params.sessionkey === 'string') {
+            const row = sessionsState.findSessionLocal(resolved.params.sessionkey)
+            const page = hiddenSessionSidebarPage(row, sidebarPageViews.value)
+            if (page?.id === entry.id && page.extensionId === entry.extensionId) {
+                void router.push(resolved)
+                closeSidebarDrawer()
+                return
+            }
+        }
+    }
+    void router.push({ name: 'extension-view', params: { extId: entry.extensionId, viewId: entry.id } })
     closeSidebarDrawer()
 }
 

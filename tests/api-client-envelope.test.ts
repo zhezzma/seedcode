@@ -174,3 +174,54 @@ test('apiGet：非 2xx 仍抛 ApiError 并携带 HTTP 状态 / error / errorCode
     mockFetch(400, { ok: false, error: 'bad', errorCode: 'not_exists' })
     await assert.rejects(() => api.apiGet('/api/ping', true), (err) => isApiError(err, 400, 'bad', 'not_exists'))
 })
+
+
+test('dynamic error silence follows route visibility when an HTTP or envelope failure completes', async () => {
+    const toast = useToast()
+    try {
+        const clients = [
+            (silent: () => boolean) => api.apiGet('/api/x', silent),
+            (silent: () => boolean) => api.apiPost('/api/x', {}, silent),
+            (silent: () => boolean) => api.apiPut('/api/x', {}, silent),
+            (silent: () => boolean) => api.apiPatch('/api/x', {}, silent),
+            (silent: () => boolean) => api.apiDelete('/api/x', silent),
+        ]
+        for (const request of clients) {
+            let hidden = false
+            let resolveFetch!: (value: Response) => void
+            globalThis.fetch = () => new Promise<Response>(resolve => { resolveFetch = resolve })
+            toast.clear()
+            const pending = request(() => hidden)
+            hidden = true
+            resolveFetch(jsonResponse(500, { ok: false, error: 'hidden route failure' }))
+            await assert.rejects(pending, err => isApiError(err, 500, 'hidden route failure'))
+            assert.equal(toast.toasts.value.length, 0)
+
+            const visibleAgain = request(() => hidden)
+            hidden = false
+            resolveFetch(jsonResponse(200, { ok: false, error: 'visible route failure' }))
+            await assert.rejects(visibleAgain, err => isApiError(err, 500, 'visible route failure'))
+            assert.equal(toast.toasts.value.length, 1)
+            assert.equal(toast.toasts.value[0]?.message, 'visible route failure')
+        }
+    } finally {
+        toast.clear()
+    }
+})
+
+test('dynamic silence also suppresses delayed network rejection after leaving a route', async () => {
+    const toast = useToast()
+    let hidden = false
+    let rejectFetch!: (error: Error) => void
+    try {
+        toast.clear()
+        globalThis.fetch = () => new Promise<Response>((_resolve, reject) => { rejectFetch = reject })
+        const pending = api.apiGet('/api/x', () => hidden)
+        hidden = true
+        rejectFetch(new Error('failed network request'))
+        await assert.rejects(pending, /failed network request/)
+        assert.equal(toast.toasts.value.length, 0)
+    } finally {
+        toast.clear()
+    }
+})

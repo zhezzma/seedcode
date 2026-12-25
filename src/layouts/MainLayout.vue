@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted } from 'vue'
+import { useRoute } from 'vue-router'
+import ExtensionRoutePages from '../components/extensions/ExtensionRoutePages.vue'
 import AppSidebar from '../components/AppSidebar.vue'
 import { useUiSettingsStore } from '../stores/setting'
 import ExtensionOverlayHost from '../components/extensions/ExtensionOverlayHost.vue'
 import MediaPreviewOverlay from '../components/chat/MediaPreviewOverlay.vue'
 
 const configStore = useUiSettingsStore()
+const route = useRoute()
 const isDesktop = ref(window.matchMedia('(min-width: 1024px)').matches)
 
 const updateLayout = (e: MediaQueryListEvent | MediaQueryList) => {
@@ -53,7 +56,8 @@ onUnmounted(() => {
 
         <!-- Main Content：跨 1024px 断点保活唯一路由视图，不卸载子视图 -->
         <div data-seed-content-area="main" class="flex-1 h-full min-w-0 min-h-0 overflow-hidden relative">
-            <router-view />
+            <router-view v-if="route.name !== 'extension-view'" />
+            <ExtensionRoutePages />
         </div>
     </div>
     <ExtensionOverlayHost />

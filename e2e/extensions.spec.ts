@@ -446,3 +446,34 @@ test('real background subagent report, scoped trace continuation and second nati
     await expect(page.getByText(/^(Subagent replied|子代理已回复)$/)).toBeVisible({ timeout: 20_000 })
     await expect(reportTitles).toHaveCount(2, { timeout: 40_000 })
 })
+
+
+test('Familiar revisits the existing hidden session without re-entering its setup route', async ({ page, stack, isMobile }) => {
+    await stack.open(page)
+    const openSidebar = async () => {
+        if (isMobile) await page.getByLabel(/^(Open sidebar|打开侧栏)$/).click()
+    }
+    await openSidebar()
+    await page.getByRole('button', { name: FAMILIAR }).click()
+    await page.getByRole('combobox', { name: /Bind Host Agent|绑定宿主智能体/ }).selectOption(stack.agentId)
+    await page.getByRole('button', { name: /^(Start Talking|开启陪伴精灵对话)$/ }).click()
+    await expect(page.getByRole('button', { name: /^(Open Familiar panel|打开陪伴精灵面板)/ })).toBeVisible()
+    const chatUrl = page.url()
+    await openSidebar()
+    await page.getByRole('button', { name: /^(New Chat|新建对话)$/i }).click()
+    await expect(page).toHaveURL(/\/new(?:[/?]|$)/)
+    const entryRequests: string[] = []
+    const visited: string[] = []
+    page.on('request', req => {
+        const path = new URL(req.url()).pathname
+        if (path === '/api/extensions/familiar/ensure' || path === '/api/extensions/familiar/state') entryRequests.push(path)
+    })
+    page.on('framenavigated', frame => { if (frame === page.mainFrame()) visited.push(frame.url()) })
+    await openSidebar()
+    await page.getByRole('button', { name: FAMILIAR }).click()
+    await expect(page).toHaveURL(chatUrl)
+    await expect(page.getByRole('button', { name: /^(Open Familiar panel|打开陪伴精灵面板)/ })).toBeVisible()
+    expect(visited.every(url => !url.includes('/ext/familiar/home'))).toBeTruthy()
+    expect(entryRequests).not.toContain('/api/extensions/familiar/ensure')
+    expect(entryRequests).not.toContain('/api/extensions/familiar/state')
+})

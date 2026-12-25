@@ -198,7 +198,7 @@ test('triggerSessionRename fires generate-title silently (expected 400 must not 
     const apiClient = await readFile(srcPath('src/composables/api-client.ts'), 'utf8')
     assert.match(
         apiClient,
-        /export async function apiPost<T = any>\(path: string, body\?: any, silent = false\)/,
+        /export async function apiPost<T = any>\(path: string, body\?: any, silent: ErrorSilence = false\)/,
         'apiPost must accept a silent flag mirroring apiGet',
     )
 

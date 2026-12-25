@@ -603,8 +603,32 @@ test('mounted extension requests and drawers cannot carry stale gateway credenti
     assert.match(runtime, /const viewSettings = opts\?\.instanceDisposers \? useUiSettingsStore\(\)/)
     assert.match(runtime, /const isContextCurrent = \(\) => instanceActive[\s\S]*viewSettings\.token === viewGateway\.token/)
     assert.match(runtime, /const assertActive = \(\) => \{[\s\S]*!isContextCurrent\(\)/)
-    assert.match(runtime, /openDrawer: \(o\) => \{[\s\S]*?if \(!isContextCurrent\(\)\)/)
+    assert.match(runtime, /openDrawer: \(o\) => \{[\s\S]*?if \(!canPresentUi\(\) \|\| !isContextCurrent\(\)\)/)
+    assert.match(runtime, /const canPresentUi = \(\) => !scope\.disposed[\s\S]*isContextCurrent\(\) && opts\.isForeground\(\)/)
     assert.match(overlay, /settings\.activeGatewayId, settings\.apiBaseUrl, settings\.token[\s\S]*?activeDrawer\.value = null/)
     assert.match(overlay, /:is-current="activeDrawer\.isCurrent"/)
     assert.match(host, /props\.entry \? settingsStore\.token : undefined/)
+})
+
+
+test('retained route media cannot acquire or keep exclusive playback off screen; API errors use the foreground policy', () => {
+    const source = readFileSync(resolve('src/composables/extensions/extension-runtime.ts'), 'utf8')
+    assert.match(source, /const errorSilence = \(silent\?: boolean\) =>\s*opts\?\.isForeground \? \(\) => Boolean\(silent\) \|\| !canPresentUi\(\) : silent/)
+    for (const name of ['Get', 'Post', 'Put', 'Patch', 'Delete']) {
+        assert.match(source, new RegExp('return api' + name + '\\(path, (?:body, )?errorSilence\\(o\\?\\.silent\\)\\)'))
+    }
+    assert.match(source, /const silent = errorSilence\(init\?\.silent\)/)
+    const media = source.slice(source.indexOf('bindExclusiveMedia: (el)'), source.indexOf('takeAudioControl: (onStop)'))
+    assert.match(media, /const onPlay = \(\) => \{\s*if \(opts\?\.isForeground && !canPresentUi\(\)\) \{\s*el\.pause\(\)\s*onStop\(\)\s*return\s*}\s*pauseOtherChatMedia\(el\)/)
+    assert.match(media, /const stopForegroundWatch = opts\?\.isForeground\s*\? watch\(canPresentUi,[\s\S]*?if \(!foreground && !el\.paused\)[\s\S]*?el\.pause\(\)[\s\S]*?onStop\(\)/)
+    assert.match(media, /stopForegroundWatch\?\.\(\)/)
+})
+
+test('a retained sidebar navigation shortcut requires a matching actual redirect, and an active connection', () => {
+    const sidebar = readFileSync(resolve('src/components/AppSidebar.vue'), 'utf8')
+    assert.match(sidebar, /watch\(\(\) => \[isConnected\.value, gatewayEpoch\.value, configStore\.activeGatewayId, configStore\.apiBaseUrl, configStore\.token\],[\s\S]*?redirectScopes\.clear\(\), \{ flush: 'sync' \}/)
+    assert.match(sidebar, /typeof next\[3\] !== 'string'\) return/)
+    assert.match(sidebar, /if \(entry && resolveEntryChatRoute\(entry\)\?\.params\.sessionkey === next\[3\]\) \{\s*redirectScopes\.set/)
+    assert.match(sidebar, /if \(isConnected\.value && redirectScopes\.get\(key\) === getExtensionScopeEpoch\(entry\.extensionId\)\)/)
+    assert.match(sidebar, /const page = hiddenSessionSidebarPage\(row, sidebarPageViews\.value\)\s*if \(page\?\.id === entry\.id && page\.extensionId === entry\.extensionId\)/)
 })

@@ -273,12 +273,12 @@ test('ExtensionOverlayHost 懒加载 ExtensionTraceDrawer 且通用轨迹抽屉�
     assert.match(traceDrawerSrc, /@copy="copyTraceMessage"/)
     assert.match(traceDrawerSrc, /@read-aloud="readAloudTraceMessage"/)
     // api-client & extension-runtime 统一透传 silent
-    assert.match(apiSrc, /export async function apiPut<T = any>\(path: string, body\?: any, silent = false\)/)
-    assert.match(apiSrc, /export async function apiPatch<T = any>\(path: string, body\?: any, silent = false\)/)
-    assert.match(apiSrc, /export async function apiDelete<T = any>\(path: string, silent = false\)/)
-    assert.match(runtimeSrc, /return apiPut\(path, body, o\?\.silent\)/)
-    assert.match(runtimeSrc, /return apiPatch\(path, body, o\?\.silent\)/)
-    assert.match(runtimeSrc, /return apiDelete\(path, o\?\.silent\)/)
+    assert.match(apiSrc, /export async function apiPut<T = any>\(path: string, body\?: any, silent: ErrorSilence = false\)/)
+    assert.match(apiSrc, /export async function apiPatch<T = any>\(path: string, body\?: any, silent: ErrorSilence = false\)/)
+    assert.match(apiSrc, /export async function apiDelete<T = any>\(path: string, silent: ErrorSilence = false\)/)
+    assert.match(runtimeSrc, /return apiPut\(path, body, errorSilence\(o\?\.silent\)\)/)
+    assert.match(runtimeSrc, /return apiPatch\(path, body, errorSilence\(o\?\.silent\)\)/)
+    assert.match(runtimeSrc, /return apiDelete\(path, errorSilence\(o\?\.silent\)\)/)
 
     // Transition 200ms 延迟卸载防护：离开瞬间立刻 cleanup() + 模块级代际号避免误清重开实例的 trace: surface
     assert.match(traceDrawerSrc, /<script lang="ts">[\s\S]*?let latestTraceDrawerGen = 0[\s\S]*?<\/script>/)

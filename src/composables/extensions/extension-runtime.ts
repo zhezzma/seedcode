@@ -569,6 +569,7 @@ export function createHostContext(
         activationDisposers?: Set<() => void>
         closeSelf?: () => void
         isCurrent?: () => boolean
+        isForeground?: () => boolean
         /** 为 true 时使用实例自有作用域（不进入全局聊天 agent 裁剪表，供 AgentDetail 跨 agent 视图使用）。 */
         isolatedScope?: boolean
         /** 复用已有的作用域实例（用于隔离作用域打开的 modal/drawer 共享同一 scope.shared 与生命周期）。 */
@@ -597,6 +598,11 @@ export function createHostContext(
     const viewGateway = viewSettings && { id: viewSettings.activeGatewayId, base: viewSettings.apiBaseUrl, token: viewSettings.token }
     const isContextCurrent = () => instanceActive && !scope.disposed && opts?.isCurrent?.() !== false
         && (!viewGateway || (viewSettings?.activeGatewayId === viewGateway.id && viewSettings.apiBaseUrl === viewGateway.base && viewSettings.token === viewGateway.token))
+    const canPresentUi = () => !scope.disposed && (!opts?.isForeground || (isContextCurrent() && opts.isForeground()))
+    // Keep background data requests working, but evaluate their error toast
+    // policy when the request finishes, rather than only when it starts.
+    const errorSilence = (silent?: boolean) =>
+        opts?.isForeground ? () => Boolean(silent) || !canPresentUi() : silent
     const isIsolatedOverlay = Boolean(opts?.isolatedScope || (opts?.existingScopeRef && scopes.get(extensionId) !== scope))
     const fromGlobalView = Boolean(opts?.fromGlobalView)
     const isRecordingRollback = () => (opts?.rollbackActive ? opts.rollbackActive.value : true)
@@ -640,27 +646,27 @@ export function createHostContext(
             get: (rawPath, o) => {
                 assertActive()
                 const path = resolveExtensionApiTarget(extensionId, rawPath).target
-                return apiGet(path, o?.silent)
+                return apiGet(path, errorSilence(o?.silent))
             },
             post: (rawPath, body, o) => {
                 assertActive()
                 const path = resolveExtensionApiTarget(extensionId, rawPath).target
-                return apiPost(path, body, o?.silent)
+                return apiPost(path, body, errorSilence(o?.silent))
             },
             put: (rawPath, body, o) => {
                 assertActive()
                 const path = resolveExtensionApiTarget(extensionId, rawPath).target
-                return apiPut(path, body, o?.silent)
+                return apiPut(path, body, errorSilence(o?.silent))
             },
             patch: (rawPath, body, o) => {
                 assertActive()
                 const path = resolveExtensionApiTarget(extensionId, rawPath).target
-                return apiPatch(path, body, o?.silent)
+                return apiPatch(path, body, errorSilence(o?.silent))
             },
             delete: (rawPath, o) => {
                 assertActive()
                 const path = resolveExtensionApiTarget(extensionId, rawPath).target
-                return apiDelete(path, o?.silent)
+                return apiDelete(path, errorSilence(o?.silent))
             },
             ext: (subPath, init) => {
                 assertActive()
@@ -675,7 +681,7 @@ export function createHostContext(
                 const full = `/api/extensions/${encodeURIComponent(extensionId)}${normalizedSub}`
                 const path = resolveExtensionApiTarget(extensionId, full).target
                 const method = init?.method ?? 'GET'
-                const silent = init?.silent
+                const silent = errorSilence(init?.silent)
                 if (method === 'POST') return apiPost(path, init?.body, silent)
                 if (method === 'PUT') return apiPut(path, init?.body, silent)
                 if (method === 'PATCH') return apiPatch(path, init?.body, silent)
@@ -752,13 +758,13 @@ export function createHostContext(
         },
         ui: {
             toast: {
-                success: (m, d) => { if (!scope.disposed) useToast().success(m, d) },
-                error: (m, d) => { if (!scope.disposed) useToast().error(m, d) },
-                warning: (m, d) => { if (!scope.disposed) useToast().warning(m, d) },
-                info: (m, d) => { if (!scope.disposed) useToast().info(m, d) },
+                success: (m, d) => { if (canPresentUi()) useToast().success(m, d) },
+                error: (m, d) => { if (canPresentUi()) useToast().error(m, d) },
+                warning: (m, d) => { if (canPresentUi()) useToast().warning(m, d) },
+                info: (m, d) => { if (canPresentUi()) useToast().info(m, d) },
             },
             confirm: async (o) => {
-                if (scope.disposed) return false
+                if (!canPresentUi()) return false
                 return useConfirm().confirm(o.message, o.title, {
                     confirmText: o.confirmText,
                     cancelText: o.cancelText,
@@ -766,7 +772,7 @@ export function createHostContext(
                 })
             },
             navigate: (path) => {
-                if (scope.disposed) return
+                if (!canPresentUi()) return
                 const targetKey = typeof path === 'string'
                     ? resolveChatDraftKeyFromPath(path, useUiSettingsStore().activeGatewayId)
                     : null
@@ -778,7 +784,7 @@ export function createHostContext(
                 navigateTo(path)
             },
             attachToSession: (key) => {
-                if (scope.disposed) return
+                if (!canPresentUi()) return
                 attachToSessionIfNeeded(key)
             },
             refreshSessions: async () => {
@@ -790,7 +796,7 @@ export function createHostContext(
                 await useAgentsState().loadAgents()
             },
             openDrawer: (o) => {
-                if (!isContextCurrent()) return () => {}
+                if (!canPresentUi() || !isContextCurrent()) return () => {}
                 const settings = useUiSettingsStore()
                 const { activeGatewayId, apiBaseUrl, token } = settings
                 const entry = {
@@ -815,7 +821,7 @@ export function createHostContext(
                 }
             },
             openModal: (o) => {
-                if (scope.disposed) return () => {}
+                if (!canPresentUi()) return () => {}
                 const entry = {
                     id: o.id,
                     extensionId,
@@ -835,7 +841,7 @@ export function createHostContext(
                 }
             },
             openTraceDrawer: (options) => {
-                if (!isContextCurrent()) return () => {}
+                if (!canPresentUi() || !isContextCurrent()) return () => {}
                 const settings = useUiSettingsStore()
                 const { activeGatewayId, apiBaseUrl, token } = settings
                 const entry = {
@@ -856,7 +862,7 @@ export function createHostContext(
                 }
             },
             openLightbox: (src) => {
-                if (scope.disposed) return
+                if (!canPresentUi()) return
                 useMediaPreview().openLightbox(src)
             },
             openWorkspaceFile: async (path, fileOpts) => {
@@ -865,7 +871,7 @@ export function createHostContext(
                 const session = readStateSnapshot()
                 const isCurrent = () => {
                     const current = readStateSnapshot()
-                    return isContextCurrent()
+                    return canPresentUi() && isContextCurrent()
                         && settings.activeGatewayId === activeGatewayId && settings.apiBaseUrl === apiBaseUrl && settings.token === token
                         && current.sessionKey === session.sessionKey && current.agentId === session.agentId
                 }
@@ -886,11 +892,11 @@ export function createHostContext(
                 return true
             },
             openWorkspaceDiff: (o) => {
-                if (scope.disposed) return
+                if (!canPresentUi()) return
                 useWorkspaceViewer().openDiff(o as any)
             },
             openWorkspaceTab: (viewId) => {
-                if (scope.disposed || isIsolatedOverlay) return
+                if (!canPresentUi() || isIsolatedOverlay) return
                 const trimmed = typeof viewId === 'string' ? viewId.trim() : ''
                 if (!trimmed) return
                 const chatState = useChatState()
@@ -906,11 +912,11 @@ export function createHostContext(
                 panel.open()
             },
             openExternalLink: (url) => {
-                if (scope.disposed) return
+                if (!canPresentUi()) return
                 openExternalLink(url)
             },
             writeClipboard: async (text) => {
-                if (scope.disposed) return false
+                if (!canPresentUi()) return false
                 try {
                     await writeClipboard(text)
                     return true
@@ -953,6 +959,11 @@ export function createHostContext(
                 }
                 let markedHost: Element | null = null
                 const onPlay = () => {
+                    if (opts?.isForeground && !canPresentUi()) {
+                        el.pause()
+                        onStop()
+                        return
+                    }
                     pauseOtherChatMedia(el)
                     el.setAttribute('data-ext-media-playing', '1')
                     const host = findExtHost(el)
@@ -985,7 +996,19 @@ export function createHostContext(
                 el.addEventListener('emptied', onStop)
                 el.addEventListener('error', onStop)
                 if (!el.paused) onPlay()
+                // A retained route can stay mounted after leaving the screen.
+                // Stop its active media without affecting any other context.
+                const stopForegroundWatch = opts?.isForeground
+                    ? watch(canPresentUi, (foreground) => {
+                        if (!foreground && !el.paused) {
+                            el.pause()
+                            onStop()
+                        }
+                    }, { flush: 'sync' })
+                    : undefined
                 return trackDisposer(() => {
+                    stopForegroundWatch?.()
+                    if (opts?.isForeground && !el.paused) el.pause()
                     el.removeEventListener('play', onPlay)
                     el.removeEventListener('pause', onStop)
                     el.removeEventListener('ended', onStop)
@@ -997,7 +1020,7 @@ export function createHostContext(
                 }, true)
             },
             takeAudioControl: (onStop) => {
-                if (scope.disposed) return () => {}
+                if (!canPresentUi()) return () => {}
                 const stopWrapper = () => {
                     onStop()
                 }
@@ -1060,7 +1083,7 @@ export function createHostContext(
                 else ghostSuggestions[k] = text
             },
             fillInput: (text, fillOpts) => {
-                if (scope.disposed) return
+                if (!canPresentUi()) return
                 const navTarget = pendingNavTargetKey
                 pendingNavTargetKey = null
                 pendingNavSeq += 1

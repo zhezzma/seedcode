@@ -74,12 +74,17 @@ function getHeaders(contentType?: string, includeAuth = true): Record<string, st
 // 需要静默处理的错误码（调用方自己处理）
 const SILENT_CODES = new Set([409, 404])
 
+// A route may become hidden while a request is in flight. Evaluate the
+// presentation policy at the point an error would otherwise be displayed.
+type ErrorSilence = boolean | (() => boolean)
+const isSilent = (silent: ErrorSilence) => typeof silent === 'function' ? silent() : silent
+
 /**
  * fetch 层兜底提示：断网/服务器不可达/CORS 等 reject 不经过 handleResponse 的全局 toast，
  * 此处统一提示后原样抛出（ApiError 类错误已按 SILENT_CODES 规则处理过，不在此列）。
  * silent=true 供轮询类调用：不弹提示，由调用方内联展示错误。
  */
-async function fetchWithToast(url: string, init: RequestInit, silent = false): Promise<Response> {
+async function fetchWithToast(url: string, init: RequestInit, silent: ErrorSilence = false): Promise<Response> {
     // 内置服务端启动窗口内（bundled + local + 未 Running 过）先等服务端口真正监听再发：
     // 兜住 UI 提前渲染后组件级（如 HomeView 挂载期 watcher）抢跑的请求，避免连接拒绝报错。
     // 就绪后 / 非 bundled 构建 / remote 模式：isLocalServerBooting() 恒 false，零开销直通
@@ -87,12 +92,12 @@ async function fetchWithToast(url: string, init: RequestInit, silent = false): P
     try {
         return await fetch(url, init)
     } catch (e) {
-        if (!silent) useToast().error((i18n.global as any).t('common.networkError'), 5000)
+        if (!isSilent(silent)) useToast().error((i18n.global as any).t('common.networkError'), 5000)
         throw e
     }
 }
 
-async function handleResponse<T>(response: Response, silent = false): Promise<T> {
+async function handleResponse<T>(response: Response, silent: ErrorSilence = false): Promise<T> {
     if (!response.ok) {
         let errorMessage = `HTTP ${response.status}`
         let errorCode: string | undefined
@@ -106,7 +111,7 @@ async function handleResponse<T>(response: Response, silent = false): Promise<T>
             // ignore parse errors
         }
         const err = new ApiError(errorMessage, response.status, errorCode)
-        if (!silent && !SILENT_CODES.has(response.status)) {
+        if (!isSilent(silent) && !SILENT_CODES.has(response.status)) {
             useToast().error(errorMessage, 5000)
         }
         throw err
@@ -127,7 +132,7 @@ async function handleResponse<T>(response: Response, silent = false): Promise<T>
         ? body.code
         : 500
     const err = new ApiError(errorMessage, statusCode, errorCode)
-    if (!silent) {
+    if (!isSilent(silent)) {
         useToast().error(errorMessage, 5000)
     }
     throw err
@@ -136,7 +141,7 @@ async function handleResponse<T>(response: Response, silent = false): Promise<T>
 // ==================== Public API ====================
 
 /** silent=true 时错误不弹全局 toast（轮询场景由调用方内联处理） */
-export async function apiGet<T = any>(path: string, silent = false, signal?: AbortSignal): Promise<T> {
+export async function apiGet<T = any>(path: string, silent: ErrorSilence = false, signal?: AbortSignal): Promise<T> {
     const { url, sameOrigin } = resolveRequestUrl(path)
     const response = await fetchWithToast(url, {
         method: 'GET',
@@ -147,7 +152,7 @@ export async function apiGet<T = any>(path: string, silent = false, signal?: Abo
 }
 
 /** silent=true 时不弹全局错误 toast（后台自动命名等预期失败自回滚场景） */
-export async function apiPost<T = any>(path: string, body?: any, silent = false): Promise<T> {
+export async function apiPost<T = any>(path: string, body?: any, silent: ErrorSilence = false): Promise<T> {
     const { url, sameOrigin } = resolveRequestUrl(path)
     const response = await fetchWithToast(url, {
         method: 'POST',
@@ -157,7 +162,7 @@ export async function apiPost<T = any>(path: string, body?: any, silent = false)
     return handleResponse<T>(response, silent)
 }
 
-export async function apiPut<T = any>(path: string, body?: any, silent = false): Promise<T> {
+export async function apiPut<T = any>(path: string, body?: any, silent: ErrorSilence = false): Promise<T> {
     const { url, sameOrigin } = resolveRequestUrl(path)
     const response = await fetchWithToast(url, {
         method: 'PUT',
@@ -167,7 +172,7 @@ export async function apiPut<T = any>(path: string, body?: any, silent = false):
     return handleResponse<T>(response, silent)
 }
 
-export async function apiPatch<T = any>(path: string, body?: any, silent = false): Promise<T> {
+export async function apiPatch<T = any>(path: string, body?: any, silent: ErrorSilence = false): Promise<T> {
     const { url, sameOrigin } = resolveRequestUrl(path)
     const response = await fetchWithToast(url, {
         method: 'PATCH',
@@ -177,7 +182,7 @@ export async function apiPatch<T = any>(path: string, body?: any, silent = false
     return handleResponse<T>(response, silent)
 }
 
-export async function apiDelete<T = any>(path: string, silent = false): Promise<T> {
+export async function apiDelete<T = any>(path: string, silent: ErrorSilence = false): Promise<T> {
     const { url, sameOrigin } = resolveRequestUrl(path)
     const response = await fetchWithToast(url, {
         method: 'DELETE',

@@ -164,9 +164,83 @@ test('Space AI edit and runtime repair keep neutral icon-only controls and prefi
 
     await page.goto(appUrl)
     await page.frameLocator('iframe[title="E2E AI Controls"]').getByRole('button', { name: 'Raise an error' }).click()
+    // The automation harness may report a sandbox service-worker error at startup; wait for the actual user-triggered error.
+    await expect(page.getByText(/E2E space runtime failure/)).toBeVisible()
     const fix = page.getByRole('button', { name: 'Fix with AI', exact: true })
     await assertNeutralIcon(fix, 'Fix with AI')
     await fix.click()
     await expect(page).toHaveURL(/\/new(?:\?|$)/)
     await expect(input).toHaveValue(/^Fix runtime error in space "E2E AI Controls" \(id: sidebar-ai-controls\): .*E2E space runtime failure/)
+})
+
+
+test('retained space pages keep live iframe state across real navigation and isolate app instances', async ({ page, stack, isMobile }) => {
+    const ids = ['retained-a', 'retained-b']
+    for (const id of ids) {
+        const response = await stack.request(appsPath, 'POST', {
+            id, name: id,
+            html: '<!doctype html><html><body><input id="draft" aria-label="Draft"><output id="events">0</output><script>SeedApp.onDataChange(() => {const o = document.getElementById("events"); o.textContent = String(Number(o.textContent) + 1);});</script></body></html>',
+        })
+        expect(response.status).toBe(201)
+    }
+    await stack.open(page)
+    const detailGets: string[] = []
+    page.on('request', req => {
+        const path = new URL(req.url()).pathname
+        if (req.method() === 'GET' && ids.some(id => path === appsPath + '/' + id)) detailGets.push(path)
+    })
+    async function open(id: string) {
+        if (isMobile) await page.locator('[aria-label="Open sidebar"]:visible').click()
+        await page.locator('[data-seed-ext-host="spaces:sidebar"]').getByText(id, { exact: true }).click()
+        await expect(page).toHaveURL(new RegExp('id=' + id + '$'))
+        await expect(page.frameLocator('iframe[title="' + id + '"]').getByRole('textbox', { name: 'Draft' })).toBeVisible()
+    }
+    async function backToChat() {
+        await page.goBack()
+        await expect(page).toHaveURL(/\/(?:chat|new)(?:[/?]|$)/)
+    }
+    await open(ids[0])
+    const draftA = page.frameLocator('iframe[title="' + ids[0] + '"]').getByRole('textbox', { name: 'Draft' })
+    await draftA.fill('unsaved first draft')
+    await backToChat()
+    await open(ids[1])
+    const draftB = page.frameLocator('iframe[title="' + ids[1] + '"]').getByRole('textbox', { name: 'Draft' })
+    await draftB.fill('second draft')
+    // Hidden frames still receive their own live data events, but cannot open foreground UI.
+    const update = await stack.request(appsPath + '/' + ids[0] + '/kv/test', 'PUT', { value: 'changed' })
+    expect(update.ok).toBeTruthy()
+    await expect(page.frameLocator('iframe[title="' + ids[0] + '"]').locator('#events')).toHaveText('1')
+    const hiddenConfirm = await page.frameLocator('iframe[title="' + ids[0] + '"]').locator('#draft').evaluate(async el => {
+        const win = el.ownerDocument.defaultView as unknown as { SeedApp: { ui: { confirm: (message: string) => Promise<boolean> } } }
+        return await win.SeedApp.ui.confirm('Hidden app should not interrupt')
+    })
+    expect(hiddenConfirm).toBe(false)
+    await expect(page).toHaveURL(/id=retained-b$/)
+    await backToChat()
+    await open(ids[0])
+    await expect(draftA).toHaveValue('unsaved first draft')
+    await expect(page.locator('iframe[title="' + ids[1] + '"]')).not.toBeVisible()
+    await expect(page.getByRole('button', { name: 'Edit with AI', exact: true })).toHaveCount(1)
+    expect(detailGets.filter(path => path.endsWith('/' + ids[0]))).toHaveLength(1)
+    await backToChat()
+    await open(ids[1])
+    await expect(draftB).toHaveValue('second draft')
+    expect(detailGets.filter(path => path.endsWith('/' + ids[1]))).toHaveLength(1)
+    await page.getByRole('button', { name: 'Reload', exact: true }).click()
+    await expect(draftB).toHaveValue('')
+    expect(detailGets.filter(path => path.endsWith('/' + ids[1]))).toHaveLength(2)
+
+    // A deleted cached app must not keep stale UI when the same ID is recreated.
+    const removed = await stack.request(appsPath + '/' + ids[0], 'DELETE')
+    expect(removed.ok).toBeTruthy()
+    await expect(page.locator('iframe[title="' + ids[0] + '"]')).toHaveCount(0)
+    const recreated = await stack.request(appsPath, 'POST', {
+        id: ids[0], name: ids[0], html: '<!doctype html><html><body><input id="draft" aria-label="Draft" value="recreated"></body></html>',
+    })
+    expect(recreated.status).toBe(201)
+    await expect(page.locator('iframe[title="' + ids[0] + '"]')).toHaveCount(1)
+    await expect(page).toHaveURL(/id=retained-b$/)
+    await backToChat()
+    await open(ids[0])
+    await expect(draftA).toHaveValue('recreated')
 })

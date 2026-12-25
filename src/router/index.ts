@@ -75,7 +75,7 @@ const router = createRouter({
                 {
                     path: 'ext/:extId/:viewId',
                     name: 'extension-view',
-                    component: () => import('../views/ExtensionRouteHostView.vue')
+                    component: () => import('../components/extensions/ExtensionRouteHostView.vue')
                 }
             ]
         }
