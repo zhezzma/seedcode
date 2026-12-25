@@ -40,6 +40,7 @@ test('Spaces sidebar lists only four apps and opens the complete Spaces home via
     const openSidebar = page.locator('[aria-label="Open sidebar"]:visible')
     if (isMobile) await openSidebar.click()
     await expect(page.getByRole('button', { name: 'Spaces', exact: true })).toHaveCSS('font-size', '14px')
+    await expect(page.getByRole('button', { name: 'Spaces', exact: true })).toHaveCSS('font-weight', '600')
     const rows = page.getByText(/^E2E Space [1-5]$/, { exact: true })
     const more = page.getByRole('button', { name: moreLabel, exact: true })
     await expect(rows).toHaveCount(4)

@@ -112,6 +112,11 @@ function doMount(
                 shadowRoot.adoptedStyleSheets = []
             }
             shadowRoot.innerHTML = ''
+            // Mirror the host hover-menu iframe guard inside the extension shadow root.
+            // Host document selectors cannot otherwise reach a shadow-contained iframe.
+            const hoverMenuGuard = document.createElement('style')
+            hoverMenuGuard.textContent = ':host-context(body:has(.seed-sidebar-hover-menu)) iframe { pointer-events: none !important; }'
+            shadowRoot.appendChild(hoverMenuGuard)
             // 登记到宿主能力注册表：hasOpenNativeDialog 按 O(活跃数) 穿探，卸载时注销
             instanceDisposers.add(registerDialogShadowRoot(shadowRoot))
             const inner = document.createElement('div')

@@ -36,6 +36,57 @@ test('real core and extension sidebar pages can be pinned, unpinned, and reopene
     for (const label of core) await expect(nav.getByRole('button', { name: label, exact: true })).toHaveCount(0)
     const initialCount = await nav.getByRole('button', { name: /^Unpin / }).count()
     expect(initialCount).toBeLessThanOrEqual(4)
+    if (isMobile) {
+        // A real touch tap, rather than a synthetic mouse click, toggles More.
+        await more.tap()
+        await expect(popup).toBeVisible()
+        await more.tap()
+        await expect(popup).not.toBeVisible()
+    } else {
+        await more.hover()
+        await expect(popup).toBeVisible()
+        const anchor = (await more.boundingBox())!
+        const menu = (await popup.boundingBox())!
+        const mouseY = anchor.y + anchor.height / 2
+        // The 8px gap must not dismiss the right-side submenu.
+        await page.mouse.move(anchor.x + anchor.width + 4, mouseY)
+        await expect(popup).toBeVisible()
+        await page.mouse.move(menu.x + 10, mouseY)
+        // Stay over the panel longer than the 220ms leave delay.
+        await page.waitForTimeout(300)
+        await expect(popup).toBeVisible()
+        await page.mouse.move(1000, 80)
+        await expect(popup).not.toBeVisible()
+
+        await more.focus()
+        await more.press('Enter')
+        await expect(popup).toBeVisible()
+        await expect(popup.getByRole('button', { name: 'Agents', exact: true })).toBeFocused()
+        await page.keyboard.press('Escape')
+        await expect(popup).not.toBeVisible()
+        await expect(more).toBeFocused()
+
+        // A mouse click must not turn off a menu just opened by hover.
+        await more.hover()
+        await expect(popup).toBeVisible()
+        await more.click()
+        await expect(popup).toBeVisible()
+        await page.keyboard.press('Escape')
+        await expect(popup).not.toBeVisible()
+        await page.waitForTimeout(300)
+        await expect(popup).not.toBeVisible()
+
+        // A narrow desktop window still has a real mouse, even in drawer layout.
+        const desktopViewport = page.viewportSize()!
+        await page.setViewportSize({ width: 800, height: 720 })
+        await page.locator('[aria-label="Open sidebar"]:visible').click()
+        await more.hover()
+        await expect(popup).toBeVisible()
+        await page.keyboard.press('Escape')
+        await expect(popup).not.toBeVisible()
+        await page.mouse.move(700, 50)
+        await page.setViewportSize(desktopViewport)
+    }
     await more.click()
     await expect(popup).toBeVisible()
     if (!isMobile) {
@@ -167,4 +218,59 @@ test('Familiar stays selected after navigating into its real hidden conversation
     await openSidebar()
     await nav.getByRole('button', { name: 'More', exact: true }).click()
     await expect(popup.getByRole('button', { name: 'Familiar', exact: true })).not.toHaveAttribute('aria-current', 'page')
+})
+
+test('More hover closes even when the mouse moves directly into a Space iframe or outside the window', async ({ page, stack, isMobile }) => {
+    test.skip(isMobile, 'Mouse hover is a desktop-only interaction')
+    const appId = 'sidebar-hover-iframe'
+    const appName = 'Hover iframe test'
+    const created = await stack.request('/api/extensions/spaces/apps', 'POST', {
+        id: appId, name: appName,
+        html: '<!doctype html><html><body><h1>Hover iframe</h1><div style="height:500px">Sandboxed Space</div></body></html>',
+    })
+    expect(created.status).toBe(201)
+    await stack.open(page, '/ext/spaces/app?id=' + appId)
+    const nav = page.getByRole('navigation', { name: 'Navigation', exact: true })
+    const more = nav.getByRole('button', { name: 'More', exact: true })
+    const popup = page.getByRole('region', { name: 'More', exact: true })
+    const iframe = page.locator('iframe[title="Hover iframe test"]')
+    await expect(page.frameLocator('iframe[title="Hover iframe test"]').getByRole('heading', { name: 'Hover iframe' })).toBeVisible()
+
+    async function moveFromTriggerIntoPanel() {
+        await more.hover()
+        await expect(popup).toBeVisible()
+        await expect(iframe).toHaveCSS('pointer-events', 'none')
+        const anchor = (await more.boundingBox())!
+        const panel = (await popup.boundingBox())!
+        const y = anchor.y + anchor.height / 2
+        await page.mouse.move(anchor.x + anchor.width + 4, y)
+        await page.mouse.move(panel.x + 10, y)
+        await page.waitForTimeout(300)
+        await expect(popup).toBeVisible()
+    }
+
+    await moveFromTriggerIntoPanel()
+    const frameBox = (await iframe.boundingBox())!
+    // A direct physical pointer jump into the sandboxed child browsing context
+    // must close the parent menu even if the parent never sees pointermove.
+    await page.mouse.move(frameBox.x + frameBox.width - 20, frameBox.y + frameBox.height / 2)
+    await expect(popup).not.toBeVisible()
+    await expect(more).toHaveAttribute('aria-expanded', 'false')
+    await expect(iframe).toHaveCSS('pointer-events', 'auto')
+
+    await moveFromTriggerIntoPanel()
+    await page.mouse.move(-5, -5)
+    await expect(popup).not.toBeVisible()
+
+    // Moving the panel itself by pinning an entry must not count as a user
+    // moving the mouse away; keep the submenu open until the next real move.
+    await moveFromTriggerIntoPanel()
+    await popup.getByRole('button', { name: 'Pin Agents', exact: true }).click()
+    await expect(nav.getByRole('button', { name: 'Agents', exact: true })).toBeVisible()
+    await page.waitForTimeout(300)
+    await expect(popup).toBeVisible()
+    // No extra hover over the repositioned panel: the pointer jumps straight
+    // from its old location into the iframe area. Parent hit-testing still works.
+    await page.mouse.move(frameBox.x + frameBox.width - 20, frameBox.y + frameBox.height / 2)
+    await expect(popup).not.toBeVisible()
 })
