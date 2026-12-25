@@ -12,6 +12,8 @@ import type { BrowserContext, Page } from '@playwright/test'
 const agentId = 'e2e-agent'
 const providerId = 'e2e-provider'
 const modelId = 'e2e-model'
+const workerModelId = 'e2e-worker-model'
+const supportedModels = new Set([modelId, workerModelId])
 const extensions = ['project-runtime','familiar','deliverables','subagents','hooks','scheduler','web-search','web-fetch','audio-gen','spaces']
 const delay = (ms:number) => new Promise<void>(r=>setTimeout(r,ms))
 const token = () => randomBytes(32).toString('base64url')
@@ -27,17 +29,27 @@ function listen(server:ReturnType<typeof createServer>):Promise<number> {
 function closeServer(server:ReturnType<typeof createServer>):Promise<void> {
     return new Promise(resolve=>{server.close(()=>resolve());server.closeAllConnections()})
 }
+export interface E2EModelCall {
+    model:string
+    prompt:string
+    stream:boolean
+}
 async function modelProvider(){
     let requests=0
     const contexts:string[]=[]
+    const calls:E2EModelCall[]=[]
     const server=createServer(async(req:IncomingMessage,res:ServerResponse)=>{
         try {
-            if(req.method==='GET'&&req.url==='/v1/models')return json(res,{object:'list',data:[{id:modelId,object:'model',created:0,owned_by:'e2e'}]})
+            if(req.method==='GET'&&req.url==='/v1/models')return json(res,{object:'list',data:[
+                {id:modelId,object:'model',created:0,owned_by:'e2e'},
+                {id:workerModelId,object:'model',created:0,owned_by:'e2e'},
+            ]})
             if(req.method!=='POST'||req.url!=='/v1/chat/completions')return json(res,{error:'Unexpected E2E model endpoint'},404)
             let data=''
             for await (const chunk of req) {data+=chunk; if(data.length>2*1024*1024)return json(res,{error:'E2E model request too large'},413)}
             const body=JSON.parse(data)
-            if(body.model!==modelId)return json(res,{error:'Unexpected E2E model'},400)
+            const requestedModel=typeof body.model==='string'?body.model:''
+            if(!supportedModels.has(requestedModel))return json(res,{error:'Unexpected E2E model'},400)
             requests++
             const messages:Array<{role?:string;content?:unknown;tool_calls?:unknown[]}>=Array.isArray(body.messages)?body.messages:[]
             // Real provider payload for assertions; only synthetic isolated fixture data.
@@ -47,17 +59,32 @@ async function modelProvider(){
             const lastIndex=messages.findLastIndex(m=>m.role==='user')
             const last=messages[lastIndex]?.content
             const prompt=typeof last==='string'?last:Array.isArray(last)?last.filter(p=>p.type==='text').map(p=>p.text).join('\n'):''
+            calls.push({model:requestedModel,prompt,stream:Boolean(body.stream)})
             let content='E2E reply: '+prompt+'\n\n[Workspace guide](docs/guide.md)'
             const id='chatcmpl-e2e-'+requests, created=Math.floor(Date.now()/1000)
-            const spawnBackground=prompt.trim()==='E2E SPAWN BACKGROUND'&&
-                Array.isArray(body.tools)&&body.tools.some((t:{function?:{name?:string}})=>t.function?.name==='subagent')&&
+            const trimmedPrompt=prompt.trim()
+            const canCallSubagent=Array.isArray(body.tools)&&body.tools.some((t:{function?:{name?:string}})=>t.function?.name==='subagent')&&
                 !messages.slice(lastIndex+1).some(m=>m.role==='tool'||m.tool_calls?.length)
-            let action: {name:string; args:Record<string,unknown>} | undefined = spawnBackground ? {name:'subagent',args:{
-                mode:'background',action:'spawn',agent:{name:'E2E Worker',systemPrompt:'Deterministic isolated worker; answer plainly.'},
-                name:'e2e-worker',message:'E2E isolated background task',
-            }} : undefined
+            let action: {name:string; args:Record<string,unknown>} | undefined = canCallSubagent ? (
+                trimmedPrompt==='E2E SPAWN BACKGROUND' ? {name:'subagent',args:{
+                    mode:'background',action:'spawn',agent:{name:'E2E Worker',systemPrompt:'Deterministic isolated worker; answer plainly.'},
+                    name:'e2e-worker',message:'E2E isolated background task',
+                }} : trimmedPrompt==='E2E MODEL POOL FG ALIAS' ? {name:'subagent',args:{
+                    mode:'foreground',action:'spawn',agent:{name:'E2E Pool Foreground',systemPrompt:'Deterministic isolated foreground worker; answer plainly.',model:'builder'},
+                    message:'E2E foreground alias task',
+                }} : trimmedPrompt==='E2E MODEL POOL FG INHERIT' ? {name:'subagent',args:{
+                    mode:'foreground',action:'spawn',agent:{name:'E2E Pool Inherit',systemPrompt:'Deterministic isolated inherit worker; answer plainly.'},
+                    message:'E2E foreground inherit task',
+                }} : trimmedPrompt==='E2E MODEL POOL BG ALIAS' ? {name:'subagent',args:{
+                    mode:'background',action:'spawn',agent:{name:'E2E Pool Background',systemPrompt:'Deterministic isolated background worker; answer plainly.',model:'builder'},
+                    name:'pool-worker',message:'E2E background alias task',
+                }} : trimmedPrompt==='E2E MODEL POOL INVALID' ? {name:'subagent',args:{
+                    mode:'foreground',action:'spawn',agent:{name:'E2E Pool Invalid',systemPrompt:'Deterministic isolated invalid worker; answer plainly.',model:'nonexistent-model'},
+                    message:'E2E invalid model task',
+                }} : undefined
+            ) : undefined
             // Exercise actual model request tool schemas and native discovery, not merely the catalog metadata.
-            if(prompt.trim()==='E2E DISCOVER SPACE APP') {
+            if(trimmedPrompt==='E2E DISCOVER SPACE APP') {
                 const names=new Set<string>((Array.isArray(body.tools)?body.tools:[]).flatMap((t:{function?:{name?:string}})=>t.function?.name?[t.function.name]:[]))
                 const results=messages.slice(lastIndex+1).filter(m=>m.role==='tool')
                 const validCore=['tool_search','web_search','web_fetch','subagent'].every(name=>names.has(name))
@@ -77,9 +104,9 @@ async function modelProvider(){
                 } else fail()
             }
             const toolCall=action ? {id:'call-e2e-'+requests,type:'function',function:{name:action.name,arguments:JSON.stringify(action.args)}} : undefined
-            if(!body.stream) return json(res,{id,object:'chat.completion',created,model:modelId,choices:[{index:0,message:toolCall?{role:'assistant',content:null,tool_calls:[toolCall]}:{role:'assistant',content},finish_reason:toolCall?'tool_calls':'stop'}],usage:{prompt_tokens:5,completion_tokens:10,total_tokens:15}})
+            if(!body.stream) return json(res,{id,object:'chat.completion',created,model:requestedModel,choices:[{index:0,message:toolCall?{role:'assistant',content:null,tool_calls:[toolCall]}:{role:'assistant',content},finish_reason:toolCall?'tool_calls':'stop'}],usage:{prompt_tokens:5,completion_tokens:10,total_tokens:15}})
             res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache',Connection:'keep-alive'})
-            const emit=(delta:unknown,finish_reason:string|null=null)=>res.write('data: '+JSON.stringify({id,object:'chat.completion.chunk',created,model:modelId,choices:[{index:0,delta,finish_reason}]})+'\n\n')
+            const emit=(delta:unknown,finish_reason:string|null=null)=>res.write('data: '+JSON.stringify({id,object:'chat.completion.chunk',created,model:requestedModel,choices:[{index:0,delta,finish_reason}]})+'\n\n')
             emit({role:'assistant',content:''})
             if(toolCall){
                 emit({tool_calls:[{index:0,...toolCall}]});emit({},'tool_calls');res.end('data: [DONE]\n\n');return
@@ -90,7 +117,7 @@ async function modelProvider(){
         } catch { if(!res.headersSent)json(res,{error:'Invalid E2E model request'},400);else res.end() }
     })
     const port=await listen(server)
-    return {baseUrl:'http://127.0.0.1:'+port+'/v1',get count(){return requests},get contexts(){return contexts.slice()},close:()=>closeServer(server)}
+    return {baseUrl:'http://127.0.0.1:'+port+'/v1',get count(){return requests},get contexts(){return contexts.slice()},get calls(){return calls.slice()},close:()=>closeServer(server)}
 }
 
 function requiredDir(name:string,marker:string):string {
@@ -130,6 +157,7 @@ function within(root:string,path:string){const r=relative(root,path);return !!r&
 
 export interface E2EStack {
     baseUrl:string
+    modelBaseUrl:string
     ownerToken:string
     backupToken:string
     dataDir:string
@@ -137,6 +165,7 @@ export interface E2EStack {
     agentId:string
     modelRequests:number
     modelContexts:string[]
+    modelCalls:E2EModelCall[]
     request(path:string,method?:string,body?:unknown):Promise<Response>
     allowPreviewServer(server:ReturnType<typeof createServer>):void
     guardContext(context:BrowserContext):Promise<void>
@@ -273,9 +302,10 @@ export async function startStack():Promise<E2EStack>{
         baseUrl='http://127.0.0.1:'+port;launch(port);await ready()
         await expectOk('/api/models/providers',{id:providerId,name:'E2E Provider',baseUrl:provider.baseUrl,api:'openai-completions',authMode:'apiKey',apiKey:'synthetic-e2e-model-key'})
         await expectOk('/api/models/providers/'+providerId+'/models',{id:modelId,name:'E2E Model',reasoning:false,input:['text'],contextWindow:32768,maxTokens:4096,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}})
+        await expectOk('/api/models/providers/'+providerId+'/models',{id:workerModelId,name:'E2E Worker Model',reasoning:false,input:['text'],contextWindow:32768,maxTokens:4096,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}})
         await expectOk('/api/agents',{id:agentId,name:'E2E Agent',workspaceDir,defaultProvider:providerId,defaultModel:modelId,defaultThinkingLevel:'off'})
         return {
-            baseUrl,ownerToken,backupToken,dataDir,workspaceDir,agentId,request,guardContext,allowPreviewServer,get modelRequests(){return provider!.count},get modelContexts(){return provider!.contexts},
+            baseUrl,modelBaseUrl:provider.baseUrl,ownerToken,backupToken,dataDir,workspaceDir,agentId,request,guardContext,allowPreviewServer,get modelRequests(){return provider!.count},get modelContexts(){return provider!.contexts},get modelCalls(){return provider!.calls},
             async open(page,path='/'){
                 if(!path.startsWith('/')||path.startsWith('//'))throw Error('E2E page path must be local')
                 await guardContext(page.context())
