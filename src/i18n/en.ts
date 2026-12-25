@@ -79,6 +79,12 @@ export default {
         deleteSuccess: 'Deleted successfully',
     },
     sidebar: {
+        navigationMore: 'More',
+        navigationLabel: 'Navigation',
+        navigationPin: 'Pin {label}',
+        navigationUnpin: 'Unpin {label}',
+        navigationPinned: 'Pinned',
+        navigationOther: 'More destinations',
         unreadReply: 'Unread reply',
         commandPalette: 'Command palette',
         switchToCommands: 'Switch to commands (Ctrl+K)',

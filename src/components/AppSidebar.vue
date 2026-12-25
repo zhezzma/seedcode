@@ -18,7 +18,8 @@ import {
 } from '@heroicons/vue/24/outline'
 import SidebarToggleIcon from './icons/SidebarToggleIcon.vue'
 import { FolderIcon } from '@heroicons/vue/24/solid'
-import { SIDEBAR_ITEMS, type NavItem } from '../config/navigation'
+import { SIDEBAR_ITEMS, type NavItem, type SidebarNavigationEntry } from '../config/navigation'
+import SidebarNavigation from './SidebarNavigation.vue'
 import { isDesktopTauri } from '../utils/environment'
 import SessionInfoModal from './chat/SessionInfoModal.vue'
 import SessionMessageSearch from './chat/SessionMessageSearch.vue'
@@ -1029,7 +1030,6 @@ const handleSessionMenuSelect = async (session: { key: string, label: string, de
     }
 }
 
-const navItems = SIDEBAR_ITEMS
 const sidebarPageViews = computed(() => getExtensionViewsBySlot('sidebar-page'))
 const sidebarSectionViews = computed(() => getExtensionViewsBySlot('sidebar-section'))
 const sidebarSectionViewProps = computed(() => {
@@ -1073,6 +1073,26 @@ const handleExtPageClick = (entry: ExtensionUiManifestEntry) => {
     router.push({ name: 'extension-view', params: { extId: entry.extensionId, viewId: entry.id } })
     closeSidebarDrawer()
 }
+
+const navigationEntries = computed<SidebarNavigationEntry[]>(() => [
+    ...SIDEBAR_ITEMS.map(item => ({
+        id: 'nav:' + item.route,
+        label: t(item.label),
+        icon: item.icon,
+        extension: false,
+        active: isItemActive(item),
+        open: () => handleNavClick(item),
+    })),
+    ...sidebarPageViews.value.map(entry => ({
+        id: 'ext:' + encodeURIComponent(entry.extensionId) + ':' + encodeURIComponent(entry.id),
+        label: resolveLocalizedLabel(entry.label, locale.value, entry.id),
+        icon: FolderIcon,
+        iconSvg: entry.iconSvg,
+        extension: true,
+        active: isExtPageActive(entry),
+        open: () => { if (isExtensionViewActive(entry)) handleExtPageClick(entry) },
+    })),
+])
 
 // Command palette only exposes existing, explicit client UI actions.
 type PaletteAction = PaletteItem & { navigate?: boolean; run: () => unknown }
@@ -1246,65 +1266,24 @@ async function selectPaletteCommand(id: string) {
         </div>
 
 
-        <!-- Nav -->
-        <div class="shrink-0 px-3 flex flex-col gap-1.5">
-            <button v-for="item in navItems" :key="item.label" @click="handleNavClick(item)"
-                class="group flex items-center gap-3  px-1 w-full rounded-2xl text-left transition-all duration-200 hover:bg-base-300/90 hover:border-base-300 hover:shadow-sm border border-transparent  active:scale-[0.98] cursor-pointer"
-                :class="[
-                    { 'bg-base-300 shadow-sm': isItemActive(item) },
-                    isCollapsed && 'lg:justify-center',
-                ]" :title="$t(item.label)">
-                <div class="p-1 rounded-xl transition-colors duration-200  group-hover:text-primary text-base-content/60"
-                    :class="{ ' text-primary': isItemActive(item) }">
-                    <component :is="item.icon" class="h-5 w-5" />
+        <!-- Navigation + extension sections share a height budget to preserve the conversation list. -->
+        <div class="shrink-0 flex flex-col max-h-[55vh] min-h-0">
+            <SidebarNavigation :entries="navigationEntries" :collapsed="isCollapsed" />
+
+            <!-- 动态扩展侧栏分组（sidebar-section 插槽：主导航与会话区之间，高度受限防挤占会话区） -->
+            <template v-if="sidebarSectionViews.length > 0">
+                <div class="min-h-0 px-3 pt-3 pb-2 max-h-[36vh] overflow-y-auto flex flex-col gap-2"
+                    :class="isCollapsed && 'lg:px-0 lg:items-center'">
+                    <ExtensionViewHost
+                        v-for="sec in sidebarSectionViews"
+                        :key="`${sec.extensionId}:${sec.id}:${sec.hash ?? ''}`"
+                        :entry="sec"
+                        :view-props="sidebarSectionViewProps"
+                        :class="isCollapsed ? 'lg:w-auto w-full' : 'w-full'"
+                    />
                 </div>
-                <span class="font-medium text-sm text-base-content/70 group-hover:text-base-content transition-colors"
-                    :class="[
-                        { 'text-base-content font-semibold': isItemActive(item) },
-                        isCollapsed && 'lg:hidden',
-                    ]">
-                    {{ $t(item.label) }}
-                </span>
-            </button>
-            <!-- 动态扩展独立页面导航项（sidebar-page 插槽） -->
-            <button v-for="extPage in sidebarPageViews" :key="`${extPage.extensionId}:${extPage.id}`"
-                @click="handleExtPageClick(extPage)"
-                class="group flex items-center gap-3 px-1 w-full rounded-2xl text-left transition-all duration-200 hover:bg-base-300/90 hover:border-base-300 hover:shadow-sm border border-transparent active:scale-[0.98] cursor-pointer"
-                :class="[
-                    { 'bg-base-300 shadow-sm': isExtPageActive(extPage) },
-                    isCollapsed && 'lg:justify-center',
-                ]"
-                :title="resolveLocalizedLabel(extPage.label, configStore.language || 'zh-CN', extPage.id)">
-                <div class="p-1 rounded-xl flex items-center justify-center transition-colors duration-200 group-hover:text-primary text-base-content/60"
-                    :class="{ 'text-primary': isExtPageActive(extPage) }">
-                    <span v-if="extPage.iconSvg" class="h-5 w-5 flex items-center justify-center [&>svg]:w-5 [&>svg]:h-5" v-html="extPage.iconSvg"></span>
-                    <FolderIcon v-else class="h-5 w-5" />
-                </div>
-                <span class="font-medium text-sm text-base-content/70 group-hover:text-base-content transition-colors"
-                    :class="[
-                        { 'text-base-content font-semibold': isExtPageActive(extPage) },
-                        isCollapsed && 'lg:hidden',
-                    ]">
-                    {{ resolveLocalizedLabel(extPage.label, configStore.language || 'zh-CN', extPage.id) }}
-                </span>
-            </button>
+            </template>
         </div>
-
-
-
-        <!-- 动态扩展侧栏分组（sidebar-section 插槽：主导航与会话区之间，高度受限防挤占会话区） -->
-        <template v-if="sidebarSectionViews.length > 0">
-            <div class="shrink-0 px-3 pt-3 pb-2 max-h-[36vh] overflow-y-auto flex flex-col gap-2"
-                :class="isCollapsed && 'lg:px-0 lg:max-h-none lg:overflow-visible lg:items-center'">
-                <ExtensionViewHost
-                    v-for="sec in sidebarSectionViews"
-                    :key="`${sec.extensionId}:${sec.id}:${sec.hash ?? ''}`"
-                    :entry="sec"
-                    :view-props="sidebarSectionViewProps"
-                    :class="isCollapsed ? 'lg:w-auto w-full' : 'w-full'"
-                />
-            </div>
-        </template>
 
         <!-- 保留未启用扩展侧栏分组时的原导航分隔线 -->
         <div v-if="sidebarSectionViews.length === 0" class="shrink-0 px-4 py-2">

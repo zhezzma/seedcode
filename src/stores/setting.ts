@@ -1,5 +1,6 @@
 import type { WorkspaceRepoRef } from "../utils/workspace-repo.ts"
 import { defineStore } from 'pinia'
+import { normalizeSidebarPins } from '../utils/sidebar-navigation.ts'
 import { i18n } from '../i18n/index.ts'
 import { gatewayHostLabel } from '../utils/gateway-url.ts'
 import { createRuntimeId } from '../utils/runtime-id.ts'
@@ -125,6 +126,8 @@ export interface UiSettings {
     theme: 'light' | 'dark'
     isSidebarCollapsed: boolean
     isSidebarGrouped: boolean
+    /** null = default extension entries; [] = user intentionally unpinned all. */
+    sidebarNavigationPins: string[] | null
     /** 桌面端会话页左侧的 session tree rail（minimap 快速定位条）显隐 */
     isSessionTreeRailVisible: boolean
     asrEngine: ASREngineType
@@ -410,6 +413,7 @@ const getDefaultSettings = (): UiSettings => ({
     theme: typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
     isSidebarCollapsed: false,
     isSidebarGrouped: false,
+    sidebarNavigationPins: null,
     isSessionTreeRailVisible: true,
     asrEngine: 'cloudflare',
     ttsEngine: 'edge',
@@ -506,6 +510,7 @@ const loadConfig = (): UiSettings => {
             const normalized = migrateLegacyVoiceSettings(parsed, merged)
             // 发送快捷键：老配置无此字段 / 手改坏值回落默认，随下方「规范化后回写」落盘
             normalized.sendShortcut = normalizeSendShortcut(normalized.sendShortcut)
+            normalized.sidebarNavigationPins = normalizeSidebarPins(normalized.sidebarNavigationPins)
             const serializedSaved = JSON.stringify(parsed)
             const serializedNormalized = JSON.stringify(normalized)
 

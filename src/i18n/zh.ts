@@ -79,6 +79,12 @@ export default {
         noResults: '没有匹配结果',
     },
     sidebar: {
+        navigationMore: '更多',
+        navigationLabel: '导航',
+        navigationPin: '固定{label}',
+        navigationUnpin: '取消固定{label}',
+        navigationPinned: '已固定',
+        navigationOther: '其他入口',
         unreadReply: '未读回复',
         commandPalette: '命令面板',
         switchToCommands: '切换到命令（Ctrl+K）',

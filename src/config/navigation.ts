@@ -1,3 +1,4 @@
+import type { Component } from 'vue'
 import {
     Squares2X2Icon,
     CubeIcon,
@@ -8,7 +9,7 @@ import {
 
 export interface NavItem {
     label: string
-    icon: any
+    icon: Component
     route: string
     query?: Record<string, string>
 }
@@ -40,3 +41,14 @@ export const SIDEBAR_ITEMS: NavItem[] = [
         route: 'mcp',
     },
 ]
+
+/** UI projection of a currently available navigation destination. */
+export interface SidebarNavigationEntry {
+    id: string
+    label: string
+    icon: Component
+    iconSvg?: string
+    extension: boolean
+    active: boolean
+    open: () => void
+}
