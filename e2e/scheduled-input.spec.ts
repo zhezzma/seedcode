@@ -165,3 +165,38 @@ test('Familiar one-time wake is an attributed native schedule, settles once and 
     expect(await committedScheduledInput(stack, sessionId, 'familiar', plan!.id, title, marker)).toEqual(receipt)
     expect(await readPlan()).toMatchObject({ status: 'completed', lastRun: { status: 'triggered', at: runAt } })
 })
+
+test('scheduler reset runs expose branch navigation in real chat', async ({ page, stack, isMobile }) => {
+    const route = '/api/extensions/scheduler'
+    await stack.open(page)
+    await openSidebar(page, isMobile)
+    await page.getByRole('button', { name: 'New Chat', exact: true }).click()
+    const sessionId = await sendHumanMessage(page, isMobile, 'E2E branch baseline')
+    await expect.poll(async () => !(await readMessages(stack, sessionId)).isStreaming).toBe(true)
+
+    for (const n of [1, 2]) {
+        const title = `E2E scheduled branch ${n}`
+        const marker = `E2E scheduled reset payload ${n}`
+        const job = await api<{ id: string }>(stack, route, 'POST', {
+            name: title, description: 'Isolated branch regression', enabled: false,
+            scheduleKind: 'at', scheduleAt: new Date(Date.now() + 86_400_000).toISOString(),
+            everyAmount: '', everyUnit: 'minutes', cronExpr: '', cronTz: 'UTC',
+            payloadText: marker, deliveryTargets: [{ type: 'none' }],
+            executionTarget: { type: 'existingSession', sessionId }, newBranchEachRun: true,
+        })
+        await api(stack, route + '/' + job.id + '/run', 'POST')
+        await committedScheduledInput(stack, sessionId, 'scheduler', job.id, title, marker)
+    }
+
+    await page.goto(stack.baseUrl + sessionPath(sessionId))
+    await expectAttributedBubble(page, 'E2E scheduled branch 2', 'E2E scheduled reset payload 2')
+    const branch = page.getByText('3/3', { exact: true })
+    await expect(branch).toBeVisible()
+    await branch.locator('..').getByRole('button').first().click()
+    await expectAttributedBubble(page, 'E2E scheduled branch 1', 'E2E scheduled reset payload 1')
+    const previous = page.getByText('2/3', { exact: true })
+    await expect(previous).toBeVisible()
+    await previous.locator('..').getByRole('button').last().click()
+    await expectAttributedBubble(page, 'E2E scheduled branch 2', 'E2E scheduled reset payload 2')
+    await expect(page.getByText('3/3', { exact: true })).toBeVisible()
+})
