@@ -40,3 +40,22 @@
 - 真实客户端端到端：`npm run test:e2e`；仅桌面 `npm run test:e2e -- --project=desktop`，仅移动布局 `npm run test:e2e -- --project=mobile`。具体覆盖、依赖、报告位置见 [e2e/README.md](e2e/README.md)。测试自动构建当前前端和需要的官方扩展、启动隔离服务、使用本地确定性测试模型，不调用真实供应商。
 - 真实 Windows 构建：`powershell -ExecutionPolicy Bypass -File scripts/package-desktop.ps1 -SkipDeploy`（先构建，部署/重启按用户授权且确认服务空闲）。
 - 真实 Android 构建：`powershell -ExecutionPolicy Bypass -File scripts/build_android.ps1`。
+
+## 本机 PC 开发热更新（Windows）
+
+- 本机三仓库为 `D:\Workspace\seedcode`、`D:\Workspace\seedagent`、`D:\Workspace\seedagent-hub`，运行的是 `D:\Applications\seedcode\seedcode.exe` 带内置 SeedAgent 的版本；开发服务默认只绑定 `127.0.0.1`。正式本机内置服务默认端口 18789（占用时依次 18789–18798，以当前连接设置/实际端口为准），不是远程 Linux。自动化测试继续用隔离数据目录和端口，开发覆盖/重启真实本机实例仅在用户授权且无进行中的会话、构建或后台任务时执行。
+- **仅修改前端 Vue/TS/CSS**：在本仓库运行 `npm run build`（先类型检查再 Vite 构建），产物是 `dist/`，桌面 UI 和内置服务的隧道 Web 共用部署目录 `resources\seedagent\web`。先复制资源、最后更新入口，避免运行中的页面遇到缺失的新旧 chunk：
+
+  ```powershell
+  $src = 'D:\Workspace\seedcode\dist'
+  $dst = 'D:\Applications\seedcode\resources\seedagent\web'
+  if (!(Test-Path "$src\index.html") -or !(Test-Path "$dst\index.html")) { throw '前端源或部署路径错误' }
+  robocopy $src $dst /E /XF index.html
+  if ($LASTEXITCODE -ge 8) { throw '前端资源复制失败' }
+  Copy-Item -LiteralPath "$src\index.html" -Destination "$dst\index.html" -Force
+  ```
+
+  确认目标入口/关键构建文件哈希与本次产物一致，再刷新客户端页面（或重新加载 WebView）实测；通常不重启服务、不重新编译 EXE。直接使用 Vite 调试可运行 `npm run dev -- --host 127.0.0.1`，默认端口 18081，连接隔离测试后端。
+- **SeedAgent 服务端或同时修改前后端**：用户授权本机部署后，从本仓库外部 PowerShell 执行 `npm run host:update`；它会强制构建相邻 SeedAgent、装配服务与生产依赖、重新构建本前端，并仅镜像到 `D:\Applications\seedcode\resources\seedagent` 后自动重启桌面及内置服务，跳过 Tauri/Rust 编译。在 SeedCode 自身会话内不要直接运行会杀掉本会话的打包脚本，改用已安装的 WMI 独立包装器：`& 'D:\Applications\seedcode\data\run-package-desktop.ps1' -PackageArgs @('-HostUpdateServer')`。断线符合预期；检查 `data\logs\package-desktop.log` 的 `=== DONE exit=0 ===` 和 `http://127.0.0.1:<实际端口>/api/health`（status=ok），再验证实际功能。仅重启、不构建时使用 `& 'D:\Applications\seedcode\data\restart-desktop.ps1'`，对应 `data\logs\restart-desktop.log`。
+- **原生 Windows / Android**：Rust、Tauri 配置或桌面原生能力变化才需要完整 Windows 构建；先 `powershell -ExecutionPolicy Bypass -File scripts/package-desktop.ps1 -SkipDeploy`，用户授权覆盖时再用上述 WMI 包装器（不传热更新参数即完整打包部署）。普通前端、宿主及 Hub 扩展改动不需要为 PC 调试重新打 APK；但若希望安装在 Android 的原生 App 自身嵌入前端/原生功能更新，则仍需 `powershell -ExecutionPolicy Bypass -File scripts/build_android.ps1`（Debug 可加 `-Debug`）。只改服务端或由服务端提供的扩展 UI 不需要重新打安卓。
+- Hub 扩展独立构建/本机更新按相邻 Hub 的 AGENTS.md；宿主热更新不会自动替换 `data\extensions` 下已安装扩展。不把 `data`、`.env`、扩展数据/凭据作为构建覆盖目标，也不手动执行启动钩子 `sync-from-remote.ps1`、远程备份或同步来代替本地热更新；只覆盖本次构建产物。
