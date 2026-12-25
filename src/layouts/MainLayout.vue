@@ -41,7 +41,7 @@ onUnmounted(() => {
         </div>
 
         <!-- Mobile Sidebar Drawer：全局唯一抽屉节点，所有移动端视图共享。
-             ChatHeader（主页）用 label for="sidebar-drawer" 开，
+             ViewHeader（主页面）统一打开抽屉，
              AppSidebar 的 closeSidebarDrawer 用 getElementById 关 —— label/元素均按 id
              文档级寻址，不要求同组件树。 -->
         <div v-else class="drawer lg:hidden absolute inset-0 pointer-events-none z-100">

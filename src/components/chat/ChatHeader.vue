@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import {
-    Bars3Icon,
     ArrowPathIcon,
     // 保留给下方被注释的顶栏会话压缩按钮使用；优化代码严禁删除，功能一直存在
     ArrowsPointingInIcon,
@@ -175,15 +174,7 @@ defineExpose({
 </script>
 
 <template>
-    <ViewHeader :show-border="isSession" :wc-pad="!panelVisible" :centered="headerCenterViews.length > 0">
-        <!-- Back Button or Hamburger -->
-        <template #left>
-            <div class="flex-none lg:hidden">
-                <label for="sidebar-drawer" :aria-label="$t('common.openSidebar')" class="btn btn-ghost btn-xs btn-circle drawer-button">
-                    <Bars3Icon class="h-5 w-5" />
-                </label>
-            </div>
-        </template>
+    <ViewHeader :show-border="isSession" :wc-pad="!panelVisible" :centered="headerCenterViews.length > 0" is-main-page>
 
         <!-- Title（顶栏 agent 下拉已移除；新会话页不显示，会话页显示会话名 + agent 徽章） -->
         <template #title>

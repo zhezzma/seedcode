@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { useRouter } from 'vue-router'
-import { ArrowLeftIcon } from '@heroicons/vue/24/outline'
+import { ArrowLeftIcon, Bars3Icon } from '@heroicons/vue/24/outline'
 import { isDesktopTauri } from '../utils/environment'
 
 const props = withDefaults(defineProps<{
     title?: string
+    /** Top-level destinations share the mobile navigation drawer; details use back. */
     isMainPage?: boolean
     showBorder?: boolean
     centered?: boolean
@@ -18,6 +19,11 @@ const props = withDefaults(defineProps<{
 })
 
 const router = useRouter()
+
+function openSidebar() {
+    const drawer = document.getElementById('sidebar-drawer')
+    if (drawer instanceof HTMLInputElement && !drawer.checked) drawer.click()
+}
 
 const goBack = () => {
     // 深链直达/重启落地时无上一条历史，back() 会空转甚至退出 webview；
@@ -40,10 +46,13 @@ const goBack = () => {
         <!-- min-w-0：允许左区被压缩，标题 truncate 生效，不把 actions 挤出视口 -->
         <div class="flex-1 min-w-0 flex items-center gap-2">
             <template v-if="!$slots.left">
-                <!-- 返回箭头：主页面仅移动端显示（桌面侧栏常驻无需返回）；
-                     移动端开侧栏抽屉的汉堡只归 ChatHeader（主页）所有 -->
-                <button @click="goBack" class="btn btn-ghost btn-sm btn-circle"
-                    :class="{ 'lg:hidden': isMainPage }" :aria-label="$t('common.back')">
+                <button v-if="isMainPage" type="button" @click="openSidebar"
+                    class="btn btn-ghost btn-xs btn-circle drawer-button flex-none lg:hidden"
+                    :aria-label="$t('common.openSidebar')">
+                    <Bars3Icon class="h-5 w-5" />
+                </button>
+                <button v-else type="button" @click="goBack" class="btn btn-ghost btn-sm btn-circle"
+                    :aria-label="$t('common.back')">
                     <ArrowLeftIcon class="w-5 h-5" />
                 </button>
             </template>

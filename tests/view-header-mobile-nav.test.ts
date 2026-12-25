@@ -27,24 +27,14 @@ test('ViewHeader goBack falls back to home when there is no in-app history', () 
     )
 })
 
-test('mobile main pages keep the back arrow (drawer hamburger is home-only)', () => {
-    // isMainPage 顶栏保留返回箭头：移动端可见（返回主页/上一页），桌面端 lg:hidden；
-    // 开侧栏抽屉的汉堡只归主页 ChatHeader 所有，ViewHeader 不得再渲染抽屉入口
-    assert.match(
-        viewHeaderSource,
-        /:class="\{\s*'lg:hidden':\s*isMainPage\s*\}"/,
-        'main-page back arrow must stay mobile-only (lg:hidden binds isMainPage)',
-    )
-    assert.match(
-        viewHeaderSource,
-        /ArrowLeftIcon/,
-        'both main and sub pages render the back arrow',
-    )
-    assert.doesNotMatch(
-        viewHeaderSource,
-        /sidebar-drawer/,
-        'ViewHeader must not open the drawer; ChatHeader (home) owns the hamburger',
-    )
+test('mobile top-level pages share the drawer entry and detail pages retain Back', () => {
+    assert.match(viewHeaderSource, /v-if="isMainPage"[\s\S]*?@click="openSidebar"[\s\S]*?lg:hidden[\s\S]*?common\.openSidebar/)
+    assert.match(viewHeaderSource, /v-else type="button" @click="goBack"[\s\S]*?common\.back/)
+    assert.match(viewHeaderSource, /getElementById\('sidebar-drawer'\)/)
+    assert.match(viewHeaderSource, /drawer instanceof HTMLInputElement && !drawer.checked/)
+    const chatHeader = read('src/components/chat/ChatHeader.vue')
+    assert.match(chatHeader, /<ViewHeader(?:[^"'>]|"[^"]*"|'[^']*')*\bis-main-page(?:\s|>)/)
+    assert.doesNotMatch(chatHeader, /sidebar-drawer/)
 })
 
 test('sidebar drawer node and router-view live exactly once, in MainLayout', () => {

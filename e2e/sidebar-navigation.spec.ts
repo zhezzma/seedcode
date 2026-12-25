@@ -141,14 +141,12 @@ test('real core and extension sidebar pages can be pinned, unpinned, and reopene
     await popup.getByRole('button', { name: 'Hooks', exact: true }).click()
     await expect(page).toHaveURL(/\/ext\/hooks\/hooks$/)
     await expect(popup).not.toBeVisible()
-    if (isMobile) await page.getByRole('button', { name: 'Back', exact: true }).click()
     await openSidebar()
     await more.click()
     if (!isMobile) await expect(popup.getByRole('button', { name: 'Hooks', exact: true })).toHaveAttribute('aria-current', 'page')
     await popup.getByRole('button', { name: 'Agents', exact: true }).click()
     await expect(page).toHaveURL(/\/agents(?:\?|$)/)
     await expect(popup).not.toBeVisible()
-    if (isMobile) await page.getByRole('button', { name: 'Back', exact: true }).click()
     await openSidebar()
     if (!isMobile) {
         await page.getByRole('button', { name: 'Collapse sidebar' }).click()
@@ -167,7 +165,7 @@ test('real core and extension sidebar pages can be pinned, unpinned, and reopene
     // Empty preference survives a reload instead of silently restoring defaults.
     const remaining = initialCount + core.length - (isMobile ? 2 : 3)
     const unpinButtons = nav.getByRole('button', { name: /^Unpin / })
-    // Mobile route back and drawer opening are animated; wait for the actual rows.
+    // Drawer opening is animated; wait for the actual rows.
     await expect(unpinButtons).toHaveCount(remaining)
     for (let count = remaining; count > 0; count--) {
         await unpinButtons.first().click()
@@ -273,4 +271,64 @@ test('More hover closes even when the mouse moves directly into a Space iframe o
     // from its old location into the iframe area. Parent hit-testing still works.
     await page.mouse.move(frameBox.x + frameBox.width - 20, frameBox.y + frameBox.height / 2)
     await expect(popup).not.toBeVisible()
+})
+
+
+test('mobile top-level destinations share sidebar navigation and genuine details retain Back', async ({ page, stack, isMobile }) => {
+    test.skip(!isMobile, 'Desktop already has a persistent sidebar')
+    const created = await stack.request('/api/extensions/spaces/apps', 'POST', {
+        id: 'nav-peer', name: 'Peer Space', html: '<!doctype html><p>Peer application</p>',
+    })
+    expect(created.status).toBe(201)
+    await stack.open(page)
+    const hamburger = page.locator('[aria-label="Open sidebar"]:visible')
+    const back = page.getByRole('button', { name: 'Back', exact: true })
+    const nav = page.getByRole('navigation', { name: 'Navigation', exact: true })
+    const popup = page.getByRole('region', { name: 'More', exact: true })
+    async function openDestination(label: string, url: RegExp) {
+        await expect(hamburger).toHaveCount(1)
+        await expect(back).toHaveCount(0)
+        await hamburger.click()
+        // The extension manifest and the drawer transition may still be settling.
+        await expect(nav.getByRole('button', { name: 'Familiar', exact: true })).toBeVisible()
+        const pinned = nav.getByRole('button', { name: label, exact: true })
+        if (label === 'Hooks' || label === 'Schedules') await pinned.click()
+        else {
+            await nav.getByRole('button', { name: 'More', exact: true }).click()
+            await popup.getByRole('button', { name: label, exact: true }).click()
+        }
+        await expect(page).toHaveURL(url)
+        await expect(page.locator('#sidebar-drawer')).not.toBeChecked()
+    }
+    for (const [label, url] of [
+        ['Hooks', /\/ext\/hooks\/hooks$/],
+        ['Schedules', /\/ext\/scheduler\/cron$/],
+        ['Agents', /\/agents$/],
+        ['Models', /\/models$/],
+        ['Extensions', /\/extensions$/],
+        ['Prompt Templates', /\/prompts$/],
+        ['MCP Servers', /\/mcp$/],
+    ] as const) await openDestination(label, url)
+    await expect(hamburger).toHaveCount(1)
+    await hamburger.click()
+    await page.getByRole('button', { name: 'All Spaces', exact: true }).click()
+    await expect(page).toHaveURL(/\/ext\/spaces\/home$/)
+    await expect(hamburger).toHaveCount(1)
+    await expect(back).toHaveCount(0)
+    await hamburger.click()
+    await page.locator('[data-seed-ext-host="spaces:sidebar"]').getByText('Peer Space', { exact: true }).click()
+    await expect(page).toHaveURL(/\/ext\/spaces\/app\?id=nav-peer$/)
+    await expect(page.frameLocator('iframe[title="Peer Space"]').getByText('Peer application')).toBeVisible()
+    await openDestination('Agents', /\/agents$/)
+    await page.locator('[data-seed-content-area="main"] li:visible').first().click()
+    await expect(page).toHaveURL(/\/agents\?agentId=/)
+    await expect(hamburger).toHaveCount(0)
+    await expect(back).toBeVisible()
+    await back.click()
+    await expect(page).toHaveURL(/\/agents$/)
+    await expect(hamburger).toBeVisible()
+    // Deep-linked top-level settings use the same shared ViewHeader.
+    await page.goto(stack.baseUrl + '/settings')
+    await expect(hamburger).toHaveCount(1)
+    await expect(back).toHaveCount(0)
 })
