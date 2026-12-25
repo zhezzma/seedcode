@@ -767,15 +767,40 @@ onUnmounted(() => {
     max-width: 26rem;
 }
 
+/* 音频下载按钮出播放器盒：图片式右上角浮层假设角落是空的，而 audio 只有
+   ~54px 高、原生控件横贯整条，右端正是系统「⋮ 更多」菜单——手机端按钮
+   常显，把 ⋮ 整个盖住。仅音频 wrapper 转 flex 行，按钮 position: static
+   作常规 flex 项落在右侧独立槽位；视频控件在底边、右上角是空画面区域，
+   维持浮层不动。 */
+.markdown-body :deep(.markdown-media-preview:has(audio)) {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+/* flex 子项默认 min-width:auto = 固有宽（~300px），窄气泡里顶住不让位给
+   按钮；归零后播放器收进剩余宽度（表格内由下方 16rem 规则接管）。 */
+.markdown-body :deep(.markdown-media-preview:has(audio) audio) {
+    flex: 1;
+    min-width: 0;
+}
+
+.markdown-body :deep(.markdown-media-preview:has(audio) [data-markdown-image-download]) {
+    position: static;
+    flex: none;
+}
+
 /* 表格内播放器塌缩修复：github-markdown.css 的表格是 display:block +
    width:max-content + overflow:auto（GitHub 滚动表格风格），td 列宽由表格
    的 max-content 布局决定——上面的 width:100% 参照又回到待定态，播放器
    塌缩成 ~28px 竖条（inline-block 塌缩的表格版；display:block 的修复依赖
    气泡内容宽这个确定参照，在 td 里不再到达）。min-width 给内在尺寸计算
    一个确定贡献，列宽得以撑起；超出表格可视宽时由表格自身的 overflow:auto
-   横向滚动兑底（GitHub 表格语义）。表格外不受影响。 */
-.markdown-body :deep(table .markdown-image-preview audio),
-.markdown-body :deep(table .markdown-image-preview video) {
+   横向滚动兑底（GitHub 表格语义）。表格外不受影响。
+   选择器叠加 .markdown-media-preview 抬高特异性到 (0,4,2)：上方音频 flex
+   规则带 :has(audio) 已是 (0,3,2)，若只靠源顺序接管，规则调序即静默失效。 */
+.markdown-body :deep(table .markdown-image-preview.markdown-media-preview audio),
+.markdown-body :deep(table .markdown-image-preview.markdown-media-preview video) {
     min-width: 16rem;
 }
 

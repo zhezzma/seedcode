@@ -46,9 +46,33 @@ test('表格内播放器塌缩修复：table 上下文 min-width（max-content �
   // 下载按钮）。display:block 的既有修复在 td 里失效（气泡内容宽参照不再到达）。
   // 修复：table 上下文给 audio/video 一个确定的 min-width 贡献，列宽得以撑起。
   // 实测：min-width:16rem 后表格内 audio 28px → 256px，表格外不受影响。
+  // 选择器叠加 .markdown-media-preview 抬特异性：须压过音频 flex 规则的
+  // min-width:0（带 :has(audio) 已到 (0,3,2)），不能只靠源顺序。
   assert.match(
     markdownRendererSource,
-    /:deep\(table \.markdown-image-preview (audio|video)\)[\s\S]*?:deep\(table \.markdown-image-preview (?:audio|video)\)[\s\S]*?min-width:\s*16rem/,
+    /:deep\(table \.markdown-image-preview\.markdown-media-preview (audio|video)\)[\s\S]*?:deep\(table \.markdown-image-preview\.markdown-media-preview (?:audio|video)\)[\s\S]*?min-width:\s*16rem/,
+  )
+})
+
+test('音频下载按钮不遮原生「⋮」菜单：wrapper 转 flex 行，按钮出播放器盒落在右侧槽位（回归锁）', () => {
+  // 回归锁：2026-12 手机实测下载圆钮把 <audio controls> 右端的系统「⋮ 更多」
+  // 菜单整个盖住——图片式右上角浮层假设角落是空的，而 audio 只有 ~54px 高、
+  // 原生控件横贯整条，右端正是 ⋮（手机端按钮常显，盖得严严实实）。
+  // 修复仅限音频（:has(audio)）：wrapper 转 flex 行 + 按钮 position: static
+  // 作常规 flex 项；视频控件在底边、右上角是空画面区域，维持浮层。
+  // 块内断言用 [^}]* 界定：属性必须在选择器的同一个规则块里，不会跨块误匹配
+  assert.match(
+    markdownRendererSource,
+    /:deep\(\.markdown-media-preview:has\(audio\)\)\s*\{[^}]*display:\s*flex\s*;/,
+  )
+  assert.match(
+    markdownRendererSource,
+    /:deep\(\.markdown-media-preview:has\(audio\) \[data-markdown-image-download\]\)\s*\{[^}]*position:\s*static\s*;/,
+  )
+  // flex 子项 min-width 归零：自动最小宽 = 固有 ~300px，窄气泡里按钮会被顶出
+  assert.match(
+    markdownRendererSource,
+    /:deep\(\.markdown-media-preview:has\(audio\) audio\)\s*\{[^}]*min-width:\s*0\s*;/,
   )
 })
 
