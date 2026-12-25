@@ -47,20 +47,41 @@ async function modelProvider(){
             const lastIndex=messages.findLastIndex(m=>m.role==='user')
             const last=messages[lastIndex]?.content
             const prompt=typeof last==='string'?last:Array.isArray(last)?last.filter(p=>p.type==='text').map(p=>p.text).join('\n'):''
-            const content='E2E reply: '+prompt+'\n\n[Workspace guide](docs/guide.md)'
+            let content='E2E reply: '+prompt+'\n\n[Workspace guide](docs/guide.md)'
             const id='chatcmpl-e2e-'+requests, created=Math.floor(Date.now()/1000)
             const spawnBackground=prompt.trim()==='E2E SPAWN BACKGROUND'&&
                 Array.isArray(body.tools)&&body.tools.some((t:{function?:{name?:string}})=>t.function?.name==='subagent')&&
                 !messages.slice(lastIndex+1).some(m=>m.role==='tool'||m.tool_calls?.length)
-            const toolCall={id:'call-e2e-'+requests,type:'function',function:{name:'subagent',arguments:JSON.stringify({
+            let action: {name:string; args:Record<string,unknown>} | undefined = spawnBackground ? {name:'subagent',args:{
                 mode:'background',action:'spawn',agent:{name:'E2E Worker',systemPrompt:'Deterministic isolated worker; answer plainly.'},
                 name:'e2e-worker',message:'E2E isolated background task',
-            })}}
-            if(!body.stream) return json(res,{id,object:'chat.completion',created,model:modelId,choices:[{index:0,message:spawnBackground?{role:'assistant',content:null,tool_calls:[toolCall]}:{role:'assistant',content},finish_reason:spawnBackground?'tool_calls':'stop'}],usage:{prompt_tokens:5,completion_tokens:10,total_tokens:15}})
+            }} : undefined
+            // Exercise actual model request tool schemas and native discovery, not merely the catalog metadata.
+            if(prompt.trim()==='E2E DISCOVER SPACE APP') {
+                const names=new Set<string>((Array.isArray(body.tools)?body.tools:[]).flatMap((t:{function?:{name?:string}})=>t.function?.name?[t.function.name]:[]))
+                const results=messages.slice(lastIndex+1).filter(m=>m.role==='tool')
+                const validCore=['tool_search','web_search','web_fetch','subagent'].every(name=>names.has(name))
+                const hidden=['space_data','terminal_list','schedule_task','generate_sound'].every(name=>!names.has(name))
+                const fail=()=>{content='E2E TOOL DISCOVERY FAILED: '+Array.from(names).join(',')}
+                if(!validCore || !hidden) fail()
+                else if(results.length===0 && !names.has('space_app')) action={name:'tool_search',args:{query:'space_app',limit:1}}
+                else if(results.length===1 && names.has('space_app') && JSON.stringify(results[0].content).includes('space_app')) action={name:'space_app',args:{action:'list'}}
+                else if(results.length===2 && names.has('space_app')) {
+                    const result=results[1].content
+                    try {
+                        const resultText=typeof result==='string'?result:Array.isArray(result)?result.filter(p=>p.type==='text').map(p=>p.text).join('\n'):''
+                        const listed=JSON.parse(resultText)
+                        if(Array.isArray(listed.apps) && listed.apps.length===0) content+='\n\nE2E native discovery complete'
+                        else fail()
+                    } catch { fail() }
+                } else fail()
+            }
+            const toolCall=action ? {id:'call-e2e-'+requests,type:'function',function:{name:action.name,arguments:JSON.stringify(action.args)}} : undefined
+            if(!body.stream) return json(res,{id,object:'chat.completion',created,model:modelId,choices:[{index:0,message:toolCall?{role:'assistant',content:null,tool_calls:[toolCall]}:{role:'assistant',content},finish_reason:toolCall?'tool_calls':'stop'}],usage:{prompt_tokens:5,completion_tokens:10,total_tokens:15}})
             res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache',Connection:'keep-alive'})
             const emit=(delta:unknown,finish_reason:string|null=null)=>res.write('data: '+JSON.stringify({id,object:'chat.completion.chunk',created,model:modelId,choices:[{index:0,delta,finish_reason}]})+'\n\n')
             emit({role:'assistant',content:''})
-            if(spawnBackground){
+            if(toolCall){
                 emit({tool_calls:[{index:0,...toolCall}]});emit({},'tool_calls');res.end('data: [DONE]\n\n');return
             }
             // Emit through the real SSE provider parser, not a synthetic API reply.

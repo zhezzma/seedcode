@@ -146,3 +146,11 @@ test('connection tooltip stays within the visible header viewport and closes via
     await expect(status).toHaveAttribute('aria-expanded', 'false')
     await expect(tip).not.toBeVisible()
 })
+
+test('discovers and executes deferred extension tools in a real chat', async ({ stack, page, isMobile }) => {
+    await stack.open(page)
+    await newChat(page)
+    await send(page, 'E2E DISCOVER SPACE APP', isMobile)
+    await expect(page.getByText('E2E TOOL DISCOVERY FAILED', { exact: false })).toHaveCount(0)
+    await expect(page.getByText('E2E native discovery complete', { exact: true })).toBeVisible()
+})
