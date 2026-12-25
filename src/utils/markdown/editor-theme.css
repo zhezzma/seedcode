@@ -30,7 +30,7 @@
 }
 .milkdown .ProseMirror { padding: 24px 36px; min-height: 240px; max-width: 90%; margin: 0 auto; overflow-wrap: anywhere; }
 .milkdown .ProseMirror img { max-width: 100%; height: auto; }
-@media (max-width: 640px) { .milkdown .ProseMirror { padding: 18px 24px; } }
+@media (max-width: 640px) { .milkdown .ProseMirror { padding: 18px 24px; max-width: 100%; } }
 
 /* Give native slash and selection menus the same surface and density as SeedCode. */
 .milkdown .milkdown-slash-menu,

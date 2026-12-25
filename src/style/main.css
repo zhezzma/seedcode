@@ -14,8 +14,8 @@
    配色严格取自参考暗色截图：无彩中性炭灰骨架 + 单一天蓝强调色（#00b1ff / 暗态 #1e729e）。
    层级从暗到亮：base-100 主画布(#181818) < 侧栏/右栏(#1c1c1c) < base-200 卡片/代码块/弹窗(#242424)
    < 助手气泡(#2a2a2a) < base-300 边框/分隔线/侧栏选中态(#2e2e2e) < neutral 输入框胶囊(#363636)。
-   primary/info 统一为 #00b1ff，secondary 为 #1e729e，accent 为中性灰 #8a8a8a。
-   语义色(success/warning/error)保留内置值以维持功能反馈(diff/连接点/错误警示)。 */
+   primary/info 统一为 #00b1ff，secondary 为 #1e729e；
+   accent 及语义色(success/warning/error)保留内置值以维持与亮色一致的区分度与功能反馈(头像/diff/连接点/错误警示)。 */
 @plugin "daisyui/theme" {
     name: "dark";
     color-scheme: dark; /* 同名覆盖不会继承此字段，缺省会掉回 normal（深色下滚动条/原生控件变浅色） */
@@ -29,8 +29,6 @@
     --color-primary-content: oklch(100% 0 0); /* #ffffff */
     --color-secondary: oklch(52.46% 0.1031 237.15); /* 暗天蓝次强调/禁用发送钮：#1e729e */
     --color-secondary-content: oklch(100% 0 0);
-    --color-accent: oklch(63.34% 0 0); /* 中性灰：#8a8a8a */
-    --color-accent-content: oklch(100% 0 0);
     --color-info: oklch(72.31% 0.1624 238.81); /* #00b1ff */
     --color-info-content: oklch(100% 0 0);
 }
