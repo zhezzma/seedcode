@@ -20,6 +20,7 @@ import SidebarToggleIcon from './icons/SidebarToggleIcon.vue'
 import { FolderIcon } from '@heroicons/vue/24/solid'
 import { SIDEBAR_ITEMS, type NavItem, type SidebarNavigationEntry } from '../config/navigation'
 import SidebarNavigation from './SidebarNavigation.vue'
+import { hiddenSessionSidebarPage } from '../utils/sidebar-navigation'
 import { isDesktopTauri } from '../utils/environment'
 import SessionInfoModal from './chat/SessionInfoModal.vue'
 import SessionMessageSearch from './chat/SessionMessageSearch.vue'
@@ -1059,8 +1060,13 @@ const isItemActive = (item: NavItem) => {
     return false
 }
 
+const activeHiddenSidebarPage = computed(() => {
+    if (route.name !== 'chat' || typeof route.params.sessionkey !== 'string') return undefined
+    return hiddenSessionSidebarPage(sessionsState.findSessionLocal(route.params.sessionkey), sidebarPageViews.value)
+})
 const isExtPageActive = (entry: ExtensionUiManifestEntry) =>
-    route.name === 'extension-view' && route.params.extId === entry.extensionId && route.params.viewId === entry.id
+    (route.name === 'extension-view' && route.params.extId === entry.extensionId && route.params.viewId === entry.id) ||
+    (activeHiddenSidebarPage.value?.extensionId === entry.extensionId && activeHiddenSidebarPage.value?.id === entry.id)
 
 const handleNavClick = (item: NavItem) => {
     if (item.route) {

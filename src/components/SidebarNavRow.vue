@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { SidebarNavigationEntry } from '../config/navigation'
 
-defineProps<{ entry: SidebarNavigationEntry; pinned: boolean; collapsed?: boolean }>()
+defineProps<{ entry: SidebarNavigationEntry; pinned: boolean; collapsed?: boolean; hoverUnpin?: boolean }>()
 defineEmits<{ open: []; toggle: [] }>()
 </script>
 
@@ -20,7 +20,7 @@ defineEmits<{ open: []; toggle: [] }>()
                 :class="[entry.active ? 'font-semibold' : 'text-base-content/75', collapsed && 'lg:hidden']">{{ entry.label }}</span>
         </button>
         <button type="button" class="shrink-0 grid place-items-center h-8 w-8 rounded-lg cursor-pointer hover:bg-base-300 text-base-content/50 hover:text-base-content"
-            :class="collapsed && 'lg:hidden'" :aria-pressed="pinned"
+            :class="[collapsed && 'lg:hidden', hoverUnpin && pinned && 'sidebar-unpin-on-hover']" :aria-pressed="pinned"
             :aria-label="$t(pinned ? 'sidebar.navigationUnpin' : 'sidebar.navigationPin', { label: entry.label })"
             :title="$t(pinned ? 'sidebar.navigationUnpin' : 'sidebar.navigationPin', { label: entry.label })"
             @click="$emit('toggle')">
@@ -33,3 +33,17 @@ defineEmits<{ open: []; toggle: [] }>()
         </button>
     </div>
 </template>
+
+<style scoped>
+/* A touch device must never depend on hover, even with a wide viewport. */
+@media (min-width: 1024px) and (hover: hover) and (pointer: fine) {
+    .sidebar-unpin-on-hover {
+        opacity: 0;
+        transition: opacity 150ms ease;
+    }
+    .group:hover .sidebar-unpin-on-hover,
+    .group:focus-within .sidebar-unpin-on-hover {
+        opacity: 1;
+    }
+}
+</style>

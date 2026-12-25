@@ -70,6 +70,8 @@ export interface SessionRow {
     path?: string
     thinkingLevel?: string
     sessionCategory?: SessionCategory
+    /** Native session origin metadata, supplied by the server. */
+    origin?: Readonly<Record<string, unknown>>
     /** 归属扩展 ID（由服务端 origin provider 声明，驱动扩展插槽按会话匹配） */
     ownerExtensionId?: string
     /** 归属扩展当前是否被全局或当前智能体禁用（由服务端 session-detail 统一计算） */
