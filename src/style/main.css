@@ -11,39 +11,46 @@
 }
 
 /* 自定义深色主题：同名覆盖内置 dark（未列出的变量全部继承内置值，见 daisyUI 5 docs/themes）。
-   设计意图：内置 dark 是 hue 252 的冷蓝灰，且 base-300(21%)比背景(25%)更黑——
-   全局 50+ 处 border-base-300 形同虚设，大面积低对比冷灰糊成一片，是“压抑感”的来源。
-   新配色为无彩中性（chroma 0）：三档 base 与亮色镜像——base-100 主背景为最暗端，
-   base-200/300 依次变亮（边框比背景浅，与亮色“边框比背景深”同构）。
-   强调色走极简灰白（Vercel/Linear 式无彩风）：primary≈白，按钮白底深字，
-   用户气泡 bg-primary/10 变成淡灰白提亮 tint。
-   语义色(info/success/warning/error)全部继承内置彩色：灰白极简只作用于界面骨架
-   (背景/边框/按钮/选中态)，功能反馈面(toast/alert/状态点/git状态字母)保留语义色。
-   radius/size/depth/noise 全部继承不动。 */
+   配色严格取自参考暗色截图：无彩中性炭灰骨架 + 单一天蓝强调色（#00b1ff / 暗态 #1e729e）。
+   层级从暗到亮：base-100 主画布(#181818) < 侧栏/右栏(#1c1c1c) < base-200 卡片/代码块/弹窗(#242424)
+   < 助手气泡(#2a2a2a) < base-300 边框/分隔线/侧栏选中态(#2e2e2e) < neutral 输入框胶囊(#363636)。
+   primary/info 统一为 #00b1ff，secondary 为 #1e729e，accent 为中性灰 #8a8a8a。
+   语义色(success/warning/error)保留内置值以维持功能反馈(diff/连接点/错误警示)。 */
 @plugin "daisyui/theme" {
     name: "dark";
     color-scheme: dark; /* 同名覆盖不会继承此字段，缺省会掉回 normal（深色下滚动条/原生控件变浅色） */
-    --color-base-100: oklch(15% 0 0); /* 主背景：最暗端（≈#101010） */
-    --color-base-200: oklch(20% 0 0); /* 侧栏/面板/代码块：比主背景亮一档（≈#161616） */
-    --color-base-300: oklch(25% 0 0); /* 边框/hover：最亮端（≈#1c1c1c），边框比背景浅 */
-    --color-base-content: oklch(93% 0 0);
-    --color-neutral: oklch(26% 0 0);
-    --color-primary: oklch(93% 0.004 80); /* 白：按钮/链接/选中态/用户气泡 tint */
-    --color-primary-content: oklch(23% 0.006 80);
-    --color-secondary: oklch(70% 0.005 80);
-    --color-secondary-content: oklch(23% 0.006 80);
-    --color-accent: oklch(82% 0.004 80);
-    --color-accent-content: oklch(23% 0.006 80);
+    --color-base-100: oklch(20.90% 0 0); /* 主背景：#181818 */
+    --color-base-200: oklch(26.03% 0 0); /* 卡片/代码块/弹窗：#242424 */
+    --color-base-300: oklch(30.12% 0 0); /* 边框/分隔线/侧栏激活态：#2e2e2e */
+    --color-base-content: oklch(95.21% 0 0); /* 主文字：#efefef */
+    --color-neutral: oklch(33.29% 0 0); /* 输入框/浮起中性控件：#363636 */
+    --color-neutral-content: oklch(95.21% 0 0);
+    --color-primary: oklch(72.31% 0.1624 238.81); /* 天蓝主强调：#00b1ff */
+    --color-primary-content: oklch(100% 0 0); /* #ffffff */
+    --color-secondary: oklch(52.46% 0.1031 237.15); /* 暗天蓝次强调/禁用发送钮：#1e729e */
+    --color-secondary-content: oklch(100% 0 0);
+    --color-accent: oklch(63.34% 0 0); /* 中性灰：#8a8a8a */
+    --color-accent-content: oklch(100% 0 0);
+    --color-info: oklch(72.31% 0.1624 238.81); /* #00b1ff */
+    --color-info-content: oklch(100% 0 0);
 }
 
-/* 弹窗/抽屉遮罩统一色：亮色=黑 40%（同 daisyUI 默认），暗色=白 5%。
-   配合全局磨砂（见下）：blur 消除背景细节，极淡底色只负责提亮反衬暗色弹窗 + 磨砂材质感 */
+/* 弹窗/抽屉遮罩及主题级表面变量：亮色保持 daisyUI 默认，暗色严格对齐参考截图层级 */
 :root {
     --app-backdrop: oklch(0% 0 0 / 0.4);
+    --app-sidebar-bg: var(--color-base-200);
+    --app-assistant-bubble: var(--color-base-300);
 }
 
 [data-theme="dark"] {
-    --app-backdrop: oklch(100% 0 0 / 0.05);
+    --app-backdrop: oklch(0% 0 0 / 0.55);
+    --app-sidebar-bg: oklch(22.64% 0 0); /* 侧栏/工作区面板底色：#1c1c1c */
+    --app-assistant-bubble: oklch(28.5% 0 0); /* 助手气泡底色：#2a2a2a */
+}
+
+[data-theme="dark"] .modal-box {
+    background-color: var(--color-base-200);
+    border: 1px solid var(--color-base-300);
 }
 
 .app-backdrop {
@@ -154,8 +161,7 @@
     background-repeat: no-repeat;
 }
 
-/* 新会话页氛围光/流光专用色：界面骨架灰白化后 primary/secondary/accent 已是灰阶，
-   装饰性特效改用固定彩色变量；亮色沿用主题强调色（与原版一致），暗色给固定色相 */
+/* 新会话页氛围光/流光专用色：亮色沿用主题强调色，暗色仅使用参考配色中的中性白与天蓝，不引入额外色相 */
 :root {
     --welcome-glow-a: var(--color-primary);
     --welcome-glow-b: var(--color-secondary);
@@ -163,9 +169,13 @@
 }
 
 [data-theme="dark"] {
-    --welcome-glow-a: oklch(72% 0.16 285);
-    --welcome-glow-b: oklch(72% 0.14 350);
-    --welcome-glow-c: oklch(78% 0.1 182);
+    --welcome-glow-a: var(--color-base-content);
+    --welcome-glow-b: var(--color-primary);
+    --welcome-glow-c: var(--color-base-content);
+}
+
+[data-theme="dark"] .welcome-scene {
+    background-image: none;
 }
 
 /* 问候语：流光渐变文字 + 上浮入场叠加。
@@ -281,6 +291,38 @@ html, body {
     /* 滑块圆角 */
     background-clip: padding-box;
     @apply bg-neutral-400/30;
+}
+
+[data-theme="dark"] .markdown-body pre > ::-webkit-scrollbar-thumb,
+[data-theme="dark"] .scrollbar::-webkit-scrollbar-thumb {
+    background-color: color-mix(in oklab, var(--color-base-content) 22%, transparent);
+}
+
+[data-theme="dark"] .markdown-body pre > ::-webkit-scrollbar-thumb:hover,
+[data-theme="dark"] .scrollbar::-webkit-scrollbar-thumb:hover {
+    background-color: color-mix(in oklab, var(--color-base-content) 35%, transparent);
+}
+
+/* 暗色用户气泡（#00b1ff 纯色底）内 Markdown 对比度覆写：正文与链接用纯白，代码块保持深炭灰底 */
+[data-theme="dark"] .user-chat-bubble .markdown-body {
+    --color-fg-default: var(--color-primary-content);
+    --color-fg-muted: color-mix(in oklab, var(--color-primary-content) 90%, transparent);
+    --color-fg-subtle: color-mix(in oklab, var(--color-primary-content) 82%, transparent);
+    --color-accent-fg: var(--color-primary-content);
+    --color-accent-emphasis: var(--color-primary-content);
+    --color-border-default: color-mix(in oklab, var(--color-primary-content) 30%, transparent);
+    --color-border-muted: color-mix(in oklab, var(--color-primary-content) 22%, transparent);
+    --color-neutral-muted: oklch(0% 0 0 / 0.18);
+    --color-canvas-default: var(--color-base-200);
+    --color-canvas-subtle: var(--app-assistant-bubble);
+}
+
+[data-theme="dark"] .user-chat-bubble .markdown-body a[href] {
+    text-decoration: underline;
+}
+
+[data-theme="dark"] .user-chat-bubble .markdown-body pre {
+    color: var(--color-base-content);
 }
 
 [data-theme="light"] .markdown-body {
@@ -432,7 +474,7 @@ html, body {
         Current colors taken from GitHub's CSS
       */
     .hljs {
-        color: #c9d1d9;
+        color: var(--color-base-content);
     }
 
     .hljs-doctag,
@@ -503,7 +545,7 @@ html, body {
 
     .hljs-section {
         /* prettylights-syntax-markup-heading */
-        color: #1f6feb;
+        color: var(--color-primary);
         font-weight: bold;
     }
 

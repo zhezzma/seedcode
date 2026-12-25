@@ -108,7 +108,7 @@ onBeforeUnmount(() => {
 
     <!-- 2. 宿主托管右侧 Drawer（移动端自动全宽） -->
     <div v-if="activeDrawer" class="fixed inset-0 z-[115] flex justify-end">
-        <div class="fixed inset-0 bg-black/40" @click="activeDrawer = null"></div>
+        <div class="fixed inset-0 app-backdrop" @click="activeDrawer = null"></div>
         <div class="relative z-10 h-full bg-base-100 border-l border-base-300 shadow-2xl flex flex-col" :class="drawerWidthClass">
             <div class="flex items-center justify-between gap-2 px-4 py-3 border-b border-base-300 shrink-0">
                 <h3 class="font-semibold text-base truncate">{{ activeDrawer.title }}</h3>

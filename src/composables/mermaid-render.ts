@@ -40,8 +40,35 @@ function getMermaidConfig(isDark: boolean): MermaidConfig {
 
     return {
         startOnLoad: false,
-        theme: isDark ? "dark" : "forest", // 暗色模式用dark主题，亮色模式用default主题
+        theme: isDark ? "base" : "forest", // 暗色模式严格对齐参考配色，亮色模式保持 forest
         darkMode: isDark,
+        ...(isDark ? {
+            themeVariables: {
+                background: '#181818',
+                primaryColor: '#242424',
+                primaryTextColor: '#efefef',
+                primaryBorderColor: '#00b1ff',
+                secondaryColor: '#2a2a2a',
+                secondaryTextColor: '#efefef',
+                secondaryBorderColor: '#2e2e2e',
+                tertiaryColor: '#1c1c1c',
+                tertiaryTextColor: '#d4d4d4',
+                tertiaryBorderColor: '#2e2e2e',
+                lineColor: '#8a8a8a',
+                textColor: '#efefef',
+                mainBkg: '#242424',
+                nodeBorder: '#2e2e2e',
+                clusterBkg: '#1c1c1c',
+                clusterBorder: '#2e2e2e',
+                edgeLabelBackground: '#242424',
+                actorBkg: '#242424',
+                actorBorder: '#00b1ff',
+                actorTextColor: '#efefef',
+                noteBkgColor: '#2a2a2a',
+                noteBorderColor: '#2e2e2e',
+                noteTextColor: '#efefef',
+            },
+        } : {}),
         look: "handDrawn",
         logLevel: 'error',
         // strict：图表代码来自 AI 输出，应用侧从未注册 mermaid click 回调，

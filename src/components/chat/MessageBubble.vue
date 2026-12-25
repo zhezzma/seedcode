@@ -17,7 +17,6 @@ import {
     PencilSquareIcon,
 } from '@heroicons/vue/24/outline'
 import { computed, nextTick, ref } from 'vue'
-import { useUiSettingsStore } from '../../stores/setting'
 import { useMediaPreview } from '../../composables/useMediaPreview'
 import { useI18n } from 'vue-i18n'
 import MarkdownRenderer from './MarkdownRenderer.vue'
@@ -76,9 +75,8 @@ const { t, locale } = useI18n()
 
 // 通用会话能力门控（capabilities.branching）：不支持分支的会话或只读回放模式不渲染编辑/分支/重试按钮
 const allowBranching = computed(() => !props.readonly && getSessionCapabilities(chatState.currentSession).branching)
-const uiSettings = useUiSettingsStore()
-// chat-bubble 是 daisyUI 的亮色风格气泡，深色模式下不加，避免灰阶大卡片观感
-const hiddenAssistantBubbleBg = computed(() => uiSettings.isDark || isNarrowViewport.value || isMobileUA)
+// 窄屏/移动端助手消息取消气泡底色以保留阅读宽度；桌面暗色模式下使用参考配色气泡 #2a2a2a
+const hiddenAssistantBubbleBg = computed(() => isNarrowViewport.value || isMobileUA)
 const chatState = useChatState()
 const markdownSource = computed(() => {
     // 回放轨迹可能属于另一个 agent，不借用主会话的工作目录。
@@ -345,7 +343,7 @@ const extBlockViewMap = computed(() => {
         <!-- User Message Bubble -->
         <!-- pending（排队中）气泡：半透明标识未落盘状态，转正后恢复 -->
         <div v-if="message.role === 'user'"
-            class="max-w-full md:max-w-[90%] chat-bubble bg-primary/10 text-base-content relative transition-opacity duration-200 px-2"
+            class="max-w-full md:max-w-[90%] chat-bubble user-chat-bubble bg-primary/10 text-base-content dark:bg-primary dark:text-primary-content dark:px-3.5 relative transition-opacity duration-200 px-2"
             :class="message.pending ? 'opacity-70' : ''">
             <div class="whitespace-normal flex flex-col gap-2  ">
                 <!-- Edit mode: textarea shown above invisible original content。
@@ -364,7 +362,7 @@ const extBlockViewMap = computed(() => {
                         <!-- A2UI Action Block（用户对交互面板的操作记录） -->
                         <div v-else-if="block.type === 'a2ui-action'" class="my-1 min-w-[240px] max-w-sm">
                             <div
-                                class="collapse collapse-arrow border border-base-content/10 bg-base-200/50 shadow-sm rounded-lg">
+                                class="collapse collapse-arrow border border-base-content/10 bg-base-200/50 dark:bg-base-200 dark:text-base-content dark:border-base-300 shadow-sm rounded-lg">
                                 <input type="checkbox" />
                                 <div class="collapse-title p-2 min-h-0 flex items-center gap-2">
                                     <span class="text-lg opacity-80">⚡</span>
@@ -391,7 +389,7 @@ const extBlockViewMap = computed(() => {
                     <div v-if="userAttachments.length > 0" class="flex flex-wrap gap-2 mt-1">
                         <template v-for="(att, bIndex) in userAttachments" :key="'att-' + bIndex">
                             <div @click="openUploadedAttachment(att)"
-                                class="group/att flex items-center gap-2 px-3 py-2 rounded-lg border border-base-content/30 bg-white/10 cursor-pointer hover:border-base-content/50 hover:bg-white/20 transition-all duration-200">
+                                class="group/att flex items-center gap-2 px-3 py-2 rounded-lg border border-base-content/30 dark:border-primary-content/30 bg-white/10 cursor-pointer hover:border-base-content/50 dark:hover:border-primary-content/50 hover:bg-white/20 transition-all duration-200">
                                 <div class="w-8 h-8 rounded bg-white/20 flex items-center justify-center flex-shrink-0">
                                     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"
                                         stroke-width="1.5" stroke="currentColor" class="w-5 h-5 opacity-80">
@@ -522,10 +520,8 @@ const extBlockViewMap = computed(() => {
         </div>
 
         <!-- Assistant Message Bubble -->
-        <!-- 极简风：AI 气泡用 primary(白)5% tint——比页面背景微亮一档的软气泡，
-             避免用 chat-bubble 默认的 base-300 底色(亮灰大卡片，与内部思考块/工具行叠灰阶补丁)。
-             用户消息 10% tint、AI 5%，主次分明；尾巴(::before)随 background-color:inherit 同色 -->
-        <div v-else class="max-w-full md:max-w-[90%] w-full relative chat-bubble" :class="hiddenAssistantBubbleBg ? 'pt-2 px-0 bg-transparent':' px-2'">
+        <!-- 桌面暗色模式对齐参考配色：#2a2a2a 气泡底色；窄屏/移动端保持透明铺满宽度 -->
+        <div v-else class="max-w-full md:max-w-[90%] w-full relative chat-bubble" :class="hiddenAssistantBubbleBg ? 'pt-2 px-0 bg-transparent' : 'px-2 dark:bg-[var(--app-assistant-bubble)] dark:px-3.5 dark:py-2.5'">
             <div class="whitespace-normal flex flex-col gap-2 ">
                 <!-- Loading indicator if empty or just waiting -->
                 <div v-if="isLoading && (!message.blocks.length || (message.blocks.length === 1 && message.blocks[0].type === 'text' && !message.blocks[0].text))"
@@ -639,7 +635,7 @@ const extBlockViewMap = computed(() => {
             </button>
             <button @click="emit('read-aloud', message)"
                 class="btn btn-ghost btn-sm btn-circle text-base-content/60 hover:text-primary hover:bg-base-300"
-                :class="{ 'bg-green-100 text-green-600 hover:bg-green-200 hover:text-green-700': currentReadingMsgId === message.id }"
+                :class="{ 'bg-success/15 text-success hover:bg-success/25': currentReadingMsgId === message.id }"
                 :title="$t('chat.readAloud')">
                 <template v-if="currentReadingMsgId === message.id">
                     <StopIcon class="h-4 w-4" />

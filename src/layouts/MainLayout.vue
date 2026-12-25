@@ -48,7 +48,7 @@ onUnmounted(() => {
             <input id="sidebar-drawer" type="checkbox" class="drawer-toggle pointer-events-auto" />
             <div class="drawer-side pointer-events-auto h-full">
                 <label for="sidebar-drawer" :aria-label="$t('common.closeSidebar')" class="drawer-overlay app-backdrop"></label>
-                <div class="w-80 h-full bg-base-200">
+                <div class="w-80 h-full bg-[var(--app-sidebar-bg)]">
                     <AppSidebar />
                 </div>
             </div>

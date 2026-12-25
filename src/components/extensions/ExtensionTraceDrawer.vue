@@ -531,7 +531,7 @@ defineExpose({ cleanup })
 
 <template>
     <div class="fixed inset-0 z-[125] flex items-end sm:items-stretch sm:justify-end">
-        <div class="fixed inset-0 bg-black/40" @click="emit('close')"></div>
+        <div class="fixed inset-0 app-backdrop" @click="emit('close')"></div>
         <div class="relative z-10 w-full rounded-t-2xl sm:rounded-none sm:h-full sm:w-[680px] bg-base-100 border-t sm:border-t-0 sm:border-l border-base-300 shadow-2xl flex flex-col overflow-hidden"
              :class="drawer.options.footerView ? 'h-[85dvh]' : 'h-[85vh]'">
             <!-- 移动端顶部拖拽关闭条 -->

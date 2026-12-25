@@ -512,7 +512,7 @@ const handleAgentSubmit = async () => {
 
 <template>
     <div
-        class="relative h-full min-h-0 overflow-y-auto bg-gradient-to-br from-base-300 via-base-200 to-base-300 flex flex-col items-center p-4">
+        class="relative h-full min-h-0 overflow-y-auto bg-gradient-to-br from-base-300 via-base-200 to-base-300 dark:from-base-100 dark:via-base-100 dark:to-base-100 flex flex-col items-center p-4">
         <!-- Decorative background elements -->
         <div class="absolute inset-0 overflow-hidden pointer-events-none">
             <div class="absolute -top-40 -right-40 w-80 h-80 bg-primary/10 rounded-full blur-3xl"></div>
@@ -520,7 +520,7 @@ const handleAgentSubmit = async () => {
         </div>
 
         <div
-            class="card shrink-0 my-auto bg-base-100/80 backdrop-blur-xl shadow-2xl w-full max-w-md border border-base-300 relative z-10 transition-all duration-500">
+            class="card shrink-0 my-auto bg-base-100/80 dark:bg-base-200/90 backdrop-blur-xl shadow-2xl w-full max-w-md border border-base-300 relative z-10 transition-all duration-500">
             <div class="card-body min-w-0 p-5 sm:p-8">
                 <!-- Header -->
                 <div class="text-center mb-8">

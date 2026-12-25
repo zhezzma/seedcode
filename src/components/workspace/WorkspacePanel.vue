@@ -297,13 +297,13 @@ function onPanelContextMenu(e: MouseEvent) {
     <!-- 单根 contents wrapper：让外部 class（如 hidden lg:flex）能正确 fallthrough，
          同时不破坏父级 flex 布局——splitter 与 aside 仍直接是 flex item。
          移动端 (mobile=true) 在 daisyUI drawer-side 内嵌套：不需 splitter，宽度由 drawer 控制。 -->
-    <div :class="mobile ? 'flex h-full w-full bg-base-200' : 'contents'">
+    <div :class="mobile ? 'flex h-full w-full bg-[var(--app-sidebar-bg)]' : 'contents'">
         <!-- splitter：仅 PC 布局需要 -->
         <div v-if="!mobile" class="w-1 cursor-col-resize hover:bg-primary/40 transition-colors shrink-0"
             :class="{ 'bg-primary/40': isDragging }" @mousedown="onSplitterMouseDown" @dblclick="onSplitterDblClick" />
 
         <!-- panel -->
-        <aside class="bg-base-200 flex flex-col shrink-0 overflow-hidden"
+        <aside class="bg-[var(--app-sidebar-bg)] flex flex-col shrink-0 overflow-hidden"
             :class="mobile ? 'flex-1 w-full' : 'border-l border-base-300'"
             :style="mobile ? undefined : { width: effectiveWidth + 'px' }"
             @contextmenu="onPanelContextMenu">

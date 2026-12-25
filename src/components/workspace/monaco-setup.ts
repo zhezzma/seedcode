@@ -42,10 +42,37 @@ if (typeof self !== 'undefined' && !self.MonacoEnvironment) {
 monaco.typescript.typescriptDefaults.setDiagnosticsOptions({ noSemanticValidation: true })
 monaco.typescript.javascriptDefaults.setDiagnosticsOptions({ noSemanticValidation: true })
 
+// 暗色主题严格对齐参考配色（炭灰中性色阶 + #00b1ff / #1e729e 强调色）
+monaco.editor.defineTheme('seedcode-dark', {
+    base: 'vs-dark',
+    inherit: true,
+    rules: [],
+    colors: {
+        'editor.background': '#181818',
+        'editorGutter.background': '#181818',
+        'editor.lineHighlightBackground': '#242424',
+        'editor.selectionBackground': '#1e729e80',
+        'editor.inactiveSelectionBackground': '#2e2e2e',
+        'editorCursor.foreground': '#00b1ff',
+        'editorLineNumber.foreground': '#626262',
+        'editorLineNumber.activeForeground': '#d4d4d4',
+        'editorWidget.background': '#242424',
+        'editorWidget.border': '#2e2e2e',
+        'dropdown.background': '#242424',
+        'dropdown.border': '#2e2e2e',
+        'input.background': '#363636',
+        'input.border': '#2e2e2e',
+        focusBorder: '#00b1ff',
+        'scrollbarSlider.background': '#efefef22',
+        'scrollbarSlider.hoverBackground': '#efefef38',
+        'scrollbarSlider.activeBackground': '#efefef4d',
+    },
+})
+
 /** 根据 daisyUI 当前主题决定 Monaco 主题 */
-export function monacoThemeFromDaisy(): 'vs' | 'vs-dark' {
+export function monacoThemeFromDaisy(): 'vs' | 'seedcode-dark' {
     const theme = document.documentElement.getAttribute('data-theme')
-    return theme === 'dark' ? 'vs-dark' : 'vs'
+    return theme === 'dark' ? 'seedcode-dark' : 'vs'
 }
 
 let themeSyncStarted = false

@@ -27,7 +27,7 @@ defineEmits<{ open: []; toggle: [] }>()
             <svg viewBox="0 0 24 24" class="size-4" fill="none" stroke="currentColor" stroke-width="1.6"
                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M8 3h8l-1 5 3 3v2h-5v7l-1 1-1-1v-7H6v-2l3-3-1-5z" :fill="pinned ? 'currentColor' : 'none'" />
-                <path v-if="pinned" d="M4 4l16 16" class="stroke-base-200" stroke-width="3.5" />
+                <path v-if="pinned" d="M4 4l16 16" class="stroke-[var(--app-sidebar-bg)]" stroke-width="3.5" />
                 <path v-if="pinned" d="M4 4l16 16" />
             </svg>
         </button>

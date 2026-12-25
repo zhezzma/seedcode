@@ -610,9 +610,9 @@ defineExpose({
 </script>
 
 <template>
-    <div :class="centered ? 'p-0 bg-transparent' : 'p-4 border-t border-base-300 bg-base-100/40'">
+    <div :class="centered ? 'p-0 bg-transparent' : 'p-4 border-t border-base-300 bg-base-100/40 dark:border-base-300/60 dark:bg-base-100'">
         <div @click="handleContainerClick"
-            class="bg-base-200/50 rounded-[2rem] p-2 pr-2 shadow-sm border border-base-300 flex flex-col gap-1 relative focus-within:ring-2 focus-within:ring-primary/20 focus-within:border-primary/50 transition-all duration-300">
+            class="bg-base-200/50 dark:bg-neutral rounded-[2rem] p-2 pr-2 shadow-sm border border-base-300 dark:border-base-content/10 flex flex-col gap-1 relative focus-within:ring-2 focus-within:ring-primary/20 focus-within:border-primary/50 transition-all duration-300">
             <!-- Preview Area -->
             <div v-if="attachments.length > 0"
                 class="flex gap-2 px-3 pt-2 overflow-x-auto pb-2 scrollbar-thin scrollbar-thumb-base-300 scrollbar-track-transparent">
@@ -749,7 +749,7 @@ defineExpose({
                     <!-- Attach（支持多选，全类型文件，图片多模态通道由 capabilities.imageAttachments 门控） -->
                     <input type="file" ref="fileInputRef" multiple class="hidden" @change="handleFileChange" />
                     <button @click="triggerFileInput"
-                        class="btn btn-ghost btn-circle btn-sm hover:bg-base-300 hover:text-primary transition-colors"
+                        class="btn btn-ghost btn-circle btn-sm hover:bg-base-300 dark:hover:bg-base-content/10 hover:text-primary transition-colors"
                         :title="$t('chat.uploadAttachment')">
                         <CameraIcon v-if="sessionCapabilities.imageAttachments" class="h-5 w-5" />
                         <PaperClipIcon v-else class="h-5 w-5" />
@@ -761,7 +761,7 @@ defineExpose({
                         :class="{ 'dropdown-open': commandDropdownOpen }">
                         <button
                             @click="commandDropdownOpen = !commandDropdownOpen; modelDropdownOpen = false; thinkingDropdownOpen = false"
-                            class="btn btn-ghost btn-sm  gap-1 font-normal rounded-full border border-base-content/20 hover:border-base-content/40 hover:bg-base-300  transition-all"
+                            class="btn btn-ghost btn-sm  gap-1 font-normal rounded-full border border-base-content/20 hover:border-base-content/40 hover:bg-base-300 dark:hover:bg-base-content/10  transition-all"
                             :title="$t('chat.commands')">
                             <CommandLineIcon class="h-4 w-4 hidden sm:inline" />
                             <span class="sm:inline">{{ $t('chat.commands') }}</span>
@@ -811,7 +811,7 @@ defineExpose({
                     <div v-if="sessionCapabilities.modelConfig" data-host-dropdown="true" class="dropdown dropdown-top" :class="{ 'dropdown-open': modelDropdownOpen }">
                         <button
                             @click="() => { modelDropdownOpen = !modelDropdownOpen; commandDropdownOpen = false; thinkingDropdownOpen = false }"
-                            class="btn btn-ghost btn-sm gap-1 font-normal rounded-full border border-base-content/20 hover:border-base-content/40 hover:bg-base-300 transition-all"
+                            class="btn btn-ghost btn-sm gap-1 font-normal rounded-full border border-base-content/20 hover:border-base-content/40 hover:bg-base-300 dark:hover:bg-base-content/10 transition-all"
                             :title="$t('chat.models')">
                             <CpuChipIcon class="h-4 w-4 hidden sm:inline" />
                             <span class="sm:inline">{{ $t('chat.models') }}<span
@@ -831,7 +831,7 @@ defineExpose({
                     <div v-if="sessionCapabilities.modelConfig" data-host-dropdown="true" class="dropdown dropdown-top" :class="{ 'dropdown-open': thinkingDropdownOpen }">
                         <button
                             @click="thinkingDropdownOpen = !thinkingDropdownOpen; commandDropdownOpen = false; modelDropdownOpen = false"
-                            class="btn btn-sm gap-1 font-normal rounded-full transition-all duration-300 border-primary/20 btn-ghost hover:bg-base-300"
+                            class="btn btn-sm gap-1 font-normal rounded-full transition-all duration-300 border-primary/20 dark:border-base-content/20 dark:hover:border-base-content/40 btn-ghost hover:bg-base-300 dark:hover:bg-base-content/10"
                             :title="$t('chat.thinkingLevel')">
                             <LightBulbIcon class="h-4 w-4 hidden sm:inline" />
                             <span class="sm:inline">{{ $t('chat.thinking') }}<span class="hidden sm:inline">({{
@@ -864,7 +864,7 @@ defineExpose({
                         :class="{
                             'btn-success text-success-content scale-110 shadow-md shadow-success/40 border-success': voiceState === 'recording',
                             'bg-success/20 text-success border border-success/50': voiceState === 'transcribing',
-                            'btn-ghost bg-base-300/50 hover:bg-base-300': voiceState === 'idle',
+                            'btn-ghost bg-base-300/50 hover:bg-base-300 dark:bg-base-content/10 dark:hover:bg-base-content/15': voiceState === 'idle',
                         }"
                         :title="micButtonTitle"
                         :aria-label="micButtonTitle"
@@ -876,7 +876,7 @@ defineExpose({
                     <!-- 回复预测填入：随 ghost 建议显隐，发送键左侧，与 Tab 同一填入动作；
                          全平台显示（触屏无 Tab 键的唯一入口） -->
                     <button v-if="ghostText" @click="applySuggestion"
-                        class="btn btn-ghost btn-sm rounded-full hover:bg-base-300 transition-colors"
+                        class="btn btn-ghost btn-sm rounded-full hover:bg-base-300 dark:hover:bg-base-content/10 transition-colors"
                         :disabled="disabled"
                         :title="$t('chat.suggestionFill')" :aria-label="$t('chat.suggestionFill')">
                         <SparklesIcon class="h-4 w-4" />
@@ -904,7 +904,7 @@ defineExpose({
                     </template>
                     <!-- idle 发送 / busy+空输入停止：保持原单按钮（v-else 分支） -->
                     <button v-else @mousedown.prevent @click="onSend()"
-                        class="btn btn-circle btn-sm btn-primary shadow-md hover:shadow-lg transition-all hover:scale-105 active:scale-95"
+                        class="btn btn-circle btn-sm btn-primary shadow-md hover:shadow-lg transition-all hover:scale-105 active:scale-95 dark:disabled:bg-secondary dark:disabled:text-primary-content dark:disabled:border-transparent"
                         :disabled="disabled || hasUploadingAttachments || ((!inputText.trim() && attachments.length === 0) && !isBusy)">
                         <StopIcon v-if="isBusy && !inputText.trim() && attachments.length === 0" class="h-5 w-5" />
                         <PaperAirplaneIcon v-else class="h-5 w-5 -rotate-45 translate-x-0.5 translate-y-px" />

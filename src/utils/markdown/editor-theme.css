@@ -22,7 +22,13 @@
     background: var(--color-base-100, #fff);
 }
 [data-theme="dark"] .milkdown { --crepe-color-scheme: dark; }
-.milkdown .ProseMirror { padding: 24px 36px; min-height: 240px; max-width: 920px; margin: 0 auto; overflow-wrap: anywhere; }
+[data-theme="dark"] .milkdown .milkdown-slash-menu,
+[data-theme="dark"] .milkdown .milkdown-toolbar {
+    background: var(--color-base-200);
+    border-color: var(--color-base-300);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.45);
+}
+.milkdown .ProseMirror { padding: 24px 36px; min-height: 240px; max-width: 90%; margin: 0 auto; overflow-wrap: anywhere; }
 .milkdown .ProseMirror img { max-width: 100%; height: auto; }
 @media (max-width: 640px) { .milkdown .ProseMirror { padding: 18px 24px; } }
 

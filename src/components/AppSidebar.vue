@@ -1220,7 +1220,7 @@ async function selectPaletteCommand(id: string) {
 </script>
 
 <template>
-    <div class="flex flex-col h-full bg-base-200 pt-[env(safe-area-inset-top)]">
+    <div class="flex flex-col h-full bg-[var(--app-sidebar-bg)] dark:border-r dark:border-base-300 pt-[env(safe-area-inset-top)]">
         <!-- Header -->
         <div class="shrink-0 px-5 py-3 flex items-center justify-between"
             :class="isCollapsed && 'lg:flex-col lg:items-center lg:gap-2 lg:px-0'"

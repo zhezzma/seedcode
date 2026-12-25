@@ -11,6 +11,7 @@
   padding: 8px 16px;
   font-size: 0.9em;
   background-color: var(--color-base-200);
+  border-bottom: 1px solid var(--color-base-300);
   z-index: 1;
 }
 
@@ -30,12 +31,12 @@
   text-transform: uppercase;
   font-size: 0.8em;
   font-weight: bold;
-  color: #999;
+  color: color-mix(in oklab, var(--color-base-content) 55%, transparent);
 }
 .markdown-it-code-title .code-collapse-button {
   background: none;
   border: none;
-  color: #999;
+  color: color-mix(in oklab, var(--color-base-content) 55%, transparent);
   cursor: pointer;
   padding: 2px;
   display: flex;
@@ -50,7 +51,7 @@
 .markdown-it-code-title .code-copy-button {
   background: none;
   border: none;
-  color: #999;
+  color: color-mix(in oklab, var(--color-base-content) 55%, transparent);
   cursor: pointer;
   padding: 4px;
   display: flex;
@@ -66,7 +67,7 @@
 .markdown-it-code-title .code-preview-button {
   background: none;
   border: none;
-  color: #999;
+  color: color-mix(in oklab, var(--color-base-content) 55%, transparent);
   cursor: pointer;
   padding: 4px;
   display: flex;
@@ -78,7 +79,7 @@
 .markdown-it-code-title .code-preview-button:hover,
 .markdown-it-code-title .code-preview-button.active {
   opacity: 1;
-  color: #fff;
+  color: var(--color-base-content);
 }
 
 .markdown-it-code-title .code-preview {
@@ -118,7 +119,7 @@
   position: absolute;
   bottom: 10px;
   right: 10px;
-  color: #555;
+  color: color-mix(in oklab, var(--color-base-content) 70%, transparent);
   cursor: pointer;
   padding: 4px;
   display: flex;
@@ -143,7 +144,7 @@
 .markdown-it-code-title .code-fullscreen-button {
   background: none;
   border: none;
-  color: #999;
+  color: color-mix(in oklab, var(--color-base-content) 55%, transparent);
   cursor: pointer;
   padding: 4px;
   display: flex;
