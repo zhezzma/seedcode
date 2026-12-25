@@ -39,6 +39,7 @@ test('Spaces sidebar lists only four apps and opens the complete Spaces home via
     await stack.open(page)
     const openSidebar = page.locator('[aria-label="Open sidebar"]:visible')
     if (isMobile) await openSidebar.click()
+    await expect(page.getByRole('button', { name: 'Spaces', exact: true })).toHaveCSS('font-size', '14px')
     const rows = page.getByText(/^E2E Space [1-5]$/, { exact: true })
     const more = page.getByRole('button', { name: moreLabel, exact: true })
     await expect(rows).toHaveCount(4)
@@ -110,4 +111,59 @@ test('Spaces sidebar lists only four apps and opens the complete Spaces home via
     await expect(page).toHaveURL(/\/ext\/spaces\/home$/)
     await expect(page.getByRole('heading', { name: 'My Spaces', exact: true })).toBeVisible()
     for (const name of all) await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
+})
+
+test('Space AI edit and runtime repair keep neutral icon-only controls and prefill the right prompt', async ({ page, stack }) => {
+    const appId = 'sidebar-ai-controls'
+    const appName = 'E2E AI Controls'
+    const appHtml = '<!doctype html><html><body><button id="raise">Raise an error</button>'
+        + '<script>document.getElementById("raise").addEventListener("click", () => { throw new Error("E2E space runtime failure") })</script></body></html>'
+    const created = await stack.request(appsPath, 'POST', { id: appId, name: appName, html: appHtml })
+    expect(created.status).toBe(201)
+
+    async function assertNeutralIcon(button: Locator, label: string) {
+        await expect(button).toBeVisible()
+        await expect(button).toHaveAttribute('aria-label', label)
+        await expect(button).toHaveAttribute('title', label)
+        await expect(button).toHaveText('')
+        const icon = button.locator('svg')
+        await expect(icon).toHaveCount(1)
+        await expect(icon).toBeVisible()
+        // Resolve the real theme color in the button's own shadow/host context.
+        const colors = await icon.evaluate(el => {
+            const probe = document.createElement('span')
+            probe.style.color = 'var(--color-base-content)'
+            probe.style.display = 'none'
+            el.parentElement!.appendChild(probe)
+            try {
+                return { actual: getComputedStyle(el).color, neutral: getComputedStyle(probe).color }
+            } finally { probe.remove() }
+        })
+        expect(colors.actual).toBe(colors.neutral)
+    }
+
+    const editPrompt = 'Update space "' + appName + '" (id: ' + appId + '): '
+    const input = page.locator('textarea:visible:not([readonly])')
+    await stack.open(page, '/ext/spaces/home')
+    const cardEdit = page.getByRole('button', { name: 'AI Edit', exact: true })
+    await assertNeutralIcon(cardEdit, 'AI Edit')
+    await cardEdit.click()
+    await expect(page).toHaveURL(/\/new(?:\?|$)/)
+    await expect(input).toHaveValue(editPrompt)
+
+    const appUrl = stack.baseUrl + '/ext/spaces/app?id=' + encodeURIComponent(appId)
+    await page.goto(appUrl)
+    const appEdit = page.getByRole('button', { name: 'Edit with AI', exact: true })
+    await assertNeutralIcon(appEdit, 'Edit with AI')
+    await appEdit.click()
+    await expect(page).toHaveURL(/\/new(?:\?|$)/)
+    await expect(input).toHaveValue(editPrompt)
+
+    await page.goto(appUrl)
+    await page.frameLocator('iframe[title="E2E AI Controls"]').getByRole('button', { name: 'Raise an error' }).click()
+    const fix = page.getByRole('button', { name: 'Fix with AI', exact: true })
+    await assertNeutralIcon(fix, 'Fix with AI')
+    await fix.click()
+    await expect(page).toHaveURL(/\/new(?:\?|$)/)
+    await expect(input).toHaveValue(/^Fix runtime error in space "E2E AI Controls" \(id: sidebar-ai-controls\): .*E2E space runtime failure/)
 })

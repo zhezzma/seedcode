@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { EllipsisHorizontalIcon } from '@heroicons/vue/24/outline'
 import { useUiSettingsStore } from '../stores/setting'
 import { useFloatingMenuDismiss } from '../composables/useFloatingMenuDismiss'
 import type { SidebarNavigationEntry } from '../config/navigation'
@@ -96,7 +95,13 @@ watch([() => props.collapsed, () => route.fullPath, () => store.activeGatewayId]
             :class="[collapsed && 'lg:justify-center', hiddenActive && 'bg-base-300']"
             :aria-label="$t('sidebar.navigationMore')" :title="$t('sidebar.navigationMore')"
             :aria-expanded="menuOpen" @click="toggleMenu">
-            <EllipsisHorizontalIcon class="h-5 w-5 shrink-0" :class="hiddenActive ? 'text-primary' : 'text-base-content/65'" />
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"
+                class="h-5 w-5 shrink-0" :class="hiddenActive ? 'text-primary' : 'text-base-content/65'">
+                <circle cx="7" cy="7" r="3.1" />
+                <circle cx="17" cy="7" r="3.1" />
+                <circle cx="7" cy="17" r="3.1" />
+                <circle cx="17" cy="17" r="3.1" />
+            </svg>
             <span class="font-medium text-sm text-base-content/75" :class="collapsed && 'lg:hidden'">{{ $t('sidebar.navigationMore') }}</span>
         </button>
         <Teleport to="body">

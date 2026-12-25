@@ -11,6 +11,11 @@ test('real core and extension sidebar pages can be pinned, unpinned, and reopene
     const nav = page.getByRole('navigation', { name: 'Navigation', exact: true })
     const more = nav.getByRole('button', { name: 'More', exact: true })
     const popup = page.getByRole('region', { name: 'More', exact: true })
+    // Four hollow dots are the visual icon, while the existing More label remains accessible.
+    const moreIcon = more.locator('svg')
+    await expect(moreIcon).toHaveAttribute('fill', 'none')
+    await expect(moreIcon.locator('circle')).toHaveCount(4)
+    await expect(more).toHaveText('More')
     const core = ['Agents', 'Models', 'Extensions', 'Prompt Templates', 'MCP Servers']
     // Official extensions come from the real registry, not mocked UI entries.
     await expect(nav.getByRole('button', { name: 'Schedules', exact: true })).toBeVisible()
