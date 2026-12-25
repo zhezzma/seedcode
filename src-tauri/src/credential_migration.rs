@@ -16,6 +16,8 @@ pub struct MigrationStatus {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+// Mobile only deserializes IPC args to reject the command; fields are read inside `#[cfg(desktop)]`.
+#[cfg_attr(not(desktop), allow(dead_code))]
 pub struct MigrationOptions {
     action: String,
     confirmed: bool,
