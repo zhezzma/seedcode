@@ -59,6 +59,7 @@ test('Spaces sidebar lists only four apps and opens the complete Spaces home via
         // already brought the anchor into view. Geometry has not changed.
         await page.evaluate(() => window.dispatchEvent(new Event('scroll')))
         await expect(menu.getByRole('button', { name: 'Rename' })).toBeVisible()
+        await expect(menu.getByRole('button', { name: 'Pin', exact: true })).toBeVisible()
         await page.screenshot({ path: testInfo.outputPath('spaces-item-menu-small.png') })
         await page.touchscreen.tap(5, 5)
         await expect(menu).not.toBeVisible()
@@ -111,6 +112,7 @@ test('Spaces sidebar lists only four apps and opens the complete Spaces home via
     await expect(page).toHaveURL(/\/ext\/spaces\/home$/)
     await expect(page.getByRole('heading', { name: 'My Spaces', exact: true })).toBeVisible()
     for (const name of all) await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: /^(Pin|Unpin)$/ })).toHaveCount(0)
 })
 
 test('Space AI edit and runtime repair keep neutral icon-only controls and prefill the right prompt', async ({ page, stack }) => {
