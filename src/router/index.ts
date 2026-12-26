@@ -1,6 +1,9 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { installStartPageGuards } from './start-page'
+import { ApiError } from '../composables/api-client'
 import { useUiSettingsStore } from '../stores/setting'
 import { NEW_SESSION_ROUTE_NAME } from '../utils/route-helpers'
+import { useSessionsState } from '../composables/useSessionsState'
 import { ensureLocalServerLoaded, effectiveGatewayMode } from '../composables/local-server'
 
 // Layouts
@@ -107,6 +110,29 @@ router.beforeEach(async (to, _from, next) => {
     }
 
     next()
+})
+
+installStartPageGuards(
+    router,
+    () => {
+        const settings = useUiSettingsStore()
+        return settings.startPage === 'last' ? settings.activeGateway?.lastPage : settings.startPage
+    },
+    async (id) => {
+        try {
+            const session = await useSessionsState().getSessionById(id, { throwOnError: true })
+            return !!session && !session.deleted && !session.ownerDisabled
+        } catch (error) {
+            // Let the chat screen retry transient failures rather than losing the saved page.
+            return !(error instanceof ApiError && error.code === 404)
+        }
+    },
+)
+
+router.afterEach((to, _from, failure) => {
+    if (failure) return
+    const id = to.name === 'extension-view' && typeof to.query.id === 'string' ? to.query.id : ''
+    useUiSettingsStore().rememberPage(id ? `${to.path}?id=${encodeURIComponent(id)}` : to.path)
 })
 
 export default router

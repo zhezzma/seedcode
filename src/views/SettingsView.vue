@@ -29,6 +29,7 @@ import {
     DocumentTextIcon,
     ArrowTopRightOnSquareIcon,
     LanguageIcon,
+    HomeIcon,
     PlusIcon,
     QrCodeIcon,
     QueueListIcon,
@@ -49,6 +50,8 @@ import { clearExtensionEventCache } from '../composables/extension-events'
 import { clearAllExtensionCaches } from '../composables/extensions/extension-runtime'
 import { parseGatewayShareQr } from '../utils/gateway-qr'
 import { normalizeSendShortcut } from '../utils/send-shortcut.ts'
+import { extensionStartPages } from '../extensions/start-pages'
+import { normalizeStartPage } from '../utils/start-page'
 import { DEFAULT_EDGE_TTS_VOICE, EDGE_TTS_VOICES } from '../utils/tts/edge-tts'
 import { DEFAULT_CLOUDFLARE_TTS_MODEL } from '../utils/tts/cloudflare-tts'
 import { cleanTextForTTS } from '../utils/textUtils'
@@ -65,6 +68,16 @@ const { t } = useI18n()
 const configStore = useUiSettingsStore()
 const { confirm } = useConfirm()
 const toast = useToast()
+
+const startPages = computed(() => [
+    { value: 'last', label: t('settings.lastPage') },
+    { value: 'home', label: t('sidebar.home') },
+    ...extensionStartPages(configStore.language),
+])
+const startPage = computed({
+    get: () => configStore.startPage,
+    set: (value: string) => configStore.save({ startPage: normalizeStartPage(value) }),
+})
 
 /** 连接弹窗的编辑态：__new__ 表示「新增服务器」草稿；其余为已存在条目 id。 */
 const NEW_GATEWAY_DRAFT = '__new__'
@@ -763,6 +776,22 @@ const logout = async () => {
                             </li>
                             <LocalBackupPanel v-if="isDesktopTauri && localServer.bundled && configStore.activeGateway?.type === 'local'" />
                             <CredentialProtectionPanel v-if="configStore.activeGateway" />
+
+                            <li>
+                                <label class="flex items-center justify-between gap-3 p-4">
+                                    <span class="flex shrink-0 items-center gap-3 font-medium">
+                                        <HomeIcon class="h-5 w-5 text-base-content/60" />
+                                        {{ $t('settings.startPage') }}
+                                    </span>
+                                    <select v-model="startPage" :aria-label="$t('settings.startPage')"
+                                        class="select select-bordered select-sm w-auto min-w-0 max-w-[60%] truncate">
+                                        <option v-for="page in startPages" :key="page.value" :value="page.value">{{ page.label }}</option>
+                                        <option v-if="!startPages.some(page => page.value === startPage)" :value="startPage" disabled>
+                                            {{ $t('settings.startPageUnavailable') }}
+                                        </option>
+                                    </select>
+                                </label>
+                            </li>
 
                             <li class="flex items-center justify-between p-4">
                                 <div class="flex items-center gap-3">

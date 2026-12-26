@@ -54,6 +54,47 @@ test.beforeEach(() => {
     storage.clear()
 })
 
+test('startup preference survives reload; last standalone page stays with its gateway', async () => {
+    const store = await createStore()
+    assert.equal(store.startPage, 'home')
+    const a = store.addGateway({ type: 'remote', name: 'a', apiBaseUrl: 'http://a', token: 'ta' })
+    const b = store.addGateway({ type: 'remote', name: 'b', apiBaseUrl: 'http://b', token: 'tb' })
+    store.setActiveGateway(a.id)
+    store.save({ startPage: 'last' })
+    store.rememberPage('/chat/main-12')
+    store.rememberPage('/settings')
+    assert.equal(store.activeGateway?.lastPage, '/settings')
+    store.rememberPage('/logs')
+    store.rememberPage('/setup')
+    store.setActiveGateway(b.id)
+    assert.equal(store.activeGateway?.lastPage, undefined)
+    store.rememberPage('/ext/spaces/app?id=demo')
+    const restored = await createStore()
+    assert.equal(restored.startPage, 'last')
+    assert.equal(restored.activeGateway?.lastPage, '/ext/spaces/app?id=demo')
+    restored.setActiveGateway(a.id)
+    assert.equal(restored.activeGateway?.lastPage, '/logs')
+    restored.updateGateway(a.id, { apiBaseUrl: 'http://new' })
+    assert.equal(restored.activeGateway?.lastPage, undefined)
+})
+
+test('navigation in an older tab cannot revert settings or resurrect cleared credentials', async () => {
+    const older = await createStore()
+    const gateway = older.addGateway({ type: 'remote', name: 'a', apiBaseUrl: 'http://a', token: 'ta' })
+    older.setActiveGateway(gateway.id)
+    const newer = await createStore()
+    newer.save({ startPage: 'last' })
+    older.rememberPage('/settings')
+    assert.equal((await createStore()).startPage, 'last')
+    newer.updateGateway(gateway.id, { token: 'changed' })
+    const saved = storage.getItem('openclaw_config')
+    older.rememberPage('/logs')
+    assert.equal(storage.getItem('openclaw_config'), saved)
+    newer.clear()
+    older.rememberPage('/chat/demo')
+    assert.equal(storage.getItem('openclaw_config'), null)
+})
+
 // ---------- 条目增删改与激活 ----------
 
 test('fresh install has no gateways and no active gateway', async () => {

@@ -870,6 +870,9 @@ export default {
     settings: {
         title: '设置',
         basic: '基本设置',
+        startPage: '起始页面',
+        lastPage: '上次使用的页面',
+        startPageUnavailable: '扩展不可用（使用首页）',
         gatewaySettings: '网关设置',
         theme: '主题设置',
         language: '语言',

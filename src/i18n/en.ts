@@ -870,6 +870,9 @@ export default {
     settings: {
         title: 'Settings',
         basic: 'Basic Settings',
+        startPage: 'Start page',
+        lastPage: 'Last used page',
+        startPageUnavailable: 'Extension unavailable (Home)',
         gatewaySettings: 'Gateway Settings',
         theme: 'Theme Settings',
         language: 'Language',

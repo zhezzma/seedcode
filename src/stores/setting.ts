@@ -1,6 +1,7 @@
 import type { WorkspaceRepoRef } from "../utils/workspace-repo.ts"
 import { defineStore } from 'pinia'
 import { normalizeSidebarPins } from '../utils/sidebar-navigation.ts'
+import { normalizeLastPage, normalizeStartPage, type StartPage } from '../utils/start-page.ts'
 import { i18n } from '../i18n/index.ts'
 import { gatewayHostLabel } from '../utils/gateway-url.ts'
 import { createRuntimeId } from '../utils/runtime-id.ts'
@@ -96,6 +97,8 @@ export interface GatewayProfile {
     apiBaseUrl: string
     token: string
     lastNewSessionAgentId: string
+    /** Session and extension IDs belong to this gateway only. */
+    lastPage?: string
 }
 
 /** 托管 local 条目的固定 id：bundled 守卫、reconcile 与草稿哨兵都依赖它稳定。 */
@@ -123,6 +126,7 @@ export interface UiSettings {
     /** 首次引导是否已完成：bundled 本地模式下 apiBaseUrl 由服务托管、恒为已配置，
      *  是否弹回主界面只能以"跑完过向导"为准（否则永远进不了引导页） */
     setupDone: boolean
+    startPage: StartPage
     theme: 'light' | 'dark'
     isSidebarCollapsed: boolean
     isSidebarGrouped: boolean
@@ -315,6 +319,7 @@ const migrateGateways = (parsed: any): {
             apiBaseUrl: typeof item.apiBaseUrl === 'string' ? item.apiBaseUrl : '',
             token: typeof item.token === 'string' ? item.token : '',
             lastNewSessionAgentId: typeof item.lastNewSessionAgentId === 'string' ? item.lastNewSessionAgentId : '',
+            lastPage: normalizeLastPage(item.lastPage),
         })
     }
     const seen = new Set<string>()
@@ -410,6 +415,7 @@ const getDefaultSettings = (): UiSettings => ({
     gateways: [],
     activeGatewayId: '',
     setupDone: false,
+    startPage: 'home',
     theme: typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
     isSidebarCollapsed: false,
     isSidebarGrouped: false,
@@ -511,6 +517,7 @@ const loadConfig = (): UiSettings => {
             // 发送快捷键：老配置无此字段 / 手改坏值回落默认，随下方「规范化后回写」落盘
             normalized.sendShortcut = normalizeSendShortcut(normalized.sendShortcut)
             normalized.sidebarNavigationPins = normalizeSidebarPins(normalized.sidebarNavigationPins)
+            normalized.startPage = normalizeStartPage(normalized.startPage)
             const serializedSaved = JSON.stringify(parsed)
             const serializedNormalized = JSON.stringify(normalized)
 
@@ -635,6 +642,7 @@ export const useUiSettingsStore = defineStore('ui-settings', {
                 type: target.type,
                 name: resolveGatewayName(target.type, patch.name ?? target.name, patch.apiBaseUrl ?? target.apiBaseUrl),
             }
+            if (target.type === 'remote' && next.apiBaseUrl !== target.apiBaseUrl) next.lastPage = undefined
             const index = this.gateways.findIndex((g) => g.id === id)
             this.gateways[index] = next
             if (id === this.activeGatewayId) this.syncActiveGatewayEffective()
@@ -699,6 +707,28 @@ export const useUiSettingsStore = defineStore('ui-settings', {
             if (!active) return
             active.lastNewSessionAgentId = id
             this.persist()
+        },
+
+        rememberPage(path: string) {
+            const active = this.activeGateway
+            const page = normalizeLastPage(path)
+            if (!active || !page) return
+            // Another tab may have signed out, changed credentials or switched
+            // gateways. Navigation must never write our stale settings snapshot.
+            try {
+                const raw = localStorage.getItem(CONFIG_KEY)
+                if (!raw) return
+                const saved = JSON.parse(raw) as UiSettings
+                if (saved.activeGatewayId !== active.id) return
+                const gateway = saved.gateways.find(g => g.id === active.id)
+                if (!gateway || gateway.type !== active.type || gateway.apiBaseUrl !== active.apiBaseUrl || gateway.token !== active.token) return
+                active.lastPage = page
+                if (gateway.lastPage === page) return
+                gateway.lastPage = page
+                localStorage.setItem(CONFIG_KEY, JSON.stringify(saved))
+            } catch (error) {
+                console.error('Failed to remember last page:', error)
+            }
         },
 
         toggleSidebarCollapsed() {
