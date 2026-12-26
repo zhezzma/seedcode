@@ -260,7 +260,7 @@ test('Familiar binds an agent, records an activity, independently saves four doc
     const readState = async () => {
         const response = await stack.request('/api/extensions/familiar/state')
         expect(response.ok).toBeTruthy()
-        return (await response.json()).payload as { config: { name: string; boundAgentId: string; sessionId: string; memorySyncEnabled: boolean }; activities: { title: string }[] }
+        return (await response.json()).payload as { config: { name: string; boundAgentId: string; sessionId: string; memorySyncEnabled: boolean; memoryModel?: { provider: string; modelId: string } }; activities: { title: string }[] }
     }
     await expect.poll(async () => (await readState()).activities.map(activity => activity.title)).toContain(title)
     expect((await readState()).config).toMatchObject({ boundAgentId: stack.agentId, name })
@@ -629,51 +629,58 @@ test('Familiar binds an agent, records an activity, independently saves four doc
     expect((await readState()).config.name).toBe(updated)
     expect((await readDocument('identity')).content).toBe(restoredText)
 
-    // 3. Extension Settings modal: Memory model select defaults to session model, persists selection & resets to default.
+    // 3. Extension Settings modal: Memory model picker defaults to session model, persists selection & resets to default.
     await stack.open(page, '/extensions?tab=installed')
     await page.getByPlaceholder(/Search installed extensions/).fill('familiar')
     const familiarCard = page.locator('.card').filter({ has: page.getByRole('heading', { name: /^(Familiar|陪伴精灵)$/i }) })
     await expect(familiarCard).toBeVisible()
+    const defaultModelLabel = /^(Use current session model \(default\)|使用当前 session 模型（默认）)$/
     const openFamiliarSettings = async () => {
         await familiarCard.getByTitle('Settings', { exact: true }).click()
-        const modal = page.locator('.modal-box').filter({ has: page.getByRole('combobox', { name: /^(Memory model|自动记忆使用的模型)$/ }) })
+        const modal = page.locator('.modal-box').filter({ has: page.locator('label', { hasText: /^(Memory model|记忆模型)$/ }) })
         await expect(modal).toBeVisible()
         return modal
     }
     let settingsModal = await openFamiliarSettings()
-    const memoryModelSelect = () => settingsModal.getByRole('combobox', { name: /^(Memory model|自动记忆使用的模型)$/ })
-    await expect(memoryModelSelect()).toHaveValue('')
-    await expect(memoryModelSelect().locator('option[value=""]')).toContainText(/Follow the session model/)
+    const memoryModelTrigger = () =>
+        settingsModal.locator('label', { hasText: /^(Memory model|记忆模型)$/ }).locator('..').locator('button').first()
+    await expect(memoryModelTrigger()).toBeVisible()
+    await expect(memoryModelTrigger()).toHaveText(defaultModelLabel)
     await assertNoHorizontalOverflow(settingsModal)
     await settingsModal.screenshot({ path: testInfo.outputPath('settings-panel.png') })
 
-    const modelOptionValues = await memoryModelSelect().locator('optgroup option').evaluateAll(opts =>
-        opts.map(opt => (opt as HTMLOptionElement).value).filter(Boolean),
-    )
-    if (modelOptionValues.length > 0) {
-        const chosenModel = modelOptionValues[0]!
-        await memoryModelSelect().selectOption(chosenModel)
-        const savePut = page.waitForResponse(r =>
-            new URL(r.url()).pathname === '/api/extensions/familiar/settings' && r.request().method() === 'PUT')
-        await settingsModal.getByRole('button', { name: /^(Save|保存)$/ }).click()
-        expect((await savePut).status()).toBe(200)
-        await expect(settingsModal.getByText(/Settings saved|设置已保存/)).toBeVisible()
-        await settingsModal.getByRole('button', { name: /^(Close|关闭)$/ }).first().click()
-        await expect(settingsModal).not.toBeVisible()
+    await memoryModelTrigger().click()
+    const modelOption = page.getByRole('button', { name: 'e2e-model', exact: true })
+    await expect(modelOption).toBeVisible()
+    await modelOption.click()
+    await expect(memoryModelTrigger()).toContainText('e2e-provider / e2e-model')
 
-        // Reopen settings and verify selected model persisted
-        settingsModal = await openFamiliarSettings()
-        await expect(memoryModelSelect()).toHaveValue(chosenModel)
+    const savePut = page.waitForResponse(r =>
+        new URL(r.url()).pathname === '/api/extensions/familiar/settings' && r.request().method() === 'PUT')
+    await settingsModal.getByRole('button', { name: /^(Save|保存设置|保存)$/ }).click()
+    expect((await savePut).status()).toBe(200)
+    await expect(settingsModal.getByText(/Settings saved|设置已保存/)).toBeVisible()
+    await settingsModal.getByRole('button', { name: /^(Close|关闭)$/ }).first().click()
+    await expect(settingsModal).not.toBeVisible()
 
-        // Reset back to Follow the session model (default) and save
-        await memoryModelSelect().selectOption('')
-        const resetPut = page.waitForResponse(r =>
-            new URL(r.url()).pathname === '/api/extensions/familiar/settings' && r.request().method() === 'PUT')
-        await settingsModal.getByRole('button', { name: /^(Save|保存)$/ }).click()
-        expect((await resetPut).status()).toBe(200)
-        await expect(settingsModal.getByText(/Settings saved|设置已保存/)).toBeVisible()
-        expect((await readState()).config).not.toHaveProperty('memoryModel')
-    }
+    // Reopen settings and verify selected model persisted
+    settingsModal = await openFamiliarSettings()
+    await expect(memoryModelTrigger()).toContainText('e2e-provider / e2e-model')
+    expect((await readState()).config.memoryModel).toEqual({ provider: 'e2e-provider', modelId: 'e2e-model' })
+
+    // Reset back to Use current session model (default) and save
+    await memoryModelTrigger().click()
+    const defaultOption = page.getByRole('button', { name: defaultModelLabel })
+    await expect(defaultOption).toBeVisible()
+    await defaultOption.click()
+    await expect(memoryModelTrigger()).toHaveText(defaultModelLabel)
+
+    const resetPut = page.waitForResponse(r =>
+        new URL(r.url()).pathname === '/api/extensions/familiar/settings' && r.request().method() === 'PUT')
+    await settingsModal.getByRole('button', { name: /^(Save|保存设置|保存)$/ }).click()
+    expect((await resetPut).status()).toBe(200)
+    await expect(settingsModal.getByText(/Settings saved|设置已保存/)).toBeVisible()
+    expect((await readState()).config).not.toHaveProperty('memoryModel')
 })
 
 test('real background subagent report, scoped trace continuation and second native report', async ({ page, stack, isMobile }) => {
