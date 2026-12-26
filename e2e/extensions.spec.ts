@@ -265,21 +265,49 @@ test('Familiar binds an agent, records an activity, independently saves four doc
     await expect.poll(async () => (await readState()).activities.map(activity => activity.title)).toContain(title)
     expect((await readState()).config).toMatchObject({ boundAgentId: stack.agentId, name })
     expect((await readState()).config.sessionId).toBeTruthy()
+    const statusSelect = page.getByRole('combobox', { name: /^(Activity status|活动状态)$/ })
+    await expect(statusSelect).toBeVisible()
+    const statusSelectBox = await statusSelect.boundingBox()
+    expect(statusSelectBox).not.toBeNull()
+    expect(statusSelectBox!.height).toBeLessThanOrEqual(36)
+    expect(statusSelectBox!.height).toBeGreaterThanOrEqual(28)
+    await expect(page.getByText('Activity created', { exact: true })).not.toBeVisible({ timeout: 10000 })
+    await page.screenshot({ path: testInfo.outputPath('activity-detail.png') })
     await page.getByTitle(/^(Back|返回活动列表)$/).click()
+    const customizeTab = page.getByRole('button', { name: /^(Customize|自定义)$/ })
+    await expect(customizeTab).toBeVisible()
+    const tabBox = await customizeTab.boundingBox()
+    expect(tabBox).not.toBeNull()
+    expect(tabBox!.height).toBeLessThanOrEqual(40)
+    expect(tabBox!.height).toBeGreaterThanOrEqual(32)
+    // Verify all 5 capsule tabs fit without truncation on desktop & mobile (390px)
+    const tabOverflow = await customizeTab.locator('..').evaluate((bar) =>
+        Array.from(bar.querySelectorAll('button')).map((btn) => ({
+            text: btn.textContent?.trim() ?? '',
+            scrollWidth: btn.scrollWidth,
+            clientWidth: btn.clientWidth,
+        })),
+    )
+    expect(tabOverflow).toHaveLength(5)
+    for (const item of tabOverflow) {
+        expect(item.scrollWidth, `tab "${item.text}" should not truncate`).toBeLessThanOrEqual(item.clientWidth + 1)
+    }
     await page.getByRole('button', { name: /^(Files|文件)$/ }).last().click()
     await expect(page.getByText(/Documents, images and demos explicitly delivered by Familiar appear here|暂无交付成果/)).toBeVisible()
-    await page.getByRole('button', { name: /^(Customize|自定义)$/ }).click()
+    await customizeTab.click()
     const avatarEntry = page.getByRole('button', { name: 'Avatar', exact: true })
     const scenesEntry = page.getByRole('button', { name: /Scene memories/ })
-    const automaticEntry = page.getByRole('button', { name: /Automatic memories/ })
+    const memoryEntriesEntry = page.getByRole('button', { name: /Memory entries/ })
     const documentEntry = (filename: string) => page.getByRole('button', { name: new RegExp(filename.replace('.', '\\.')) })
     await expect(page.getByRole('searchbox', { name: 'Search memory' })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Quick note', exact: true })).toHaveCount(0)
-    await expect(page.getByRole('checkbox', { name: /Auto-memory/ })).toHaveCount(0)
+    await expect(scenesEntry.locator('..').getByRole('checkbox')).toHaveCount(0)
+    await expect(page.getByRole('checkbox', { name: /Auto-memory|自动记忆/ })).toHaveCount(0)
     await expect(avatarEntry).toBeVisible()
     await expect(scenesEntry).toBeVisible()
-    await expect(automaticEntry).toBeVisible()
-    await expect(page.getByText('Activity created', { exact: true })).not.toBeVisible({ timeout: 10000 })
+    await expect(scenesEntry).toContainText('Automatically gathered and hand-maintained topic memories')
+    await expect(memoryEntriesEntry).toBeVisible()
+    await expect(memoryEntriesEntry).toContainText('Remembered facts, preferences and decisions')
     await page.screenshot({ path: testInfo.outputPath('customization.png') })
     await scenesEntry.click()
     const emptyScenes = page.getByRole('dialog', { name: 'Scene memories', exact: true })
@@ -409,62 +437,187 @@ test('Familiar binds an agent, records an activity, independently saves four doc
     expect((await readDocument('memory')).content).toBe(manualContent)
     await memory.getByRole('button', { name: 'Close', exact: true }).click()
 
-    // Seed old automatic memory material inside this test's private temporary
-    // DATA_DIR. The real host must still read it; no manual-mutation API exists.
+    // Seed auto scene (with META), legacy manual scene (no META), records & episodes inside private temp DATA_DIR.
     const automaticDir = join(stack.dataDir, 'extension-data', 'familiar', 'memory')
     const scenes = join(automaticDir, 'scene_blocks')
     mkdirSync(scenes, { recursive: true })
     const storedScene = '# E2E scene\nFull captured scene content'
+    const storedAutoScene = [
+        '-----META-START-----',
+        'title: E2E Auto Scene',
+        'topic: project/e2e',
+        'keywords: alpha, beta',
+        'summary: Auto gathered summary for E2E verification',
+        'origin: auto',
+        'heat: 3',
+        'version: 1',
+        'created: 2026-12-20T08:00:00.000Z',
+        'updated: 2026-12-26T05:00:00.000Z',
+        'source_records: r1, r2',
+        'source_activities: act_1',
+        '-----META-END-----',
+        '',
+        '# E2E Auto Scene',
+        '',
+        'Auto scene narrative body',
+    ].join('\n') + '\n'
     const now = Date.now()
     const storedRecord = JSON.stringify([{ id: 'e2e-record', kind: 'fact', topic: 'e2e topic', key: 'e2e key',
         content: 'Original organized memory', createdAt: now, updatedAt: now, source: { kind: 'manual', ts: now } }])
     const storedEpisode = JSON.stringify({ id: 'e2e-episode', ts: now, agentId: stack.agentId,
         sessionId: (await readState()).config.sessionId, user: 'E2E captured question', assistant: 'E2E full captured reply' }) + '\n'
     writeFileSync(join(scenes, 'e2e-scene.md'), storedScene)
+    writeFileSync(join(scenes, 'e2e-auto-scene.md'), storedAutoScene)
     writeFileSync(join(automaticDir, 'records.json'), storedRecord)
     writeFileSync(join(automaticDir, 'episodes.jsonl'), storedEpisode)
-    await automaticEntry.click()
-    const automatic = page.getByRole('dialog', { name: 'Automatic memories', exact: true })
-    await expect(automatic).toBeVisible()
-    const memorySyncToggle = automatic.getByRole('checkbox', { name: /Auto-memory/ })
-    await expect(memorySyncToggle).toBeVisible()
-    const initialMemorySync = (await readState()).config.memorySyncEnabled
-    await expect(memorySyncToggle).toBeChecked({ checked: initialMemorySync })
-    await memorySyncToggle.click()
-    await expect.poll(async () => (await readState()).config.memorySyncEnabled).toBe(!initialMemorySync)
-    await expect(memorySyncToggle).toBeChecked({ checked: !initialMemorySync })
-    await memorySyncToggle.click()
-    await expect.poll(async () => (await readState()).config.memorySyncEnabled).toBe(initialMemorySync)
-    await expect(memorySyncToggle).toBeChecked({ checked: initialMemorySync })
-    await expect(automatic.getByText('Scene memories', { exact: true })).toHaveCount(0)
-    await automatic.getByText('Organized memories', { exact: true }).click()
-    await expect(automatic.getByText('Original organized memory', { exact: true }).first()).toBeVisible()
-    await automatic.getByText(/e2e topic/).click()
-    await expect(automatic.getByText('Original organized memory', { exact: true }).last()).toBeVisible()
-    await automatic.getByText('Captured turns', { exact: true }).click()
-    await automatic.getByText('E2E captured question', { exact: true }).first().click()
-    await expect(automatic.getByText('E2E full captured reply', { exact: true })).toBeVisible()
-    await expect(automatic.getByRole('button', { name: /Add organized memory|Delete memory|Save memory/ })).toHaveCount(0)
-    await expect(automatic.getByRole('searchbox')).toHaveCount(0)
-    await automatic.screenshot({ path: testInfo.outputPath('automatic-readonly.png') })
-    await automatic.getByRole('button', { name: 'Close', exact: true }).click()
-    await expect(automatic).not.toBeVisible()
 
+    const assertNoHorizontalOverflow = async (locator: ReturnType<typeof page.getByRole>) => {
+        const overflow = await locator.evaluate((el) => {
+            const box = el.querySelector('.modal-box') ?? el
+            return { scrollWidth: box.scrollWidth, clientWidth: box.clientWidth }
+        })
+        expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth + 2)
+    }
+
+    // 1. Memory entries dialog: flat layout (no <details>), no Captured turns, no toggle, no Scene memories section.
+    await memoryEntriesEntry.click()
+    const entriesDialog = page.getByRole('dialog', { name: 'Memory entries', exact: true })
+    await expect(entriesDialog).toBeVisible()
+    await expect(entriesDialog.getByRole('checkbox')).toHaveCount(0)
+    await expect(entriesDialog.locator('details')).toHaveCount(0)
+    await expect(entriesDialog.getByText('Scene memories', { exact: true })).toHaveCount(0)
+    await expect(entriesDialog.getByText(/Captured turns|原始对话记录/)).toHaveCount(0)
+    await expect(entriesDialog.getByText('E2E captured question')).toHaveCount(0)
+    // Records are flat & immediately visible without clicking to expand.
+    await expect(entriesDialog.getByText('Fact', { exact: true })).toBeVisible()
+    await expect(entriesDialog.getByText(/e2e topic/)).toBeVisible()
+    await expect(entriesDialog.getByText('Original organized memory', { exact: true })).toBeVisible()
+    await expect(entriesDialog.getByRole('button', { name: /Add organized memory|Delete memory|Save memory/ })).toHaveCount(0)
+    await expect(entriesDialog.getByRole('searchbox')).toHaveCount(0)
+    await assertNoHorizontalOverflow(entriesDialog)
+    await entriesDialog.screenshot({ path: testInfo.outputPath('memory-entries.png') })
+    await entriesDialog.getByRole('button', { name: 'Close', exact: true }).click()
+    await expect(entriesDialog).not.toBeVisible()
+
+    // 2. Scene memories dialog: flat (no <details>), Auto/Manual badges, filter, detail metadata bar, pin, edit + 409 conflict, create, archive & restore.
     await scenesEntry.click()
     const sceneDialog = page.getByRole('dialog', { name: 'Scene memories', exact: true })
     await expect(sceneDialog).toBeVisible()
-    const sceneItem = sceneDialog.getByRole('button', { name: /E2E scene/ })
-    await expect(sceneItem).toBeVisible()
-    await sceneDialog.screenshot({ path: testInfo.outputPath('scene-memories.png') })
-    await sceneItem.click()
-    await expect(sceneItem).not.toBeVisible()
-    await expect(sceneDialog.getByText('Hand-maintained scene material, read-only.', { exact: true })).toBeVisible()
-    await expect(sceneDialog.getByText('Full captured scene content', { exact: true })).toBeVisible()
-    await expect(sceneDialog.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0)
-    await expect(sceneDialog.getByRole('button', { name: 'Delete scene memory' })).toHaveCount(0)
+    await expect(sceneDialog.locator('details')).toHaveCount(0)
+    const autoItem = sceneDialog.getByRole('button', { name: /E2E Auto Scene/ })
+    const manualItem = sceneDialog.getByRole('button', { name: /E2E scene/ })
+    await expect(autoItem).toBeVisible()
+    await expect(manualItem).toBeVisible()
+    await expect(autoItem).toContainText('Auto')
+    await expect(manualItem).toContainText('Manual')
+    await assertNoHorizontalOverflow(sceneDialog)
+    await sceneDialog.screenshot({ path: testInfo.outputPath('scene-list.png') })
+
+    // Manual "Organize" button triggers real POST /memory/scenes/organize and gives clear feedback
+    const organizeResp = page.waitForResponse(r =>
+        new URL(r.url()).pathname === '/api/extensions/familiar/memory/scenes/organize' && r.request().method() === 'POST')
+    await sceneDialog.getByRole('button', { name: 'Organize', exact: true }).click()
+    const orgStatus = (await organizeResp).status()
+    expect([202, 400, 409, 429]).toContain(orgStatus)
+
+    // Filter tabs: Auto / Manual / All
+    await sceneDialog.getByRole('tab', { name: /^Auto \(1\)$/ }).click()
+    await expect(autoItem).toBeVisible()
+    await expect(manualItem).toHaveCount(0)
+    await sceneDialog.getByRole('tab', { name: /^Manual \(1\)$/ }).click()
+    await expect(manualItem).toBeVisible()
+    await expect(autoItem).toHaveCount(0)
+    await sceneDialog.getByRole('tab', { name: /^All \(2\)$/ }).click()
+    await expect(autoItem).toBeVisible()
+    await expect(manualItem).toBeVisible()
+
+    // Open auto scene detail: verify stripped META & metadata bar (singular/plural)
+    await autoItem.click()
+    await expect(sceneDialog.getByText('Auto scene narrative body', { exact: true })).toBeVisible()
+    await expect(sceneDialog.getByText('project/e2e', { exact: true })).toBeVisible()
+    await expect(sceneDialog.getByText('alpha', { exact: true })).toBeVisible()
+    await expect(sceneDialog.getByText('beta', { exact: true })).toBeVisible()
+    await expect(sceneDialog.getByText('2 records · 1 activity', { exact: true })).toBeVisible()
+    await expect(sceneDialog.getByText(/-----META-START-----/)).toHaveCount(0)
+    await assertNoHorizontalOverflow(sceneDialog)
+    await sceneDialog.screenshot({ path: testInfo.outputPath('scene-detail.png') })
+
+    // Pin auto scene as manual
+    await sceneDialog.getByRole('button', { name: 'Pin as manual', exact: true }).click()
+    await expect(sceneDialog.getByRole('button', { name: 'Return to auto', exact: true })).toBeVisible()
+
+    // Edit form dirty-close confirmation: modify draft → Cancel → Discard → returns to read view intact
+    await sceneDialog.getByRole('button', { name: 'Edit', exact: true }).click()
+    const contentField = sceneDialog.getByRole('textbox', { name: 'Content (Markdown)' })
+    await expect(contentField).toBeEditable()
+    await contentField.fill('Dirty draft to be discarded')
+    await sceneDialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await discardDraft()
+    await expect(sceneDialog.getByText('Auto scene narrative body', { exact: true })).toBeVisible()
+
+    // Edit + real 409 conflict + English localized alert + Reload recovery
+    await sceneDialog.getByRole('button', { name: 'Edit', exact: true }).click()
+    await expect(contentField).toBeEditable()
+    await contentField.fill('Uncommitted E2E scene draft')
+    const sceneDocResp = await stack.request('/api/extensions/familiar/memory/doc?target=scene&filename=e2e-auto-scene.md')
+    expect(sceneDocResp.ok).toBeTruthy()
+    const currentSceneRev = (await sceneDocResp.json()).payload.revision as string
+    const concurrentSceneBody = '# E2E Auto Scene\n\nConcurrent newer scene body'
+    const concurrentPut = await stack.request('/api/extensions/familiar/memory/scenes/e2e-auto-scene.md', 'PUT', {
+        revision: currentSceneRev,
+        title: 'E2E Auto Scene',
+        body: concurrentSceneBody,
+    })
+    expect(concurrentPut.ok).toBeTruthy()
+
+    const rejectedPut = page.waitForResponse(r =>
+        new URL(r.url()).pathname === '/api/extensions/familiar/memory/scenes/e2e-auto-scene.md' && r.request().method() === 'PUT')
+    await sceneDialog.getByRole('button', { name: 'Save', exact: true }).click()
+    expect((await rejectedPut).status()).toBe(409)
+    await expect(sceneDialog.getByRole('alert')).toContainText('Scene changed; reload the current revision before saving.')
+    await expect(contentField).toHaveValue('Uncommitted E2E scene draft')
+    await assertNoHorizontalOverflow(sceneDialog)
+    await sceneDialog.screenshot({ path: testInfo.outputPath('scene-edit-form.png') })
+
+    await sceneDialog.getByRole('button', { name: 'Reload', exact: true }).click()
+    await discardDraft()
+    await expect(contentField).toHaveValue(concurrentSceneBody)
+    await contentField.fill('# E2E Auto Scene\n\nE2E saved scene body')
+    await sceneDialog.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(sceneDialog.getByText('E2E saved scene body', { exact: true })).toBeVisible()
+
+    // Delete into archive
+    await sceneDialog.getByRole('button', { name: 'Delete', exact: true }).click()
+    const archiveConfirm = page.locator('dialog[open]').filter({ has: page.getByRole('heading', { name: 'Delete scene memory' }) })
+    await expect(archiveConfirm).toBeVisible()
+    await archiveConfirm.getByRole('button', { name: 'Archive', exact: true }).click()
+    await expect(autoItem).toHaveCount(0)
+    await expect(manualItem).toBeVisible()
+
+    // Create new manual scene
+    await sceneDialog.getByRole('button', { name: 'New scene', exact: true }).click()
+    await sceneDialog.getByRole('textbox', { name: 'Title' }).fill('E2E Created Manual Scene')
+    await sceneDialog.getByRole('textbox', { name: 'Topic (optional)' }).fill('workflow/created')
+    await sceneDialog.getByRole('textbox', { name: 'Keywords (comma-separated)' }).fill('manual, created')
+    await sceneDialog.getByRole('textbox', { name: 'Summary (optional)' }).fill('Created manually in E2E')
+    await sceneDialog.getByRole('textbox', { name: 'Content (Markdown)' }).fill('# E2E Created Manual Scene\n\nManual scene body from form')
+    await assertNoHorizontalOverflow(sceneDialog)
+    await sceneDialog.screenshot({ path: testInfo.outputPath('scene-create-form.png') })
+    await sceneDialog.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(sceneDialog.getByText('Manual scene body from form', { exact: true })).toBeVisible()
     await sceneDialog.getByRole('button', { name: 'Back', exact: true }).click()
-    await expect(sceneDialog).toBeVisible()
-    await expect(sceneItem).toBeVisible()
+    await expect(sceneDialog.getByRole('button', { name: /E2E Created Manual Scene/ })).toBeVisible()
+
+    // Archive list & restore
+    await sceneDialog.getByRole('button', { name: /Archive/ }).click()
+    await expect(sceneDialog.getByText('E2E Auto Scene', { exact: true })).toBeVisible()
+    await assertNoHorizontalOverflow(sceneDialog)
+    await sceneDialog.screenshot({ path: testInfo.outputPath('scene-archive.png') })
+    await sceneDialog.getByRole('button', { name: 'Restore', exact: true }).click()
+    await expect(sceneDialog.getByText('No archived scenes', { exact: true })).toBeVisible()
+    await sceneDialog.getByRole('button', { name: 'Back', exact: true }).click()
+    await expect(sceneDialog.getByRole('button', { name: /E2E Auto Scene/ })).toBeVisible()
+
     await sceneDialog.getByRole('button', { name: 'Close', exact: true }).click()
     await expect(sceneDialog).not.toBeVisible()
     expect(readFileSync(join(scenes, 'e2e-scene.md'), 'utf8')).toBe(storedScene)
@@ -475,6 +628,52 @@ test('Familiar binds an agent, records an activity, independently saves four doc
     await expect(page.getByText(title, { exact: true }).first()).toBeVisible()
     expect((await readState()).config.name).toBe(updated)
     expect((await readDocument('identity')).content).toBe(restoredText)
+
+    // 3. Extension Settings modal: Memory model select defaults to session model, persists selection & resets to default.
+    await stack.open(page, '/extensions?tab=installed')
+    await page.getByPlaceholder(/Search installed extensions/).fill('familiar')
+    const familiarCard = page.locator('.card').filter({ has: page.getByRole('heading', { name: /^(Familiar|陪伴精灵)$/i }) })
+    await expect(familiarCard).toBeVisible()
+    const openFamiliarSettings = async () => {
+        await familiarCard.getByTitle('Settings', { exact: true }).click()
+        const modal = page.locator('.modal-box').filter({ has: page.getByRole('combobox', { name: /^(Memory model|自动记忆使用的模型)$/ }) })
+        await expect(modal).toBeVisible()
+        return modal
+    }
+    let settingsModal = await openFamiliarSettings()
+    const memoryModelSelect = () => settingsModal.getByRole('combobox', { name: /^(Memory model|自动记忆使用的模型)$/ })
+    await expect(memoryModelSelect()).toHaveValue('')
+    await expect(memoryModelSelect().locator('option[value=""]')).toContainText(/Follow the session model/)
+    await assertNoHorizontalOverflow(settingsModal)
+    await settingsModal.screenshot({ path: testInfo.outputPath('settings-panel.png') })
+
+    const modelOptionValues = await memoryModelSelect().locator('optgroup option').evaluateAll(opts =>
+        opts.map(opt => (opt as HTMLOptionElement).value).filter(Boolean),
+    )
+    if (modelOptionValues.length > 0) {
+        const chosenModel = modelOptionValues[0]!
+        await memoryModelSelect().selectOption(chosenModel)
+        const savePut = page.waitForResponse(r =>
+            new URL(r.url()).pathname === '/api/extensions/familiar/settings' && r.request().method() === 'PUT')
+        await settingsModal.getByRole('button', { name: /^(Save|保存)$/ }).click()
+        expect((await savePut).status()).toBe(200)
+        await expect(settingsModal.getByText(/Settings saved|设置已保存/)).toBeVisible()
+        await settingsModal.getByRole('button', { name: /^(Close|关闭)$/ }).first().click()
+        await expect(settingsModal).not.toBeVisible()
+
+        // Reopen settings and verify selected model persisted
+        settingsModal = await openFamiliarSettings()
+        await expect(memoryModelSelect()).toHaveValue(chosenModel)
+
+        // Reset back to Follow the session model (default) and save
+        await memoryModelSelect().selectOption('')
+        const resetPut = page.waitForResponse(r =>
+            new URL(r.url()).pathname === '/api/extensions/familiar/settings' && r.request().method() === 'PUT')
+        await settingsModal.getByRole('button', { name: /^(Save|保存)$/ }).click()
+        expect((await resetPut).status()).toBe(200)
+        await expect(settingsModal.getByText(/Settings saved|设置已保存/)).toBeVisible()
+        expect((await readState()).config).not.toHaveProperty('memoryModel')
+    }
 })
 
 test('real background subagent report, scoped trace continuation and second native report', async ({ page, stack, isMobile }) => {
