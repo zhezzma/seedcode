@@ -215,7 +215,7 @@ test('triggerSessionRename fires generate-title silently (expected 400 must not 
 test('HomeView wires retry/edit to the same single-arg auto-rename', async () => {
     const home = await readFile(srcPath('src/views/HomeView.vue'), 'utf8')
     const retryFn = home.match(/const retryMessage = async \(msg: DisplayMessage\) => \{[\s\S]*?\n\}/)?.[0] ?? ''
-    const editFn = home.match(/const editMessage = async \(msg: DisplayMessage, newText: string\) => \{[\s\S]*?\n\}/)?.[0] ?? ''
+    const editFn = home.match(/const editMessage = async \(msg: DisplayMessage, submission: EditMessageSubmission, complete: \(accepted: boolean\) => void\) => \{[\s\S]*?\n\}/)?.[0] ?? ''
     assert.ok(retryFn, 'retryMessage source must be found')
     assert.ok(editFn, 'editMessage source must be found')
 
@@ -227,7 +227,8 @@ test('HomeView wires retry/edit to the same single-arg auto-rename', async () =>
     // edit：新文本是命令则跳过；非命令以单参触发
     assert.match(editFn, /!isCommandInvocation\(newText/,
         'editMessage must skip command invocations like handleSend does')
-    assert.match(editFn, /triggerSessionRename\(chatState\.sessionKey\)/,
+    assert.match(editFn, /if \(!accepted\) return/)
+    assert.match(editFn, /triggerSessionRename\(submission\.sessionId\)/,
         'editMessage must trigger the single-arg auto-rename after dispatching')
     assert.doesNotMatch(editFn, /triggerSessionRename\([^)]*newText/,
         'edit must not pass the edited text as title source')

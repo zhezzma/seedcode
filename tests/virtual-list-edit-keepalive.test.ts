@@ -49,21 +49,12 @@ test('虚拟滚动不卸载编辑中的行（data-editing 保活）', () => {
 test('data-editing 标记随编辑框 v-if 存在，提交/取消后自然消失', () => {
     // 标记必须挂在 v-if="isEditing" 的 textarea 上（而不是气泡根节点），
     // 否则提交/取消后标记残留，行被永久保活成僵尸挂载
-    assert.match(
-        bubbleSource,
-        /<textarea v-if="isEditing" ref="editTextareaRef" v-model="editText" rows="1" data-editing/,
-    )
-    // 提交/取消都会落 isEditing=false → v-if 卸载 textarea → 标记消失
-    const cancelSection = bubbleSource.slice(
-        bubbleSource.indexOf('const cancelEdit'),
-        bubbleSource.indexOf('const submitEdit'),
-    )
-    assert.match(cancelSection, /isEditing\.value = false/)
-    const submitSection = bubbleSource.slice(
-        bubbleSource.indexOf('const submitEdit'),
-        bubbleSource.indexOf('// Helper functions'),
-    )
-    assert.match(submitSection, /isEditing\.value = false/)
+    assert.match(bubbleSource, /:data-editing="isEditing \? '' : undefined"/)
+    assert.match(bubbleSource, /<div v-if="isEditing" class="[^"]+"[\s\S]*?data-testid="message-edit-draft"/)
+    assert.match(bubbleSource, /const resetEdit = \(\) => \{[\s\S]*?isEditing\.value = editPreparing\.value = editSubmitting\.value = false/)
+    assert.match(bubbleSource, /const cancelEdit = \(\) => \{\s*if \(!editSubmitting\.value\) resetEdit\(\)/)
+    assert.match(bubbleSource, /if \(accepted\) resetEdit\(\)/)
+    assert.doesNotMatch(bubbleSource, /invisible h-0 overflow-hidden/)
 })
 
 test('编辑框自适应高度：按内容撑高 + 60vh 上限内部滚动（行高不骤缩）', () => {
@@ -71,7 +62,7 @@ test('编辑框自适应高度：按内容撑高 + 60vh 上限内部滚动（行
     //（resize-y 会与 JS 撑高打架——用户拖拽后下一次 input 被重置）
     assert.match(
         bubbleSource,
-        /rows="1" data-editing\s*\n\s*class="textarea textarea-bordered w-full bg-base-200 text-base-content text-sm resize-none min-h-\[80px\] max-h-\[60vh\] overflow-y-auto"/,
+        /rows="1"[\s\S]*?class="textarea textarea-bordered w-full bg-base-200 text-base-content text-sm resize-none min-h-\[80px\] max-h-\[60vh\] overflow-y-auto"/,
     )
     // 对齐 ChatInput.adjustHeight 模式：auto → scrollHeight 撑高
     assert.match(

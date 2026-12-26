@@ -124,6 +124,10 @@ async function modelProvider(){
             if(toolCall){
                 emit({tool_calls:[{index:0,...toolCall}]});emit({},'tool_calls');res.end('data: [DONE]\n\n');return
             }
+            // Keep the real local SSE stream open for media queue regression:
+            // a committed queued user bubble must render before the reply settles.
+            if(trimmedPrompt.startsWith('E2E MEDIA QUEUE HOLD'))await delay(4500)
+            if(res.destroyed)return
             // Emit through the real SSE provider parser, not a synthetic API reply.
             for(const part of content.match(/.{1,32}|\n/gs)??[]){if(res.destroyed)return;emit({content:part});await delay(15)}
             emit({},'stop');res.end('data: [DONE]\n\n')

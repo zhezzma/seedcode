@@ -18,7 +18,7 @@
 
 import { ApiError, getApiUrl, getAuthToken } from './api-client'
 import type { PromptAttachmentRef } from '../utils/prompt-images'
-import type { PromptImageBlock } from '../types/chat'
+import type { EditMessageRequest, PromptImageBlock } from '../types/chat'
 
 export type { PromptAttachmentRef }
 
@@ -131,16 +131,16 @@ export function startRetrySSE(
 }
 
 /**
- * Start edit SSE stream — POSTs to /edit with { entryId, newText }, streams new response
+ * Start edit SSE stream — POSTs to /edit with the full replacement submission, streams new response
  */
 export function startEditSSE(
     sessionId: string,
-    body: { entryId: string; newText: string },
+    body: EditMessageRequest,
     onEvent: SSEEventHandler,
     onError?: (error: Error) => void,
     onOpen?: () => void,
 ): SSEConnection {
-    return openSSE(`/api/chat/${sessionId}/edit`, { method: 'POST', body }, onEvent, onError, onOpen)
+    return openSSE(`/api/chat/${sessionId}/edit`, { method: 'POST', body: { ...body } }, onEvent, onError, onOpen)
 }
 
 // ==================== Internal SSE Parser ====================

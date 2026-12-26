@@ -15,8 +15,12 @@ import {
     ChevronLeftIcon,
     ChevronRightIcon,
     PencilSquareIcon,
+    PaperClipIcon,
+    XMarkIcon,
+    DocumentIcon,
+    PhotoIcon,
 } from '@heroicons/vue/24/outline'
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useMediaPreview } from '../../composables/useMediaPreview'
 import { useI18n } from 'vue-i18n'
 import MarkdownRenderer from './MarkdownRenderer.vue'
@@ -32,11 +36,17 @@ import { useChatState } from '../../composables/useChatState'
 import { getSessionCapabilities } from '../../composables/useSessionsState'
 import { useTTS } from '../../composables/useTTS'
 import { computeBlockKeys } from '../../utils/blockKeys'
-import type { DisplayMessage } from '../../types/chat'
+import type { DisplayMessage, EditMessageIdentity, EditMessageSubmission } from '../../types/chat'
 import { findMessageBlockView } from '../../extensions/extension-registry'
 import { resolveLocalizedLabel, type ExtensionUiManifestEntry } from '../../extensions/types'
 import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
-import { extractAttachmentsFromText } from '../../utils/attachment-markers'
+import { extractAttachmentsFromText, formatAttachmentSize, isSendableImageAttachment, MAX_ATTACHMENT_BYTES } from '../../utils/attachment-markers'
+import { buildEditMedia, buildOptimisticEditContent, canSubmitEdit, type EditDraftItem } from '../../utils/edit-message'
+import { extractClipboardFiles } from '../../utils/clipboard-files'
+import { isSendShortcut } from '../../utils/send-shortcut'
+import { createRuntimeId } from '../../utils/runtime-id'
+import { uploadSessionAttachment } from '../../composables/api-client'
+import { useToast } from '../../composables/useToast'
 import { downloadSessionAttachment, openSessionAttachment } from '../../composables/open-session-attachment'
 
 export interface BranchInfo {
@@ -68,7 +78,7 @@ const emit = defineEmits<{
     (e: 'read-aloud', msg: DisplayMessage): void
     (e: 'retry', msg: DisplayMessage): void
     (e: 'fork', msg: DisplayMessage): void
-    (e: 'edit', msg: DisplayMessage, newText: string): void
+    (e: 'edit', msg: DisplayMessage, submission: EditMessageSubmission, complete: (accepted: boolean) => void): void
     (e: 'navigate-branch', msg: DisplayMessage, direction: 'prev' | 'next'): void
 }>()
 const { t, locale } = useI18n()
@@ -117,19 +127,25 @@ function formatA2UIAction(block: any): { label: string; summary: string } {
     return { label, summary: '' }
 }
 
-// Edit state
+// Inline edit: text and media form one isolated draft. No disk deletion.
 const isEditing = ref(false)
+const editPreparing = ref(false)
+const editSubmitting = ref(false)
 const editText = ref('')
+const editItems = ref<EditDraftItem[]>([])
 const editTextareaRef = ref<HTMLTextAreaElement | null>(null)
+const editFileInputRef = ref<HTMLInputElement | null>(null)
+let editSessionId = ''
+let editEntryId = ''
+let editIdentity: EditMessageIdentity | null = null
+let lastSubmission: { key: string; requestId: string } | null = null
+let editGeneration = 0
+const allowImages = computed(() => getSessionCapabilities(chatState.currentSession).imageAttachments)
+const allowEdit = computed(() => allowBranching.value && !props.message.blocks.some(b => b.type === 'a2ui-action'))
+const editCanSubmit = computed(() => Boolean(editIdentity)
+    && canSubmitEdit(editText.value, editItems.value, Boolean(props.isBusy || editSubmitting.value)))
+const editHasUploads = computed(() => editItems.value.some(item => item.uploading))
 
-/**
- * 编辑框自适应高度（对齐 ChatInput.adjustHeight 模式）：按内容撑高，超 60vh
- * 内部滚动。长消息进入编辑后行高≈原内容高度，避免行高从几千像素塌缩到
- * 4 行输入框——下方内容整体上移涌入视口、scrollHeight 骤降触发浏览器钳制，
- * 虚拟列表高度缓存也随之骤变（图片加载场景的同类问题见 utils/imageDimensions.ts）。
- * 「≈」是量级近似：纯文本成立；原内容 h-0 折叠使图片/文件卡/markdown 排版
- * 差成为残余 delta（编辑态接受，有界），仅衰减而非根除塌缩链。
- */
 const adjustEditTextareaHeight = () => {
     const el = editTextareaRef.value
     if (!el) return
@@ -137,19 +153,58 @@ const adjustEditTextareaHeight = () => {
     el.style.height = `${el.scrollHeight}px`
 }
 
+function revokeEditPreview(item: EditDraftItem) {
+    if (item.previewUrl?.startsWith('blob:')) URL.revokeObjectURL(item.previewUrl)
+}
+
+const resetEdit = () => {
+    editGeneration++
+    for (const item of editItems.value) revokeEditPreview(item)
+    editItems.value = []
+    isEditing.value = editPreparing.value = editSubmitting.value = false
+    editText.value = ''
+    editIdentity = null
+    editSessionId = editEntryId = ''
+    lastSubmission = null
+}
+
 const startEdit = async () => {
-    // Extract plain text from user message blocks, stripping server-appended attachment markers
-    // (server /edit automatically preserves original attachment markers alongside userImages)
-    const rawText = (props.message.blocks || [])
-        .filter(b => b.type === 'text')
-        .map(b => b.text || '')
-        .join('\n')
-    editText.value = extractAttachmentsFromText(rawText).text
+    if (editPreparing.value || props.isBusy || !props.message.entryId) return
+    const sessionId = chatState.sessionKey
+    const entryId = props.message.entryId
+    const generation = ++editGeneration
+    editSessionId = sessionId
+    editPreparing.value = true
+    const identity = await chatState.captureEditIdentity(entryId, sessionId)
+    if (generation !== editGeneration) return
+    editPreparing.value = false
+    if (!identity || chatState.sessionKey !== sessionId || props.message.entryId !== entryId) return
+    editSessionId = sessionId
+    editEntryId = entryId
+    editIdentity = identity
+    lastSubmission = null
+
+    const rawText = props.message.blocks.filter(b => b.type === 'text').map(b => b.text || '').join('\n')
+    const parsed = extractAttachmentsFromText(rawText)
+    editText.value = parsed.text
+    editItems.value = [
+        ...props.message.blocks.filter(b => b.type === 'image').map((block): EditDraftItem => ({
+            id: createRuntimeId('edit-media'),
+            kind: 'image',
+            name: block.source?.name ?? block.source?.rawUrl?.split('/').pop() ?? t('chat.editImage'),
+            url: block.source?.rawUrl,
+            mimeType: block.source?.media_type,
+            previewUrl: resolveDisplayImageSrc(block.source) || undefined,
+        })),
+        ...parsed.attachments.map((att): EditDraftItem => ({
+            id: createRuntimeId('edit-media'),
+            kind: 'attachment',
+            name: att.name,
+            url: att.url,
+            marker: att,
+        })),
+    ]
     isEditing.value = true
-    // 编辑框可见性：长消息只露下半截时点行底的编辑按钮，塌缩后行顶（textarea
-    // 所在处）可能已在视口上方之外——用户触发了编辑却看不到编辑框。撑高后把
-    // 编辑框滚回视口；focus 的 preventScroll 关掉默认滚动行为，滚动交给显式
-    // 的 nearest（尽量少动视口）
     await nextTick()
     adjustEditTextareaHeight()
     editTextareaRef.value?.focus({ preventScroll: true })
@@ -157,16 +212,111 @@ const startEdit = async () => {
 }
 
 const cancelEdit = () => {
-    isEditing.value = false
-    editText.value = ''
+    if (!editSubmitting.value) resetEdit()
+}
+
+const removeEditAttachment = (id: string) => {
+    if (editSubmitting.value) return
+    const item = editItems.value.find(item => item.id === id)
+    if (item) revokeEditPreview(item)
+    editItems.value = editItems.value.filter(item => item.id !== id)
+}
+
+async function addEditAttachment(file: File) {
+    if (!isEditing.value || editSubmitting.value || props.isBusy) return
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+        useToast().error(t('chat.attachmentTooLarge'))
+        return
+    }
+    const mimeType = file.type || 'application/octet-stream'
+    const image = isSendableImageAttachment(file.name, mimeType, file.size)
+    if (image && !allowImages.value) {
+        useToast().warning(t('chat.imageAttachmentRejected'))
+        return
+    }
+    const id = createRuntimeId('edit-media')
+    const generation = editGeneration
+    const sessionId = editSessionId
+    const previewUrl = image ? URL.createObjectURL(file) : undefined
+    editItems.value.push({ id, kind: image ? 'image' : 'attachment', name: file.name || 'attachment', previewUrl, uploading: true })
+    const currentItem = () => generation === editGeneration && sessionId === editSessionId
+        ? editItems.value.find(item => item.id === id) : undefined
+    try {
+        const saved = await uploadSessionAttachment(sessionId, file, true)
+        const item = currentItem()
+        // A removed or cancelled draft has already revoked the blob; the upload
+        // may finish on disk, but must never reinsert a reference.
+        if (!item) return
+        Object.assign(item, {
+            name: saved.name, url: saved.url, mimeType: saved.mimeType || mimeType, uploading: false,
+            ...(image ? {} : { marker: { name: saved.name, url: saved.url, absPath: saved.path, sizeText: formatAttachmentSize(saved.size) } }),
+        })
+    } catch (error) {
+        const item = currentItem()
+        if (!item) return
+        revokeEditPreview(item)
+        item.previewUrl = undefined
+        item.uploading = false
+        item.failed = true
+        useToast().error(error instanceof Error ? error.message : t('chat.attachmentUploadFailed', { name: file.name }))
+    }
+}
+
+const handleEditFileChange = (event: Event) => {
+    const input = event.target as HTMLInputElement
+    for (const file of Array.from(input.files ?? [])) void addEditAttachment(file)
+    input.value = ''
+}
+
+const handleEditPaste = (event: ClipboardEvent) => {
+    const files = extractClipboardFiles(event.clipboardData)
+    if (!files.length) return
+    event.preventDefault()
+    for (const file of files) void addEditAttachment(file)
+}
+
+function openEditAttachment(item: EditDraftItem) {
+    if (item.kind === 'image' && item.previewUrl && !item.brokenPreview) {
+        openLightbox(item.previewUrl)
+    } else if (item.marker && !item.failed && !item.uploading) {
+        void openSessionAttachment(item.marker)
+    }
 }
 
 const submitEdit = () => {
-    const newText = editText.value.trim()
-    if (!newText) return
-    isEditing.value = false
-    emit('edit', props.message, newText)
+    if (!editCanSubmit.value || !editIdentity || !editEntryId) return
+    const media = buildEditMedia(editItems.value)
+    const key = JSON.stringify([editText.value, media, editIdentity])
+    if (lastSubmission?.key !== key) lastSubmission = { key, requestId: createRuntimeId('edit') }
+    const submission: EditMessageSubmission = {
+        sessionId: editSessionId,
+        request: { ...editIdentity, entryId: editEntryId, newText: editText.value, media, requestId: lastSubmission.requestId },
+        optimisticContent: buildOptimisticEditContent(editText.value, editItems.value),
+    }
+    const generation = editGeneration
+    editSubmitting.value = true
+    emit('edit', props.message, submission, accepted => {
+        if (generation !== editGeneration) return
+        editSubmitting.value = false
+        if (accepted) resetEdit()
+    })
 }
+
+const handleEditKeydown = (event: KeyboardEvent) => {
+    if (event.isComposing || event.keyCode === 229) return
+    if (event.key === 'Escape') {
+        event.preventDefault()
+        cancelEdit()
+    } else if (isSendShortcut(event, 'ctrl-enter')) {
+        event.preventDefault()
+        submitEdit()
+    }
+}
+
+watch(() => chatState.sessionKey, sessionId => {
+    if ((isEditing.value || editPreparing.value) && sessionId !== editSessionId) resetEdit()
+})
+onBeforeUnmount(resetEdit)
 
 // Helper functions
 const formatTime = (timestamp?: number): string => {
@@ -310,7 +460,7 @@ const extBlockViewMap = computed(() => {
             </template>
         </div>
     </div>
-    <div v-else class="chat group" :class="[message.role === 'user' ? 'chat-end' : 'chat-start', { 'bubble-flash': flash }]">
+    <div v-else class="chat group" :data-editing="isEditing ? '' : undefined" :class="[message.role === 'user' ? 'chat-end' : 'chat-start', { 'bubble-flash': flash }]">
         <!-- Avatar -->
         <div class="chat-image avatar hidden md:block">
             <div class="w-10 rounded-full bg-base-300 flex items-center justify-center overflow-hidden">
@@ -346,15 +496,63 @@ const extBlockViewMap = computed(() => {
             class="max-w-full md:max-w-[90%] chat-bubble user-chat-bubble bg-primary/10 text-base-content dark:bg-primary dark:text-primary-content dark:px-3.5 relative transition-opacity duration-200 px-2"
             :class="message.pending ? 'opacity-70' : ''">
             <div class="whitespace-normal flex flex-col gap-2  ">
-                <!-- Edit mode: textarea shown above invisible original content。
-                     data-editing 是虚拟列表编辑态保活的检测标记（见 VirtualMessageList
-                     保活循环）：行离屏时保持挂载，滚回来编辑中的文本原样保留；
-                     提交/取消后随 v-if 卸载，标记消失，下次滚动更新自然回收 -->
-                <textarea v-if="isEditing" ref="editTextareaRef" v-model="editText" rows="1" data-editing
-                    class="textarea textarea-bordered w-full bg-base-200 text-base-content text-sm resize-none min-h-[80px] max-h-[60vh] overflow-y-auto"
-                    @input="adjustEditTextareaHeight" @keydown.ctrl.enter="submitEdit" />
-                <!-- Original content: visible normally, invisible (but still in layout) when editing to preserve width -->
-                <div :class="{ 'invisible h-0 overflow-hidden': isEditing }">
+                <!-- Keep the edit draft in normal flow, independent of the old bubble. -->
+                <div v-if="isEditing" class="w-[min(32rem,68vw)] max-w-full min-w-0 flex flex-col gap-2"
+                    @keydown="handleEditKeydown" data-testid="message-edit-draft">
+                    <textarea ref="editTextareaRef" v-model="editText" rows="1" :disabled="editSubmitting"
+                        :aria-label="$t('chat.editText')"
+                        class="textarea textarea-bordered w-full bg-base-200 text-base-content text-sm resize-none min-h-[80px] max-h-[60vh] overflow-y-auto"
+                        @input="adjustEditTextareaHeight" @paste="handleEditPaste" />
+                    <div v-if="editItems.length" class="flex flex-wrap gap-2 min-w-0">
+                        <div v-for="item in editItems" :key="item.id" data-testid="edit-media-item"
+                            :data-media-kind="item.kind"
+                            class="relative max-w-full rounded-lg border border-base-300 bg-base-200 text-base-content min-w-0">
+                            <button v-if="item.kind === 'image'" type="button"
+                                :disabled="!item.previewUrl || item.brokenPreview"
+                                class="w-20 h-20 rounded-lg overflow-hidden flex items-center justify-center"
+                                :aria-label="item.name" @click="openEditAttachment(item)">
+                                <img v-if="item.previewUrl && !item.brokenPreview" :src="item.previewUrl"
+                                    class="h-full w-full object-cover" :alt="item.name" @error="item.brokenPreview = true" />
+                                <span v-else class="text-xs text-center px-1 opacity-70">
+                                    <PhotoIcon class="w-6 h-6 mx-auto" />
+                                    {{ $t('chat.editImageUnavailable') }}
+                                </span>
+                            </button>
+                            <button v-else type="button" :disabled="item.uploading || item.failed || !item.marker"
+                                class="flex gap-2 items-center p-2 pr-8 max-w-full min-w-0 text-left"
+                                @click="openEditAttachment(item)">
+                                <DocumentIcon class="w-7 h-7 shrink-0" />
+                                <span class="flex flex-col min-w-0">
+                                    <span class="text-xs truncate max-w-[9rem]" :title="item.name">{{ item.name }}</span>
+                                    <span v-if="item.marker" class="text-xs opacity-60">{{ item.marker.sizeText }}</span>
+                                </span>
+                            </button>
+                            <span v-if="item.uploading"
+                                class="absolute inset-0 flex justify-center items-center rounded-lg bg-base-200/70"
+                                :title="$t('chat.attachmentUploading')">
+                                <span class="loading loading-spinner loading-sm" />
+                            </span>
+                            <span v-else-if="item.failed" class="block text-xs text-error px-1">{{ $t('chat.editUploadFailed') }}</span>
+                            <button type="button" :disabled="editSubmitting"
+                                :aria-label="$t('chat.editRemoveAttachment', { name: item.name })"
+                                class="absolute right-0 top-0 btn btn-xs btn-circle bg-base-100 text-base-content border-base-300 z-10"
+                                @click.stop="removeEditAttachment(item.id)">
+                                <XMarkIcon class="w-4 h-4" />
+                            </button>
+                        </div>
+                    </div>
+                    <input ref="editFileInputRef" type="file" multiple class="hidden" @change="handleEditFileChange"
+                        data-testid="edit-file-input" />
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button type="button" class="btn btn-sm btn-ghost text-current"
+                            :disabled="editSubmitting || isBusy" @click="editFileInputRef?.click()"
+                            data-testid="edit-add-attachment">
+                            <PaperClipIcon class="h-4 w-4" /> {{ $t('chat.editAddAttachment') }}
+                        </button>
+                        <span v-if="editHasUploads" class="text-xs opacity-70">{{ $t('chat.attachmentUploading') }}</span>
+                    </div>
+                </div>
+                <div v-else>
                     <!-- Text blocks first -->
                     <template v-for="(block, bIndex) in userParsedBlocks" :key="'text-' + bIndex">
                         <MarkdownRenderer v-if="block.type === 'text'" :content="block.text || ''" :file-source="markdownSource" />
@@ -457,10 +655,11 @@ const extBlockViewMap = computed(() => {
             class="chat-footer  transition-all duration-200 mt-1 flex items-center gap-1">
             <!-- Edit mode: show cancel & update -->
             <template v-if="isEditing">
-                <button @click="cancelEdit" class="btn btn-ghost btn-sm text-base-content/60">
+                <button @click="cancelEdit" :disabled="editSubmitting" class="btn btn-ghost btn-sm text-base-content/60">
                     {{ $t('common.cancel') }}
                 </button>
-                <button @click="submitEdit" :disabled="!editText.trim()" class="btn btn-sm btn-primary">
+                <button @click="submitEdit" :disabled="!editCanSubmit" class="btn btn-sm btn-primary" data-testid="edit-submit">
+                    <span v-if="editSubmitting" class="loading loading-spinner loading-xs" />
                     {{ $t('chat.editUpdate') }}
                 </button>
             </template>
@@ -471,7 +670,7 @@ const extBlockViewMap = computed(() => {
                     :title="$t('common.copy')">
                     <ClipboardIcon class="h-4 w-4" />
                 </button>
-                <button v-if="!isBusy && message.entryId && allowBranching" @click="startEdit"
+                <button v-if="!isBusy && message.entryId && allowEdit" @click="startEdit" :disabled="editPreparing"
                     class="btn btn-ghost btn-sm btn-circle text-base-content/60 hover:text-info hover:bg-info/10"
                     :title="$t('common.edit')">
                     <PencilSquareIcon class="h-4 w-4" />
@@ -504,14 +703,14 @@ const extBlockViewMap = computed(() => {
                      isBranchTail 门控避免与同回合 assistant 气泡的导航重复渲染同一个 n/n；
                      !isBusy 与 assistant 侧一致：run 期间两侧导航整体不渲染 -->
                 <div v-if="!isBusy && allowBranching && isBranchTail && branchInfo && branchInfo.siblings.length > 1" class="flex items-center gap-0.5 ml-1">
-                    <button @click="emit('navigate-branch', message, 'prev')"
+                    <button @click="emit('navigate-branch', message, 'prev')" :aria-label="$t('chat.previousBranch')"
                         class="btn btn-ghost btn-xs btn-circle text-base-content/60 hover:text-primary hover:bg-base-300">
                         <ChevronLeftIcon class="h-3.5 w-3.5" />
                     </button>
                     <span class="text-xs text-base-content/50 min-w-[2rem] text-center select-none">
                         {{ branchInfo.currentIndex + 1 }}/{{ branchInfo.siblings.length }}
                     </span>
-                    <button @click="emit('navigate-branch', message, 'next')"
+                    <button @click="emit('navigate-branch', message, 'next')" :aria-label="$t('chat.nextBranch')"
                         class="btn btn-ghost btn-xs btn-circle text-base-content/60 hover:text-primary hover:bg-base-300">
                         <ChevronRightIcon class="h-3.5 w-3.5" />
                     </button>
@@ -670,14 +869,14 @@ const extBlockViewMap = computed(() => {
                  且服务端会替换在途 agent 的内存上下文导致 run 失踪；隐藏比禁用更简单一致
                  （服务端 409 兑底非 UI 路径） -->
             <div v-if="!isBusy && allowBranching && branchInfo && branchInfo.siblings.length > 1" class="flex items-center gap-0.5 ml-1">
-                <button @click="emit('navigate-branch', message, 'prev')"
+                <button @click="emit('navigate-branch', message, 'prev')" :aria-label="$t('chat.previousBranch')"
                     class="btn btn-ghost btn-xs btn-circle text-base-content/60 hover:text-primary hover:bg-base-300">
                     <ChevronLeftIcon class="h-3.5 w-3.5" />
                 </button>
                 <span class="text-xs text-base-content/50 min-w-[2rem] text-center select-none">
                     {{ branchInfo.currentIndex + 1 }}/{{ branchInfo.siblings.length }}
                 </span>
-                <button @click="emit('navigate-branch', message, 'next')"
+                <button @click="emit('navigate-branch', message, 'next')" :aria-label="$t('chat.nextBranch')"
                     class="btn btn-ghost btn-xs btn-circle text-base-content/60 hover:text-primary hover:bg-base-300">
                     <ChevronRightIcon class="h-3.5 w-3.5" />
                 </button>

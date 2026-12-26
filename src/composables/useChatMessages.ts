@@ -408,6 +408,7 @@ export function createContentConverter(
                             source: {
                                 type: 'url',
                                 media_type: item.mimeType,
+                                rawUrl: item.url,
                                 url: resolvedUrl,
                             },
                         })

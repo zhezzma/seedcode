@@ -11,10 +11,9 @@ import {
 } from '../utils/prompt-images'
 import {
     buildAttachmentMarkerLine,
-    extractAttachmentsFromText,
-    formatParsedAttachmentMarker,
     isSendableImageAttachment,
 } from '../utils/attachment-markers'
+import { buildEditEchoSignature, buildOptimisticUserContent } from '../utils/edit-message'
 import { blocksTextSignature, hasAssistantTextContent, hasAssistantToolCalls, solidifyAssistantContent } from '../utils/chat-solidify'
 import { findToolBlockInMessages } from '../utils/tool-event-target'
 import { useToast } from './useToast'
@@ -35,6 +34,8 @@ import {
 import { navigateTo } from '../utils/navigation-bridge'
 import type {
     ChatAttachment,
+    EditMessageIdentity,
+    EditMessageSubmission,
     ChatMessage,
     ChatSessionData,
     LiveToolPatch,
@@ -178,6 +179,7 @@ function resetStreamState(sd: ChatSessionData) {
     // 在途发送登记随 run 生命周期兑底清零：done/error/abort 后其回显要么已处理
     // 要么永不到来，残留会压制后续同文本 drain 回显的合法补齐（消息隐身至 done）
     sd.inFlightSendTexts = []
+    sd.inFlightEditEcho = undefined
 }
 
 /** 绑定 SSE 连接的生命周期清理：done / catch 时统一重置状态并移除连接。
@@ -528,20 +530,19 @@ function enqueuePendingItem(
 }
 
 /** 将已上传非图片附件的标准标记行追加到消息文本末尾（send/steer/follow 共用，避免本地附件侧表） */
-function appendAttachmentMarkersText(text: string, attachments?: ChatAttachment[]): string {
-    const uploadedNonImages = (attachments ?? []).filter(
+function optimisticAttachmentMarkers(attachments?: ChatAttachment[]): string[] {
+    return (attachments ?? []).filter(
         (a) => Boolean(a?.url) && !isSendableImageAttachment(a.name, a.mimeType, a.size),
-    )
-    if (uploadedNonImages.length === 0) return text
-    const markerLines = uploadedNonImages.map((a) =>
-        buildAttachmentMarkerLine({
-            name: a.name,
-            size: a.size,
-            path: a.path || a.url!,
-            url: a.url!,
-        }),
-    )
-    return text ? `${text}\n${markerLines.join('\n')}` : markerLines.join('\n')
+    ).map(a => buildAttachmentMarkerLine({
+        name: a.name,
+        size: a.size,
+        path: a.path || a.url!,
+        url: a.url!,
+    }))
+}
+
+function appendAttachmentMarkersText(text: string, attachments?: ChatAttachment[]): string {
+    return buildOptimisticUserContent(text, [], optimisticAttachmentMarkers(attachments)) as string
 }
 
 
@@ -573,6 +574,7 @@ const sendMessage = async (message?: string, attachments?: ChatAttachment[], ses
         return
     }
 
+    if (state.sessionsMap.get(targetKey)?.editReconciling) return
     const text = message || ''
     const imageBlocks = buildPromptImageBlocks(attachments)
     const attachmentRefs = buildPromptAttachmentRefs(attachments)
@@ -588,25 +590,7 @@ const sendMessage = async (message?: string, attachments?: ChatAttachment[], ses
     const sessionId = targetKey
 
     // 乐观用户气泡文本：为非图片附件追加标准锚定标记行，使乐观气泡立即渲染附件卡片（与落盘回显一致）
-    const optimisticText = appendAttachmentMarkersText(text, attachments)
-
-    // Prepare optimistic content (text + URL images)
-    let optimisticContent: any = optimisticText
-    if (imageBlocks.length > 0) {
-        const blocks: any[] = []
-        if (optimisticText) {
-            blocks.push({ type: 'text', text: optimisticText })
-        }
-        for (const img of imageBlocks) {
-            blocks.push({
-                type: 'image',
-                mimeType: img.mimeType,
-                url: img.url,
-                data: '',
-            })
-        }
-        optimisticContent = blocks
-    }
+    const optimisticContent = buildOptimisticUserContent(text, imageBlocks, optimisticAttachmentMarkers(attachments))
 
     // Add user message to per-session data
     if (!text.trim().startsWith('!!')) {
@@ -793,6 +777,7 @@ const settledRefreshPending = new Set<string>()
  *  仍在进行（后台报告消化、goal 续跑）则附着 SSE 流——无流附着时续跑回复对
  *  客户端不可见，直到手动刷新。 */
 const refreshSettledMessages = (targetKey: string): void => {
+    if (state.sessionsMap.get(targetKey)?.editReconciling) return
     if (settledRefreshInFlight.has(targetKey)) {
         settledRefreshPending.add(targetKey) // 在飞期到达：trailing 补拉（job finally 消费）
         return
@@ -910,7 +895,14 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
                 // 判别必须先于队头：否则 retry/edit 的历史消息与排队条目同内容时，队头误吃
                 // 本回显并重复 append；sendMessage 的 busy 命令文本与排队同文本时同理误吃。
                 // 条目未被消费时留在队内（服务端仍排队，自身 drain 回显照常转正）
-                const inFlightEcho = echoKey ? consumeInFlightSend(sessionData, echoKey) : false
+                const editEcho = sessionData.inFlightEditEcho
+                const exactEditEcho = !!editEcho
+                    && (echoMsg.meta?.requestId === editEcho.requestId || data?.requestId === editEcho.requestId
+                        || (editEcho.entryId && String(data?.entryId ?? echoMsg.entryId) === editEcho.entryId)
+                        || (!editEcho.startSeen && !editEcho.endSeen && !data?.requestId && !echoMsg.meta?.requestId && !data?.entryId && !echoMsg.entryId
+                            && buildEditEchoSignature(echoMsg.content) === editEcho.signature))
+                if (exactEditEcho && editEcho) editEcho.startSeen = true
+                const inFlightEcho = exactEditEcho || (echoKey ? consumeInFlightSend(sessionData, echoKey) : false)
                 // 即时出队（无 RTT）；模板展开改写导致未命中时，由服务端 queue_state 快照权威修正
                 const consumed = echoKey && !inFlightEcho
                     ? consumeQueueHead(sessionData.pendingQueue, echoText, echoImageCount)
@@ -1091,6 +1083,19 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
             // 标记依赖它），中性渲染由 processedMessages 按中断签名统一决定——流式与
             // 历史两路径同规则，不会出现流式无错、done 刷新后变红色错误的分叉
             const endMsg = data?.message
+            const edited = sessionData.inFlightEditEcho
+            if (endMsg?.role === 'user' && edited) {
+                const eventEntryId = data?.entryId ?? endMsg.entryId
+                const explicitEntryId = eventEntryId == null ? undefined : String(eventEntryId)
+                if ((explicitEntryId && explicitEntryId === edited.entryId) || endMsg.meta?.requestId === edited.requestId
+                    || data?.requestId === edited.requestId || (!explicitEntryId && !edited.endSeen
+                        && !endMsg.meta?.requestId && !data?.requestId && buildEditEchoSignature(endMsg.content) === edited.signature)) {
+                    edited.endSeen = true
+                    const entryId = explicitEntryId ?? edited.entryId
+                    sessionData.chatMessages = sessionData.chatMessages.map(msg => msg.id === edited.optimisticId
+                        ? { ...msg, content: endMsg.content, ...(entryId ? { entryId } : {}) } : msg)
+                }
+            }
             const rawError = endMsg?.role === 'assistant' ? endMsg?.errorMessage : undefined
             const rawStopReason = endMsg?.role === 'assistant' && typeof endMsg?.stopReason === 'string'
                 ? endMsg.stopReason
@@ -1262,6 +1267,7 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
 
 const abortChat = async (sessionKey?: string) => {
     const targetKey = sessionKey || state.sessionKey
+    if (state.sessionsMap.get(targetKey)?.editReconciling) return
     const epoch = targetKey ? (sessionCacheEpoch.get(targetKey) ?? 0) : 0
     const sse = sseConnections.get(targetKey)
     if (sse) {
@@ -1453,6 +1459,7 @@ const steerMessage = async (
         return false
     }
 
+    if (state.sessionsMap.get(targetKey)?.editReconciling) return false
     const imageBlocks = buildPromptImageBlocks(attachments)
     const attachmentRefs = buildPromptAttachmentRefs(attachments)
     if (!message.trim() && imageBlocks.length === 0 && attachmentRefs.length === 0) {
@@ -1503,6 +1510,7 @@ const followMessage = async (
         return false
     }
 
+    if (state.sessionsMap.get(targetKey)?.editReconciling) return false
     const imageBlocks = buildPromptImageBlocks(attachments)
     const attachmentRefs = buildPromptAttachmentRefs(attachments)
     if (!message.trim() && imageBlocks.length === 0 && attachmentRefs.length === 0) {
@@ -1596,19 +1604,30 @@ function beginBranchRewriteSSE(
         /** 差异化流入口：用传入的回调启动具体 SSE 端点；onOpen = response.ok（首字节前），
          * 对 /retry /edit 即导航已提交的确认信号 */
         startSSE: (onEvent: SSEEventHandler, onError: (error: Error) => void, onOpen?: () => void) => SSEConnection
+        /** Edit replaces the draft only after the exact durable acceptance receipt. */
+        awaitEditReceipt?: boolean
+        editRequestId?: string
+        onAdmission?: (accepted: boolean) => void
+        onDisconnect?: () => void
     },
 ): void {
     const sessionData = getSessionData(targetKey)
     let sawStreamEvent = false
     let reportedStreamError = false
+    let opened = false
+    let finished = false
+    let rejected = false
+    let admitted = false
+    let duplicateEdit = false
 
-    opts.beginOptimistic(sessionData)
-    clearDeltaBuffer(targetKey)
-    sessionData.liveToolPatches = {}
-    // 本地回执账本同步作废：截断会移除截断点之后的回执消息，残留账本会在 run
-    // 成功后的 done 重拉中把被放弃分支的回执复活重挂；HTTP 级失败回滚后快照内
-    // 的回执仍显示（账本已清，下次整体替换自然消失，与刷新语义一致）
-    sessionData.localReceipts = []
+    const applyOptimisticRewrite = () => {
+        opts.beginOptimistic(sessionData)
+        clearDeltaBuffer(targetKey)
+        sessionData.liveToolPatches = {}
+        sessionData.localReceipts = []
+        if (opts.inFlightEchoText) sessionData.inFlightSendTexts = [opts.inFlightEchoText]
+    }
+    if (!opts.awaitEditReceipt) applyOptimisticRewrite()
 
     const runId = generateUUID()
     sessionData.chatSending = true
@@ -1618,10 +1637,6 @@ function beginBranchRewriteSSE(
     // 在途回显守卫登记：本 run 的 user 回显凭乐观分支已覆盖的 user 消息兜底，整个跳过
     // 回显处理（见 message_start 分支）。整体替换：旧 run 的在途文本已死（其回显要么
     // 已处理要么永不到来）。必须在 startSSE 之前：回显最早随流首事件到达
-    if (opts.inFlightEchoText) {
-        sessionData.inFlightSendTexts = [opts.inFlightEchoText]
-    }
-
     // Abort any existing SSE for this session
     const existingSSE = sseConnections.get(targetKey)
     if (existingSSE) {
@@ -1631,12 +1646,53 @@ function beginBranchRewriteSSE(
     const sse = opts.startSSE(
         (event) => {
             sawStreamEvent = true
+            if (event.event === 'done') finished = true
             if (event.event === 'error') reportedStreamError = true
+            if (opts.awaitEditReceipt && event.event === 'edit_accepted') {
+                if (event.data?.requestId !== opts.editRequestId || admitted) return
+                admitted = true
+                duplicateEdit = event.data.duplicate === true
+                if (!duplicateEdit) {
+                    applyOptimisticRewrite()
+                    const echo = sessionData.inFlightEditEcho
+                    if (echo && event.data.entryId != null) {
+                        echo.entryId = String(event.data.entryId)
+                        sessionData.chatMessages = sessionData.chatMessages.map(msg => msg.id === echo.optimisticId
+                            ? { ...msg, entryId: echo.entryId } : msg)
+                    }
+                }
+                opts.onAdmission?.(true)
+                return
+            }
+            if (opts.awaitEditReceipt && (!admitted || duplicateEdit) && event.event !== 'done') return
+            if (duplicateEdit && event.event === 'done') {
+                resetStreamState(sessionData)
+                return
+            }
             handleSSEEvent(event.event, event.data, targetKey, { reportedStreamError })
         },
         (error) => {
+            rejected = true
+            if (opts.awaitEditReceipt) {
+                clearDeltaBuffer(targetKey)
+                resetStreamState(sessionData)
+                if (!admitted) opts.onAdmission?.(false)
+                const status = (error as { code?: number }).code
+                if (!opened && typeof status === 'number' && status >= 400 && status < 500) {
+                    // The server rejected the edit before admission; nothing in the
+                    // conversation was replaced, and the inline editor retains its draft.
+                    if (status !== 409) useToast().error(error.message, 5000)
+                    else useToast().warning(i18n.global.t('chat.editStale'), 5000)
+                } else {
+                    // Lost headers/body may mean the edit did commit. Never restore a
+                    // potentially obsolete branch: obtain authoritative messages instead.
+                    useToast().warning(i18n.global.t('chat.editUnknown'), 5000)
+                    if (sseConnections.get(targetKey) === sse) sseConnections.delete(targetKey)
+                    opts.onDisconnect?.()
+                }
+                return
+            }
             if (sawStreamEvent) {
-                // 流已建立：服务端已改写树，本地以 done 重拉/attach 收敛，不回滚
                 clearDeltaBuffer(targetKey)
                 resetStreamState(sessionData)
                 return
@@ -1646,12 +1702,23 @@ function beginBranchRewriteSSE(
             clearDeltaBuffer(targetKey)
             resetStreamState(sessionData)
         },
-        // response.ok 即置位门闩：/retry /edit 的 handler 先 await navigate 再 return
-        // Response，headers 到达 = 导航已提交；否则「导航已提交、首字节未达」窗口内断连
-        // 会误回滚——客户端回到旧分支空闲态，服务端却在新分支继续跑，状态分叉
-        () => { sawStreamEvent = true },
+        () => {
+            opened = sawStreamEvent = true
+        },
     )
 
+    if (opts.awaitEditReceipt) {
+        // fetchSSE absorbs AbortError. A disconnected/cancelled request must never
+        // leave the editor waiting for an admission callback forever.
+        void sse.done.then(() => {
+            if (!admitted && !rejected) opts.onAdmission?.(false)
+            if (!rejected && (duplicateEdit || !finished || !admitted) && sseConnections.get(targetKey) === sse) {
+                sseConnections.delete(targetKey)
+                resetStreamState(sessionData)
+                opts.onDisconnect?.()
+            }
+        })
+    }
     bindSSELifecycle(sse, targetKey)
 }
 
@@ -1665,6 +1732,7 @@ const retryMessage = async (entryId: string, sessionKey?: string) => {
     // 乐观删除前快照：流未建立的 HTTP 级失败（400/409/5xx）时恢复——
     // 否则回复气泡被乐观删除后不回滚（root 重试 400 时代的可见症状）。
     // 引用即可：本函数无就地改写消息对象，仅整体重赋值数组
+    if (state.sessionsMap.get(targetKey)?.editReconciling) return
     const sessionData = getSessionData(targetKey)
     const snapshot = { messages: sessionData.chatMessages }
 
@@ -1705,49 +1773,101 @@ const retryMessage = async (entryId: string, sessionKey?: string) => {
     })
 }
 
-const editMessage = async (entryId: string, newText: string, sessionKey?: string) => {
-    const targetKey = sessionKey || state.sessionKey
-    if (!targetKey) {
-        console.error('[useChatState] editMessage called without sessionKey')
-        return
+/** Read both CAS values from the same server snapshot at editor entry.
+ * Never silently rebase an old edit onto another device's new active branch. */
+const captureEditIdentity = async (entryId: string, targetKey: string): Promise<EditMessageIdentity | null> => {
+    if (!targetKey) return null
+    const sd = getSessionData(targetKey)
+    if (sd.editReconciling) return null
+    const epoch = sessionCacheEpoch.get(targetKey) ?? 0
+    const displayedBranchId = sd.settledBranchId
+    const displayedLeafId = sd.sessionTree === null ? undefined : sd.sessionLeafId
+    try {
+        const tree = await apiGet<{ branchId: number; leafId: string | null; entries: SessionTreeEntry[] }>(`/api/chat/${targetKey}/entries`, true)
+        if (state.sessionKey !== targetKey || epoch !== (sessionCacheEpoch.get(targetKey) ?? 0)
+            || sd.chatSending || sd.compacting || sd.editReconciling) return null
+        if (!Number.isSafeInteger(tree?.branchId) || (tree.leafId !== null && typeof tree.leafId !== 'string')
+            || !Array.isArray(tree.entries)) throw new Error('Missing edit identity')
+        if (displayedBranchId !== tree.branchId || (displayedLeafId !== undefined && displayedLeafId !== tree.leafId && lastDurableEntryId(sd.chatMessages) !== tree.leafId)
+            || !tree.entries.some(entry => entry.id === entryId) || !sd.chatMessages.some(msg => msg.entryId === entryId)) {
+            useToast().warning(i18n.global.t('chat.editStale'))
+            await reconcileEditAfterDisconnect(targetKey)
+            return null
+        }
+        sd.sessionTree = tree.entries
+        sd.sessionLeafId = tree.leafId
+        return { expectedBranchId: tree.branchId, expectedTipId: tree.leafId }
+    } catch {
+        useToast().error(i18n.global.t('chat.editIdentityFailed'))
+        return null
     }
+}
 
-    // 乐观截断+替换前快照：流未建立的 HTTP 级失败（400/409/5xx）时恢复。
-    // beginOptimistic 仅不可变替换命中的单条消息对象与数组引用（不就地改写旧对象），
-    // 直接保存原数组引用即可（O(1)，无需 O(N) 浅拷贝全量消息）。
+/** An ambiguous edit transport is reconciled by a full snapshot, not local rollback. */
+async function reconcileEditAfterDisconnect(targetKey: string): Promise<void> {
+    const sd = getSessionData(targetKey)
+    if (sd.editReconciling) return
+    sd.editReconciling = true
+    // Invalidate outstanding pre-edit message/tree reads, including a settled
+    // refresh that started before the ambiguous request. Keep this lock until
+    // both /messages and /entries finish.
+    bumpSessionCacheEpoch(targetKey)
+    const epoch = sessionCacheEpoch.get(targetKey) ?? 0
+    const connection = sseConnections.get(targetKey)
+    const current = () => epoch === (sessionCacheEpoch.get(targetKey) ?? 0)
+        && state.sessionsMap.get(targetKey) === sd
+    try {
+        const result = await apiGet<{ messages: ChatMessage[]; isStreaming?: boolean; branchId?: number }>(
+            `/api/chat/${targetKey}/messages`, true,
+        )
+        if (!current() || !Array.isArray(result?.messages)) return
+        const newerConnection = sseConnections.get(targetKey)
+        if (newerConnection && newerConnection !== connection) return
+        if (result.branchId !== sd.settledBranchId) sd.localReceipts = []
+        sd.chatMessages = result.messages
+        sd.settledBranchId = result.isStreaming ? undefined : result.branchId
+        sd.liveToolPatches = {}
+        remountLocalReceipts(sd)
+        if (result.isStreaming) {
+            sd.chatSending = true
+            sd.chatRunId ||= generateUUID()
+        }
+        await fetchSessionTree(targetKey)
+    } finally {
+        if (current()) {
+            sd.editReconciling = false
+            attachToSessionIfNeeded(targetKey)
+        }
+    }
+}
+
+const editMessage = async (submission: EditMessageSubmission): Promise<boolean> => {
+    const { sessionId: targetKey, request, optimisticContent } = submission
+    if (!targetKey || targetKey !== state.sessionKey) return false
     const sessionData = getSessionData(targetKey)
+    if (sessionData.chatSending || sessionData.compacting || sessionData.editReconciling) return false
+    if (!sessionData.chatMessages.some(msg => msg.entryId === request.entryId && msg.role === 'user')) return false
     const snapshot = { messages: sessionData.chatMessages }
 
-    const editTarget = sessionData.chatMessages.find(m => m.entryId === entryId)
-    const editImageCount = extractUserImageCount(editTarget?.content)
-    const origParsedAtts = extractAttachmentsFromText(extractUserText(editTarget?.content)).attachments
-    const preservedMarkerLines = origParsedAtts.map((att) => formatParsedAttachmentMarker(att))
-    const optimisticEditedText = preservedMarkerLines.length > 0
-        ? (newText ? `${newText}\n${preservedMarkerLines.join('\n')}` : preservedMarkerLines.join('\n'))
-        : newText
-
-    beginBranchRewriteSSE(targetKey, {
+    return new Promise<boolean>(resolve => beginBranchRewriteSSE(targetKey, {
         snapshot,
-        // 回显守卫文本：/edit 保留原图与原非图片附件标记，归一化指纹匹配避免双气泡
-        inFlightEchoText: buildUserEchoKey(newText, editImageCount, origParsedAtts.length),
+        awaitEditReceipt: true,
+        editRequestId: request.requestId,
+        onAdmission: resolve,
+        onDisconnect: () => { void reconcileEditAfterDisconnect(targetKey).catch(() => {}) },
         beginOptimistic: (sd) => {
-            const entryIndex = sd.chatMessages.findIndex(m => m.entryId === entryId)
-            if (entryIndex >= 0) {
-                const targetMsg = sd.chatMessages[entryIndex]
-                const prevContent = targetMsg.content
-                const preservedImages = Array.isArray(prevContent)
-                    ? prevContent.filter((b: any) => b && typeof b === 'object' && b.type === 'image')
-                    : []
-                const nextContent = preservedImages.length > 0
-                    ? [{ type: 'text', text: optimisticEditedText }, ...preservedImages]
-                    : optimisticEditedText
-                const nextMessages = sd.chatMessages.slice(0, entryIndex + 1)
-                nextMessages[entryIndex] = { ...targetMsg, content: nextContent }
-                sd.chatMessages = nextMessages
-            }
+            const entryIndex = sd.chatMessages.findIndex(m => m.entryId === request.entryId)
+            if (entryIndex < 0) return
+            const targetMsg = sd.chatMessages[entryIndex]
+            const id = generateUUID()
+            sd.inFlightEditEcho = { requestId: request.requestId, signature: buildEditEchoSignature(optimisticContent), optimisticId: id }
+            sd.chatMessages = [
+                ...sd.chatMessages.slice(0, entryIndex),
+                { role: 'user', content: optimisticContent, timestamp: Date.now(), parentEntryId: targetMsg.parentEntryId, id },
+            ]
         },
-        startSSE: (onEvent, onError, onOpen) => startEditSSE(targetKey, { entryId, newText }, onEvent, onError, onOpen),
-    })
+        startSSE: (onEvent, onError, onOpen) => startEditSSE(targetKey, request, onEvent, onError, onOpen),
+    }))
 }
 
 // ==================== Fork ====================
@@ -1763,6 +1883,7 @@ const forkFromEntry = async (entryId: string, sessionKey?: string) => {
         console.error('[useChatState] forkFromEntry called without sessionKey')
         return
     }
+    if (state.sessionsMap.get(targetKey)?.editReconciling) return
     // 防双击：请求在途时忽略重复触发，避免分叉出多个会话
     const forkKey = `${targetKey}:${entryId}`
     if (forkInFlight.has(forkKey)) return
@@ -2054,6 +2175,7 @@ const fetchSessionTree = async (sessionKey?: string): Promise<SessionTreeEntry[]
 const navigateBranch = async (targetEntryId: string, sessionKey?: string): Promise<boolean> => {
     const targetKey = sessionKey || state.sessionKey
     if (!targetKey) return false
+    if (state.sessionsMap.get(targetKey)?.editReconciling) return false
     const epoch = sessionCacheEpoch.get(targetKey) ?? 0
 
     try {
@@ -2113,7 +2235,8 @@ const currentSession = computed<SessionRow | null>(() => {
     if (!state.sessionKey) return null
     return useSessionsState().findSessionLocal(state.sessionKey) ?? null
 })
-const chatSending = computed(() => getCurrentSessionDataReadonly().chatSending)
+const editReconciling = computed(() => getCurrentSessionDataReadonly().editReconciling === true)
+const chatSending = computed(() => getCurrentSessionDataReadonly().chatSending || editReconciling.value)
 const chatRunId = computed(() => getCurrentSessionDataReadonly().chatRunId)
 const chatLoading = computed(() => getCurrentSessionDataReadonly().chatLoading)
 const compacting = computed(() => getCurrentSessionDataReadonly().compacting === true)
@@ -2136,13 +2259,13 @@ type UnwrapComputed<T extends object> = {
 const _methods = {
     chatMessages, liveToolPatches, sessionTree, sessionLeafId, settledBranchId, chatStream,
     currentSession,
-    chatSending, chatRunId, chatLoading, currentAgent,
+    chatSending, editReconciling, chatRunId, chatLoading, currentAgent,
     compacting,
     pendingQueue, removePendingItem,
     sendMessage, steerMessage, followMessage, abortChat, loadChatHistory,
     setSessionModel, setSessionThinkingLevel, patchSessionRowEverywhere,
     setSessionKey, createNewSession, selectAgent, getSessionData,
-    retryMessage, editMessage, fetchSessionTree, navigateBranch, forkFromEntry,
+    retryMessage, editMessage, captureEditIdentity, fetchSessionTree, navigateBranch, forkFromEntry,
     isForkingEntry,
 }
 const _chatState = Object.assign(state, _methods) as unknown as typeof state & UnwrapComputed<typeof _methods>

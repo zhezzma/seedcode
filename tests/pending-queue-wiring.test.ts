@@ -41,7 +41,7 @@ test('useChatState: message_start user 回显命中队头时立即出队转正�
     //（乐观气泡/乐观分支已覆盖；否则 retry/edit 的历史消息与排队条目同内容时，
     // 队头误吃本回显并重复 append；删除排队消息后同文本发送则兜底误补双气泡）。
     // 先验存在再比顺序：否则行文本漂移时 indexOf 返回 -1、-1 < 任意位置恒真（vacuous-pass）
-    const inFlightPos = handler.indexOf('const inFlightEcho = echoKey ? consumeInFlightSend(sessionData, echoKey) : false')
+    const inFlightPos = handler.indexOf('const inFlightEcho = exactEditEcho || (echoKey ? consumeInFlightSend(sessionData, echoKey) : false)')
     const queueHeadPos = handler.indexOf('consumeQueueHead(sessionData.pendingQueue, echoText, echoImageCount)')
     assert.ok(inFlightPos >= 0, 'in-flight judgment missing')
     assert.ok(queueHeadPos > inFlightPos, 'in-flight judgment must precede queue-head promotion')
@@ -68,7 +68,9 @@ test('useChatState: retry/edit 经 beginBranchRewriteSSE 登记回显守卫文�
     assert.match(retryFn, /inFlightEchoText/)
     // edit：守卫文本 = 新文本（保留原图与原非图片附件数量指纹）
     const editFn = extractFn(chatStateSource, 'editMessage')
-    assert.match(editFn, /inFlightEchoText: buildUserEchoKey\(newText, editImageCount, origParsedAtts\.length\)/)
+    assert.match(editFn, /inFlightEditEcho = \{ requestId: request\.requestId, signature: buildEditEchoSignature\(optimisticContent\)/)
+    assert.match(skeleton, /event\.event === 'edit_accepted'/)
+    assert.match(skeleton, /event\.data\?\.requestId !== opts\.editRequestId/)
 })
 
 test('useChatState: sendMessage 登记在途发送文本，run 生命周期兑底清零', () => {

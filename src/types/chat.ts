@@ -23,6 +23,32 @@ export type KnownApi =
 
 // ==================== 附件与排队 ====================
 
+export interface EditMessageIdentity {
+    expectedBranchId: number
+    expectedTipId: string | null
+}
+
+/** Exact replacement of both media channels; display metadata stays local. */
+export interface EditMessageMedia {
+    images: Array<{ url: string }>
+    attachments: Array<{ url: string; name: string }>
+}
+
+export interface EditMessageRequest extends EditMessageIdentity {
+    entryId: string
+    requestId: string
+    newText: string
+    media: EditMessageMedia
+}
+
+export interface EditMessageSubmission {
+    sessionId: string
+    request: EditMessageRequest
+    optimisticContent: UserMessageContent
+}
+
+export type UserMessageContent = string | Array<{ type: 'text'; text: string } | (PromptImageBlock & { data: '' })>
+
 export interface PromptImageBlock {
     type: 'image'
     url: string
@@ -129,6 +155,8 @@ export interface ChatSessionData {
      * 排队条目同文本或本机发送回显到达时凭此跳过回显处理（乐观气泡/乐观分支已覆盖，
      * 避免重复 append 第二个气泡）。随 run 生命周期在 resetStreamState 兑底清零 */
     inFlightSendTexts?: string[]
+    /** Exact user input for the accepted edit, not a count-only queue fingerprint. */
+    inFlightEditEcho?: { requestId: string; signature: string; optimisticId: string; entryId?: string; startSeen?: boolean; endSeen?: boolean }
     /** 会话内本地回执（!! bash-receipt：服务端不存档）：chatMessages 被服务端
      * 权威数据整体替换后由 remountLocalReceipts 重挂（见 utils/chat-attach.ts） */
     localReceipts?: LocalReceipt[]
@@ -139,6 +167,8 @@ export interface ChatSessionData {
     sessionLeafId: string | null
     chatStream: any[] | null
     chatSending: boolean
+    /** A lost edit transport is resolving the authoritative branch. */
+    editReconciling?: boolean
     chatRunId: string | null
     chatLoading: boolean
     /** 上下文压缩进行中（compaction_start/end 事件驱动；手动 /compact、阈值自动压缩、
@@ -172,6 +202,7 @@ export interface DisplayBlock {
     source?: {
         type: 'url'
         media_type?: string
+        rawUrl?: string
         url?: string
         name?: string
     }

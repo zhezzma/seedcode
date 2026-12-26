@@ -109,3 +109,11 @@ test('ChatInput and useChatInput wire persistent focus across mount, session swi
     assert.match(mediaPreviewVue, /v-if="lightboxOpen" role="dialog" aria-modal="true"/)
     assert.match(mediaPreviewVue, /v-if="fileViewerOpen" role="dialog" aria-modal="true"/)
 })
+
+test('inline media draft owns non-interactive thumbnails and blank space', () => {
+    const editArea = mockEl('[data-editing]')
+    assert.equal(isInteractiveClickTarget(editArea), true)
+    assert.equal(shouldAutoFocusChatInput({ disabled: false, isRecording: false, activeElement: editArea, textarea: mockEl('textarea') }), false)
+    assert.equal(shouldRefocusOnWindowKeydown({ key: 'a', ctrlKey: false, metaKey: false, altKey: false }, { disabled: false }, editArea, false), false)
+    assert.match(chatInputVue, /document\.querySelector\('\[data-editing\]'\)/)
+})

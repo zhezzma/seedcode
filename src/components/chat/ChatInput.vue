@@ -23,6 +23,7 @@ import {
     UserCircleIcon,
 } from '@heroicons/vue/24/outline'
 import { useChatInput, COMMANDS, type CommandItem } from '../../composables/useChatInput'
+import { extractClipboardFiles } from '../../utils/clipboard-files'
 import { useModelsState } from '../../composables/useModelsState'
 import { useChatState, type ChatSendOverrides } from '../../composables/useChatState'
 import type { CommandInfo } from '../../composables/useCommandState'
@@ -376,6 +377,7 @@ const focusInput = (force = false) => {
         const el = textareaRef.value
         if (!el || props.disabled || props.overlayActive || voiceState.value !== 'idle') return
         const hasSelection = typeof window !== 'undefined' && Boolean(window.getSelection()?.toString())
+        if (!force && document.querySelector('[data-editing]')) return
         if (!force && !shouldAutoFocusChatInput({
             disabled: props.disabled,
             isRecording: voiceState.value !== 'idle',
@@ -395,7 +397,7 @@ const focusInput = (force = false) => {
 }
 
 const handleWindowKeydown = (e: KeyboardEvent) => {
-    if (props.overlayActive || voiceState.value !== 'idle') return
+    if (props.overlayActive || voiceState.value !== 'idle' || document.querySelector('[data-editing]')) return
     const el = textareaRef.value
     if (!shouldRefocusOnWindowKeydown(e, el, document.activeElement, hasOpenModalDialog(document))) {
         return
@@ -524,19 +526,10 @@ watch(() => settingsStore.autoSendCommands, () => {
 })
 
 const handlePaste = (e: ClipboardEvent) => {
-    const items = e.clipboardData?.items
-    if (!items) return
-
-    for (const item of items) {
-        if (item.kind !== 'file') continue
-        const blob = item.getAsFile()
-        if (!blob) continue
-        e.preventDefault()
-        const rawSubtype = (item.type.split(';')[0]?.split('/')[1] || 'bin').trim().toLowerCase()
-        const normalizedExt = rawSubtype === 'x-icon' ? 'ico' : rawSubtype.replace(/[^a-z0-9]/gi, '')
-        const ext = normalizedExt || 'bin'
-        const name = blob.name || `clipboard-${Date.now()}.${ext}`
-        const file = blob.name ? blob : new File([blob], name, { type: item.type || 'application/octet-stream' })
+    const files = extractClipboardFiles(e.clipboardData)
+    if (!files.length) return
+    e.preventDefault()
+    for (const file of files) {
         void addAttachment(file, {
             allowImages: sessionCapabilities.value.imageAttachments,
             sessionId: isPendingMode.value ? '' : chatState.sessionKey,

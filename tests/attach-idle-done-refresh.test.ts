@@ -274,6 +274,7 @@ import { createPinia, setActivePinia } from 'pinia'
 setActivePinia(createPinia())
 
 const apiCounts = { messages: 0, entries: 0, s3Entries: 0, s4Entries: 0, s5Entries: 0 }
+let reconcileGate: Promise<void> | undefined
 const serverMessages: Record<string, any[]> = {
     S1: [
         { role: 'user', content: 'hello', timestamp: 1, entryId: 'e1' },
@@ -317,6 +318,7 @@ const serverMessages: Record<string, any[]> = {
     if (u.pathname === '/api/sessions/S5/info') return sess('S5')
     if (u.pathname === '/api/chat/S1/messages') {
         apiCounts.messages++
+        if (reconcileGate) await reconcileGate
         return body({ ok: true, payload: { messages: JSON.parse(JSON.stringify(serverMessages.S1)), isStreaming: false } })
     }
     if (u.pathname === '/api/chat/S1/entries') {
@@ -461,13 +463,59 @@ console.log('STREAMING_DONE messages=' + apiCounts.messages + ' entries=' + apiC
 // 8. A4 editMessage：仅不可变替换命中单条消息，HTTP 失败（流未建立）回滚恢复原文本且不污染原对象
 const beforeEditArr = sd1.chatMessages
 const beforeEditMsg0 = beforeEditArr[0]
-await chat.editMessage('e1', 'edited-hello')
+const editSubmission = {
+    sessionId: 'S1',
+    request: { entryId: 'e1', newText: 'edited-hello', media: { images: [], attachments: [] },
+        expectedBranchId: 1, expectedTipId: 'e2', requestId: 'e4-edit' },
+    optimisticContent: 'edited-hello',
+}
+const rejectedEdit = chat.editMessage(editSubmission)
+const beforeAdmissionText = msgs.processedMessages.value[0]?.blocks?.[0]?.text
+sse.handlers.edit.onError(Object.assign(new Error('HTTP 409'), { code: 409 }))
+sse.dones.edit()
+const rejected = await rejectedEdit
+await flushMicrotasks()
+const sameArrOnReject = sd1.chatMessages === beforeEditArr
+const rejectedText = msgs.processedMessages.value[0]?.blocks?.[0]?.text
+
+const acceptedEdit = chat.editMessage(editSubmission)
+sse.handlers.edit.onOpen()
+const beforeReceipt = msgs.processedMessages.value[0]?.blocks?.[0]?.text
+emit('edit', 'edit_accepted', { requestId: 'e4-edit', entryId: 'e3', branchId: 2, duplicate: false })
+const accepted = await acceptedEdit
 const optimisticText = msgs.processedMessages.value[0]?.blocks?.[0]?.text
 const origUnchangedDuringEdit = beforeEditMsg0.content === 'hello'
-sse.handlers.edit.onError(new Error('HTTP 409'))
+emit('edit', 'done', {})
+sse.dones.edit()
 await flushMicrotasks()
-const rolledBackText = msgs.processedMessages.value[0]?.blocks?.[0]?.text
-console.log('A4_EDIT optimistic=' + optimisticText + ' origUnchanged=' + origUnchangedDuringEdit + ' rolledBack=' + rolledBackText + ' sameArrOnRollback=' + (sd1.chatMessages === beforeEditArr))
+console.log('A4_EDIT pre=' + beforeAdmissionText + ' rejected=' + rejected + ' rejectedText=' + rejectedText
+    + ' sameArr=' + sameArrOnReject + ' beforeReceipt=' + beforeReceipt + ' accepted=' + accepted
+    + ' optimistic=' + optimisticText + ' origUnchanged=' + origUnchangedDuringEdit)
+
+// A real lost-response path holds an authoritative snapshot read while another
+// input is attempted. No new SSE, branch navigation or rewrite may start.
+for (let i = 0; i < 30 && !sd1.chatMessages.some(m => m.entryId === 'e1'); i++) {
+    await new Promise(r => setTimeout(r, 1))
+}
+let releaseReconcile
+reconcileGate = new Promise<void>(resolve => { releaseReconcile = resolve })
+const unknownEdit = chat.editMessage({ ...editSubmission, request: { ...editSubmission.request, requestId: 'lost-edit' } })
+sse.handlers.edit.onError(new Error('connection lost before receipt'))
+sse.dones.edit()
+const unknownAccepted = await unknownEdit
+await flushMicrotasks()
+const locked = chat.editReconciling && chat.chatSending
+const previousChatHandler = sse.handlers.chat
+await chat.sendMessage('must-not-send-during-reconcile')
+const editBlocked = !(await chat.editMessage(editSubmission))
+const navigateBlocked = !(await chat.navigateBranch('e2'))
+const sendBlocked = sse.handlers.chat === previousChatHandler
+reconcileGate = undefined
+releaseReconcile()
+for (let i = 0; i < 100 && chat.editReconciling; i++) await new Promise(r => setTimeout(r, 1))
+console.log('A4_UNKNOWN accepted=' + unknownAccepted + ' locked=' + locked + ' editBlocked=' + editBlocked
+    + ' navigateBlocked=' + navigateBlocked + ' sendBlocked=' + sendBlocked + ' released=' + !chat.editReconciling
+    + ' restored=' + (sd1.chatMessages[0]?.content === 'hello'))
 
 // 9. 不支持 branching（S3）切回不触发 /entries；403 深链会话（S4）与显式无树会话（S5）切回不重复触发 /entries
 await chat.setSessionKey('S3')
@@ -601,9 +649,10 @@ test('行为级：A3 空闲缓存会话切回跳过冗余 /messages（按需 /en
     )
     assert.equal(
         lines.A4_EDIT,
-        'optimistic=edited-hello origUnchanged=true rolledBack=hello sameArrOnRollback=true',
+        'pre=hello rejected=false rejectedText=hello sameArr=true beforeReceipt=hello accepted=true optimistic=edited-hello origUnchanged=true',
         `A4 editMessage 应不可变替换单条消息并支持 O(1) 引用快照无损回滚: ${lines.A4_EDIT}`,
     )
+    assert.equal(lines.A4_UNKNOWN, 'accepted=false locked=true editBlocked=true navigateBlocked=true sendBlocked=true released=true restored=true')
     assert.equal(lines.NO_BRANCHING_S3, 'entries=0', `不支持 branching 的会话切回不得请求 /entries: ${lines.NO_BRANCHING_S3}`)
     assert.equal(lines.FORBIDDEN_TREE_S4, 'init=1 total=1', `深链 403 会话切回不得反复触发 /entries 403: ${lines.FORBIDDEN_TREE_S4}`)
     assert.deepEqual(JSON.parse(lines.NATIVE_RECEIPTS), [

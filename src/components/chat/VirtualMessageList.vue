@@ -28,7 +28,7 @@ import {
     onBeforeUnmount,
     nextTick,
 } from 'vue'
-import type { DisplayMessage } from '../../types/chat'
+import type { DisplayMessage, EditMessageSubmission } from '../../types/chat'
 import type { BranchInfo } from './MessageBubble.vue'
 import { computeBranchTailFlags } from '../../utils/chatBranchTail'
 import { computeDisplayTailIndex } from '../../utils/chatDisplayTail'
@@ -56,7 +56,7 @@ const emit = defineEmits<{
     (e: 'read-aloud', msg: DisplayMessage): void
     (e: 'retry', msg: DisplayMessage): void
     (e: 'fork', msg: DisplayMessage): void
-    (e: 'edit', msg: DisplayMessage, newText: string): void
+    (e: 'edit', msg: DisplayMessage, submission: EditMessageSubmission, complete: (accepted: boolean) => void): void
     (e: 'navigate-branch', msg: DisplayMessage, dir: 'prev' | 'next'): void
 }>()
 
@@ -65,7 +65,7 @@ const handleCopy = (msg: DisplayMessage) => emit('copy', msg)
 const handleReadAloud = (msg: DisplayMessage) => emit('read-aloud', msg)
 const handleRetry = (msg: DisplayMessage) => emit('retry', msg)
 const handleFork = (msg: DisplayMessage) => emit('fork', msg)
-const handleEdit = (msg: DisplayMessage, newText: string) => emit('edit', msg, newText)
+const handleEdit = (msg: DisplayMessage, submission: EditMessageSubmission, complete: (accepted: boolean) => void) => emit('edit', msg, submission, complete)
 const handleNavigateBranch = (msg: DisplayMessage, dir: 'prev' | 'next') => emit('navigate-branch', msg, dir)
 
 // ──────────────────────────────────────────────────────────────────────────

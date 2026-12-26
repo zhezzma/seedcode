@@ -9,7 +9,7 @@ import { useUiSettingsStore, type BusySendBehavior } from '../stores/setting'
 import { ChevronDoubleDownIcon, ChevronDownIcon, CheckIcon, FolderIcon, FolderOpenIcon } from '@heroicons/vue/24/outline'
 
 import { useChatMessages } from '../composables/useChatMessages'
-import type { ChatAttachment, DisplayMessage } from '../types/chat'
+import type { ChatAttachment, DisplayMessage, EditMessageSubmission } from '../types/chat'
 import { useMediaPreview } from '../composables/useMediaPreview'
 import { useScrollManager } from '../composables/useScrollManager'
 import type { BranchInfo } from '../components/chat/MessageBubble.vue'
@@ -468,7 +468,7 @@ const trySendDeliveryCommand = async (
 
 // Send message handler
 const handleSend = async (mode?: BusySendBehavior) => {
-    if (isCreatingSession.value) return
+    if (isCreatingSession.value || chatState.editReconciling) return
     let inputText = chatInputRef.value?.inputText?.trim() || ''
     // 用户原始输入快照（不含后续追加的附件文本），用于自动命名触发判断
     //（标题源固定为会话第一条消息，见下方 triggerSessionRename）
@@ -757,18 +757,24 @@ const forkMessage = async (msg: DisplayMessage) => {
     await chatState.forkFromEntry(entryId)
 }
 
-const editMessage = async (msg: DisplayMessage, newText: string) => {
-    if (!msg.entryId) return
-    await chatState.editMessage(msg.entryId, newText)
+const editMessage = async (msg: DisplayMessage, submission: EditMessageSubmission, complete: (accepted: boolean) => void) => {
+    if (!msg.entryId || msg.entryId !== submission.request.entryId) {
+        complete(false)
+        return
+    }
+    const accepted = await chatState.editMessage(submission)
+    complete(accepted)
+    if (!accepted) return
+    const newText = submission.request.newText
 
     // 自动命名补触发：编辑以新文本重发 user 消息，titleSet 未置位的会话补一次
     // 命名机会；新文本是命令则跳过（与 handleSend 的命令守卫一致）。标题源在
     // 服务端转录，客户端不传触发文本
     // 命令表命令名（与 handleSend 相同）：null 表示未加载，isCommandInvocation 保守回退
     const knownCommandNames = isLoaded.value ? allCommands.value.map(cmd => cmd.name) : null
-    if (chatState.sessionKey && newText && !isCommandInvocation(newText.trimStart(), knownCommandNames)) {
+    if (submission.sessionId && newText && !isCommandInvocation(newText.trimStart(), knownCommandNames)) {
         sessionsState
-            .triggerSessionRename(chatState.sessionKey)
+            .triggerSessionRename(submission.sessionId)
             .catch(err => {
                 console.error('Auto-rename failed', err)
             })
@@ -1206,7 +1212,7 @@ async function applyDefaultSessionBehavior() {
 
             <!-- ChatInput：非新会话页固定在底部（新会话页的输入框居中展示在欢迎区）。viewer 打开时被覆盖 -->
             <ChatInput v-if="!isNewSessionPage && !isCreatingSession" ref="chatInputRef" :is-busy="isBusy"
-                :disabled="isOwnerExtensionDisabled" :overlay-active="showWorkspaceViewer" @send="handleSend" />
+                :disabled="isOwnerExtensionDisabled || chatState.editReconciling" :overlay-active="showWorkspaceViewer" @send="handleSend" />
 
             <!-- Workspace Viewer：常态内联覆盖 Chat Area 列（absolute inset-0 z-30，保持聊天区挂载与 scrollTop，
                  保留侧栏/WorkspacePanel/WindowControls 与移动端抽屉 z-[100]）；从扩展弹层（TraceDrawer/Modal/Drawer）内打开时

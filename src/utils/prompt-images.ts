@@ -12,8 +12,8 @@ import { isSendableImageAttachment } from './attachment-markers.ts'
 export interface PromptAttachmentRef {
     name: string
     url: string
-    mimeType: string
-    size: number
+    mimeType?: string
+    size?: number
 }
 
 export interface UploadedAttachmentLike {
