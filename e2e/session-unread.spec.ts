@@ -25,6 +25,56 @@ async function waitForListReply(page:Page,id:string,after:number){
     // Wait for application of the actual response and the Vue render turn.
     await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))))
 }
+test('a sidebar tap during a queued follow-up reads only the previous completed answer', async ({ page, stack, isMobile }) => {
+    const create = await stack.request('/api/sessions/' + stack.agentId, 'POST', { firstMessage: 'Queued unread reply' })
+    expect(create.ok).toBe(true)
+    const id = (await create.json()).payload.id as string
+    const chat = '/api/chat/' + encodeURIComponent(id)
+    const path = '/chat/' + encodeURIComponent(id)
+    const history = async () => (await (await stack.request(chat + '/messages')).json()).payload
+    // Cover reselecting the active session and opening it from another screen.
+    await stack.open(page, isMobile ? '/new' : path)
+    await expect(page.locator('textarea:visible:not([readonly])')).toBeEditable()
+    await page.evaluate(() => Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => false }))
+    await sidebar(page)
+    const marker = page.getByRole('img', { name: 'Unread reply' })
+    // The local SSE provider streams one chunk per line. Queue B before A settles.
+    const running = reply(stack, id, 'First answer\n' + 'line A\n'.repeat(110))
+    await expect.poll(async () => (await history()).isStreaming).toBe(true)
+    const queued = await stack.request(chat + '/follow-up', 'POST', {
+        text: 'Queued answer\n' + 'line B\n'.repeat(240), requestId: 'queued-unread-reply',
+    })
+    expect(queued.ok).toBe(true)
+    expect((await queued.json()).payload.id).toBeTruthy()
+    await expect(marker).toBeVisible()
+    const first = (await sessionInfo(stack, id)).replyEntryId!
+    const during = await history()
+    expect(during.isStreaming).toBe(true)
+    expect(during.messages.some((m: { entryId: string }) => m.entryId === String(first))).toBe(true)
+    await marker.click()
+    await expect(page).toHaveURL(stack.baseUrl + path)
+    await expect.poll(async () => sessionInfo(stack, id)).toMatchObject({ unread: false, readEntryId: first })
+    expect((await history()).isStreaming).toBe(true)
+    const stream = page.getByText(/^E2E reply: Queued answer/).last()
+    await expect(stream).toBeVisible()
+    const length = (await stream.innerText()).length
+    await expect.poll(async () => (await stream.innerText()).length).toBeGreaterThan(length)
+    await sidebar(page)
+    await expect(marker).toHaveCount(0)
+    await running
+    await expect.poll(async () => (await history()).isStreaming).toBe(false)
+    await expect(marker).toBeVisible()
+    const second = await sessionInfo(stack, id)
+    expect(second.replyEntryId).toBeGreaterThan(first)
+    expect(second).toMatchObject({ unread: true, readEntryId: first })
+    const stale = await stack.request('/api/sessions/' + encodeURIComponent(id) + '/read', 'POST', {
+        entryId: first, branchId: during.branchId,
+    })
+    expect(stale.status).toBe(409)
+    await marker.click()
+    await expect.poll(async () => sessionInfo(stack, id)).toMatchObject({ unread: false, readEntryId: second.replyEntryId })
+})
+
 test('completed background reply is unread on both clients and deliberate sidebar taps acknowledge it across devices',async({page,browser,stack,isMobile})=>{
     const create=await stack.request('/api/sessions/'+stack.agentId,'POST',{firstMessage:'E2E unread marker session'})
     expect(create.ok).toBe(true)

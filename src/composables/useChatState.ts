@@ -1330,16 +1330,23 @@ const abortChat = async (sessionKey?: string) => {
     }
 }
 
-const loadChatHistory = async (sessionKey?: string) => {
+const loadChatHistory = async (sessionKey?: string, purpose: 'open' | 'read' = 'open') => {
     const targetKey = sessionKey || state.sessionKey
     if (!targetKey) return
     const epoch = sessionCacheEpoch.get(targetKey) ?? 0
     const sd = getSessionData(targetKey)
-    sd.chatLoading = true
+    // A read gesture should refresh stale idle history, but must never reset an
+    // active stream, its tool patches, or another load's progress indicator.
+    const snapshotOnly = purpose === 'read' && (sd.chatLoading || sd.chatSending || !!sd.chatRunId)
+    if (!snapshotOnly) sd.chatLoading = true
     try {
         const sessionId = targetKey
-        const result = await apiGet<{ messages: ChatMessage[], isStreaming?: boolean; branchId?:number }>(`/api/chat/${sessionId}/messages`)
+        const result = await apiGet<{ messages: ChatMessage[], isStreaming?: boolean; branchId?:number }>(`/api/chat/${sessionId}/messages`, purpose === 'read')
         if (epoch !== (sessionCacheEpoch.get(targetKey) ?? 0)) return
+        if (snapshotOnly || (purpose === 'read' && (sd.chatSending || sd.chatRunId || result?.isStreaming))) {
+            if (result?.isStreaming) attachToSessionIfNeeded(sessionId)
+            return result
+        }
         sd.chatMessages = result?.messages || []
         sd.settledBranchId = result?.isStreaming ? undefined : result?.branchId
         sd.liveToolPatches = {}
@@ -1353,17 +1360,17 @@ const loadChatHistory = async (sessionKey?: string) => {
         // 只要本地没有该 session 的活跃 SSE，就 attach 一次，让服务端决定
         // 是立即 done（空闲）还是继续附着到当前已有流。
         attachToSessionIfNeeded(sessionId)
+        return result
     } catch (err: any) {
         console.error('Failed to load chat history:', err)
     } finally {
-        // Only set loading to false, don't touch chatSending if we are streaming
-        sd.chatLoading = false
-        // Finally, load the tree structure for this session（状态数据不再在此拉取：
-        // GET /usage 端点已删，attach 快照线 ext.status_state 同帧恢复现态）
-        if (targetKey && epoch === (sessionCacheEpoch.get(targetKey) ?? 0)) {
-            fetchSessionTree(targetKey)
+        if (!snapshotOnly) {
+            sd.chatLoading = false
+            if (epoch === (sessionCacheEpoch.get(targetKey) ?? 0)) {
+                fetchSessionTree(targetKey)
+            }
+            evictInactiveSessionsIfNeeded()
         }
-        evictInactiveSessionsIfNeeded()
     }
 }
 

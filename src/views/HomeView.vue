@@ -118,20 +118,28 @@ const {
     isBusy,
 } = useChatMessages(chatState as any)
 
-const observableReply=computed(()=>{
-    const session=chatState.currentSession,id=chatState.sessionKey
-    if(!id||route.name!=="chat"||route.params.sessionkey!==id||isLoading.value||isBusy.value||wsViewer.current.value||
-        session?.hiddenFromListings||session?.ownerDisabled||session?.deleted||!session?.unread||
-        !Number.isSafeInteger(chatState.settledBranchId)||!session.replyEntryId)return undefined
-    const entryId=String(session.replyEntryId)
-    return chatState.chatMessages.some(m=>m.role==="assistant"&&m.entryId===entryId)?entryId:undefined
+const currentUnreadReply = computed(() => {
+    const session = chatState.currentSession, id = chatState.sessionKey
+    if (!id || route.name !== 'chat' || route.params.sessionkey !== id || wsViewer.current.value ||
+        session?.hiddenFromListings || session?.ownerDisabled || session?.deleted || !session?.unread ||
+        !session.replyEntryId) return undefined
+    return String(session.replyEntryId)
+})
+const observableReply = computed(() => {
+    const entryId = currentUnreadReply.value
+    if (!entryId || isLoading.value || isBusy.value || !Number.isSafeInteger(chatState.settledBranchId)) return undefined
+    return chatState.chatMessages.some(m => m.role === 'assistant' && m.entryId === entryId) ? entryId : undefined
 })
 const readInFlight=new Set<string>()
 let readAttempt:{key:string;at:number}|undefined
-async function onReplyVisible(entryId:string,explicit=false){
-    if(observableReply.value!==entryId||document.visibilityState!=="visible"||(!explicit&&!document.hasFocus())||hasOpenNativeDialog())return
-    const sessionId=chatState.sessionKey,branchId=chatState.settledBranchId
-    if(!sessionId||!branchId)return
+function onReplyVisible(entryId: string) {
+    if (observableReply.value !== entryId || !document.hasFocus()) return
+    return acknowledgeReply(entryId, chatState.settledBranchId, false)
+}
+async function acknowledgeReply(entryId: string, branchId: number | undefined, explicit: boolean) {
+    if (currentUnreadReply.value !== entryId || document.visibilityState !== 'visible' || hasOpenNativeDialog()) return
+    const sessionId = chatState.sessionKey
+    if (!sessionId || !branchId || !Number.isSafeInteger(branchId)) return
     const identity=[gatewayEpoch.value,settingsStore.activeGatewayId,settingsStore.apiBaseUrl,settingsStore.token].join('\0')
     const key=identity+"\0"+sessionId+"\0"+entryId+"\0"+branchId
     if(readInFlight.has(key)||(!explicit&&readAttempt?.key===key&&Date.now()-readAttempt.at<3000))return
@@ -970,15 +978,14 @@ watch([explicitUnreadSelection,()=>route.fullPath,readGatewayKey],async ([intent
         await nextTick()
         const pending=routeSessionLoads.get(intent.sessionId)
         if(pending)await pending.promise
-        if(!current()||chatState.sessionKey!==intent.sessionId||isBusy.value||isLoading.value)return
-        const row=chatState.currentSession
-        if(!row?.unread||row.replyEntryId!==intent.entryId)return
-        // A cached session may have an earlier branch or lack the new reply. Ask
-        // for the current persisted history rather than trusting a stale cache.
-        await chatState.loadChatHistory(intent.sessionId)
-        if(!current()||observableReply.value!==String(intent.entryId))return
+        const entryId = String(intent.entryId)
+        if (!current() || currentUnreadReply.value !== entryId) return
+        // The next queued run can already be streaming. Verify the tapped reply
+        // against its persisted branch without replacing live messages/tool state.
+        const snapshot = await chatState.loadChatHistory(intent.sessionId, 'read')
         await nextTick()
-        if(current())await onReplyVisible(String(intent.entryId),true)
+        if (!current() || !snapshot?.messages?.some(m => m.role === 'assistant' && m.entryId === entryId)) return
+        await acknowledgeReply(entryId, snapshot.branchId, true)
     }catch{/* History/navigation failures cannot acknowledge a reply. */}finally{clear()}
 },{flush:'post',immediate:true})
 
