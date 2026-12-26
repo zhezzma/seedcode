@@ -7,6 +7,7 @@
  * 3. activeTraceDrawer：按需懒加载挂载 ExtensionTraceDrawer 通用只读轨迹回放抽屉。
  */
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { XMarkIcon } from '@heroicons/vue/24/outline'
 import {
     activeDrawer,
@@ -14,17 +15,47 @@ import {
     activeTraceDrawer,
 } from '../../extensions/extension-registry'
 import { hasOpenNativeDialog } from '../../utils/dialog-registry'
+import { NEW_SESSION_ROUTE_NAME } from '../../utils/route-helpers'
 import { useMediaPreview } from '../../composables/useMediaPreview'
+import { useWorkspaceViewer } from '../../composables/useWorkspaceViewer'
+import { useChatState } from '../../composables/useChatState'
 import ExtensionViewHost from './ExtensionViewHost.vue'
 import { useUiSettingsStore } from '../../stores/setting'
 
 const ExtensionTraceDrawer = defineAsyncComponent(() => import('./ExtensionTraceDrawer.vue'))
+const WorkspaceViewer = defineAsyncComponent(() => import('../workspace/WorkspaceViewer.vue'))
+const WorkspaceContextMenu = defineAsyncComponent(() => import('../workspace/ContextMenu.vue'))
 const traceDrawerRef = ref<{ cleanup?: () => void } | null>(null)
+const route = useRoute()
 const settings = useUiSettingsStore()
+const chatState = useChatState()
+const workspaceViewer = useWorkspaceViewer()
+const isHomeRoute = computed(() => route.name === 'chat' || route.name === NEW_SESSION_ROUTE_NAME)
+const hasExtensionOverlay = computed(() =>
+    Boolean(activeTraceDrawer.value || activeModal.value || activeDrawer.value),
+)
 // Invalidate immediately, before the asynchronous manifest teardown or leave transition.
 watch(() => [settings.activeGatewayId, settings.apiBaseUrl, settings.token], () => {
     activeTraceDrawer.value = null
     activeDrawer.value = null
+}, { flush: 'sync' })
+
+// 扩展弹层（TraceDrawer/Modal/Drawer）打开期间触发的文件查看/编辑提升至 z-[135]
+// （位于 TraceDrawer z-[125] 之上、MediaPreviewOverlay z-[140] 之下）
+watch(() => workspaceViewer.navigateSeq.value, () => {
+    if (workspaceViewer.isActive.value && hasExtensionOverlay.value) {
+        workspaceViewer.setElevated(true)
+    }
+}, { flush: 'sync' })
+
+watch(hasExtensionOverlay, (open) => {
+    if (!open) {
+        if (!isHomeRoute.value && workspaceViewer.isActive.value) {
+            workspaceViewer.close()
+        } else {
+            workspaceViewer.setElevated(false)
+        }
+    }
 }, { flush: 'sync' })
 
 const onTraceDrawerBeforeLeave = () => {
@@ -52,9 +83,9 @@ const drawerWidthClass = computed(() => {
 
 const onGlobalKeydown = (e: KeyboardEvent) => {
     if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return
-    // 让位给更高层级的原生 <dialog open>（如 ConfirmPlugin）或媒体预览/文件查看弹层；
+    // 让位给更高层级的原生 <dialog open>（如 ConfirmPlugin）、媒体预览/文件查看弹层或提升态 WorkspaceViewer；
     // hasOpenNativeDialog 含扩展 shadowRoot 穿探，避免与隔离挂载扩展内的 dialog 双重关闭
-    if (hasOpenNativeDialog() || lightboxOpen.value || fileViewerOpen.value) return
+    if (hasOpenNativeDialog() || lightboxOpen.value || fileViewerOpen.value || workspaceViewer.elevated.value) return
     if (activeTraceDrawer.value) {
         activeTraceDrawer.value = null
         e.preventDefault()
@@ -148,4 +179,16 @@ onBeforeUnmount(() => {
             @close="activeTraceDrawer = null"
         />
     </Transition>
+
+    <!-- 4. 非 HomeView 路由上从扩展弹层（如 TraceDrawer）打开的文件查看/编辑层（z-[135]）。
+         agentId 守卫：无选中 agent 时文件 API 无法归属，不渲染兜底层（agy 验收 P2）。 -->
+    <WorkspaceViewer
+        v-if="!isHomeRoute && workspaceViewer.isActive.value && workspaceViewer.elevated.value && chatState.agentsSelectedId"
+        :agent-id="chatState.agentsSelectedId"
+        :panel-visible="true"
+        class="fixed inset-0 z-[135]"
+    />
+    <WorkspaceContextMenu
+        v-if="!isHomeRoute && workspaceViewer.isActive.value && workspaceViewer.elevated.value && chatState.agentsSelectedId"
+    />
 </template>

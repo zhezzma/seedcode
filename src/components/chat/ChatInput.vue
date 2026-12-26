@@ -210,7 +210,7 @@ const currentModel = computed(() => {
         return `${session.modelProvider}/${session.model}`
     }
     const agent = chatState.currentAgent
-    if (agent) {
+    if (agent && agent.defaultProvider && agent.defaultModel) {
         return `${agent.defaultProvider}/${agent.defaultModel}`
     }
     return ''

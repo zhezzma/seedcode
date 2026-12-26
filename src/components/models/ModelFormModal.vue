@@ -131,18 +131,17 @@ const handleClose = () => {
 const handleSubmit = () => {
     if (!isFormValid.value) return
 
+    const apiValue = apiValueForSave(formData.type, formData.api, props.mode, props.initialData?.type)
     const model: AvailableModel = {
         id: formData.id,
         name: formData.name,
         type: formData.type,
-        // 非 chat 带当前值；chat 编辑显式 null 清除旧值（PATCH merge 省略不清除，
-        // 残留旧类型 api 会成脏数据）、chat 新增省略
-        ...(apiValueForSave(formData.type, formData.api, props.mode) === undefined
-            ? {}
-            : { api: apiValueForSave(formData.type, formData.api, props.mode) }),
+        // 非 chat 带当前值；chat 新增/普通编辑省略（保留 chat 独立协议）；
+        // 仅非 chat 切回 chat 时显式 null 清除旧类型 api
+        ...(apiValue === undefined ? {} : { api: apiValue }),
         contextWindow: formData.contextWindow,
         maxTokens: formData.maxTokens,
-        // 表单只编辑基础费率；tiers 不展示但必须随 cost 整对象 PATCH 带回，否则服务端会丢掉阶梯价。
+        // 表单只编辑 input/output；imageOutput 与 tiers 不展示但必须随 cost 整对象 PATCH 带回。
         cost: buildModelCostForSave(formData.cost),
         reasoning: formData.reasoning,
         input: [...formData.input],

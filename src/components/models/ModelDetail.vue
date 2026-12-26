@@ -78,7 +78,7 @@ const openEditProvider = () => {
 }
 
 const handleProviderSaved = async (_id: string) => {
-    // saveProvider 已在本地更新了 state.providers，无需重新加载
+    // saveProvider 已刷新授权目录，无需重新加载
 }
 
 // Delete Provider
@@ -112,17 +112,17 @@ const openEditModel = (model: AvailableModel) => {
 
 const handleModelSaved = async (model: AvailableModel) => {
     try {
-        await saveModel(props.providerId, model)
+        await saveModel(props.providerId, model, selectedModel.value)
         showModelModal.value = false
     } catch (e: any) {
         toast.error(e.message || String(e))
     }
 }
 
-const handleDeleteModel = async (modelId: string) => {
-    if (!await confirm(t('model.deleteConfirm', { id: modelId }), t('common.confirm'), { danger: true })) return
+const handleDeleteModel = async (model: AvailableModel) => {
+    if (!await confirm(t('model.deleteConfirm', { id: model.id }), t('common.confirm'), { danger: true })) return
     try {
-        await deleteModelAction(props.providerId, modelId)
+        await deleteModelAction(props.providerId, model)
     } catch (e: any) {
         toast.error(e.message || String(e))
     }
@@ -212,7 +212,7 @@ const handleClearModels = async () => {
                             <!-- <button @click.stop="openEditModel(item.original)" class="btn btn-ghost btn-xs btn-square">
                                 <PencilIcon class="w-3 h-3" />
                             </button> -->
-                            <button @click.stop="handleDeleteModel(item.id)"
+                            <button @click.stop="handleDeleteModel(item.original)"
                                 class="btn btn-ghost btn-xs btn-square text-error">
                                 <TrashIcon class="w-3 h-3" />
                             </button>

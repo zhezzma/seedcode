@@ -41,6 +41,7 @@ import WorkspaceDiffEditor from './WorkspaceDiffEditor.vue'
 import ViewHeader from '../ViewHeader.vue'
 import { previewableExt } from '../../composables/workspace-api'
 import { useWorkspaceViewer } from '../../composables/useWorkspaceViewer'
+import { useMediaPreview } from '../../composables/useMediaPreview'
 import { useConfirm } from '../../composables/useConfirm'
 import { useContextMenu } from '../../composables/useContextMenu'
 import { appendViewerSelection, buildViewerMenuItems, resolveViewerSelectionPath } from '../../composables/useViewerActions'
@@ -340,6 +341,19 @@ async function onEscape(e: KeyboardEvent) {
     // 文档级单例且先注册，菜单自己会关；这里必须让位，否则菜单后面的 viewer 也被
     // 连带关掉（dirty 时还会弹丢弃确认）。
     // A native confirmation dialog owns Escape until the user resolves it.
+    // 媒体预览/文本附件浮层（z-[140]）持有更高层：Esc 分层先关媒体层再关 Viewer
+    //（两者现状无自身 Esc 处理，Viewer 让位会导致 Esc 失效，agy 验收遗留风险）。
+    const media = useMediaPreview()
+    if (media.lightboxOpen.value) {
+        media.closeLightbox()
+        e.preventDefault()
+        return
+    }
+    if (media.fileViewerOpen.value) {
+        media.closeFileViewer()
+        e.preventDefault()
+        return
+    }
     if (ctxMenu.visible || confirmation.show) return
     const tag = (e.target as HTMLElement | null)?.tagName
     if (tag === 'INPUT' || tag === 'TEXTAREA') return

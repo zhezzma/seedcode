@@ -62,6 +62,15 @@ const parsedDeviceCode = computed(() => {
     }
 })
 
+/** GitHub Copilot OAuth 首步询问 GitHub Enterprise 域名，提示明确说明留空 = github.com；
+ * 仅该 text 提示允许提交空文本，其余 text/secret 输入仍必须非空。 */
+const allowsEmptyInput = computed(() => {
+    const current = prompt.value
+    if (!current || current.type !== 'text') return false
+    return /GitHub Enterprise URL\/domain/i.test(current.message)
+        && /blank for github\.com/i.test(current.message)
+})
+
 const clearCopyFeedback = () => {
     if (copyTimer !== null) clearTimeout(copyTimer)
     copyTimer = null
@@ -277,7 +286,7 @@ const handleSelectOption = async (optionId: string) => {
 
 // 提交用户手动输入（验证码 / 手动粘贴的回调 URL 等）
 const handleSubmit = async () => {
-    if (!userInput.value || isSubmittingInput.value) return
+    if ((!userInput.value && !allowsEmptyInput.value) || isSubmittingInput.value) return
     await submitValue(userInput.value)
 }
 
@@ -437,6 +446,8 @@ onUnmounted(resetFlowState)
                         <div class="min-w-0 flex-1">
                             <div class="text-sm font-medium text-base-content group-hover:text-primary transition-colors wrap-anywhere">
                                 {{ option.label }}
+                                <!-- pi-ai 1.12：应用侧推荐项（AuthPrompt.select.default），标亮而非预选，仍需用户点击 -->
+                                <span v-if="prompt.default === option.id" class="badge badge-primary badge-xs ml-1.5 align-middle">{{ $t('provider.recommended') }}</span>
                             </div>
                             <div v-if="option.description" class="text-xs text-base-content/60 mt-0.5 wrap-anywhere">
                                 {{ option.description }}
@@ -466,7 +477,7 @@ onUnmounted(resetFlowState)
                         type="button"
                         @click="handleSubmit"
                         class="btn btn-primary btn-sm shrink-0"
-                        :disabled="!userInput || isSubmittingInput"
+                        :disabled="(!userInput && !allowsEmptyInput) || isSubmittingInput"
                     >
                         <span v-if="isSubmittingInput" class="loading loading-spinner loading-xs"></span>
                         {{ $t('common.submit', 'Submit') }}

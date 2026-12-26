@@ -34,7 +34,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const toast = useToast()
-const { saveProvider, loadModels } = useModelsState()
+const { saveProvider, loadModels, providers } = useModelsState()
 
 const formData = reactive({
     id: '',
@@ -51,6 +51,9 @@ const isClearingOAuth = ref(false)
 const showApiKey = ref(false)
 const isSubmitting = ref(false)
 const hasAttemptedSubmit = ref(false)
+/** 新增自定义 oauth:"radius" 时先 POST 创建 provider，成功后才允许内嵌 OAuth 面板发起登录，
+ * 避免对尚未创建/已存在的同名 provider 误登录；创建后该 id 即当前面板的登录目标。 */
+const createdOAuthProviderId = ref('')
 
 // ── Compat 字段定义（按 provider api 类型区分） ──
 // compat 是 provider 级设置：pi 文档明确“provider 级设一次对该 provider 下所有模型生效”。
@@ -108,6 +111,11 @@ const ANTHROPIC_COMPAT_FIELDS: CompatFieldDef[] = [
 // 无 UI 的复杂字段（如 allowedFallbackModels 降级模型列表）：同上必须透传。
 const ANTHROPIC_NON_UI_COMPAT_KEYS = ['allowedFallbackModels'] as const
 
+// 其余协议暂无 UI 编辑项：显式切到这些协议时保留其适用字段，切离时剔除。
+const BEDROCK_NON_UI_COMPAT_KEYS = ['supportsStrictMode', 'supportsReasoningReplay'] as const
+const MISTRAL_NON_UI_COMPAT_KEYS = ['supportsMidConvoSystemMessages', 'supportsStrictMode'] as const
+const GOOGLE_NON_UI_COMPAT_KEYS = ['supportsStrictMode', 'thinkingConfig', 'requiresToolCallId'] as const
+
 const OPENAI_RESPONSES_COMPAT_FIELDS: CompatFieldDef[] = [
     { kind: 'bool', name: 'supportsDeveloperRole', labelKey: 'provider.compat.supportsDeveloperRole' },
     { kind: 'bool', name: 'supportsStrictMode', labelKey: 'provider.compat.supportsStrictMode' },
@@ -134,6 +142,9 @@ const compatFields = computed<CompatFieldDef[]>(() => {
 })
 
 const hasCompatFields = computed(() => compatFields.value.length > 0)
+
+/** 内嵌 OAuth 面板的登录目标：编辑用表单 id；新增自定义 radius 仅在 provider 创建成功后才有 id。 */
+const oauthProviderId = computed(() => props.mode === 'add' ? createdOAuthProviderId.value : formData.id)
 
 // bool 字段的三态 select：'' = 默认(不写) / 'true' / 'false'。
 function getBoolCompat(name: string): string {
@@ -192,6 +203,7 @@ watch(() => props.show, (newVal) => {
         showApiKey.value = false
         isClearingOAuth.value = false
         hasAttemptedSubmit.value = false
+        createdOAuthProviderId.value = ''
     }
 }, { immediate: true })
 
@@ -246,6 +258,9 @@ const submitLabel = computed(() => {
 })
 
 const handleClose = () => {
+    if (createdOAuthProviderId.value) {
+        emit('saved', createdOAuthProviderId.value)
+    }
     emit('close')
 }
 
@@ -262,14 +277,17 @@ const handleClearOAuth = async () => {
     if (!formData.id || isClearingOAuth.value) return
     isClearingOAuth.value = true
     try {
+        // 用当前已落盘 provider 的其余字段回传，避免新增后首次清凭据时把 headers/compat 冲掉；
+        // 仅显式清除 oauthCredentials，不碰其他配置。
+        const current = providers.value.find((provider) => provider.id === formData.id) ?? props.initialData
         await saveProvider({
             id: formData.id,
-            baseUrl: props.initialData?.baseUrl,
+            baseUrl: current?.baseUrl,
             authMode: 'oauth',
             oauthCredentials: null,
-            api: props.initialData?.api ?? formData.api,
-            headers: props.initialData?.headers,
-            compat: props.initialData?.compat,
+            api: current?.api ?? formData.api,
+            headers: current?.headers,
+            compat: current?.compat,
         })
         hasOAuthCredentials.value = false
     } catch (err: any) {
@@ -296,20 +314,34 @@ const handleSubmit = async () => {
             && (!!formData.apiKey.trim() || props.mode === 'add' || props.initialData?.apiKey !== undefined || hasOAuthCredentials.value)
         const apiKeyPayload = shouldSendApiKey ? formData.apiKey : undefined
 
-        // compat 只保留当前 api 类型下的字段，避免切换 api 后残留无关项；
-        // 同时透传同 api 的无 UI 嵌套字段（如 chatTemplateKwargs），防止例行编辑冲掉配置。
-        const nonUiKeys = formData.api === 'openai-completions'
-            ? OPENAI_NON_UI_COMPAT_KEYS
-            : formData.api === 'anthropic-messages'
-                ? ANTHROPIC_NON_UI_COMPAT_KEYS
-                : []
-        const allowedNames = new Set<string>([
-            ...compatFields.value.map((f) => f.name),
-            ...nonUiKeys,
-        ])
+        // compat：普通保存（api 未变）原样保留全部字段（含无 UI 的嵌套/未知字段，UI 清除
+        // 已在 setter 中 delete）；仅显式切换 api 时按新协议适用字段过滤，去掉不适用项。
+        const apiChanged = props.mode === 'edit' && !!props.initialData && props.initialData.api !== formData.api
         const compat: Record<string, unknown> = {}
-        for (const [k, v] of Object.entries(formData.compat)) {
-            if (allowedNames.has(k)) compat[k] = v
+        // 仅编辑且协议未变时整份保留；新增（含创建后二次保存）与显式切换都按当前协议白名单过滤。
+        if (props.mode === 'edit' && !apiChanged) {
+            for (const [k, v] of Object.entries(formData.compat)) {
+                if (v !== undefined) compat[k] = v
+            }
+        } else {
+            const nonUiKeys = formData.api === 'openai-completions'
+                ? OPENAI_NON_UI_COMPAT_KEYS
+                : formData.api === 'anthropic-messages'
+                    ? ANTHROPIC_NON_UI_COMPAT_KEYS
+                    : formData.api === 'bedrock-converse-stream'
+                        ? BEDROCK_NON_UI_COMPAT_KEYS
+                        : formData.api === 'mistral-conversations'
+                            ? MISTRAL_NON_UI_COMPAT_KEYS
+                            : formData.api === 'google-generative-ai' || formData.api === 'google-vertex'
+                                ? GOOGLE_NON_UI_COMPAT_KEYS
+                                : []
+            const allowedNames = new Set<string>([
+                ...compatFields.value.map((f) => f.name),
+                ...nonUiKeys,
+            ])
+            for (const [k, v] of Object.entries(formData.compat)) {
+                if (v !== undefined && allowedNames.has(k)) compat[k] = v
+            }
         }
 
         // 自定义/新增 provider：显式声明 authMode（none / apiKey / oauth）；
@@ -320,15 +352,20 @@ const handleSubmit = async () => {
             ? formData.authMode
             : (formData.authMode === 'oauth' ? undefined : formData.authMode)
 
+        // 新增自定义 OAuth 即 oauth:"radius"（服务端唯一支持的自定义 OAuth）；编辑已有
+        // radius 保持原样（省略不清凭证），显式切离 oauth 才发 null 去掉 oauth 标记。
+        const existingRadiusOAuth = props.initialData?.oauth === 'radius' || Boolean(createdOAuthProviderId.value)
         const oauthPayload: 'radius' | null | undefined =
-            props.initialData?.oauth === 'radius' && formData.authMode !== 'oauth'
-                ? null
-                : undefined
+            formData.authMode === 'oauth'
+                ? (props.mode === 'add' && !existingRadiusOAuth ? 'radius' : undefined)
+                : (existingRadiusOAuth ? null : undefined)
 
         const baseUrlPayload: string | undefined =
             formData.authMode === 'oauth' && !formData.baseUrl.trim()
                 ? (props.initialData?.baseUrl ? '' : undefined)
                 : formData.baseUrl
+
+        const isFirstOAuthCreate = props.mode === 'add' && formData.authMode === 'oauth' && !createdOAuthProviderId.value
 
         await saveProvider({
             id: formData.id,
@@ -343,7 +380,15 @@ const handleSubmit = async () => {
                 : undefined,
         })
 
-        emit('saved', formData.id)
+        if (isFirstOAuthCreate) {
+            // 服务端要求 provider 已存在才能发起 OAuth 登录：先创建成功，再激活内嵌面板登录。
+            createdOAuthProviderId.value = formData.id
+            return
+        }
+
+        const savedId = formData.id
+        createdOAuthProviderId.value = ''
+        emit('saved', savedId)
         handleClose()
     } catch (err: any) {
         toast.error(err.message || t('provider.saveFailed'))
@@ -363,7 +408,8 @@ const handleSubmit = async () => {
                     <label class="label"><span class="label-text">{{ $t('provider.id') }} <span
                                 class="text-error">*</span></span></label>
                     <input v-model="formData.id" type="text" placeholder="e.g. openai, anthropic"
-                        class="input input-bordered w-full font-mono" :class="{ 'input-error': shouldShowError('id') }" />
+                        class="input input-bordered w-full font-mono" :class="{ 'input-error': shouldShowError('id') }"
+                        :disabled="Boolean(createdOAuthProviderId)" />
                     <p v-if="shouldShowError('id')" class="text-error text-xs mt-1">
                         {{ validationErrors.id }}
                     </p>
@@ -393,6 +439,8 @@ const handleSubmit = async () => {
                         <option value="bedrock-converse-stream">{{ $t('provider.apiBedrock') }}</option>
                         <option value="google-generative-ai">{{ $t('provider.apiGoogle') }}</option>
                         <option value="google-vertex">{{ $t('provider.apiGoogleVertex') }}</option>
+                        <option value="google-interactions">{{ $t('provider.apiGoogleInteractions') }}</option>
+                        <option value="pi-messages">{{ $t('provider.apiPiMessages') }}</option>
                     </select>
                 </div>
 
@@ -401,7 +449,9 @@ const handleSubmit = async () => {
                     <label class="label"><span class="label-text">{{ $t('provider.authType') }}</span></label>
                     <select v-model="formData.authMode" class="select select-bordered w-full">
                         <option value="apiKey">{{ $t('provider.authTypeApiKey') }}</option>
-                        <option v-if="mode === 'edit' && (initialData?.supportsOAuth || initialData?.authMode === 'oauth')" value="oauth">{{ $t('provider.authTypeOAuth') }}</option>
+                        <option v-if="mode === 'add' || (mode === 'edit' && (initialData?.supportsOAuth || initialData?.authMode === 'oauth'))" value="oauth">
+                            {{ mode === 'add' || initialData?.oauth === 'radius' ? $t('provider.authTypeOAuthRadius') : $t('provider.authTypeOAuth') }}
+                        </option>
                         <!-- none = 无鉴权网关（keyless）：服务端 authMode: "none" -->
                         <option v-if="custom || mode === 'add'" value="none">{{ $t('provider.authTypeNone') }}</option>
                     </select>
@@ -422,13 +472,15 @@ const handleSubmit = async () => {
                 </div>
                 <div v-else-if="formData.authMode === 'oauth'" class="form-control md:col-span-2">
                     <OAuthFlowPanel
+                        v-if="oauthProviderId"
                         :active="show && formData.authMode === 'oauth'"
-                        :provider-id="formData.id"
+                        :provider-id="oauthProviderId"
                         :has-credentials="hasOAuthCredentials"
                         :clearing="isClearingOAuth"
                         @completed="handleOAuthCompleted"
                         @clear="handleClearOAuth"
                     />
+                    <p v-else class="text-xs text-base-content/60">{{ $t('provider.oauthRadiusCreateFirst') }}</p>
                 </div>
 
                 <div class="form-control md:col-span-2">

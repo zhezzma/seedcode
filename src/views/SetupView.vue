@@ -433,6 +433,11 @@ const handleModelSubmit = async () => {
             baseUrl: modelBaseUrl.value,
             authMode: explicitAuthMode,
             apiKey: isKeylessPreset ? undefined : modelApiKey.value,
+            headers: existingProvider?.headers,
+            // 仅在未换协议（含未配置 api 的内置 provider）时保留 compat；显式换协议才丢旧字段
+            compat: (!existingProvider?.api || existingProvider.api === modelApiType.value)
+                ? existingProvider?.compat
+                : undefined,
             api: modelApiType.value
         })
 
@@ -445,9 +450,6 @@ const handleModelSubmit = async () => {
             // Even if sync fails, we might want to proceed or warn?
             // User can manually add models later.
         }
-
-        // Refresh models list
-        await modelsState.loadModels()
 
         // Go to Step 3
         currentStep.value = 3
@@ -468,19 +470,8 @@ const handleAgentSubmit = async () => {
     error.value = ''
 
     try {
-        // Find a default model to use
-        let defaultModel = ''
-        let defaultProvider = ''
-
-        const models = modelsState.availableModels.value
-        if (models.length > 0) {
-            const firstGroup = models[0]
-            if (firstGroup.models.length > 0) {
-                defaultProvider = firstGroup.id
-                defaultModel = firstGroup.models[0].id // Use the first available model
-            }
-        }
-
+        // 向导没有让用户选择模型，展示顺序不应写成永久偏好。留空由宿主按全局配置、
+        // provider 推荐及已授权模型解析默认值。
         // Create Agent
         const data = new FormData()
         data.append('id', 'main') // Default ID for the first agent
@@ -488,11 +479,6 @@ const handleAgentSubmit = async () => {
         data.append('description', t('setup.agentStep.defaultDescription'))
         if (avatarFile.value) {
             data.append('avatar', avatarFile.value)
-        }
-
-        if (defaultModel && defaultProvider) {
-            data.append('defaultModel', defaultModel)
-            data.append('defaultProvider', defaultProvider)
         }
 
         await agentsState.createAgent(data)

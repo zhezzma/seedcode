@@ -137,9 +137,10 @@ function copyFixtureAssets(codeDir:string,dataDir:string,hubDir:string,webDir:st
     const platform=process.platform==='win32'?'windows':process.platform
     if(['windows','linux','darwin'].includes(platform)&&['x64','arm64'].includes(process.arch)){
         const file=platform==='windows'?'pi-env.exe':'pi-env'
+        const pinned=JSON.parse(readFileSync(join(hubDir,'package.json'),'utf8')).devDependencies?.['@earendil-works/pi-env']
         const pkg=join(hubDir,'node_modules','@earendil-works','pi-env')
         const version=JSON.parse(readFileSync(join(pkg,'package.json'),'utf8')).version
-        if(version!=='1.11.0')throw Error('E2E terminal vendor version must match pinned project-runtime')
+        if(typeof pinned!=='string'||version!==pinned)throw Error('E2E terminal vendor version must match pinned project-runtime')
         const from=join(pkg,'bin','pi-env-'+platform+'-'+process.arch,file)
         const dir=join(dataDir,'vendor','project-runtime',version);mkdirSync(dir,{recursive:true})
         cpSync(from,join(dir,file));if(platform!=='windows')chmodSync(join(dir,file),0o700)

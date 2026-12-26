@@ -18,6 +18,8 @@ export type KnownApi =
     | 'bedrock-converse-stream'
     | 'google-generative-ai'
     | 'google-vertex'
+    | 'google-interactions'
+    | 'pi-messages'
 
 // ==================== 附件与排队 ====================
 

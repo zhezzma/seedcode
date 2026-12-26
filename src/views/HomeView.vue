@@ -1201,11 +1201,12 @@ async function applyDefaultSessionBehavior() {
             <ChatInput v-if="!isNewSessionPage && !isCreatingSession" ref="chatInputRef" :is-busy="isBusy"
                 :disabled="isOwnerExtensionDisabled" :overlay-active="showWorkspaceViewer" @send="handleSend" />
 
-            <!-- Workspace Viewer：全屏覆盖层（盖住 header/主区/输入框）。挂在 Chat Area 列上，
-                 聊天区保持挂载、scrollTop 天然保留——从文件/diff 返回时不会卸载重建导致滚动跳动。
-                 z-30：低于 MediaPreviewOverlay（fixed z-50），图片预览不被挡 -->
+            <!-- Workspace Viewer：常态内联覆盖 Chat Area 列（absolute inset-0 z-30，保持聊天区挂载与 scrollTop，
+                 保留侧栏/WorkspacePanel/WindowControls 与移动端抽屉 z-[100]）；从扩展弹层（TraceDrawer/Modal/Drawer）内打开时
+                 提升为全视口 fixed inset-0 z-[135]（位于 TraceDrawer z-[125] 之上、MediaPreviewOverlay z-[140] 之下） -->
             <WorkspaceViewer v-if="showWorkspaceViewer" :agent-id="chatState.agentsSelectedId || ''"
-                :panel-visible="showWorkspacePanel" class="absolute inset-0 z-30" />
+                :panel-visible="wsViewer.elevated.value || showWorkspacePanel"
+                :class="wsViewer.elevated.value ? 'fixed inset-0 z-[135]' : 'absolute inset-0 z-30'" />
 
             <!-- MediaPreviewOverlay 已提升至 MainLayout 全局挂载，供任意路由与扩展弹层复用 -->
 

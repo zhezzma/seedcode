@@ -26,12 +26,16 @@ function sameTarget(a: ViewerTarget, b: ViewerTarget): boolean {
 
 function navigate(target: ViewerTarget) {
     const previous = current.value
-    if (previous && sameTarget(previous, target) && previous !== invalidatedTarget.value) return
+    if (previous && sameTarget(previous, target) && previous !== invalidatedTarget.value) {
+        navigateSeq.value += 1
+        return
+    }
     if (previous && previous !== invalidatedTarget.value) {
         history.push({ ...previous })
         if (history.length > 50) history.shift()
     }
     current.value = target
+    navigateSeq.value += 1
 }
 
 /**
@@ -41,12 +45,21 @@ function navigate(target: ViewerTarget) {
  */
 const dirty = ref<{ path: string } | null>(null)
 const invalidatedTarget = ref<ViewerTarget | null>(null)
+/** 每次 open* 触发递增（含同目标重开），用于感知“从扩展弹层内打开文件”的时机。 */
+const navigateSeq = ref(0)
+/** 是否由扩展弹层（如 TraceDrawer）内打开而提升为全视口高阶浮层（z-[135]）。 */
+const elevated = ref(false)
 
 const _viewerState = {
     current,
     isActive: computed(() => current.value !== null),
     dirty,
     invalidated: computed(() => !!current.value && current.value === invalidatedTarget.value),
+    navigateSeq,
+    elevated,
+    setElevated(value: boolean) {
+        elevated.value = Boolean(value && current.value)
+    },
     openFile(path: string, preview = false, directoryId?: string) {
         navigate({ type: 'file', path, ...(preview ? { preview } : {}), ...(directoryId !== undefined ? { directoryId } : {}) })
     },
@@ -104,6 +117,7 @@ const _viewerState = {
     back() {
         current.value = history.pop() ?? null
         dirty.value = null
+        if (current.value === null) elevated.value = false
     },
     /** 挂载中的查看器提供唯一的保存等待与丢弃确认入口。 */
     registerCloseHandler(handler: () => Promise<void>) {
@@ -126,7 +140,7 @@ const _viewerState = {
         }
         if((current.value?.type==='file'||current.value?.type==='diff')&&current.value.directoryId===directoryId){
             if (dirty.value) invalidatedTarget.value = current.value
-            else {current.value=null; dirty.value=null}
+            else {current.value=null; dirty.value=null; elevated.value=false}
         }
     },
     close() {
@@ -136,6 +150,7 @@ const _viewerState = {
         current.value = null
         invalidatedTarget.value = null
         dirty.value = null
+        elevated.value = false
     },
 }
 

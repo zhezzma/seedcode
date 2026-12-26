@@ -31,6 +31,7 @@ export interface ModelCost {
     output: number
     cacheRead: number
     cacheWrite: number
+    imageOutput?: number
     tiers?: ModelCostTier[]
 }
 
@@ -43,6 +44,8 @@ export interface AvailableModel {
     /** 协议适配器：GET 投影回传（chat 为继承/兑底的 resolved 值）；非 chat 必填；
      * PATCH 传 null 显式清除（merge 语义下省略无法清除，对齐 thinkingLevelMap 模式）。 */
     api?: string | null
+    /** GET 模型目录时由服务端按账号权限计算，不作为配置保存。 */
+    availableForChat?: boolean
     // Optional overrides
     contextWindow?: number
     maxTokens?: number
@@ -211,28 +214,10 @@ const state = reactive<ModelsState>({
 
 // ==================== Derived Computeds（模块级，仅初始化一次）====================
 
-/** Provider 是否已配置（可用于会话选择与默认侧栏展示）：有 apiKey、oauthCredentials 或自定义 keyless 网关 */
+/** Provider 是否已配置（仅用于设置侧栏展示）：有 apiKey、oauthCredentials 或自定义 keyless 网关 */
 export function isProviderConfigured(p: Pick<ProviderConfig, 'apiKey' | 'oauthCredentials' | 'custom' | 'authMode'>): boolean {
     return !!p.apiKey || !!p.oauthCredentials || (p.custom && p.authMode === 'none')
 }
-
-/** All available models grouped by provider, filtered by auth availability（keyless 网关无 key 但可用） */
-const availableModels = computed<ProviderInfo[]>(() => {
-    const result: ProviderInfo[] = []
-    for (const [id, config] of Object.entries(state.providers)) {
-        // 无鉴权网关（authMode = none）无 apiKey 也可用；仅限自定义 provider（内置
-        // provider 手改 overlay 的边缘态不误放行）；其余无 key 视为未配置
-        if (!isProviderConfigured(config)) continue
-        // 会话模型选择器只收 chat 模型：image/classifier 不支持 stream（type 缺省 = chat，兼容旧响应）。
-        const chatOnly = { ...config, models: config.models?.filter(m => !m.type || m.type === 'chat') }
-        result.push({ id, name: id, provider: id, ...chatOnly })
-    }
-    return result.sort((a, b) => {
-        if (a.custom && !b.custom) return -1
-        if (!a.custom && b.custom) return 1
-        return 0
-    })
-})
 
 /** Providers list */
 const providers = computed<ProviderInfo[]>(() => {
@@ -246,6 +231,12 @@ const providers = computed<ProviderInfo[]>(() => {
         return 0
     })
 })
+
+// 管理列表保留未授权模型；选择器只接受注册表授权的聊天模型，不能从本地 key 推断账号权限。
+const availableModels = computed<ProviderInfo[]>(() => providers.value.flatMap((provider) => {
+    const models = provider.models.filter(model => model.availableForChat)
+    return models.length ? [{ ...provider, models }] : []
+}))
 
 // ==================== Actions ====================
 
@@ -272,8 +263,7 @@ const saveProvider = async (providerData: {
     compat?: OpenAICompletionsCompat | AnthropicMessagesCompat | OpenAIResponsesCompat
 }) => {
     const existing = state.providers[providerData.id]
-    // 本地镜像与服务端落盘形态对齐：authMode 'none' / 'oauth' 一律无 apiKey；发送了的空 key 视同已删除，
-    // 避免刷新前旧密钥复活/陈旧 authMode 误判可用。
+    // none / oauth 不通过 apiKey 传递凭据。
     const normalizedApiKey = providerData.authMode === 'none' || providerData.authMode === 'oauth'
         ? undefined
         : providerData.apiKey !== undefined ? (providerData.apiKey.trim() ? providerData.apiKey : undefined) : undefined
@@ -307,48 +297,6 @@ const saveProvider = async (providerData: {
             headers: providerData.headers ?? {},
             compat: providerData.compat ?? {},
         })
-        const hasCompat = !!providerData.compat && Object.keys(providerData.compat).length > 0
-        let nextApiKey: string | undefined
-        let nextOAuthCredentials: OAuthCredentials | undefined
-        if (providerData.authMode === 'none') {
-            nextApiKey = undefined
-            nextOAuthCredentials = undefined
-        } else if (providerData.authMode === 'oauth') {
-            nextApiKey = undefined
-            nextOAuthCredentials = patchOAuthCredentials === null
-                ? undefined
-                : (patchOAuthCredentials !== undefined ? patchOAuthCredentials : existing.oauthCredentials)
-        } else if (providerData.authMode === 'apiKey') {
-            nextApiKey = patchApiKey !== undefined ? normalizedApiKey : existing.apiKey
-            nextOAuthCredentials = undefined
-        } else {
-            nextApiKey = patchOAuthCredentials !== undefined
-                ? undefined
-                : (patchApiKey !== undefined ? normalizedApiKey : existing.apiKey)
-            nextOAuthCredentials = patchApiKey !== undefined
-                ? undefined
-                : (patchOAuthCredentials === null
-                    ? undefined
-                    : (patchOAuthCredentials !== undefined ? patchOAuthCredentials : existing.oauthCredentials))
-        }
-        const nextBaseUrl = patchBaseUrl === null
-            ? undefined
-            : (patchBaseUrl !== undefined ? patchBaseUrl : (existing.baseUrl || undefined))
-        const nextOAuth = providerData.oauth === null
-            ? undefined
-            : (providerData.oauth !== undefined ? providerData.oauth : existing.oauth)
-        state.providers[providerData.id] = {
-            ...existing,
-            baseUrl: nextBaseUrl,
-            ...(nextAuthMode ? { authMode: nextAuthMode } : {}),
-            oauth: nextOAuth,
-            apiKey: nextApiKey,
-            oauthCredentials: nextOAuthCredentials,
-            api: providerData.api,
-            headers: providerData.headers ?? {},
-            // compat 空时后端会删字段，本地 state 同步剔除，避免遗留 {}。
-            ...(hasCompat ? { compat: providerData.compat } : { compat: undefined }),
-        }
     } else {
         const nextAuthMode = providerData.authMode ?? (normalizedApiKey ? 'apiKey' : undefined)
         const normalizedBaseUrl = providerData.baseUrl?.trim() || undefined
@@ -365,8 +313,9 @@ const saveProvider = async (providerData: {
             custom: true
         }
         await apiPost('/api/models/providers', { id: providerData.id, ...newProvider })
-        state.providers[providerData.id] = newProvider
     }
+    // 凭据变化会改变整组模型的可用性，直接采用服务端合成后的目录。
+    await loadModels()
 }
 
 const deleteProvider = async (providerId: string) => {
@@ -374,35 +323,19 @@ const deleteProvider = async (providerId: string) => {
     delete state.providers[providerId]
 }
 
-const saveModel = async (providerId: string, model: AvailableModel) => {
-    const provider = state.providers[providerId]
-    if (!provider) throw new Error('Provider not found')
-    const existingModelIndex = provider.models.findIndex(m => m.id === model.id)
-    if (existingModelIndex !== -1) {
-        await apiPatch(`/api/models/providers/${providerId}/models/${encodeURIComponent(model.id)}`, model)
-        // 镜像后端 PATCH 的浅 merge 语义（{ ...existing, ...body }）：保留表单未涵盖的
-        // 字段（如 per-model compat、headers），避免本地 state 被整对象替换冲掉、刷新前显示不一致。
-        const merged: AvailableModel = { ...provider.models[existingModelIndex], ...model }
-        // null 是发给后端的“删除”信号；后端 merge 后会 delete 该字段，本地同步剔除。
-        if (model.thinkingLevelMap === null) {
-            delete merged.thinkingLevelMap
-        }
-        // api 同款：null 表示清除（如非 chat 改回 chat 后旧类型 api 滞留）
-        if (model.api === null) {
-            delete merged.api
-        }
-        provider.models[existingModelIndex] = merged
-    } else {
-        await apiPost(`/api/models/providers/${providerId}/models`, model)
-        provider.models.push(model)
-    }
+// 同一 id 可同时有 chat、image、classifier；编辑切换类型时以原类型定位目标。
+const modelPath = (providerId: string, model: AvailableModel) =>
+    `/api/models/providers/${providerId}/models/${encodeURIComponent(model.id)}?type=${model.type ?? 'chat'}`
+
+const saveModel = async (providerId: string, model: AvailableModel, original?: AvailableModel) => {
+    if (original) await apiPatch(modelPath(providerId, original), model)
+    else await apiPost(`/api/models/providers/${providerId}/models`, model)
+    await loadModels()
 }
 
-const deleteModel = async (providerId: string, modelId: string) => {
-    const provider = state.providers[providerId]
-    if (!provider) return
-    await apiDelete(`/api/models/providers/${providerId}/models/${encodeURIComponent(modelId)}`)
-    provider.models = provider.models.filter(m => m.id !== modelId)
+const deleteModel = async (providerId: string, model: AvailableModel) => {
+    await apiDelete(modelPath(providerId, model))
+    await loadModels()
 }
 
 const clearProviderModels = async (providerId: string) => {
@@ -410,7 +343,7 @@ const clearProviderModels = async (providerId: string) => {
     if (!provider) throw new Error('Provider not found')
 
     const res = await apiDelete<{ message: string, deleted: number }>(`/api/models/providers/${providerId}/models`)
-    provider.models = []
+    await loadModels()
     return res
 }
 
@@ -421,18 +354,9 @@ const syncModels = async (providerId: string) => {
     const provider = state.providers[providerId]
     if (!provider) throw new Error('Provider not found')
 
-    try {
-        const res = await apiPost<any>(`/api/models/providers/${providerId}/models/sync`, {})
-
-        if (res && res.models) {
-            provider.models = res.models
-        }
-
-        return { created: res?.models?.length || provider.models?.length || 0 }
-    } catch (err: any) {
-        console.error('Sync failed:', err)
-        throw err
-    }
+    const res = await apiPost<{ models: AvailableModel[] }>(`/api/models/providers/${providerId}/models/sync`, {})
+    await loadModels()
+    return { created: res.models.length }
 }
 
 
@@ -451,6 +375,8 @@ export interface OAuthPrompt {
     message: string
     placeholder?: string
     options?: OAuthPromptOption[]
+    /** pi-ai 1.12：select 提示的应用侧推荐项（options 中某个 id），前端可预选。 */
+    default?: string
 }
 
 // 启动 OAuth 流程，返回会话 ID 和 授权 URL / 首步交互提示

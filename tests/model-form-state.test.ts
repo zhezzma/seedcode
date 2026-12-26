@@ -227,13 +227,82 @@ test('applyModelFormData ignores inherited api for chat models (GET resolves pro
     assert.equal(formData.api, 'pi-image')
 })
 
-test('apiValueForSave: non-chat carries value, chat add omits, chat edit null-clears', async () => {
+test('apiValueForSave: non-chat carries value, chat add/ordinary edit omits, only non-chat→chat null-clears', async () => {
     const stateModule = await import('../src/components/models/model-form-state.ts').catch(() => null)
     assert.ok(stateModule && typeof stateModule.apiValueForSave === 'function')
 
     assert.equal(stateModule.apiValueForSave('image', 'pi-image', 'add'), 'pi-image')
+    assert.equal(stateModule.apiValueForSave('image', 'pi-image', 'edit', 'image'), 'pi-image')
     assert.equal(stateModule.apiValueForSave('chat', 'openai-completions', 'add'), undefined)
-    assert.equal(stateModule.apiValueForSave('chat', 'openai-completions', 'edit'), null)
+    // 普通编辑 chat（含旧数据无 type / type=chat）：省略 api，保留 chat 模型自己的独立协议
+    assert.equal(stateModule.apiValueForSave('chat', 'openai-completions', 'edit', 'chat'), undefined)
+    assert.equal(stateModule.apiValueForSave('chat', '', 'edit'), undefined)
+    assert.equal(stateModule.apiValueForSave('chat', 'pi-messages', 'edit', 'chat'), undefined)
+    // 仅非 chat 显式切回 chat 时清除旧类型 api
+    assert.equal(stateModule.apiValueForSave('chat', 'openai-completions', 'edit', 'image'), null)
+    assert.equal(stateModule.apiValueForSave('chat', 'openai-completions', 'edit', 'classifier'), null)
+})
+
+test('cost.imageOutput and tiers survive form load/save including tier imageOutput and zero rates', async () => {
+    const stateModule = await import('../src/components/models/model-form-state.ts').catch(() => null)
+    assert.ok(stateModule && typeof stateModule.createDefaultModelFormData === 'function')
+    assert.ok(stateModule && typeof stateModule.applyModelFormData === 'function')
+    assert.ok(stateModule && typeof stateModule.buildModelCostForSave === 'function')
+
+    const tiers = [{
+        inputTokensAbove: 200_000,
+        input: 3,
+        output: 15,
+        imageOutput: 12,
+        cacheRead: 0.3,
+        cacheWrite: 3.75,
+    }]
+    const formData = stateModule.createDefaultModelFormData()
+    stateModule.applyModelFormData(formData, {
+        id: 'image-priced',
+        name: 'Image Priced',
+        cost: {
+            input: 1,
+            output: 5,
+            imageOutput: 0,
+            cacheRead: 0.1,
+            cacheWrite: 1.25,
+            tiers,
+        },
+    })
+
+    assert.equal(formData.cost.imageOutput, 0)
+    assert.deepEqual(formData.cost.tiers, tiers)
+    assert.notEqual(formData.cost.tiers, tiers)
+    assert.notEqual(formData.cost.tiers?.[0], tiers[0])
+
+    const saved = stateModule.buildModelCostForSave(formData.cost)
+    assert.equal(saved.imageOutput, 0)
+    assert.deepEqual(saved.tiers, tiers)
+    assert.notEqual(saved.tiers, tiers)
+    assert.notEqual(saved.tiers?.[0], tiers[0])
+
+    // 下一条无 imageOutput 的模型不得残留旧值
+    stateModule.applyModelFormData(formData, {
+        id: 'plain-priced',
+        name: 'Plain Priced',
+        cost: { input: 0.5, output: 2, cacheRead: 0, cacheWrite: 0 },
+    })
+    assert.equal(formData.cost.imageOutput, undefined)
+    assert.equal(formData.cost.tiers, undefined)
+})
+
+test('ModelFormModal: apiValueForSave receives initial type so chat edit only clears on non-chat→chat', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { resolve, dirname } = await import('node:path')
+    const { fileURLToPath } = await import('node:url')
+    const src = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../src/components/models/ModelFormModal.vue'), 'utf8')
+
+    assert.match(
+        src,
+        /apiValueForSave\(formData\.type, formData\.api, props\.mode, props\.initialData\?\.type\)/,
+        '提交时应把原模型类型传给 apiValueForSave 以区分普通 chat 编辑与非 chat 切 chat',
+    )
 })
 
 // ─── ModelFormModal.vue 接线（静态断言，仓库对 SFC 的既有测试惯例） ──────────

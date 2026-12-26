@@ -48,12 +48,18 @@ export function createDefaultModelFormData(): ModelFormState {
     }
 }
 
-/** 提交时 api 字段的取值：非 chat 带当前值；chat 新增省略（无旧值可清）；
- * chat 编辑显式 null（服务端 PATCH merge 语义下省略无法清除旧值——对齐
- * thinkingLevelMap 的显式 null 删除模式）。 */
-export function apiValueForSave(type: ModelTypeOption, api: string, mode: 'add' | 'edit'): string | null | undefined {
-    if (type === 'chat') return mode === 'edit' ? null : undefined
-    return api
+/** 提交时 api 字段的取值：非 chat 带当前值；chat 新增/普通编辑省略（PATCH merge
+ * 保留 chat 自己的独立协议配置，不能无条件 null 删掉）；仅当非 chat 显式切回
+ * chat 时才发 null 清除旧类型的 api（服务端 PATCH 省略无法清除）。 */
+export function apiValueForSave(
+    type: ModelTypeOption,
+    api: string,
+    mode: 'add' | 'edit',
+    initialType?: ModelTypeOption,
+): string | null | undefined {
+    if (type !== 'chat') return api
+    if (mode === 'add') return undefined
+    return initialType && initialType !== 'chat' ? null : undefined
 }
 
 /** 提交用 cost：浅拷贝基础费率 + 深拷 tiers，避免把表单 reactive 引用直接写回 state。 */
@@ -61,10 +67,12 @@ export function buildModelCostForSave(cost: ModelCost): ModelCost {
     return {
         input: cost.input,
         output: cost.output,
+        // imageOutput 表单不展示，但 PATCH 会整对象替换 cost，缺省即丢；0 也需保真。
+        ...(cost.imageOutput !== undefined ? { imageOutput: cost.imageOutput } : {}),
         cacheRead: cost.cacheRead,
         cacheWrite: cost.cacheWrite,
-        // 表单不编辑 tiers，但 PATCH 会整对象替换 cost，必须原样带回。
-        ...(cost.tiers?.length ? { tiers: cost.tiers.map((tier) => ({ ...tier })) } : {}),
+        // 表单不编辑 tiers，但 PATCH 会整对象替换 cost，必须原样带回（含 tier 内 imageOutput）。
+        ...(cost.tiers !== undefined ? { tiers: cost.tiers.map((tier) => ({ ...tier })) } : {}),
     }
 }
 
@@ -86,9 +94,10 @@ export function applyModelFormData(target: ModelFormState, initialData?: Availab
     target.cost = buildModelCostForSave({
         input: initialData?.cost?.input ?? defaults.cost.input,
         output: initialData?.cost?.output ?? defaults.cost.output,
+        ...(initialData?.cost?.imageOutput !== undefined ? { imageOutput: initialData.cost.imageOutput } : {}),
         cacheRead: initialData?.cost?.cacheRead ?? defaults.cost.cacheRead,
         cacheWrite: initialData?.cost?.cacheWrite ?? defaults.cost.cacheWrite,
-        ...(initialData?.cost?.tiers ? { tiers: initialData.cost.tiers } : {}),
+        ...(initialData?.cost?.tiers !== undefined ? { tiers: initialData.cost.tiers } : {}),
     })
     target.reasoning = initialData?.reasoning ?? defaults.reasoning
     target.input = initialData
