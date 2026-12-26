@@ -293,6 +293,36 @@ test('# model completion inserts full ref and preserves @ path completion', asyn
     await expect(triggerPanel).not.toBeVisible()
 })
 
+test.describe('native background subagent compaction', () => {
+    test.use({ stackOptions: { subagentStallPollMs: 100 } })
+
+    test('retries blocking compaction and still replies in the trace', async ({ page, stack, isMobile }) => {
+        expect((await stack.request(`/api/agents/${stack.agentId}`, 'PATCH', {
+            compaction: { enabled: true, keepRecentTokens: 1 },
+            retry: { enabled: true, maxRetries: 2, baseDelayMs: 3000 },
+        })).ok).toBe(true)
+        // The native retry delay is longer than this watchdog budget.
+        expect((await stack.request(SETTINGS_ROUTE, 'PUT', { stallTimeoutMinutes: 0.02 })).ok).toBe(true)
+        await openNewChat(page, stack, isMobile)
+        await sendChatMessage(page, 'E2E SPAWN COMPACTABLE WORKER', isMobile)
+        const reports = page.getByText(/^(Subagent Report|子代理回报)$/, { exact: true })
+        await expect(reports).toHaveCount(1, { timeout: 30_000 })
+        await waitForChatIdle(page)
+        await page.getByTitle(/^(View subagent trace|查看子代理轨迹)$/).first().click()
+        await expect(page.getByText('E2E reply: Task: E2E compactable background task', { exact: true })).toBeVisible()
+
+        const input = page.getByRole('textbox', { name: /^(Message this subagent|给子代理发送消息)$/ })
+        await input.fill('E2E CHILD TRIGGER COMPACTION')
+        await input.locator('..').getByRole('button', { name: /^(Continue|Send|Resume|继续|发送|恢复)$/ }).click()
+        await expect(page.getByText('E2E reply: E2E CHILD TRIGGER COMPACTION', { exact: true })).toBeVisible({ timeout: 25_000 })
+        await expect(page.getByText(/^(Subagent replied|子代理已回复)$/)).toBeVisible()
+        await expect(reports).toHaveCount(2)
+        const summaryCalls = stack.modelCalls.filter(call => call.prompt.startsWith('<conversation>\n[User]: Task: E2E compactable background task\n'))
+        expect(summaryCalls).toHaveLength(2)
+        expect(stack.modelCalls.filter(call => call.prompt === 'E2E CHILD TRIGGER COMPACTION')).toHaveLength(2)
+    })
+})
+
 test('foreground and background model pool execution, error handling, cards and trace header', async ({ page, stack, isMobile }, info) => {
     test.setTimeout(120_000)
 

@@ -38,6 +38,7 @@ async function modelProvider(){
     let requests=0
     const contexts:string[]=[]
     const calls:E2EModelCall[]=[]
+    let overflowSent=false, summaryAttempts=0
     const server=createServer(async(req:IncomingMessage,res:ServerResponse)=>{
         try {
             if(req.method==='GET'&&req.url==='/v1/models')return json(res,{object:'list',data:[
@@ -63,12 +64,24 @@ async function modelProvider(){
             let content='E2E reply: '+prompt+'\n\n[Workspace guide](docs/guide.md)'
             const id='chatcmpl-e2e-'+requests, created=Math.floor(Date.now()/1000)
             const trimmedPrompt=prompt.trim()
+            if(trimmedPrompt==='E2E CHILD TRIGGER COMPACTION'&&!overflowSent){
+                overflowSent=true
+                return json(res,{error:{message:'prompt is too long',type:'invalid_request_error',code:'context_length_exceeded'}},400)
+            }
+            // Match the child's transcript, not parent compactions that quote the same task in a report.
+            if(prompt.startsWith('<conversation>\n[User]: Task: E2E compactable background task\n')){
+                if(++summaryAttempts===1)return json(res,{error:{message:'Service unavailable',type:'server_error'}},503)
+                content='E2E summary of the compactable background task'
+            }
             const canCallSubagent=Array.isArray(body.tools)&&body.tools.some((t:{function?:{name?:string}})=>t.function?.name==='subagent')&&
                 !messages.slice(lastIndex+1).some(m=>m.role==='tool'||m.tool_calls?.length)
             let action: {name:string; args:Record<string,unknown>} | undefined = canCallSubagent ? (
                 trimmedPrompt==='E2E SPAWN BACKGROUND' ? {name:'subagent',args:{
                     mode:'background',action:'spawn',agent:{name:'E2E Worker',systemPrompt:'Deterministic isolated worker; answer plainly.'},
                     name:'e2e-worker',message:'E2E isolated background task',
+                }} : trimmedPrompt==='E2E SPAWN COMPACTABLE WORKER' ? {name:'subagent',args:{
+                    mode:'background',action:'spawn',agent:{name:'E2E Compactable Worker',systemPrompt:'Deterministic isolated worker; answer plainly.'},
+                    name:'compactable-worker',message:'E2E compactable background task',
                 }} : trimmedPrompt==='E2E MODEL POOL FG ALIAS' ? {name:'subagent',args:{
                     mode:'foreground',action:'spawn',agent:{name:'E2E Pool Foreground',systemPrompt:'Deterministic isolated foreground worker; answer plainly.',model:'builder'},
                     message:'E2E foreground alias task',
@@ -175,7 +188,11 @@ export interface E2EStack {
     close():Promise<void>
 }
 
-export async function startStack():Promise<E2EStack>{
+export interface E2EStackOptions {
+    subagentStallPollMs?:number
+}
+
+export async function startStack(options:E2EStackOptions={}):Promise<E2EStack>{
     const agentDir=requiredDir('SEED_E2E_AGENT_DIR','src/index.ts'),hubDir=requiredDir('SEED_E2E_HUB_DIR','src/extensions/project-runtime/package.json'),webDir=requiredDir('SEED_E2E_WEB_DIR','index.html')
     const requestedRoot=process.env.SEED_E2E_RUN_ROOT
     if(!requestedRoot||!isAbsolute(requestedRoot))throw Error('E2E run root must be prepared by global setup')
@@ -229,6 +246,7 @@ export async function startStack():Promise<E2EStack>{
             TMP:temp,TEMP:temp,TMPDIR:temp,DATA_DIR:dataDir,SEEDAGENT_CODE_ROOT:codeDir,SEEDAGENT_CREDENTIAL_KEY_FILE:join(keys,'master.key'),
             TSX_TSCONFIG_PATH:join(agentDir,'tsconfig.json'),BEARER_TOKEN:ownerToken,SEEDAGENT_LOCAL_BACKUP_TOKEN:backupToken,
             PORT:String(port),HOST:'127.0.0.1',PI_OFFLINE:'1',NODE_ENV:'production',SEEDAGENT_RESTART_MODE:'supervised',
+            ...(options.subagentStallPollMs===undefined?{}:{SUBAGENT_STALL_POLL_MS:String(options.subagentStallPollMs)}),
         }
         // Windows treats PATH names case-insensitively; include only one.
         if(process.platform==='win32')delete env.PATH
