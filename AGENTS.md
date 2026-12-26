@@ -43,19 +43,101 @@
 
 ## 本机 PC 开发热更新（Windows）
 
-- 本机三仓库为 `D:\Workspace\seedcode`、`D:\Workspace\seedagent`、`D:\Workspace\seedagent-hub`，运行的是 `D:\Applications\seedcode\seedcode.exe` 带内置 SeedAgent 的版本；开发服务默认只绑定 `127.0.0.1`。正式本机内置服务默认端口 18789（占用时依次 18789–18798，以当前连接设置/实际端口为准），不是远程 Linux。自动化测试继续用隔离数据目录和端口，开发覆盖/重启真实本机实例仅在用户授权且无进行中的会话、构建或后台任务时执行。
-- **仅修改前端 Vue/TS/CSS**：在本仓库运行 `npm run build`（先类型检查再 Vite 构建），产物是 `dist/`，桌面 UI 和内置服务的隧道 Web 共用部署目录 `resources\seedagent\web`。先复制资源、最后更新入口，避免运行中的页面遇到缺失的新旧 chunk：
+**先理解：热更新不是改源码、不是只跑 npm build，而是把本次构建产物更新到实际运行的本机 SeedCode，验证入口/服务和功能。** 此处仅指 zhepama-PC 上的 Windows 本机，不是远程 Linux，不是安卓发布，不是另起 dev 服务。三仓源码：`D:\Workspace\seedcode`、`D:\Workspace\seedagent`、`D:\Workspace\seedagent-hub`。正式本机实际从 `D:\Applications\seedcode\seedcode.exe` 启动，Node 内置服务及前端在 `D:\Applications\seedcode\resources\seedagent`，已安装扩展在 `D:\Applications\seedcode\data\extensions\<id>`；它们都不是源码仓的 dist。
 
-  ```powershell
-  $src = 'D:\Workspace\seedcode\dist'
-  $dst = 'D:\Applications\seedcode\resources\seedagent\web'
-  if (!(Test-Path "$src\index.html") -or !(Test-Path "$dst\index.html")) { throw '前端源或部署路径错误' }
-  robocopy $src $dst /E /XF index.html
-  if ($LASTEXITCODE -ge 8) { throw '前端资源复制失败' }
-  Copy-Item -LiteralPath "$src\index.html" -Destination "$dst\index.html" -Force
-  ```
+### 第一步：按本次实际改动选择唯一正确路线
 
-  确认目标入口/关键构建文件哈希与本次产物一致，再刷新客户端页面（或重新加载 WebView）实测；通常不重启服务、不重新编译 EXE。直接使用 Vite 调试可运行 `npm run dev -- --host 127.0.0.1`，默认端口 18081，连接隔离测试后端。
-- **SeedAgent 服务端或同时修改前后端**：用户授权本机部署后，从本仓库外部 PowerShell 执行 `npm run host:update`；它会强制构建相邻 SeedAgent、装配服务与生产依赖、重新构建本前端，并仅镜像到 `D:\Applications\seedcode\resources\seedagent` 后自动重启桌面及内置服务，跳过 Tauri/Rust 编译。在 SeedCode 自身会话内不要直接运行会杀掉本会话的打包脚本，改用已安装的 WMI 独立包装器：`& 'D:\Applications\seedcode\data\run-package-desktop.ps1' -PackageArgs @('-HostUpdateServer')`。断线符合预期；检查 `data\logs\package-desktop.log` 的 `=== DONE exit=0 ===` 和 `http://127.0.0.1:<实际端口>/api/health`（status=ok），再验证实际功能。仅重启、不构建时使用 `& 'D:\Applications\seedcode\data\restart-desktop.ps1'`，对应 `data\logs\restart-desktop.log`。
-- **原生 Windows / Android**：Rust、Tauri 配置或桌面原生能力变化才需要完整 Windows 构建；先 `powershell -ExecutionPolicy Bypass -File scripts/package-desktop.ps1 -SkipDeploy`，用户授权覆盖时再用上述 WMI 包装器（不传热更新参数即完整打包部署）。普通前端、宿主及 Hub 扩展改动不需要为 PC 调试重新打 APK；但若希望安装在 Android 的原生 App 自身嵌入前端/原生功能更新，则仍需 `powershell -ExecutionPolicy Bypass -File scripts/build_android.ps1`（Debug 可加 `-Debug`）。只改服务端或由服务端提供的扩展 UI 不需要重新打安卓。
-- Hub 扩展独立构建/本机更新按相邻 Hub 的 AGENTS.md；宿主热更新不会自动替换 `data\extensions` 下已安装扩展。不把 `data`、`.env`、扩展数据/凭据作为构建覆盖目标，也不手动执行启动钩子 `sync-from-remote.ps1`、远程备份或同步来代替本地热更新；只覆盖本次构建产物。
+| 本次改动 | PC 实际热更新路线 | 是否重启 |
+|---|---|---|
+| 仅 SeedCode Vue/TS/CSS 前端，不涉及 host/协议 | SeedCode `npm run build` → dist 覆盖 `resources\seedagent\web`，先资源后 index（详见 SeedCode AGENTS.md） | 通常只刷新 WebView |
+| SeedAgent 宿主后端，或 SeedAgent + SeedCode 同时改/API协议变更 | **到 SeedCode 仓执行 `npm run host:update`**，不是 SeedAgent 仓单独 build 或拷贝 dist | **自动重启 SeedCode 与内置 Node**，不重编 Windows EXE |
+| Hub 已安装扩展，仅改 UI 静态产物且 manifest 未改 | Hub 指定扩展构建 → 仅覆盖该扩展的 `ui\` 产物 → 重新进入/刷新扩展页 | 通常不重启，必要时当前实例重启 |
+| Hub 已安装扩展的 Node 逻辑、工具声明、package/manifest 等 | Hub 指定扩展构建 → 仅覆盖该扩展安装目录 → `restart-desktop.ps1` | 重启，不重构建宿主或EXE |
+| Windows Rust/Tauri 原生代码或配置 | SeedCode 完整 `scripts/package-desktop.ps1`（先 `-SkipDeploy` 验证，授权后再部署） | 完整编译/重启 |
+| Android 原生 App 自身的内嵌 Vue 前端或原生能力改动 | PC更新结束后到 SeedCode 仓运行 `scripts/build_android.ps1`（默认 release） | 重新构建 APK；不自动安装手机 |
+
+只改服务端/由服务器提供的扩展视图，不需要重打 Android。浏览器/隧道 Web 由 PC 的 `resources\seedagent\web` 提供，更新该份 Web 不会自动更新安装在手机的 Android App 自带前端。改公共 SDK 按 SDK 使用方涉及范围分别同步、构建、测试；不要无关全量构建。**示例：本次历史消息内联附件编辑同时改SeedAgent与SeedCode新API，此时执行宿主热更新，然后需要新Android APK，不是仅刷新前端。**
+
+### 第二步：确认真实实例及可重启状态
+
+- 明确用户已经说“开始热更新/本机部署”即授权本次 Windows 本机操作，不需要再反复问同一授权；仅改源码或测试的请求不推断部署许可。远程发布、Git提交/推送、手机安装仍分别授权。
+- 先核查实际 `seedcode.exe` 和它启动的 bundled `node.exe`（路径必须在上述安装目录），查该 Node PID 的实际监听端口（`Get-NetTCPConnection -State Listen -OwningProcess <PID>`）；端口通常18789，可能18789–18798，默认不用LAN或远程服务。查实际 `http://127.0.0.1:<port>/api/health`，确认 `status=ok` 并**查看 `activeStreams` 是否为空**，必要时查看当前实际执行的子进程、相关后台任务及其他构建。不要把健康=ok当作空闲；也不要一看到某个node就kill。
+- 有真实进行中的会话（例如health显示 `tools:1`）、相关后台任务或构建，则等待该任务结束；未明确授权中止不主动杀它。当前必须准备构建而实际服务忙碌时，可以在无真实 debug/staging 占用的前提下进行下面明确的 `-StageOnly`，但绝不替换运行目录或重启。正在运行的 debug 实例也需要确认，因为脚本会停止 debug 路径内的残留进程。用户授权热更新不意味着授权丢掉正在执行的任务。
+- 本机数据目录、配置、凭据、会话、`extension-data`、安装状态与远程 Linux 不属于热更新覆盖目标；自动化测试另用隔离数据、工作区和端口。用户的 `data\sync-from-remote.ps1` 是正常启动同步钩子，不是热更新命令，**不要手动执行**，不改变同步/加密配置。正常重启可能触发它，尤其会同步 GYJClient skills 等；有本轮授权本地技能/文档修改时先对相关文件做精确快照与SHA、待启动钩子完成后验证；若被覆盖，仅恢复本轮已授权且明确的文件，不恢复或覆盖其他数据。
+
+### 宿主热更新：最常用的正确命令（服务端或前后端）
+
+如果从 Codex/ChatGPT/独立终端等**外部 PowerShell**执行、本机实际空闲：
+
+```powershell
+Set-Location 'D:\Workspace\seedcode'
+npm run host:update
+if ($LASTEXITCODE -ne 0) { throw 'Host hot update failed' }
+```
+
+`host:update` = `powershell -ExecutionPolicy Bypass -File scripts/package-desktop.ps1 -HostUpdateServer`。脚本真实流程：强制重新构建相邻 SeedAgent、运行 `build-desktop.mjs` 装配 `seedserver.mjs` 和生产依赖、tcs+Vite 直接生成 staging 的 web → 校验 `D:\Workspace\seedcode\src-tauri\resources\seedagent` 完整 → 结束指定安装目录内的 SeedCode/Node → 仅镜像 staging 到 `D:\Applications\seedcode\resources\seedagent` → 自动启动新实例。**不会走Tauri/Rust编译；不能只把后端 dist 复制过去；staging的web不是源码仓dist。** 不另手动启动第二个 node.exe 使用正式数据。
+
+**若 AI 在 SeedCode 自己发起的会话内**，直接跑上面的部署会杀掉本会话；必须使用已安装的独立WMI worker：
+
+```powershell
+& 'D:\Applications\seedcode\data\run-package-desktop.ps1' -PackageArgs @('-HostUpdateServer')
+```
+
+worker独立于旧SeedCode进程，当前会话断线是预期；不要再次启动第二个worker。此包装器将本轮日志写入 `D:\Applications\seedcode\data\logs\package-desktop.log`，等待本次（不是历史）的末行 `=== DONE exit=0 ===` 后继续验证；外部直接 `npm run host:update` 则看本命令退出码与输出，不把旧worker日志当本次成功。
+
+**仅允许忙碌时先构建准备、不部署的情形**（确认无相关debug实例、staging或其他构建占用）：
+
+```powershell
+Set-Location 'D:\Workspace\seedcode'
+powershell -ExecutionPolicy Bypass -File scripts/package-desktop.ps1 -StageOnly
+```
+
+`-StageOnly` 于校验staging后退出，不会替换正式安装或重启。成功后记录本次真实构建输入与 staging 的 seedserver.mjs/web/index.html SHA，**仅当之后已确认空闲且本轮实际构建输入和staging未变时**，可从外部直接运行 `powershell -ExecutionPolicy Bypass -File scripts/package-desktop.ps1 -HostUpdateServer -SkipStage`；否则重新走标准host:update。若在SeedCode自身会话内，则用WMI包装器传 `@('-HostUpdateServer','-SkipStage')`。不要用旧stage、不把 `-StageOnly` 叫成已更新；不同时传StageOnly/SkipStage，不混用HostUpdateServer和SkipDeploy/Installers。本机空闲直接走一条host:update即可。
+
+**完成判定**：命令/worker本次成功、旧实例已退出且由实际安装路径启动新PID（服务实际port重新探测）、`/api/health` status ok、staging与部署目录的 `seedserver.mjs` 和 `web\index.html`及关键静态产物SHA相同、桌面/隧道实际刷新并验证本次功能。正常钩子可能晚于健康接口结束，涉及本地技能文件仍要完成上述SHA确认。任何一步失败报告失败，不说“热更新好了”。
+
+仅重启、不构建：`& 'D:\Applications\seedcode\data\restart-desktop.ps1'`，对应本次 `data\logs\restart-desktop.log` 的 `=== DONE exit=0 ===` 和新PID/实际health；不是宿主代码更新的替代。
+
+### 只有 SeedCode 前端变更：不用宿主重启的静态热更新
+
+```powershell
+Set-Location 'D:\Workspace\seedcode'
+npm run build
+if ($LASTEXITCODE -ne 0) { throw 'Frontend build failed' }
+$src = 'D:\Workspace\seedcode\dist'
+$dst = 'D:\Applications\seedcode\resources\seedagent\web'
+if (!(Test-Path "$src\index.html") -or !(Test-Path "$dst\index.html")) { throw 'Incorrect frontend paths' }
+robocopy $src $dst /E /XF index.html
+if ($LASTEXITCODE -ge 8) { throw 'Frontend static copy failed' }
+$tmp = Join-Path $dst ("index.html.hot-" + [guid]::NewGuid().ToString("N"))
+$backup = "$tmp.bak"
+Copy-Item -LiteralPath "$src\index.html" -Destination $tmp
+[System.IO.File]::Replace($tmp, "$dst\index.html", $backup)
+if ((Get-FileHash -LiteralPath "$src\index.html").Hash -ne (Get-FileHash -LiteralPath "$dst\index.html").Hash) { throw 'Index mismatch' }
+Remove-Item -LiteralPath $backup
+```
+
+先复制新的 hashed chunks、图片等，最后替换入口并保留旧chunk，避免已有页面加载失败。检查本次 index 与关键chunk hash，重新加载桌面 WebView / 隧道Web 并实测。不需要重启内置Node或重编EXE。如果本轮改了请求/响应协议、宿主代码或新增依赖到后端，回到**宿主热更新**路线，不能仅覆盖web。独立开发 Vite 仍可用 `npm run dev -- --host 127.0.0.1`（通常18081，连接隔离后端），不等于正式本机已更新。
+
+### Android 打包及真正的原生桌面变更
+
+用户明确要求安卓打包，且本机热更新同时要求时，两者**串行**（共享前端产物，PC实际替换/重启和health验证之后再开始安卓）：
+
+```powershell
+Set-Location 'D:\Workspace\seedcode'
+powershell -ExecutionPolicy Bypass -File scripts/build_android.ps1
+if ($LASTEXITCODE -ne 0) { throw 'Android release build failed' }
+$apk = 'D:\Workspace\seedcode\dist-android\app-release-signed.apk'
+if (!(Test-Path -LiteralPath $apk)) { throw 'APK missing' }
+Get-Item -LiteralPath $apk | Select-Object FullName,Length,LastWriteTime
+Get-FileHash -LiteralPath $apk -Algorithm SHA256
+```
+
+默认使用现有release签名流程及已配置凭据，禁止输出/代填口令。脚本本次退出0且确认文件时间/签名（SDK apksigner verify）和APK版本、大小/hash；旧APK存在不算本次打包成功。明确要求Debug时加 `-Debug`，产物为 `dist-android\app-debug.apk`；不把Debug当正式发布包。打APK不等于装手机或真机验收，后者另外授权/验证。单改宿主/扩展后端且手机前端协议不变时不要求重打。
+
+Windows原生变更才需要完整 `powershell -ExecutionPolicy Bypass -File scripts/package-desktop.ps1 -SkipDeploy` 构建验证；实际应用热更新通常不需要它。授权正式全包部署时用 `scripts/package-desktop.ps1`（从自身会话发起则WMI包装器不传host参数），仍遵守空闲和发布验证。
+
+### Hub与SDK
+Hub只改扩展按 `D:\Workspace\seedagent-hub\AGENTS.md` 的A/B路线，宿主热更新不会自动覆盖 `data\extensions`。公共SDK变更按SeedAgent与Hub实际使用方同步构建，不动用户源配置或数据。
+
+**本机实证（2026-12-26）**：真实健康接口发现用户 `activeStreams` 仍在执行 AGY 工具，没有强杀；无debug/staging占用，`-StageOnly` 先编译两仓并装配，待实际空闲后检查同一最新stage SHA和源指纹，`-HostUpdateServer -SkipStage` 成功仅替换内置资源、重启新实例。实际服务健康且部署 server/web SHA与stage完全相同、EXE SHA未变；正常启动同步完成后本轮12份技能Markdown SHA全部不变。这是上述命令的真实验证，不意味着可以不查当前实例/端口/忙碌状态；不要重复构建或拿旧日志/旧产物冒充新更新。
