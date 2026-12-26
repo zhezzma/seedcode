@@ -97,6 +97,36 @@ test('official workspace tabs overflow, real PTY input/output, stop and delete',
     }, { timeout: 25_000 }).toContain(marker)
     await expect(page.locator('.xterm-rows')).toContainText(marker, { timeout: 15_000 })
 
+    // Expanded into the host drawer, the view must receive a definite height and fill it (desktop only).
+    if ((page.viewportSize()?.width ?? 0) >= 1024) {
+        await page.getByRole('button', { name: 'Expand terminal panel' }).click()
+        const drawer = page.locator('[data-seed-ext-host="project-runtime"]')
+        const mount = drawer.locator('[data-seed-ext-scope]')
+        const drawerBody = drawer.locator('xpath=..')
+        const drawerXterm = drawer.locator('.xterm')
+        await expect(drawerXterm).toBeVisible()
+        const bodyBox = await drawerBody.boundingBox()
+        const rootBox = await mount.locator(':scope > div').boundingBox()
+        expect(bodyBox, 'drawer body must be laid out').not.toBeNull()
+        expect(rootBox, 'terminal view root must be laid out').not.toBeNull()
+        expect(rootBox!.x).toBe(bodyBox!.x)
+        expect(rootBox!.width).toBe(bodyBox!.width)
+        expect(Math.abs(rootBox!.height - bodyBox!.height)).toBeLessThanOrEqual(1)
+        const [scrollHeight, clientHeight, scrollTop] = await drawerBody.evaluate(el => [el.scrollHeight, el.clientHeight, el.scrollTop])
+        expect(scrollHeight, 'host drawer body must not overflow').toBe(clientHeight)
+        expect(scrollTop).toBe(0)
+        // FitAddon sizes the terminal asynchronously once the container has a definite height.
+        await expect.poll(async () => {
+            const rect = await drawerXterm.boundingBox()
+            return !!rect && rect.height > bodyBox!.height / 2 && rect.y + rect.height <= bodyBox!.y + bodyBox!.height + 1
+        }).toBe(true)
+        // The drawer covers the sidebar; the host Escape handler closes it and unmounts the view,
+        // which hands the terminal back to the sidebar pane.
+        await page.keyboard.press('Escape')
+        await expect(drawer).toHaveCount(0)
+        await expect(page.locator('.xterm')).toBeVisible()
+    }
+
     // Closing/reopening the panel must preserve the managed PTY and its output.
     if ((page.viewportSize()?.width ?? 0) < 1024) {
         await tabs.locator('..').getByTitle(/^(Close|关闭)$/).click()
