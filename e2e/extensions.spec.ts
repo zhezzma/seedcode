@@ -336,6 +336,34 @@ test('Familiar binds an agent, records an activity, independently saves four doc
     await identity.getByRole('button', { name: 'Close', exact: true }).click()
     await expect(identity).not.toBeVisible()
 
+    // Template layout: a note and a heading come first; the name is a list field, not the first line.
+    const templateName = 'E2E Template Companion'
+    const templateText = [
+        '> **About this file.** This is how the companion describes itself.',
+        '',
+        '# IDENTITY.md',
+        '',
+        '*Fill this in as you figure out who you are.*',
+        '',
+        '- **Name:** ' + templateName,
+        '- **Character:** a familiar',
+    ].join('\n')
+    identity = await openDocument('IDENTITY.md')
+    await identity.getByRole('textbox', { name: 'Markdown document' }).fill(templateText)
+    await identity.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(identity.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
+    await expect.poll(async () => (await readState()).config).toMatchObject({ name: templateName, avatarId: 'flame' })
+    expect((await readDocument('identity')).content).toBe(templateText)
+    // Rename inside the same layout, back to the name the rest of this scenario expects to survive a reload.
+    const restoredText = templateText.replace('- **Name:** ' + templateName, '- **Name:** ' + updated)
+    await identity.getByRole('textbox', { name: 'Markdown document' }).fill(restoredText)
+    await identity.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(identity.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
+    await expect.poll(async () => (await readState()).config).toMatchObject({ name: updated, avatarId: 'flame' })
+    expect((await readDocument('identity')).content).toBe(restoredText)
+    await identity.getByRole('button', { name: 'Close', exact: true }).click()
+    await expect(identity).not.toBeVisible()
+
     for (const [id, filename, content] of [
         ['soul', 'SOUL.md', '# Behavior\nE2E behavior content'],
         ['user', 'USER.md', '# User\nE2E user profile'],
@@ -415,6 +443,7 @@ test('Familiar binds an agent, records an activity, independently saves four doc
     await page.getByRole('button', { name: /^(Open Familiar panel|打开陪伴精灵面板)/ }).click()
     await expect(page.getByText(title, { exact: true }).first()).toBeVisible()
     expect((await readState()).config.name).toBe(updated)
+    expect((await readDocument('identity')).content).toBe(restoredText)
 })
 
 test('real background subagent report, scoped trace continuation and second native report', async ({ page, stack, isMobile }) => {
