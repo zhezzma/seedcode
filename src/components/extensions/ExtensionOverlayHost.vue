@@ -20,8 +20,6 @@ import { useMediaPreview } from '../../composables/useMediaPreview'
 import { useWorkspaceViewer } from '../../composables/useWorkspaceViewer'
 import { useChatState } from '../../composables/useChatState'
 import ExtensionViewHost from './ExtensionViewHost.vue'
-import BrowserCredentialPrompt from './BrowserCredentialPrompt.vue'
-import { browserCredentialPrompt, closeBrowserCredentialPrompt } from '../../composables/extensions/browser-credential-prompt'
 import { useUiSettingsStore } from '../../stores/setting'
 
 const ExtensionTraceDrawer = defineAsyncComponent(() => import('./ExtensionTraceDrawer.vue'))
@@ -40,8 +38,6 @@ const hasExtensionOverlay = computed(() =>
 watch(() => [settings.activeGatewayId, settings.apiBaseUrl, settings.token], () => {
     activeTraceDrawer.value = null
     activeDrawer.value = null
-    if (activeModal.value?.extensionId === 'browser') activeModal.value = null
-    closeBrowserCredentialPrompt()
 }, { flush: 'sync' })
 
 // 扩展弹层（TraceDrawer/Modal/Drawer）打开期间触发的文件查看/编辑提升至 z-[135]
@@ -90,11 +86,7 @@ const onGlobalKeydown = (e: KeyboardEvent) => {
     // 让位给更高层级的原生 <dialog open>（如 ConfirmPlugin）、媒体预览/文件查看弹层或提升态 WorkspaceViewer；
     // hasOpenNativeDialog 含扩展 shadowRoot 穿探，避免与隔离挂载扩展内的 dialog 双重关闭
     if (hasOpenNativeDialog() || lightboxOpen.value || fileViewerOpen.value || workspaceViewer.elevated.value) return
-    if (browserCredentialPrompt.value) {
-        closeBrowserCredentialPrompt()
-        e.preventDefault()
-        e.stopImmediatePropagation()
-    } else if (activeTraceDrawer.value) {
+    if (activeTraceDrawer.value) {
         activeTraceDrawer.value = null
         e.preventDefault()
         e.stopImmediatePropagation()
@@ -121,7 +113,7 @@ onBeforeUnmount(() => {
 <template>
     <!-- 1. 宿主托管 Modal（!z-[120] 覆盖 DaisyUI .modal 默认 999，确保层级低于 TraceDrawer/Lightbox） -->
     <div v-if="activeModal" class="modal modal-open !z-[120]">
-        <div class="modal-box w-full max-h-[90vh] flex flex-col" :class="activeModal.extensionId === 'browser' && activeModal.id.startsWith('browser-viewer-') ? 'browser-viewport-modal h-[90dvh] max-w-[95vw]' : modalSizeClass">
+        <div class="modal-box w-full max-h-[90vh] flex flex-col" :class="modalSizeClass">
             <div class="flex items-center justify-between gap-2 pb-3 border-b border-base-300 shrink-0">
                 <h3 class="font-bold text-base truncate">{{ activeModal.title }}</h3>
                 <button type="button" class="btn btn-ghost btn-xs btn-circle" @click="activeModal = null">
@@ -203,10 +195,4 @@ onBeforeUnmount(() => {
     <WorkspaceContextMenu
         v-if="!isHomeRoute && workspaceViewer.isActive.value && workspaceViewer.elevated.value && chatState.agentsSelectedId"
     />
-    <BrowserCredentialPrompt v-if="browserCredentialPrompt" :key="browserCredentialPrompt.kind === 'login' ? browserCredentialPrompt.requestId : (browserCredentialPrompt.accountId ?? 'new-account')" :prompt="browserCredentialPrompt" />
 </template>
-
-<style scoped>
-@media (max-width:640px), (max-height:500px) { .browser-viewport-modal { width:100%; max-width:100%; height:100dvh; max-height:100dvh; border-radius:0; padding:.5rem; padding-top:max(.5rem, env(safe-area-inset-top)); padding-bottom:max(.5rem, env(safe-area-inset-bottom)); } }
-</style>
-
