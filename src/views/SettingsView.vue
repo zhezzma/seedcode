@@ -52,6 +52,7 @@ import { parseGatewayShareQr } from '../utils/gateway-qr'
 import { normalizeSendShortcut } from '../utils/send-shortcut.ts'
 import { extensionStartPages } from '../extensions/start-pages'
 import { normalizeStartPage } from '../utils/start-page'
+import StartPageSelect from '../components/settings/StartPageSelect.vue'
 import { DEFAULT_EDGE_TTS_VOICE, EDGE_TTS_VOICES } from '../utils/tts/edge-tts'
 import { DEFAULT_CLOUDFLARE_TTS_MODEL } from '../utils/tts/cloudflare-tts'
 import { cleanTextForTTS } from '../utils/textUtils'
@@ -777,20 +778,13 @@ const logout = async () => {
                             <LocalBackupPanel v-if="isDesktopTauri && localServer.bundled && configStore.activeGateway?.type === 'local'" />
                             <CredentialProtectionPanel v-if="configStore.activeGateway" />
 
-                            <li>
-                                <label class="flex items-center justify-between gap-3 p-4">
-                                    <span class="flex shrink-0 items-center gap-3 font-medium">
-                                        <HomeIcon class="h-5 w-5 text-base-content/60" />
-                                        {{ $t('settings.startPage') }}
-                                    </span>
-                                    <select v-model="startPage" :aria-label="$t('settings.startPage')"
-                                        class="select select-bordered select-sm w-auto min-w-0 max-w-[60%] truncate">
-                                        <option v-for="page in startPages" :key="page.value" :value="page.value">{{ page.label }}</option>
-                                        <option v-if="!startPages.some(page => page.value === startPage)" :value="startPage" disabled>
-                                            {{ $t('settings.startPageUnavailable') }}
-                                        </option>
-                                    </select>
-                                </label>
+                            <li class="flex items-center justify-between gap-3 p-4">
+                                <span class="flex shrink-0 items-center gap-3 font-medium">
+                                    <HomeIcon class="h-5 w-5 text-base-content/60" />
+                                    {{ $t('settings.startPage') }}
+                                </span>
+                                <StartPageSelect v-model="startPage" :options="startPages" :aria-label="$t('settings.startPage')"
+                                    :unavailable-label="$t('settings.startPageUnavailable')" />
                             </li>
 
                             <li class="flex items-center justify-between p-4">
