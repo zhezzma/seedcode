@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { observeNativeModalOpen } from '../utils/dialog-registry'
 import { useToast, type Toast, type ToastType } from '../composables/useToast'
 import {
     CheckCircleIcon,
@@ -9,6 +11,38 @@ import {
 } from '@heroicons/vue/24/outline'
 
 const { toasts, remove } = useToast()
+const layer = ref<HTMLElement | null>(null)
+const supportsPopover = typeof HTMLElement !== 'undefined'
+    && typeof HTMLElement.prototype.showPopover === 'function'
+    && typeof HTMLElement.prototype.hidePopover === 'function'
+let stopObserving: (() => void) | undefined
+
+// A manual popover shares the browser top layer with native modal dialogs.
+// Newly admitted dialogs are placed above earlier top-layer entries, so promote
+// an existing notification again after an admission. No modal or focus is moved.
+function promote() {
+    const element = layer.value
+    if (!supportsPopover || !element?.isConnected) return
+    if (element.matches(':popover-open')) element.hidePopover()
+    element.showPopover()
+}
+
+function showWhenNeeded() {
+    if (!supportsPopover || !layer.value?.isConnected || !toasts.value.length) return
+    if (!layer.value.matches(':popover-open')) promote()
+    stopObserving ??= observeNativeModalOpen(promote, layer.value.ownerDocument)
+}
+
+function afterLeave() {
+    if (toasts.value.length || layer.value?.childElementCount) return
+    stopObserving?.()
+    stopObserving = undefined
+    if (supportsPopover && layer.value?.matches(':popover-open')) layer.value.hidePopover()
+}
+
+onMounted(showWhenNeeded)
+watch(() => toasts.value.length, showWhenNeeded, { flush: 'post' })
+onBeforeUnmount(() => { stopObserving?.() })
 
 const getAlertClass = (type: ToastType) => {
     switch (type) {
@@ -40,10 +74,10 @@ const handleToastClick = (toast: Toast) => {
 
 <template>
     <Teleport to="body">
-        <div class="toast toast-top toast-center z-[9999] flex flex-col gap-2 pointer-events-none">
-            <TransitionGroup name="toast-fade">
+        <div ref="layer" class="host-toast-layer z-[9999] pointer-events-none" :popover="supportsPopover ? 'manual' : undefined">
+            <TransitionGroup name="toast-fade" @after-leave="afterLeave">
                 <div v-for="toast in toasts" :key="toast.id"
-                    class="alert shadow-lg min-w-[300px] pointer-events-auto flex items-center p-3"
+                    class="alert host-toast-card shadow-lg pointer-events-auto flex items-center p-3"
                     :class="[getAlertClass(toast.type), { 'cursor-pointer hover:opacity-90': toast.onClick }]"
                     @click="handleToastClick(toast)">
                     <component :is="getIcon(toast.type)" class="w-6 h-6 stroke-current shrink-0" />
@@ -59,6 +93,36 @@ const handleToastClick = (toast: Toast) => {
 </template>
 
 <style scoped>
+/* Reset native popover UA inset, margin, border, background and overflow; keep
+   exactly the former viewport-relative top-center notification placement. */
+.host-toast-layer {
+    position: fixed;
+    inset: 1rem auto auto 50%;
+    transform: translateX(-50%);
+    width: max-content;
+    max-width: calc(100vw - 2rem);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    overflow: visible;
+    background: transparent;
+    color: inherit;
+    display: flex;
+    flex-direction: column;
+    gap: .5rem;
+}
+.host-toast-layer[popover]:not(:popover-open) {
+    display: none;
+}
+.host-toast-layer::backdrop {
+    background: transparent;
+    pointer-events: none;
+}
+.host-toast-card {
+    min-width: min(300px, calc(100vw - 2rem));
+    max-width: 100%;
+}
+
 .toast-fade-enter-active,
 .toast-fade-leave-active {
     transition: opacity 0.3s ease, transform 0.3s ease;
