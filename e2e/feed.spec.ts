@@ -35,20 +35,29 @@ test('fresh Feed plan saves without interests and waits for research until they 
     await expect(settings.getByRole('button',{name:'更新动态',exact:true})).toBeDisabled()
     expect(stack.modelRequests).toBe(baseline)
     await page.screenshot({path:testInfo.outputPath('feed-empty-interest-saved.png'),animations:'disabled'})
-    // Interest stays in the same settings form, not on the reading page.
+    // Research inputs live in their own tab, sharing the run settings draft.
+    await expect(settings.getByLabel('执行 Agent')).toHaveValue(stack.agentId)
+    await settings.getByRole('tab',{name:'研究设置'}).click()
     await expect(settings.getByLabel('我的兴趣')).toHaveValue('')
+    const defaultPrompt=(await payload(stack,'/status')).defaultResearchPrompt
+    await expect(settings.getByLabel('研究搜索提示词')).toHaveValue(defaultPrompt)
+    await settings.getByLabel('研究搜索提示词').fill('Prefer original measured engineering examples.')
+    await settings.getByRole('tab',{name:'运行设置'}).click()
+    await settings.getByRole('tab',{name:'研究设置'}).click()
+    await expect(settings.getByLabel('研究搜索提示词')).toHaveValue('Prefer original measured engineering examples.')
     const bounds=await settings.evaluate(el=>{
         const textarea=el.querySelector('textarea')!.getBoundingClientRect(),modal=el.closest('.modal-box')!.getBoundingClientRect()
         return {left:textarea.left-modal.left,right:modal.right-textarea.right,overflow:el.scrollWidth-el.clientWidth,pageOverflow:document.documentElement.scrollWidth-innerWidth}
     })
     expect(bounds.left).toBeGreaterThanOrEqual(0);expect(bounds.right).toBeGreaterThanOrEqual(0);expect(bounds.overflow).toBeLessThanOrEqual(1);expect(bounds.pageOverflow).toBeLessThanOrEqual(1)
     // Filling the missing preferences activates the stored plan without running now.
-    await expect(settings.getByLabel('执行 Agent')).toHaveValue(stack.agentId)
     await settings.getByLabel('我的兴趣').fill('E2E raster example')
     await save.click();await expect.poll(async()=>(await payload(stack,'/status')).settings.interests).toBe('E2E raster example')
     const ready=await payload(stack,'/status')
+    expect(ready.settings.researchPrompt).toBe('Prefer original measured engineering examples.')
     expect(ready.settings.interests).toBe('E2E raster example');expect(ready.settings.enabled).toBe(true);expect(ready.nextRunAt).toBeGreaterThan(Date.now());expect(ready.activeRun).toBeNull()
     expect(stack.modelRequests).toBe(baseline)
+    await settings.getByRole('tab',{name:'运行设置'}).click()
     const configured=settings
     const update=configured.getByRole('button',{name:'更新动态',exact:true})
     await expect(update).toBeEnabled()
@@ -59,9 +68,13 @@ test('fresh Feed plan saves without interests and waits for research until they 
     expect(research.every(call=>call.model==='e2e-worker-model')).toBe(true)
     // Clearing interests from settings preserves the plan preference but pauses research.
     const completedCalls=stack.modelRequests
+    await configured.getByRole('tab',{name:'研究设置'}).click()
     await configured.getByLabel('我的兴趣').fill('')
+    await configured.getByRole('button',{name:'恢复默认'}).click()
     await save.click();await expect.poll(async()=>(await payload(stack,'/status')).settings.interests).toBe('')
     const paused=await payload(stack,'/status');expect(paused.settings.enabled).toBe(true);expect(paused.nextRunAt).toBeNull();expect(paused.activeRun).toBeNull()
+    expect(paused.settings.researchPrompt).toBe(defaultPrompt)
+    await configured.getByRole('tab',{name:'运行设置'}).click()
     await expect(update).toBeDisabled();expect(stack.modelRequests).toBe(completedCalls)
     await stack.open(page,'/new')
     if(isMobile&&!await page.locator('#sidebar-drawer').isChecked())await page.locator('[aria-label="Open sidebar"]:visible').click()
@@ -102,7 +115,9 @@ test('real feed opens without research, publishes evidence, discusses without se
     }
     await openSettings()
     const settings=page.getByTestId('feed-settings'),save=settings.getByRole('button',{name:'保存设置',exact:true})
+    await settings.getByRole('tab',{name:'研究设置'}).click()
     await settings.getByLabel('我的兴趣').fill('Raster engineering example, compare measured passes')
+    await settings.getByRole('tab',{name:'运行设置'}).click()
     await expect(settings.getByLabel('执行 Agent').locator('option:checked')).toHaveText('选择已有 Agent')
     await settings.getByLabel('执行 Agent').selectOption(stack.agentId)
     await save.click();await expect.poll(async()=>(await payload(stack,'/status')).settings.interests).toBe('Raster engineering example, compare measured passes')
@@ -114,9 +129,11 @@ test('real feed opens without research, publishes evidence, discusses without se
     expect(alternate.ok,await alternate.clone().text()).toBe(true)
     let postReads=0
     page.on('request',r=>{if(new URL(r.url()).pathname===ROOT+'/posts'&&r.method()==='GET')postReads++})
+    await settings.getByRole('tab',{name:'研究设置'}).click()
     await settings.getByLabel('我的兴趣').fill('Raster engineering example, compare measured passes, updated')
     const beforeAgentChange=postReads
     expect((await stack.request(ROOT+'/settings','PUT',{agentId:alternateAgent})).ok).toBe(true)
+    await settings.getByRole('tab',{name:'运行设置'}).click()
     await expect(settings.getByLabel('执行 Agent')).toHaveValue(alternateAgent)
     expect(postReads).toBe(beforeAgentChange)
     const interestWrite=page.waitForRequest(r=>new URL(r.url()).pathname===ROOT+'/settings'&&r.method()==='PUT')
@@ -125,25 +142,25 @@ test('real feed opens without research, publishes evidence, discusses without se
     expect((await payload(stack,'/status')).settings.agentId).toBe(alternateAgent)
     await settings.getByLabel('执行 Agent').selectOption(stack.agentId)
     expect((await stack.request(ROOT+'/settings','PUT',{interests:'Raster engineering example, compare measured passes'})).ok).toBe(true)
+    await settings.getByRole('tab',{name:'研究设置'}).click()
     await expect(settings.getByLabel('我的兴趣')).toHaveValue('Raster engineering example, compare measured passes')
     const agentWrite=page.waitForRequest(r=>new URL(r.url()).pathname===ROOT+'/settings'&&r.method()==='PUT')
     await save.click();expect((await agentWrite).postDataJSON()).toEqual({agentId:stack.agentId})
     await expect.poll(async()=>(await payload(stack,'/status')).settings.agentId).toBe(stack.agentId)
     expect(postReads).toBe(beforeAgentChange)
-    // The reading page refresh reloads posts only; it never starts research.
+    // Entering Feed reads the latest published posts without starting research.
     await stack.open(page,'/new');await openSide()
+    const reloadResponse=page.waitForResponse(r=>new URL(r.url()).pathname===ROOT+'/posts'&&r.request().method()==='GET')
     await page.getByRole('navigation',{name:'Navigation',exact:true}).getByRole('button',{name:'Feed',exact:true}).click()
+    await reloadResponse
     await expect(feed).toBeVisible()
     await expect(feed.getByLabel('我的兴趣')).toHaveCount(0)
     await expect(feed.getByText('Raster engineering example, compare measured passes',{exact:true})).toHaveCount(0)
-    const reloadResponse=page.waitForResponse(r=>new URL(r.url()).pathname===ROOT+'/posts'&&r.request().method()==='GET')
-    await page.getByLabel('刷新',{exact:true}).click();await reloadResponse
     expect(stack.modelRequests).toBe(baseline)
     expect((await payload(stack,'/status')).activeRun).toBeNull()
-    // Research is started from the extension settings page.
-    await openSettings()
+    // The reading header uses the same explicit research flow as settings.
     const refreshResponse=page.waitForResponse(r=>new URL(r.url()).pathname===ROOT+'/refresh'&&r.request().method()==='POST')
-    await settings.getByRole('button',{name:'更新动态',exact:true}).click()
+    await page.getByTestId('feed-tools').getByRole('button',{name:'更新动态',exact:true}).click()
     await page.getByRole('button',{name:'开始更新',exact:true}).click()
     const refreshReply=await refreshResponse;expect(refreshReply.ok(),await refreshReply.text()).toBe(true)
     await expect.poll(async()=>{const s=await payload(stack,'/status');return !s.activeRun&&!!s.lastRun},{timeout:60000}).toBe(true)
@@ -151,7 +168,9 @@ test('real feed opens without research, publishes evidence, discusses without se
     await stack.open(page,'/new')
     await openSide()
     await page.getByRole('navigation',{name:'Navigation',exact:true}).getByRole('button',{name:'Feed',exact:true}).click()
-    await expect(feed.getByRole('heading',{name:'E2E Raster Example'})).toBeVisible()
+    const heading=feed.getByRole('heading',{name:'E2E Raster Example'})
+    await expect(heading).toBeVisible()
+    expect(await heading.evaluate(el=>getComputedStyle(el).webkitLineClamp)).toBe('2')
     expect(stack.modelRequests).toBeGreaterThan(baseline)
     const {posts}=await payload(stack,'/posts');expect(posts).toHaveLength(1)
     // The fixture article declares no picture, so the post stays text only and the page never contacts the source site.
@@ -219,7 +238,7 @@ test('real feed opens without research, publishes evidence, discusses without se
     await page.screenshot({path:testInfo.outputPath('feed-discussion.png'),animations:'disabled'})
     await openSettings()
     await expect(settings.getByRole('button',{name:/刷新/})).toHaveCount(0)
-    await expect(settings.getByRole('tab',{name:'每日设置'})).toHaveAttribute('aria-selected','true')
+    await expect(settings.getByRole('tab',{name:'运行设置'})).toHaveAttribute('aria-selected','true')
     const plan=settings.getByTestId('feed-plan')
     await expect(plan).toHaveCSS('border-left-width','0px')
     const margins=await plan.evaluate(el=>{
@@ -252,14 +271,14 @@ test('real feed opens without research, publishes evidence, discusses without se
         if(path===ROOT+'/runs')historyRequests++
         if(path===ROOT+'/status')statusRequests++
     })
-    const dailyTab=settings.getByRole('tab',{name:'每日设置'}),historyTab=settings.getByRole('tab',{name:'运行记录'})
+    const dailyTab=settings.getByRole('tab',{name:'运行设置'}),historyTab=settings.getByRole('tab',{name:'运行记录'})
     const historyRows=settings.getByTestId('feed-run-row')
     await historyTab.click()
     await expect(historyRows).toHaveCount(1)
     const snapshot=await historyRows.first().innerText()
     const row=await historyRows.first().elementHandle()
     const statusBefore=statusRequests
-    expect((await stack.request(ROOT+'/refresh','POST',{})).ok).toBe(true)
+    expect((await stack.request(ROOT+'/refresh','POST',{version:(await payload(stack,'/status')).settingsVersion})).ok).toBe(true)
     await expect.poll(async()=>(await payload(stack,'/status')).activeRun?.status??null).toBeTruthy()
     await expect.poll(async()=>(await payload(stack,'/status')).activeRun,{timeout:40000}).toBeNull()
     expect(historyRequests).toBe(1)
@@ -273,7 +292,7 @@ test('real feed opens without research, publishes evidence, discusses without se
     await expect(historyRows.first()).toContainText('E2E private research note: one source returned 403.')
     expect(historyRequests).toBe(2)
     await page.screenshot({path:testInfo.outputPath('feed-history.png'),animations:'disabled'})
-    await settings.getByRole('tab',{name:'每日设置'}).click()
+    await settings.getByRole('tab',{name:'运行设置'}).click()
     afterResearch=stack.modelRequests
     const ordinary=await stack.request('/api/sessions/'+stack.agentId,'POST',{firstMessage:'E2E ordinary session retained'})
     expect(ordinary.ok).toBe(true)
@@ -303,7 +322,7 @@ test('real feed opens without research, publishes evidence, discusses without se
     await page.screenshot({path:testInfo.outputPath('feed-trash.png'),animations:'disabled'})
     await openSide()
     await direct.click()
-    await expect(feed.getByTestId('feed-status-summary')).toHaveText('新增 1 条，部分方向未完成')
+    await expect(feed.getByTestId('feed-status-summary')).toHaveCount(0)
     await expect(feed.getByText('E2E private research note:',{exact:false})).toHaveCount(0)
     await page.getByLabel('阅读设置',{exact:true}).click()
     await page.getByLabel('显示配图').check()
@@ -376,9 +395,10 @@ test('real feed opens without research, publishes evidence, discusses without se
     const favoriteButton=existing.getByLabel('收藏这条动态')
     await expect(favoriteButton).toHaveAttribute('aria-pressed','true')
     const beforeRunning=postReads
-    expect((await stack.request(ROOT+'/refresh','POST',{})).ok).toBe(true)
+    expect((await stack.request(ROOT+'/refresh','POST',{version:(await payload(stack,'/status')).settingsVersion})).ok).toBe(true)
     await expect.poll(async()=>(await payload(stack,'/status')).activeRun?.status).toBe('running')
-    await expect(feed.getByTestId('feed-status-summary')).toContainText('正在更新动态')
+    await expect(page.getByTestId('feed-tools').getByRole('button',{name:'更新动态',exact:true})).toBeDisabled()
+    await expect(feed.getByTestId('feed-status-summary')).toHaveCount(0)
     expect(postReads).toBe(beforeRunning)
     expect((await stack.request(ROOT+'/posts/'+posts[0].id+'/favorite','PUT',{favorite:false})).ok).toBe(true)
     await expect(favoriteButton).toHaveAttribute('aria-pressed','false',{timeout:2500})
@@ -398,7 +418,7 @@ test('actual host wall-clock Feed wake survives cleanup and restart once',async(
     }
     const save=await stack.request(ROOT+'/settings','PUT',{interests:'Public fixture daily wake',agentId:stack.agentId,enabled:false})
     expect(save.ok,await save.clone().text()).toBe(true)
-    const initial=await stack.request(ROOT+'/refresh','POST',{});expect(initial.ok,await initial.clone().text()).toBe(true)
+    const initial=await stack.request(ROOT+'/refresh','POST',{version:(await payload(stack,'/status')).settingsVersion});expect(initial.ok,await initial.clone().text()).toBe(true)
     const fixtureLog=()=>{const path=join(stack.dataDir,'feed-network-fixture.jsonl');return existsSync(path)?readFileSync(path,'utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line)):[]}
     await expect.poll(async()=>{const s=await payload(stack,'/status');return !!s.lastRun&&s.activeRun===null},{timeout:45_000}).toBe(true)
     const initialStatus=await payload(stack,'/status')
