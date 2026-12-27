@@ -875,6 +875,10 @@ const showWorkspacePanel = computed(() =>
 
 // 移动端判断与 tailwind lg 断点一致（1024px）
 const isMobile = useMediaQuery('(max-width: 1023px)')
+const mobileTopViews = computed(() => isMobile.value && chatState.sessionKey
+    ? getExtensionViewsBySlot('chat-mobile-top', { sessionOwner: currentSessionOwner.value, sessionCategory: chatState.currentSession?.sessionCategory })
+    : [])
+const overlayHeader = computed(() => mobileTopViews.value.some(v => v.overlayHeader === true))
 const showWorkspaceViewer = computed(() => wsViewer.isActive.value)
 
 // 移动端：viewer 打开 / 切换 target 时自动关 drawer。
@@ -1095,8 +1099,13 @@ async function applyDefaultSessionBehavior() {
         <div data-seed-content-area="chat" class="relative flex-1 flex flex-col h-full min-w-0">
 
             <!-- Header：panel toggle / 主题 / 会话树 / 通知都依赖它；viewer 打开时被覆盖 -->
+            <div :class="overlayHeader ? 'chat-header-overlay absolute inset-x-0 top-0 z-20 pointer-events-none' : 'contents'">
             <ChatHeader ref="chatHeaderRef" @open-session-tree="openSessionTree"
-                :session-name="currentSessionName" :panel-visible="showWorkspacePanel" />
+                :session-name="currentSessionName" :panel-visible="showWorkspacePanel"
+                :hide-border="mobileTopViews.some(v => v.hideHeaderBorder === true)" />
+            <ExtensionViewHost v-for="v in mobileTopViews" :key="v.extensionId + ':' + v.id + ':' + (v.hash ?? '')"
+                class="shrink-0 w-full min-w-0" :entry="v" :view-props="{ sessionKey: chatState.sessionKey, agentId: chatState.agentsSelectedId }" />
+            </div>
 
             <!-- Main content area: chat messages -->
             <div class="relative flex-1 flex flex-col min-h-0">
@@ -1169,7 +1178,7 @@ async function applyDefaultSessionBehavior() {
                 </div>
 
                 <!-- Chat messages - only this area scrolls（viewer 打开时保持挂载，仅被覆盖层遮盖） -->
-                <div v-else ref="messagesContainerRef" class="flex-1 overflow-y-auto p-2 md:p-4 relative">
+                <div v-else ref="messagesContainerRef" class="flex-1 overflow-y-auto p-2 md:p-4 relative" :class="overlayHeader && 'pt-14 md:pt-16'">
                     <!-- lg:pl-4：给左侧 SessionTreeRail 预留列空间，避免与消息内容重叠；rail 关闭时同步取消 -->
                     <div class="mx-auto w-full" :class="{ 'lg:pl-4': settingsStore.isSessionTreeRailVisible }">
                         <VirtualMessageList ref="virtualMessageListRef" :messages="processedMessages" :settled-messages="settledMessages" :is-busy="isBusy"
@@ -1255,3 +1264,9 @@ async function applyDefaultSessionBehavior() {
             @saved="onWorkspaceCreated" />
     </div>
 </template>
+
+<style scoped>
+.chat-header-overlay :deep(:is(button, a, input, select, textarea, label, [role="button"], [role="link"], [role="tooltip"][aria-hidden="false"]):not(.pointer-events-none)) {
+    pointer-events: auto;
+}
+</style>

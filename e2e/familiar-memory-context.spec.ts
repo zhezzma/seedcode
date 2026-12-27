@@ -186,3 +186,287 @@ test('Familiar rewrites messages without exposing branches and clears the fixed 
     expect(await sessions()).toEqual(originalSessions)
     expect(JSON.parse(readFileSync(recordPath, 'utf8'))).toContainEqual(record)
 })
+
+test.describe('Familiar responsive header with complete navigation', () => {
+    test.use({ stackOptions: { headerActionsFixture: true } })
+    test('Familiar responsive avatar stays independent of mobile navigation and preserves the desktop header', async ({ page, stack, isMobile }, testInfo) => {
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'no-preference' })
+    await page.route('**/*', route => {
+        const url = new URL(route.request().url())
+        return ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ? route.continue() : route.abort()
+    })
+    await stack.open(page)
+    const sidebar = page.getByLabel('Open sidebar', { exact: true })
+    if (await sidebar.isVisible()) await sidebar.click()
+    await page.getByRole('button', { name: 'Familiar', exact: true }).click()
+    await page.getByRole('combobox', { name: 'Bind Host Agent' }).selectOption(stack.agentId)
+    await page.getByRole('button', { name: 'Start Talking', exact: true }).click()
+    const avatar = page.getByRole('button', { name: 'Open Familiar panel' })
+    await expect(avatar).toBeVisible()
+    const route = new URL(page.url()).pathname
+    const sessionId=decodeURIComponent(route.split('/chat/')[1]!)
+    // Synthetic code history exercises real scrolling beneath the host-agnostic overlay.
+    for(let i=1;i<=3;i++){
+        const lines=Array.from({length:28},(_,j)=>'const fixtureRow'+(i*100+j)+' = '+(i*100+j)+';').join('\n')
+        const prompt='Synthetic scroll fixture '+i+'\n\n'+String.fromCharCode(96,96,96)+'js\n'+lines+'\n'+String.fromCharCode(96,96,96)
+        const response=await stack.request('/api/chat/'+encodeURIComponent(sessionId)+'/chat','POST',{prompt})
+        expect(response.ok).toBe(true);expect(await response.text()).toContain('event: done')
+    }
+    const ordinary = await stack.request('/api/sessions/' + stack.agentId, 'POST', { firstMessage: 'Synthetic ordinary header test' })
+    expect(ordinary.ok).toBe(true)
+    const ordinaryRoute = '/chat/' + encodeURIComponent((await ordinary.json()).payload.id)
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+    const chat = page.locator('[data-seed-content-area="chat"]')
+    const nav = chat.locator('.navbar').first()
+    const composer = chat.locator('textarea:visible:not([readonly])')
+    for (const width of isMobile ? [390, 375, 360, 320] : [1440]) {
+        await page.setViewportSize({ width, height: isMobile ? 844 : 900 })
+        await stack.open(page, ordinaryRoute)
+        await expect(nav).toBeVisible()
+        await expect(nav).toHaveCSS('border-bottom-width','1px')
+        await expect(avatar).toHaveCount(0)
+        const ordinaryHeight = (await nav.boundingBox())!.height
+        await stack.open(page, route)
+        await expect(avatar).toHaveCount(1)
+        await expect(nav).toHaveCSS('border-bottom-width',isMobile?'0px':'1px')
+        await expect(nav).toHaveCSS('background-color','rgba(0, 0, 0, 0)')
+        await expect(composer).toBeVisible()
+        const scroll=chat.locator('.virtual-message-list').locator('..').locator('..')
+        await expect(scroll).toBeVisible()
+        await expect.poll(()=>scroll.evaluate(el=>el.scrollHeight-el.clientHeight)).toBeGreaterThan(300)
+        if(!isMobile){
+            const viewport=await scroll.boundingBox(), header=await nav.boundingBox()
+            expect(Math.abs(viewport!.y-(header!.y+header!.height))).toBeLessThanOrEqual(1)
+        }
+        if(isMobile){
+            const mobileHost=chat.locator('[data-seed-ext-host="familiar:mobile-header"] [data-seed-ext-scope="familiar"]')
+            await expect.poll(()=>mobileHost.evaluate(el=>el.getBoundingClientRect().height)).toBe(0)
+            const namePill=mobileHost.locator('.familiar-mobile-heading > span')
+            await expect(namePill).toBeVisible()
+            const pill=await namePill.evaluate(el=>{
+                const style=getComputedStyle(el)
+                return {background:style.backgroundColor,radius:parseFloat(style.borderTopLeftRadius),pointer:style.pointerEvents}
+            })
+            expect(pill.background).not.toBe('rgba(0, 0, 0, 0)')
+            expect(pill.radius).toBeGreaterThan(10)
+            expect(pill.pointer).toBe('none')
+            const nameGap=await mobileHost.evaluate(el=>{
+                const body=el.querySelector('.familiar-figure')!.getBoundingClientRect()
+                const name=el.querySelector('.familiar-mobile-heading > span')!.getBoundingClientRect()
+                return name.top-body.bottom
+            })
+            expect(nameGap).toBeGreaterThanOrEqual(2)
+            expect(nameGap).toBeLessThanOrEqual(12)
+            const viewport=await scroll.boundingBox(), header=await nav.boundingBox()
+            expect(Math.abs(viewport!.y-header!.y)).toBeLessThanOrEqual(1)
+            expect(await scroll.evaluate(el=>parseFloat(getComputedStyle(el).paddingTop))).toBe(56)
+            // Place an actual copy control within the noninteractive overlay.
+            // Verify hit testing without writing the user's system clipboard.
+            await scroll.evaluate(el=>{el.scrollTop=0})
+            await expect.poll(()=>scroll.evaluate(el=>el.querySelectorAll('.code-copy-button').length)).toBeGreaterThan(0)
+            await scroll.evaluate(el=>{
+                const copy=el.querySelector<HTMLElement>('.code-copy-button')!
+                el.scrollTop+=copy.getBoundingClientRect().top-el.getBoundingClientRect().top-58
+            })
+            await expect.poll(()=>scroll.evaluate(el=>{
+                const top=el.getBoundingClientRect().top
+                return Array.from(el.querySelectorAll<HTMLElement>('.code-copy-button')).some(copy=>{
+                    const r=copy.getBoundingClientRect(), hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)
+                    return r.top>=top+48&&r.top<top+128&&!!hit&&copy.contains(hit)
+                })
+            })).toBe(true)
+            // Scroll a rendered code block so its text is behind the avatar.
+            await scroll.evaluate(el=>{
+                const pre=Array.from(el.querySelectorAll('.chat-end pre')).find(n=>n.getBoundingClientRect().height>100)
+                if(!pre) throw Error('missing synthetic code block')
+                el.scrollTop+=pre.getBoundingClientRect().top-el.getBoundingClientRect().top+18
+            })
+            await expect.poll(()=>scroll.evaluate(el=>{
+                const y=el.getBoundingClientRect().top+20
+                return Array.from(el.querySelectorAll('.chat-end pre')).some(pre=>{const r=pre.getBoundingClientRect();return r.top<=y&&r.bottom>y+50})
+            })).toBe(true)
+            expect(await scroll.evaluate(el=>{const r=el.getBoundingClientRect();const hit=document.elementFromPoint(r.left+80,r.top+20);return hit!==null&&el.contains(hit)})).toBe(true)
+            await page.screenshot({path:testInfo.outputPath('familiar-scroll-code-'+width+'.png'),animations:'disabled'})
+            const before=await scroll.evaluate(el=>el.scrollTop)
+            await page.mouse.move(80,viewport!.y+20)
+            await page.mouse.wheel(0,80)
+            await expect.poll(()=>scroll.evaluate(el=>el.scrollTop)).toBeGreaterThan(before)
+            // Return to the code-block intersection for the final screenshot.
+            await scroll.evaluate((el,y)=>{el.scrollTop=y},before)
+        }
+        await expect(page.getByTitle('Start voice call', { exact: true })).toBeVisible()
+        await expect(page.getByTitle('Notifications: Disabled', { exact: true })).toBeVisible()
+        const geometry = await avatar.evaluate(button => {
+            const bar = button.closest('[data-seed-content-area="chat"]')!.querySelector('.navbar')!
+            const image = button.firstElementChild!.getBoundingClientRect()
+            const rect = button.getBoundingClientRect()
+            const n = bar.getBoundingClientRect()
+            const actions = bar.lastElementChild!
+            const visibleControls = (root: Element) => Array.from(root.querySelectorAll<HTMLElement>('button,[role=button]'))
+                .filter(el => el.getBoundingClientRect().width > 0)
+            const nodes = visibleControls(actions), leftNodes = visibleControls(bar.firstElementChild!)
+            const controls = nodes.map(el => el.getBoundingClientRect()).sort((a,b) => a.left-b.left)
+            const leftControls = leftNodes.map(el => el.getBoundingClientRect()).sort((a,b) => a.left-b.left)
+            const overlap = [...controls,...leftControls].some(c => rect.left < c.right && rect.right > c.left && rect.top < c.bottom && rect.bottom > c.top)
+            const allClickable = [...nodes,...leftNodes].every(el => { const c = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(c.x+c.width/2,c.y+c.height/2)) })
+            const avatarClickable = button.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2))
+            return { inside: bar.contains(button), image: image.width, button: rect.width, top: rect.top, bottom: rect.bottom,
+                left: rect.left, right: rect.right, navTop: n.top, navBottom: n.bottom, navHeight: n.height,
+                overlap, allClickable, avatarClickable, controls: controls.length, leftControls: leftControls.length,
+                leftGaps: leftControls.slice(1).map((c,i)=>c.left-leftControls[i]!.right), actionBottom: Math.max(...[...controls,...leftControls].map(c=>c.bottom)),
+                gap: getComputedStyle(actions).columnGap, actionGaps: controls.slice(1).map((c,i) => c.left-controls[i]!.right),
+                controlRight: controls.at(-1)?.right ?? n.right, navRight: n.right,
+                overflow: document.documentElement.scrollWidth-innerWidth,
+                name: button.nextElementSibling?.textContent?.trim() }
+        })
+        expect(geometry.inside).toBe(!isMobile)
+        expect(geometry.image).toBe(isMobile ? 72 : 28)
+        expect(geometry.gap).toBe('10px')
+        expect(geometry.controls).toBe(isMobile ? 5 : 4)
+        if(isMobile) expect(geometry.leftControls).toBe(1)
+        expect(geometry.overlap).toBe(false)
+        expect(geometry.allClickable).toBe(true)
+        expect(geometry.avatarClickable).toBe(true)
+        for (const gap of geometry.actionGaps) expect(Math.abs(gap-10)).toBeLessThanOrEqual(1)
+        expect(geometry.controlRight).toBeLessThanOrEqual(geometry.navRight+1)
+        expect(geometry.right).toBeLessThanOrEqual(width)
+        expect(geometry.overflow).toBeLessThanOrEqual(1)
+        expect(Math.abs(geometry.navHeight-ordinaryHeight)).toBeLessThanOrEqual(1)
+        if (isMobile) {
+            expect(geometry.name).toBeTruthy()
+            expect(geometry.top-geometry.navTop).toBeLessThanOrEqual(width<384?42:10)
+            if(width<384) expect(geometry.top).toBeGreaterThanOrEqual(geometry.actionBottom)
+            expect(geometry.navBottom).toBeLessThan(geometry.bottom)
+            await expect(chat.locator('[data-seed-ext-host="familiar:header"] button')).toHaveCount(0)
+            await expect(chat.locator('[data-seed-ext-host="familiar:header"] span[aria-hidden="true"]').first()).toHaveCSS('width','72px')
+            await expect(chat.locator('[data-seed-ext-host="familiar:mobile-header"] button')).toHaveCount(1)
+            expect(geometry.bottom).toBeLessThan((await composer.boundingBox())!.y)
+            expect(Math.abs((geometry.left+geometry.right)/2-width/2)).toBeLessThanOrEqual(1)
+        }
+        console.log('Familiar header geometry', width, JSON.stringify({ ordinaryHeight, ...geometry }))
+        if(!isMobile){
+            await expect(chat.locator('[data-seed-ext-host="familiar:mobile-header"]')).toHaveCount(0)
+            await expect(chat.locator('[data-seed-ext-host="familiar:header"] button')).toHaveCount(1)
+        }
+        await testInfo.attach('familiar-avatar-'+width, { body: JSON.stringify(geometry), contentType: 'application/json' })
+        await page.screenshot({ path: testInfo.outputPath('familiar-avatar-'+width+'.png'), animations: 'disabled' })
+        await avatar.click()
+        await expect(page.getByRole('button', { name: 'Customize', exact: true })).toBeVisible()
+        await stack.open(page, '/new')
+        await expect(avatar).toHaveCount(0)
+    }
+    await stack.open(page, route)
+    await expect(avatar).toHaveCount(1)
+    if(isMobile){
+        // Keep the same rendered chat while crossing the breakpoint repeatedly.
+        const indicator=page.getByRole('button',{name:'Connected',exact:true})
+        const refresh=page.getByTitle('Refresh',{exact:true})
+        const tooltip=page.locator('#chat-status-tooltip')
+        await indicator.tap()
+        await expect(tooltip).toHaveAttribute('aria-hidden','false')
+        for(const width of [390,375,320,390,360,390,320]){
+            await page.setViewportSize({width,height:844})
+            await expect(avatar).toHaveCount(1)
+            await expect.poll(async()=>indicator.evaluate(el=>el.closest('.navbar')!.lastElementChild!.contains(el))).toBe(true)
+            await expect.poll(async()=>refresh.evaluate(el=>el.closest('.navbar')!.lastElementChild!.contains(el))).toBe(true)
+            await expect(tooltip).toHaveAttribute('aria-hidden','false')
+            await expect.poll(async()=>tooltip.evaluate(el=>{const r=el.getBoundingClientRect();return getComputedStyle(el).visibility==='visible'&&r.left>=0&&r.right<=innerWidth+1})).toBe(true)
+        }
+        await indicator.tap();await expect(tooltip).toHaveAttribute('aria-hidden','true')
+        await refresh.click();await page.waitForLoadState('domcontentloaded')
+        await expect(avatar).toHaveCount(1);await expect.poll(()=>new URL(page.url()).pathname).toBe(route)
+        await page.setViewportSize({width:1440,height:900})
+        await expect(chat.locator('[data-seed-ext-host="familiar:mobile-header"]')).toHaveCount(0)
+        await expect(chat.locator('[data-seed-ext-host="familiar:header"] button')).toHaveCount(1)
+        await expect(avatar).toHaveCount(1)
+        await expect(nav).toHaveCSS('border-bottom-width','1px')
+        await page.setViewportSize({width:390,height:844})
+        await expect(chat.locator('[data-seed-ext-host="familiar:header"] button')).toHaveCount(0)
+        await expect(chat.locator('[data-seed-ext-host="familiar:mobile-header"] button')).toHaveCount(1)
+        await expect(avatar).toHaveCount(1)
+        await expect(nav).toHaveCSS('border-bottom-width','0px')
+        // Simulate the same generic contribution with no optional style declaration.
+        const manifestPattern='**/api/extensions/ui-manifest**'
+        let omitOverlay=false
+        await page.route(manifestPattern, async interception=>{
+            const url=new URL(interception.request().url())
+            if(url.origin!==stack.baseUrl) return interception.abort()
+            const response=await interception.fetch()
+            const json=await response.json()
+            for(const view of json.payload?.views??[]) if(view.slot==='chat-mobile-top'){delete view.hideHeaderBorder;if(omitOverlay)delete view.overlayHeader}
+            await interception.fulfill({response,json})
+        })
+        await page.reload()
+        await expect(avatar).toHaveCount(1)
+        await expect(nav).toHaveCSS('border-bottom-width','1px')
+        const scroll=chat.locator('.virtual-message-list').locator('..').locator('..')
+        await expect.poll(async()=>Math.abs((await scroll.boundingBox())!.y-(await nav.boundingBox())!.y)).toBeLessThanOrEqual(1)
+        omitOverlay=true
+        await page.reload()
+        await expect(avatar).toHaveCount(1)
+        await expect(nav).toHaveCSS('border-bottom-width','1px')
+        await expect.poll(async()=>Math.abs((await scroll.boundingBox())!.y-((await nav.boundingBox())!.y+(await nav.boundingBox())!.height))).toBeLessThanOrEqual(1)
+        await page.unroute(manifestPattern)
+        await page.reload()
+        await expect(avatar).toHaveCount(1)
+        await expect(nav).toHaveCSS('border-bottom-width','0px')
+    }
+    // Real animations and avatar editing on the actual mounted extension view.
+    const figure=avatar.locator('.familiar-figure'), eyes=avatar.locator('.familiar-eyes')
+    await expect(figure).toHaveCount(1);await expect(eyes).toHaveCount(1)
+    await expect.poll(()=>figure.evaluate(el=>el.getAnimations().some(a=>a.playState==='running'))).toBe(true)
+    await expect.poll(()=>eyes.evaluate(el=>el.getAnimations().some(a=>a.playState==='running'))).toBe(true)
+    const motion=await figure.evaluate(async el=>{
+        const animation=el.getAnimations()[0]!, t=Number(animation.currentTime), transform=getComputedStyle(el).transform
+        await new Promise(resolve=>setTimeout(resolve,250))
+        return {elapsed:Number(animation.currentTime)-t, changed:getComputedStyle(el).transform!==transform}
+    })
+    expect(motion.elapsed).toBeGreaterThan(0);expect(motion.changed).toBe(true)
+    await expect.poll(()=>eyes.evaluate(el=>new DOMMatrix(getComputedStyle(el).transform).d),{timeout:6000,intervals:[75]}).toBeLessThan(.8)
+    await page.emulateMedia({reducedMotion:'reduce'})
+    await expect.poll(()=>figure.evaluate(el=>el.getAnimations().length)).toBe(0)
+    await page.emulateMedia({reducedMotion:'no-preference'})
+    await expect.poll(()=>figure.evaluate(el=>el.getAnimations().some(a=>a.playState==='running'))).toBe(true)
+    await avatar.click()
+    await page.getByRole('button',{name:'Customize',exact:true}).click()
+    const openAvatar=()=>page.getByRole('button',{name:'Avatar',exact:true}).click()
+    await openAvatar()
+    const dialog=page.getByRole('dialog',{name:'Avatar',exact:true})
+    await expect(dialog).toBeVisible()
+    const options=['Owl','Flame','Sprout','Blue Bot','Pebble','Night Cat','Starlight','NULL']
+    await expect(dialog.locator('fieldset button')).toHaveCount(8)
+    for(const name of options){
+        const option=dialog.getByRole('button',{name,exact:true})
+        await expect(option).toBeVisible()
+        await expect.poll(()=>option.locator('.familiar-figure').evaluate(el=>el.getAnimations().some(a=>a.playState==='running'))).toBe(true)
+        await expect.poll(()=>option.locator('.familiar-eyes').evaluate(el=>el.getAnimations().some(a=>a.playState==='running'))).toBe(true)
+        await option.click();await expect(option).toHaveAttribute('aria-pressed','true')
+    }
+    const gradientStats=await page.evaluate(()=>{
+        const svgs=Array.from(document.querySelectorAll('svg')).filter(svg=>svg.querySelector('.familiar-figure'))
+        const ids=svgs.flatMap(svg=>Array.from(svg.querySelectorAll('linearGradient[id^="familiar-"]')).map(el=>el.id))
+        return {ids,avatars:svgs.length,oneEach:svgs.every(svg=>svg.querySelectorAll('linearGradient[id^="familiar-"]').length===1)}
+    })
+    expect(gradientStats.avatars).toBeGreaterThanOrEqual(8)
+    expect(gradientStats.oneEach).toBe(true)
+    const gradientIds=gradientStats.ids
+    expect(new Set(gradientIds).size).toBe(gradientIds.length)
+    await dialog.getByRole('button',{name:'Night Cat',exact:true}).click()
+    await dialog.getByRole('button',{name:'Save',exact:true}).click()
+    await expect(dialog).not.toBeVisible()
+    const config=async()=>{const response=await stack.request('/api/extensions/familiar/state');expect(response.ok).toBe(true);return (await response.json()).payload.config}
+    await expect.poll(async()=>(await config()).avatarId).toBe('cat')
+    await openAvatar()
+    await expect(dialog.getByRole('button',{name:'Night Cat',exact:true})).toHaveAttribute('aria-pressed','true')
+    const png=await page.evaluate(()=>{const canvas=document.createElement('canvas');canvas.width=16;canvas.height=16;const ctx=canvas.getContext('2d')!;ctx.fillStyle='#2866dc';ctx.fillRect(0,0,16,16);return canvas.toDataURL('image/png').split(',')[1]!})
+    await dialog.locator('input[type=file]').setInputFiles({name:'synthetic-avatar.png',mimeType:'image/png',buffer:Buffer.from(png,'base64')})
+    await expect(dialog.getByRole('button',{name:/Uploaded avatar/})).toBeVisible()
+    await dialog.getByRole('button',{name:'Save',exact:true}).click()
+    await expect(dialog).not.toBeVisible()
+    await expect.poll(async()=>(await config()).avatarId).toBe('custom')
+    await expect(avatar.getByAltText('Familiar Avatar')).toHaveAttribute('src',/^data:image\/png;base64,/)
+    await expect.poll(()=>avatar.getByAltText('Familiar Avatar').evaluate(el=>(el as HTMLImageElement).naturalWidth)).toBe(160)
+    expect((await config()).customAvatar).toMatch(/^data:image\/png;base64,/)
+    console.log('Familiar animated presets and synthetic PNG verified', JSON.stringify({motion,gradientCount:gradientIds.length}))
+    })
+})

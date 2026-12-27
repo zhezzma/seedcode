@@ -21,6 +21,7 @@ import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
 
 const props = defineProps<{
     sessionName?: string
+    hideBorder?: boolean
     /** Workspace 面板可见时（占据窗口右侧全高），悬浮窗口键压在面板上而非顶栏，无需预留 */
     panelVisible?: boolean
 }>()
@@ -174,7 +175,7 @@ defineExpose({
 </script>
 
 <template>
-    <ViewHeader :show-border="isSession" :wc-pad="!panelVisible" :centered="headerCenterViews.length > 0" is-main-page>
+    <ViewHeader :show-border="isSession && !hideBorder" :wc-pad="!panelVisible" :centered="headerCenterViews.length > 0" is-main-page>
 
         <!-- Title（顶栏 agent 下拉已移除；新会话页不显示，会话页显示会话名 + agent 徽章） -->
         <template #title>

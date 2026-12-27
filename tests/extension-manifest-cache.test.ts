@@ -535,12 +535,18 @@ test('manifest recognizes the bundle chat header center and validates category m
     }
     assert.equal(isValidManifestEntry(view), true)
     assert.equal(isValidManifestEntry({ ...view, mode: 'declarative' }), false)
+    assert.equal(isValidManifestEntry({ ...view, slot: 'chat-mobile-top', mode: 'declarative' }), false)
+    const mobile = { ...view, slot: 'chat-mobile-top' as const }
+    assert.equal(sanitizeManifestViews([{ ...mobile, hideHeaderBorder: true }])[0]?.hideHeaderBorder, true)
+    assert.equal(sanitizeManifestViews([mobile])[0]?.hideHeaderBorder, undefined)
+    assert.equal(sanitizeManifestViews([{ ...mobile, overlayHeader: true }])[0]?.overlayHeader, true)
+    assert.equal(sanitizeManifestViews([mobile])[0]?.overlayHeader, undefined)
     assert.equal(isValidManifestEntry({ ...view, match: { sessionCategory: false } }), false)
     assert.equal(isValidManifestEntry({ ...view, match: { sessionCategory: ' ' } }), false)
     for (const slot of ['tool-card', 'message-block', 'agent-tab', 'headless', 'sidebar-page', 'create-action']) {
         assert.equal(isValidManifestEntry({ ...view, slot }), false)
     }
-    for (const slot of ['chat-header-action', 'chat-header-center', 'chat-dock', 'chat-message-footer', 'chat-input-action', 'workspace-tab']) {
+    for (const slot of ['chat-header-action', 'chat-header-center', 'chat-mobile-top', 'chat-dock', 'chat-message-footer', 'chat-input-action', 'workspace-tab']) {
         assert.equal(isValidManifestEntry({ ...view, slot }), true)
     }
 })

@@ -4,6 +4,7 @@ export type ExtensionViewSlot =
     | 'create-action'
     | 'chat-header-action'
     | 'chat-header-center'
+    | 'chat-mobile-top'
     | 'chat-dock'
     | 'chat-message-footer'
     | 'chat-input-action'
@@ -49,6 +50,8 @@ export interface ExtensionUiManifestEntry {
     iconSvg?: string
     modalSize?: 'sm' | 'md' | 'lg' | 'xl'
     shadowDom?: boolean
+    hideHeaderBorder?: boolean
+    overlayHeader?: boolean
     match?: ExtensionViewMatch
     category?: string
     endpoint?: string
