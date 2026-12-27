@@ -107,8 +107,8 @@ watch(
     <div class="h-full w-full flex flex-col min-h-0" :data-seed-ext-scope="extId">
         <ViewHeader v-if="ready && entry" :title="pageTitle" is-main-page wc-pad>
             <template #actions>
-                <div :id="routeActive ? 'seed-ext-route-actions' : undefined" class="flex items-center gap-3">
-                    <div :id="headerTarget" class="flex items-center gap-3"></div>
+                <div :id="routeActive ? 'seed-ext-route-actions' : undefined" class="contents">
+                    <div :id="headerTarget" class="contents"></div>
                 </div>
             </template>
         </ViewHeader>

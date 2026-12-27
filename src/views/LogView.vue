@@ -195,25 +195,23 @@ onUnmounted(() => {
         <!-- Header -->
         <ViewHeader :title="$t('log.title')" wc-pad>
             <template #actions>
-                <div class="flex items-center gap-2">
-                    <!-- Auto-refresh toggle -->
-                    <div class="tooltip tooltip-bottom"
-                        :data-tip="autoRefresh ? $t('log.stopAutoRefresh') : $t('log.startAutoRefresh')">
-                        <label class="swap btn btn-ghost btn-sm btn-circle text-base-content/70 hover:bg-base-200">
-                            <input type="checkbox" v-model="autoRefresh" />
-                            <PlayIcon class="swap-off w-5 h-5" />
-                            <PauseIcon class="swap-on w-5 h-5 text-primary" />
-                        </label>
-                    </div>
+                <!-- Auto-refresh toggle -->
+                <div class="tooltip tooltip-bottom"
+                    :data-tip="autoRefresh ? $t('log.stopAutoRefresh') : $t('log.startAutoRefresh')">
+                    <label class="swap btn btn-ghost btn-sm btn-circle text-base-content/70 hover:bg-base-200">
+                        <input type="checkbox" v-model="autoRefresh" />
+                        <PlayIcon class="swap-off w-5 h-5" />
+                        <PauseIcon class="swap-on w-5 h-5 text-primary" />
+                    </label>
+                </div>
 
-                    <!-- Manual refresh -->
-                    <div class="tooltip tooltip-bottom" :data-tip="$t('common.refresh')">
-                        <button @click="handleRefresh"
-                            class="btn btn-ghost btn-sm btn-circle text-base-content/70 hover:bg-base-200 transition-all duration-500"
-                            :class="{ 'rotate-180': logsState.logsLoading }" :disabled="logsState.logsLoading">
-                            <ArrowPathIcon class="w-5 h-5" />
-                        </button>
-                    </div>
+                <!-- Manual refresh -->
+                <div class="tooltip tooltip-bottom" :data-tip="$t('common.refresh')">
+                    <button @click="handleRefresh"
+                        class="btn btn-ghost btn-sm btn-circle text-base-content/70 hover:bg-base-200 transition-all duration-500"
+                        :class="{ 'rotate-180': logsState.logsLoading }" :disabled="logsState.logsLoading">
+                        <ArrowPathIcon class="w-5 h-5" />
+                    </button>
                 </div>
             </template>
         </ViewHeader>

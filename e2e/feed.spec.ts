@@ -325,10 +325,15 @@ test('real feed opens without research, publishes evidence, discusses without se
     expect((await payload(stack,'/posts')).posts.find((p:{id:string;url:string})=>p.url==='https://example.com/e2e-feed-illustrated')?.summary).toContain('样例没有把任何测试结果当作引擎的性能承诺')
     await copy.getByRole('button',{name:'收起',exact:true}).click()
     await expect(copy).not.toContainText('样例没有把任何测试结果当作引擎的性能承诺')
-    await expect(page.getByTestId('feed-tools')).toBeVisible()
+    const toolButtons=page.getByTestId('feed-tools').locator('button')
+    await expect(toolButtons).toHaveCount(3)
     await expect(feed.getByRole('heading',{level:1})).toHaveCount(0)
-    const tools=await page.getByTestId('feed-tools').evaluate(el=>({inHeader:!!el.closest('header,[role=banner],.navbar,.top-bar'),rect:el.getBoundingClientRect().toJSON()}))
-    expect(tools.rect.y,JSON.stringify(tools)).toBeLessThan((await feed.locator('article').first().boundingBox())!.y)
+    for(const button of await toolButtons.all()){
+        await expect(button).toBeVisible()
+        const tools=await button.evaluate(el=>({inHeader:!!el.closest('header,[role=banner],.navbar,.top-bar'),rect:el.getBoundingClientRect().toJSON()}))
+        expect(tools.inHeader).toBe(true)
+        expect(tools.rect.y,JSON.stringify(tools)).toBeLessThan((await feed.locator('article').first().boundingBox())!.y)
+    }
     const icons=await feed.locator('.source-mark svg').evaluateAll(nodes=>nodes.map(node=>node.innerHTML))
     expect(icons).toHaveLength(2)
     expect(new Set(icons).size).toBe(2)

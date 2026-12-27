@@ -196,10 +196,10 @@ function requiredDir(name:string,marker:string):string {
     if(!path||!isAbsolute(path)||!existsSync(join(path,marker)))throw Error('E2E '+name+' is missing or not prepared; run global setup')
     return resolve(path)
 }
-function copyFixtureAssets(codeDir:string,dataDir:string,hubDir:string,webDir:string,root:string,feedResearchFixture=false){
+function copyFixtureAssets(codeDir:string,dataDir:string,hubDir:string,webDir:string,root:string,feedResearchFixture=false,headerActionsFixture=false){
     cpSync(webDir,join(root,'web'),{recursive:true,errorOnExist:true,force:false})
     const extDir=join(dataDir,'extensions');mkdirSync(extDir,{recursive:true})
-    for(const id of feedResearchFixture?[...extensions,'feed']:extensions){
+    for(const id of [...extensions,...(feedResearchFixture?['feed']:[]),...(headerActionsFixture?['notify','voice-call']:[])]){
         const source=feedResearchFixture&&(id==='web-search'||id==='web-fetch')?join(requiredDir('SEED_E2E_FEED_TOOLS_DIR','web-search/package.json'),id):join(requiredDir('SEED_E2E_EXTENSION_DIR','project-runtime/package.json'),id)
         if(!existsSync(join(source,'package.json'))||!existsSync(join(source,'index.cjs')))throw Error('Missing built E2E extension: '+id)
         const dest=join(extDir,id)
@@ -254,6 +254,7 @@ export interface E2EStack {
 export interface E2EStackOptions {
     subagentStallPollMs?:number
     feedResearchFixture?:boolean
+    headerActionsFixture?:boolean
 }
 
 export async function startStack(options:E2EStackOptions={}):Promise<E2EStack>{
@@ -391,7 +392,7 @@ export async function startStack(options:E2EStackOptions={}):Promise<E2EStack>{
         return (await response.json()).payload
     }
     try{
-        copyFixtureAssets(codeDir,dataDir,hubDir,webDir,root,options.feedResearchFixture===true)
+        copyFixtureAssets(codeDir,dataDir,hubDir,webDir,root,options.feedResearchFixture===true,options.headerActionsFixture===true)
         writeWorkspace(workspaceDir)
         provider=await modelProvider(options.feedResearchFixture===true)
         const reservation=createServer(),port=await listen(reservation)

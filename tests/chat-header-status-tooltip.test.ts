@@ -19,12 +19,12 @@ test('ViewHeader 顶栏显式声明 relative 作为全宽包含块', () => {
 })
 
 test('ChatHeader 状态 tooltip 使用全宽包含块 + w-max + wrap-anywhere，避免移动端溢屏与桌面塌缩', () => {
-    const actionsMatch = chatHeaderSource.match(/<template #actions>\s*<div class="([^"]*)">/)
-    assert.ok(actionsMatch, 'ChatHeader #actions wrapper div must exist')
+    const actionsMatch = viewHeaderSource.match(/<div class="([^"]*justify-end gap-2\.5)">/)
+    assert.ok(actionsMatch, 'ViewHeader shared actions wrapper must exist')
     assert.doesNotMatch(
         actionsMatch[1],
         /\brelative\b/,
-        'ChatHeader #actions wrapper must not set relative (narrow containing block would clamp tooltip 100% width)',
+        'ViewHeader shared actions wrapper must not set relative (narrow containing block would clamp tooltip 100% width)',
     )
 
     const tipMatch = chatHeaderSource.match(
@@ -78,7 +78,7 @@ test('optional center extension substitutes normal title only for matching sessi
     assert.match(chat, /v-if="!headerCenterViews.length"/)
     assert.match(chat, /#center[\s\S]*?ExtensionViewHost v-for="v in headerCenterViews"/)
     assert.match(view, /grid-template-columns: minmax\(min-content, 1fr\) minmax\(0, max-content\) minmax\(min-content, 1fr\)/)
-    assert.match(view, /<slot v-else name="actions"><\/slot>/)
+    assert.match(view, /<div class="[^"]*justify-end gap-2\.5">\s*<slot name="actions"><\/slot>/)
     assert.doesNotMatch(view, /justify-center overflow-hidden/, 'center slot must not clip an extension badge or popup')
 })
 

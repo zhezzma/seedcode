@@ -156,20 +156,18 @@ const handleClearModels = async () => {
                     </button>
                 </template>
                 <template #actions>
-                    <div class="flex items-center gap-5">
-                        <button v-if="provider.custom" @click="syncModels" class="btn btn-ghost btn-circle btn-xs"
-                            :disabled="syncing" :title="$t('common.sync')">
-                            <ArrowPathIcon class="h-5 w-5" :class="syncing ? 'animate-spin' : ''" />
-                        </button>
-                        <button @click="openEditProvider" class="btn btn-ghost btn-circle btn-xs"
-                            :title="$t('common.edit')">
-                            <PencilIcon class="h-5 w-5" />
-                        </button>
-                        <button v-if="provider.custom" @click="deleteProvider" class="btn btn-ghost btn-circle btn-xs"
-                            :title="$t('common.delete')">
-                            <TrashIcon class="h-5 w-5" />
-                        </button>
-                    </div>
+                    <button v-if="provider.custom" @click="syncModels" class="btn btn-ghost btn-circle btn-xs"
+                        :disabled="syncing" :title="$t('common.sync')">
+                        <ArrowPathIcon class="h-5 w-5" :class="syncing ? 'animate-spin' : ''" />
+                    </button>
+                    <button @click="openEditProvider" class="btn btn-ghost btn-circle btn-xs"
+                        :title="$t('common.edit')">
+                        <PencilIcon class="h-5 w-5" />
+                    </button>
+                    <button v-if="provider.custom" @click="deleteProvider" class="btn btn-ghost btn-circle btn-xs"
+                        :title="$t('common.delete')">
+                        <TrashIcon class="h-5 w-5" />
+                    </button>
 
                 </template>
             </ViewHeader>

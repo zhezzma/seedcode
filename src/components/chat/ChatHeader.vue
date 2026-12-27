@@ -183,7 +183,7 @@ defineExpose({
                     <!-- Agent icon + name：点击弹出当前会话名 tooltip——
                          移动端顶栏不显示会话名（空间紧张），靠这里辨识当前会话 -->
                     <div v-if="chatState.agentsSelectedId"
-                        class="relative group flex items-center gap-1.5 cursor-pointer select-none shrink-0"
+                        class="relative group flex items-center gap-1.5 cursor-pointer select-none min-w-0"
                         role="button" tabindex="0" :aria-expanded="showTitleTip"
                         :aria-label="$t('chat.sessionTitle')"
                         @click.stop="showStatusTip = false; showTitleTip = !showTitleTip"
@@ -223,7 +223,6 @@ defineExpose({
 
         <!-- Actions -->
         <template #actions>
-            <div class="flex items-center lg:gap-5">
                 <!-- Connection Status Indicator -->
                 <div ref="statusTipAnchor" class="flex items-center" @click.stop="showTitleTip = false; showStatusTip = !showStatusTip" role="button"
                     tabindex="0" :aria-expanded="statusTipVisible"
@@ -295,7 +294,6 @@ defineExpose({
                     :title="$t('workspace.toggle')">
                     <SidebarToggleIcon side="right" :open="panel.isOpen.value" class="h-5 w-5" />
                 </button>
-            </div>
         </template>
     </ViewHeader>
 

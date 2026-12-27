@@ -65,11 +65,10 @@ const goBack = () => {
             <div class="min-w-0 flex items-center justify-center">
                 <slot name="center"></slot>
             </div>
-            <div class="min-w-max flex items-center justify-end">
-                <slot name="actions"></slot>
-            </div>
         </template>
-        <slot v-else name="actions"></slot>
+        <div class="min-w-max flex shrink-0 items-center justify-end gap-2.5">
+            <slot name="actions"></slot>
+        </div>
     </div>
 </template>
 
