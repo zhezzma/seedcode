@@ -14,7 +14,7 @@ import {
 import { createRuntimeId } from '../utils/runtime-id.ts'
 import { useCommandState, type CommandInfo } from './useCommandState'
 import { getAllClientCommands, filterClientCommands } from './clientCommands'
-import { useSessionsState, getSessionCapabilities, registerPendingDraftCanceler } from './useSessionsState'
+import { useSessionsState, getSessionCapabilities, isSessionCommandAllowed, registerPendingDraftCanceler } from './useSessionsState'
 import { registeredTriggerProviders } from '../extensions/extension-registry.ts'
 import { resolveLocalizedLabel, type HostStateSnapshot, type TriggerCompletionItem } from '../extensions/types.ts'
 import { sortByCommandMatchRank } from '../utils/command-name-match.ts'
@@ -385,7 +385,7 @@ if (typeof window !== 'undefined') {
 }
 
 // ——— 命令补全 watch（模块级，只注册一次）———
-const { filterCommands } = useCommandState()
+const { filterCommands, allCommands } = useCommandState()
 watch(inputText, (val) => {
     // 用户编辑、发送清空或任何非本次预填写入的变更，立即失效待消费预填，避免残留污染后续会话切换
     if (pendingPrefill !== null && val !== pendingPrefill.text) {
@@ -417,16 +417,15 @@ watch(inputText, (val) => {
         const query = val.slice(1)
         // 按会话能力决定是否过滤内置/扩展命令：capabilities.builtinCommands === false 时
         // 仅保留 prompt/skill 资源命令 + 客户端命令
-        const serverMatches = sessionAllowsBuiltinCommands()
-            ? filterCommands.value(query)
-            : filterCommands.value(query).filter(cmd => cmd.source === 'prompt' || cmd.source === 'skill')
+        const caps = currentCommandCapabilities()
+        const serverMatches = filterCommands.value(query).filter(cmd => isSessionCommandAllowed(caps, cmd))
         // 去重键同匹配口径：大小写不敏感（服务端 Taskbar 与客户端 taskbar 视为同名）
         const serverNames = new Set(serverMatches.map(cmd => cmd.name.toLowerCase()))
         // 客户端命令（clientCommands 注册表）不在服务端命令表里，按统一匹配规则合并、按 name 去重
         // （匹配语义见 utils/command-name-match：名字段子串，/what 也能命中 wait-what）
         const merged = [
             ...serverMatches,
-            ...filterClientCommands(query).filter(cmd => !serverNames.has(cmd.name.toLowerCase())),
+            ...filterClientCommands(query).filter(cmd => isSessionCommandAllowed(caps, cmd) && !serverNames.has(cmd.name.toLowerCase())),
         ]
         // 命中强度分级排序（稳定）：精确 > 全名前缀 > 名字段精确 > 名字段子串。
         // 否则手打全名 + Enter 默认确认的 index 0 可能被弱命中抢占
@@ -457,6 +456,9 @@ watch(attachments, (list) => {
 // ==================== Actions ====================
 
 const selectCommand = (cmd: string) => {
+    const name = cmd.slice(1).toLowerCase()
+    const command = [...allCommands.value, ...getAllClientCommands()].find(item => item.name.toLowerCase() === name)
+    if (command && !isSessionCommandAllowed(currentCommandCapabilities(), command)) return false
     inputText.value = cmd + ' '
     commandDropdownOpen.value = false
     commandSuggestionsVisible.value = false
@@ -464,10 +466,12 @@ const selectCommand = (cmd: string) => {
     closeTriggerCompletion()
     const el = textareaResolver?.() ?? null
     if (el) el.focus()
+    return true
 }
 
 /** 从命令补全列表中选择某条命令 */
 const confirmCommandSuggestion = (cmd: CommandInfo) => {
+    if (!isSessionCommandAllowed(currentCommandCapabilities(), cmd)) return
     inputText.value = `/${cmd.name} `
     commandSuggestionsVisible.value = false
     commandSuggestions.value = []
@@ -763,13 +767,8 @@ let _sessionKeyResolver: (() => string) | null = null
 
 /** Current draft ownership, shared by actions that must not append after a route/gateway switch. */
 const getDraftKey = (): string => _sessionKeyResolver?.() || newSessionDraftKeyFor(useUiSettingsStore().activeGatewayId)
-/** 当前会话是否允许内置/扩展服务端斜杠命令（按 capabilities.builtinCommands 判定） */
-const sessionAllowsBuiltinCommands = (): boolean => {
-    const key = _sessionKeyResolver?.()
-    if (!key) return true
-    const row = useSessionsState().findSessionLocal(key)
-    return getSessionCapabilities(row).builtinCommands
-}
+/** Current session command capabilities. */
+const currentCommandCapabilities = () => getSessionCapabilities(useSessionsState().findSessionLocal(_sessionKeyResolver?.() || ''))
 const setSessionKeyResolver = (resolver: () => string) => {
     _sessionKeyResolver = resolver
 }

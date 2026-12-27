@@ -22,6 +22,7 @@ import type { SessionCapabilities, SessionDeleteActionMeta } from '../extensions
 // ==================== Types ====================
 export const DEFAULT_SESSION_CAPABILITIES: SessionCapabilities = {
     branching: true,
+    messageRewrite: true,
     steer: true,
     modelConfig: true,
     compaction: true,
@@ -39,6 +40,7 @@ export function getSessionCapabilities(
     if (!row?.capabilities) return DEFAULT_SESSION_CAPABILITIES
     return {
         branching: row.capabilities.branching !== false,
+        messageRewrite: row.capabilities.messageRewrite ?? (row.capabilities.branching !== false),
         steer: row.capabilities.steer !== false,
         modelConfig: row.capabilities.modelConfig !== false,
         compaction: row.capabilities.compaction !== false,
@@ -49,6 +51,11 @@ export function getSessionCapabilities(
         rename: row.capabilities.rename !== false,
         sessionInfo: row.capabilities.sessionInfo !== false,
     }
+}
+
+export function isSessionCommandAllowed(caps: SessionCapabilities, command: { source?: string; requiredCapability?: keyof SessionCapabilities }): boolean {
+    if ((command.source === 'builtin' || command.source === 'extension') && !caps.builtinCommands) return false
+    return !command.requiredCapability || caps[command.requiredCapability] === true
 }
 
 export interface SessionRow {

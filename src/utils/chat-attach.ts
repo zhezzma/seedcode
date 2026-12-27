@@ -159,6 +159,8 @@ export function remountLocalReceipts(sessionData: ChatSessionData): void {
 }
 
 export function applyAttachMessageState(sessionData: ChatSessionData, state: AttachMessageState): void {
+    // SSE message snapshots do not carry the native tip identity.
+    if (Array.isArray(state.messages) || (state.deltaMessages?.length ?? 0) > 0 || state.isStreaming || state.compacting) sessionData.settledLeafId = undefined
     // 1. 对齐当前分支的持久化消息历史。
     if (Array.isArray(state.messages)) {
         sessionData.chatMessages = state.messages

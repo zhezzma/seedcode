@@ -71,6 +71,7 @@ export type HostPlatform = 'desktop-bundled' | 'desktop-remote' | 'android' | 'w
 
 export interface SessionCapabilities {
     branching: boolean
+    messageRewrite: boolean
     steer: boolean
     modelConfig: boolean
     compaction: boolean

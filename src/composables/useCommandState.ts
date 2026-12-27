@@ -1,4 +1,5 @@
 import { reactive, computed } from 'vue'
+import type { SessionCapabilities } from '../extensions/types.ts'
 import { apiGet } from './api-client'
 import { filterByCommandQuery } from '../utils/command-name-match.ts'
 
@@ -10,6 +11,7 @@ export interface CommandInfo {
     description?: string
     usage?: string
     source?: 'builtin' | 'extension' | 'prompt' | 'skill' | 'client'
+    requiredCapability?: keyof SessionCapabilities
     [key: string]: any
 }
 

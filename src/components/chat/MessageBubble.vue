@@ -83,8 +83,9 @@ const emit = defineEmits<{
 }>()
 const { t, locale } = useI18n()
 
-// 通用会话能力门控（capabilities.branching）：不支持分支的会话或只读回放模式不渲染编辑/分支/重试按钮
+// Session organization and message rewriting have independent capabilities.
 const allowBranching = computed(() => !props.readonly && getSessionCapabilities(chatState.currentSession).branching)
+const allowMessageRewrite = computed(() => !props.readonly && getSessionCapabilities(chatState.currentSession).messageRewrite)
 // 窄屏/移动端助手消息取消气泡底色以保留阅读宽度；桌面暗色模式下使用参考配色气泡 #2a2a2a
 const hiddenAssistantBubbleBg = computed(() => isNarrowViewport.value || isMobileUA)
 const chatState = useChatState()
@@ -141,7 +142,7 @@ let editIdentity: EditMessageIdentity | null = null
 let lastSubmission: { key: string; requestId: string } | null = null
 let editGeneration = 0
 const allowImages = computed(() => getSessionCapabilities(chatState.currentSession).imageAttachments)
-const allowEdit = computed(() => allowBranching.value && !props.message.blocks.some(b => b.type === 'a2ui-action'))
+const allowEdit = computed(() => allowMessageRewrite.value && !props.message.blocks.some(b => b.type === 'a2ui-action'))
 const editCanSubmit = computed(() => Boolean(editIdentity)
     && canSubmitEdit(editText.value, editItems.value, Boolean(props.isBusy || editSubmitting.value)))
 const editHasUploads = computed(() => editItems.value.some(item => item.uploading))
@@ -690,7 +691,7 @@ const extBlockViewMap = computed(() => {
                         <path d="M12 12v3" />
                     </svg>
                 </button>
-                <button v-if="!isBusy && message.entryId && allowBranching" @click="emit('retry', message)"
+                <button v-if="!isBusy && message.entryId && allowMessageRewrite" @click="emit('retry', message)"
                     class="btn btn-ghost btn-sm btn-circle text-base-content/60 hover:text-warning hover:bg-warning/10"
                     :title="$t('chat.retry')">
                     <ArrowPathIcon class="h-4 w-4" />
@@ -858,7 +859,7 @@ const extBlockViewMap = computed(() => {
                     <path d="M12 12v3" />
                 </svg>
             </button>
-            <button v-if="!isBusy && message.entryId && allowBranching" @click="emit('retry', message)"
+            <button v-if="!isBusy && message.entryId && allowMessageRewrite" @click="emit('retry', message)"
                 class="btn btn-ghost btn-sm btn-circle text-base-content/60 hover:text-warning hover:bg-warning/10"
                 :title="$t('chat.retry')">
                 <ArrowPathIcon class="h-4 w-4" />

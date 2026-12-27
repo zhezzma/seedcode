@@ -528,7 +528,7 @@ function subscribeSharedStateChange(listener: (snap: HostStateSnapshot) => void)
                 const sess = (key ? sessionsState.findSessionLocal(key) : null) as unknown as HostStateSnapshot['session']
                 const caps = sess?.capabilities
                 const capsBits = caps
-                    ? `${caps.branching ? 1 : 0}${caps.steer ? 1 : 0}${caps.modelConfig ? 1 : 0}${caps.compaction ? 1 : 0}${caps.builtinCommands ? 1 : 0}${caps.workspace ? 1 : 0}${caps.imageAttachments ? 1 : 0}${caps.schedulable ? 1 : 0}${caps.rename === false ? 0 : 1}${caps.sessionInfo === false ? 0 : 1}`
+                    ? `${caps.branching ? 1 : 0}${caps.messageRewrite ? 1 : 0}${caps.steer ? 1 : 0}${caps.modelConfig ? 1 : 0}${caps.compaction ? 1 : 0}${caps.builtinCommands ? 1 : 0}${caps.workspace ? 1 : 0}${caps.imageAttachments ? 1 : 0}${caps.schedulable ? 1 : 0}${caps.rename === false ? 0 : 1}${caps.sessionInfo === false ? 0 : 1}`
                     : ''
                 const sessKeyPart = sess
                     ? `${sess.id}|${sess.agentId}|${sess.agentName ?? ''}|${sess.name ?? ''}|${sess.model ?? ''}|${sess.modelProvider ?? ''}|${sess.thinkingLevel ?? ''}|${sess.sessionCategory ?? ''}|${sess.ownerExtensionId ?? ''}|${sess.ownerDisabled ? 1 : 0}|${sess.iconSvg ?? ''}|${sess.groupLabel ?? ''}|${sess.archived ? 1 : 0}|${sess.deleted ? 1 : 0}|${sess.pinned ? 1 : 0}|${capsBits}`

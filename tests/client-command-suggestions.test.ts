@@ -37,6 +37,7 @@ test('注册表：filterClientCommands 按统一匹配规则过滤，输出纯 C
     assert.deepEqual(filterClientCommands('').map(cmd => cmd.name), ['tree'])
     assert.deepEqual(filterClientCommands('TREE').map(cmd => cmd.name), ['tree'], '匹配须大小写不敏感')
     assert.deepEqual(filterClientCommands('zzz'), [])
+    assert.equal(filterClientCommands('tree')[0]?.requiredCapability, 'branching')
     for (const cmd of filterClientCommands('')) {
         assert.ok(!('dropdownLabel' in cmd), '补全条目不得携带 dropdownLabel')
         assert.ok(!('autoSend' in cmd), '补全条目不得携带 autoSend')
@@ -48,7 +49,7 @@ test('补全合并：useChatInput watch 合并 filterClientCommands 且按 name 
     assert.match(chatInputSource, /const serverNames = new Set\(serverMatches\.map\(cmd => cmd\.name\.toLowerCase\(\)\)\)/)
     assert.match(
         chatInputSource,
-        /filterClientCommands\(query\)\.filter\(cmd => !serverNames\.has\(cmd\.name\.toLowerCase\(\)\)\)/,
+        /filterClientCommands\(query\)\.filter\(cmd => isSessionCommandAllowed\(caps, cmd\) && !serverNames\.has\(cmd\.name\.toLowerCase\(\)\)\)/,
         '客户端命令必须按 name 去重后再合并，防服务端未来同名下发（大小写同口径）',
     )
 })

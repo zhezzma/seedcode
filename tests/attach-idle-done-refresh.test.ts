@@ -70,7 +70,7 @@ test('handleSSEEvent 接受 skipSettledRefresh 选项，done 分支据此跳过�
     assert.match(afterGuard, /refreshSettledMessages\(targetKey\)/, 'done 分支应调 refreshSettledMessages（/messages 重拉收口）')
 
     const refresh = extractConst(chatStateSource, 'refreshSettledMessages')
-    assert.match(refresh, /apiGet<\{ messages: ChatMessage\[\]; isStreaming\?: boolean; branchId\?:\s*number \}>/, '刷新链路应保留 /messages 重拉（含 isStreaming：busy 时兜底 attach）')
+    assert.match(refresh, /apiGet<\{ messages: ChatMessage\[\]; isStreaming\?: boolean; branchId\?:\s*number; leafId\?: string \| null \}>/, '刷新链路应保留 /messages 重拉（含 isStreaming：busy 时兜底 attach）')
     assert.match(refresh, /fetchSessionTree\(targetKey\)/, '刷新链路应保留 /entries 刷新')
     // 状态无客户端拉取通道（端点已删）：刷新链路不得残留 fetchSessionUsage——
     // 状态由 status 扩展推送线（每条消息后）+ 观察者线（run_end/compaction_end）实时到达
@@ -116,7 +116,7 @@ test('attachToSessionIfNeeded 应跟踪 streaming / 权威 message_state 并按�
     )
     assert.match(
         fn,
-        /event\.event === 'done' && !attachSawStreaming\s*&&\s*\(historyFresh \|\| attachHasAuthoritativeMessages\)/,
+        /event\.event === 'done' && !attachSawStreaming\s*&&\s*!missingRewriteIdentity\s*&&\s*\(historyFresh \|\| attachHasAuthoritativeMessages\)/,
         '跳过条件应为 done && 未见过 streaming && (历史加载新鲜 || 已收权威 message_state)'
     )
     assert.match(fn, /skipSettledRefresh/, '应把 skipSettledRefresh 传给 handleSSEEvent')
@@ -274,6 +274,7 @@ import { createPinia, setActivePinia } from 'pinia'
 setActivePinia(createPinia())
 
 const apiCounts = { messages: 0, entries: 0, s3Entries: 0, s4Entries: 0, s5Entries: 0 }
+let s6Tip = 's6-1'
 let reconcileGate: Promise<void> | undefined
 const serverMessages: Record<string, any[]> = {
     S1: [
@@ -292,6 +293,7 @@ const serverMessages: Record<string, any[]> = {
     S5: [
         { role: 'user', content: 's5-empty-tree', timestamp: 6, entryId: 's5-1' },
     ],
+    S6: [{ role: 'user', content: 'rewrite only', timestamp: 7, entryId: 's6-1' }],
 }
 
 ;(globalThis as any).fetch = async (url: string) => {
@@ -307,6 +309,7 @@ const serverMessages: Record<string, any[]> = {
                     { id: 'S2', name: 'S2' },
                     { id: 'S3', name: 'S3', capabilities: { branching: false } },
                     { id: 'S5', name: 'S5' },
+                    { id: 'S6', name: 'S6', capabilities: { branching: false, messageRewrite: true } },
                 ],
             },
         })
@@ -316,6 +319,9 @@ const serverMessages: Record<string, any[]> = {
     if (u.pathname === '/api/sessions/S3/info') return sess('S3', { capabilities: { branching: false } })
     if (u.pathname === '/api/sessions/S4/info') return sess('S4')
     if (u.pathname === '/api/sessions/S5/info') return sess('S5')
+    if (u.pathname === '/api/sessions/S6/info') return sess('S6', { capabilities: { branching: false, messageRewrite: true } })
+    if (u.pathname === '/api/chat/S6/messages') return body({ ok: true, payload: { messages: serverMessages.S6, branchId: 6, leafId: s6Tip, isStreaming: false } })
+    if (u.pathname === '/api/chat/S6/entries') return body({ ok: true, payload: { branchId: 6, leafId: s6Tip, entries: [] } })
     if (u.pathname === '/api/chat/S1/messages') {
         apiCounts.messages++
         if (reconcileGate) await reconcileGate
@@ -362,7 +368,7 @@ const flushMicrotasks = async () => {
 const { useChatState } = await import('${'${STATE_SRC}'}')
 const { useChatMessages } = await import('${'${MSGS_SRC}'}')
 const { useUiSettingsStore } = await import('${'${STORE_SRC}'}')
-const { useSessionsState } = await import('${'${SESSIONS_SRC}'}')
+const { useSessionsState, getSessionCapabilities, isSessionCommandAllowed } = await import('${'${SESSIONS_SRC}'}')
 ;(useUiSettingsStore() as any).apiBaseUrl = 'http://mock-api'
 await useSessionsState().loadSessions()
 
@@ -562,6 +568,30 @@ sse.dones.attach()
 await flushMicrotasks()
 console.log('EMPTY_TREE_S5 init=' + s5AfterInit + ' total=' + apiCounts.s5Entries)
 
+await chat.setSessionKey('S6')
+emit('attach', 'message_state', { deltaMessages: [], branchId: 6, isStreaming: false })
+emit('attach', 'done', {})
+sse.dones.attach()
+await flushMicrotasks()
+const rewriteIdentity = await chat.captureEditIdentity('s6-1', 'S6')
+s6Tip = 's6-2'
+serverMessages.S6.push({ role: 'assistant', content: 'other device reply', timestamp: 8, entryId: 's6-2' })
+const staleIdentity = await chat.captureEditIdentity('s6-1', 'S6')
+await flushMicrotasks()
+const refreshedIdentity = await chat.captureEditIdentity('s6-1', 'S6')
+const missingIdentity = await chat.captureEditIdentity('not-visible', 'S6')
+s6Tip = 's6-3'
+const s6Delta = { role: 'assistant', content: 'attach delta', timestamp: 9, entryId: 's6-3' }
+serverMessages.S6.push(s6Delta)
+emit('attach', 'message_state', { deltaMessages: [s6Delta], isStreaming: false })
+emit('attach', 'done', {})
+sse.dones.attach()
+await flushMicrotasks()
+const attachedIdentity = await chat.captureEditIdentity('s6-1', 'S6')
+const rewriteCaps = getSessionCapabilities(useSessionsState().findSessionLocal('S6'))
+const noRewriteCaps = getSessionCapabilities(useSessionsState().findSessionLocal('S3'))
+console.log('REWRITE_ONLY ' + JSON.stringify({ rewriteIdentity, staleIdentity, refreshedIdentity, missingIdentity, attachedIdentity, tree: chat.sessionTree, rewrite: rewriteCaps.messageRewrite, noRewrite: noRewriteCaps.messageRewrite, organization: isSessionCommandAllowed(rewriteCaps, { source: 'builtin', requiredCapability: 'branching' }), reset: isSessionCommandAllowed(rewriteCaps, { source: 'builtin' }), normal: isSessionCommandAllowed(getSessionCapabilities(null), { source: 'builtin', requiredCapability: 'branching' }) }))
+
 // Exercise native receipts through the real send callback and a mocked transport.
 await chat.setSessionKey('S1')
 emit('attach', 'message_state', { deltaMessages: [], isStreaming: false })
@@ -653,6 +683,7 @@ test('行为级：A3 空闲缓存会话切回跳过冗余 /messages（按需 /en
         `A4 editMessage 应不可变替换单条消息并支持 O(1) 引用快照无损回滚: ${lines.A4_EDIT}`,
     )
     assert.equal(lines.A4_UNKNOWN, 'accepted=false locked=true editBlocked=true navigateBlocked=true sendBlocked=true released=true restored=true')
+    assert.deepEqual(JSON.parse(lines.REWRITE_ONLY), { rewriteIdentity: { expectedBranchId: 6, expectedTipId: 's6-1' }, staleIdentity: null, refreshedIdentity: { expectedBranchId: 6, expectedTipId: 's6-2' }, missingIdentity: null, attachedIdentity: { expectedBranchId: 6, expectedTipId: 's6-3' }, tree: null, rewrite: true, noRewrite: false, organization: false, reset: true, normal: true })
     assert.equal(lines.NO_BRANCHING_S3, 'entries=0', `不支持 branching 的会话切回不得请求 /entries: ${lines.NO_BRANCHING_S3}`)
     assert.equal(lines.FORBIDDEN_TREE_S4, 'init=1 total=1', `深链 403 会话切回不得反复触发 /entries 403: ${lines.FORBIDDEN_TREE_S4}`)
     assert.deepEqual(JSON.parse(lines.NATIVE_RECEIPTS), [

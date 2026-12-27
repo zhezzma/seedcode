@@ -27,7 +27,7 @@ import { extractClipboardFiles } from '../../utils/clipboard-files'
 import { useModelsState } from '../../composables/useModelsState'
 import { useChatState, type ChatSendOverrides } from '../../composables/useChatState'
 import type { CommandInfo } from '../../composables/useCommandState'
-import { getSessionCapabilities } from '../../composables/useSessionsState'
+import { getSessionCapabilities, isSessionCommandAllowed } from '../../composables/useSessionsState'
 import { useUiSettingsStore, type BusySendBehavior } from '../../stores/setting'
 import { useCommandState } from '../../composables/useCommandState'
 import { isCommandInvocation, isResourceCommand } from '../../utils/command-invocation'
@@ -151,7 +151,7 @@ const busyCommandText = computed(() => {
 // 本地指令分区条目：响应式聚合核心本地命令与扩展动态注册命令，供「命令」按钮下拉渲染；
 // 扩展热启停时自动增删，与 / 补全实时一致
 const clientCommandItems = computed<CommandItem[]>(() =>
-    clientCommands.value.map(cmd => ({
+    clientCommands.value.filter(cmd => isSessionCommandAllowed(sessionCapabilities.value, cmd)).map(cmd => ({
         label: cmd.dropdownLabel || `/${cmd.name}`,
         value: `/${cmd.name}`,
         autoSend: cmd.autoSend,
@@ -296,6 +296,10 @@ const adjustHeight = () => {
 // 会话能力矩阵（由服务端 origin provider 声明，缺省全 true）
 const currentSessionRow = computed(() => chatState.currentSession)
 const sessionCapabilities = computed(() => getSessionCapabilities(currentSessionRow.value))
+const commonCommandItems = computed(() => COMMANDS.filter(item => {
+    const command = allCommands.value.find(cmd => cmd.name.toLowerCase() === item.value.slice(1).toLowerCase())
+    return !command || isSessionCommandAllowed(sessionCapabilities.value, command)
+}))
 const inputActionViews = computed(() =>
     getExtensionViewsBySlot('chat-input-action', {
         sessionOwner: currentSessionRow.value?.ownerExtensionId,
@@ -486,7 +490,7 @@ const handleMicButtonClick = () => {
 }
 
 const handleCommandSelect = (cmd: CommandItem) => {
-    selectCommand(cmd.value)
+    if (!selectCommand(cmd.value)) return
     if (settingsStore.autoSendCommands && cmd.autoSend !== false) {
         nextTick(() => {
             onSend()
@@ -764,7 +768,7 @@ defineExpose({
                             class="dropdown-content menu p-2 shadow-xl bg-base-100 rounded-box w-56 border border-base-300 mb-2 z-[100]">
                             <template v-if="sessionCapabilities.builtinCommands">
                                 <li class="menu-title"><span>{{ $t('chat.commonCommands') }}</span></li>
-                                <li v-for="cmd in COMMANDS" :key="cmd.value">
+                                <li v-for="cmd in commonCommandItems" :key="cmd.value">
                                     <a @click="handleCommandSelect(cmd)" class="rounded-lg">{{ cmd.label }}</a>
                                 </li>
                             </template>

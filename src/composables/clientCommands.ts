@@ -16,7 +16,7 @@ export interface ClientCommand extends CommandInfo {
 }
 
 export const CLIENT_COMMANDS: ClientCommand[] = [
-    { name: 'tree', description: '会话树', source: 'client', dropdownLabel: '/tree (会话树)', intercept: 'exact' },
+    { name: 'tree', description: '会话树', source: 'client', dropdownLabel: '/tree (会话树)', intercept: 'exact', requiredCapability: 'branching' },
 ]
 
 /** 合并核心本地命令与扩展动态注册命令（同名时扩展覆盖核心，平滑迁移）。 */
@@ -77,4 +77,5 @@ export const filterClientCommands = (query: string): CommandInfo[] =>
         name: cmd.name,
         description: cmd.description,
         source: cmd.source,
+        requiredCapability: cmd.requiredCapability,
     }))

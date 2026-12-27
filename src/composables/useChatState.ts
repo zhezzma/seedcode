@@ -307,8 +307,10 @@ export function attachToSessionIfNeeded(targetKey: string) {
             //    跳过冗余 /messages，仅在收到消息变更或缺失 sessionTree 时按需补拉 /entries。
             // 真实流 done（见过 streaming）与未收到权威 message_state 的降级路径不跳过，走完整 refreshSettledMessages。
             const historyFresh = isHistoryLoadFresh(targetKey)
+            const caps = getSessionCapabilities(useSessionsState().findSessionLocal(targetKey))
+            const missingRewriteIdentity = !caps.branching && caps.messageRewrite && getSessionData(targetKey).settledLeafId === undefined
             const skipSettledRefresh = event.event === 'done' && !attachSawStreaming
-                && (historyFresh || attachHasAuthoritativeMessages)
+                && !missingRewriteIdentity && (historyFresh || attachHasAuthoritativeMessages)
             handleSSEEvent(event.event, event.data, targetKey, { skipSettledRefresh })
             if (skipSettledRefresh && !historyFresh) {
                 const sd = state.sessionsMap.get(targetKey)
@@ -726,6 +728,7 @@ const handleCommandDelta = (data: any, targetKey: string) => {
             // bash-receipt 属被抹去的时代，不得在后续整体替换后复活）
             clearDeltaBuffer(targetKey)
             sessionData.chatMessages = []
+            sessionData.settledLeafId = undefined
             sessionData.liveToolPatches = {}
             sessionData.chatStream = null
             sessionData.localReceipts = []
@@ -784,9 +787,9 @@ const refreshSettledMessages = (targetKey: string): void => {
     }
     const epoch = sessionCacheEpoch.get(targetKey) ?? 0
     const job = (async () => {
-        let result: { messages: ChatMessage[]; isStreaming?: boolean; branchId?:number } | undefined
+        let result: { messages: ChatMessage[]; isStreaming?: boolean; branchId?:number; leafId?: string | null } | undefined
         try {
-            result = await apiGet<{ messages: ChatMessage[]; isStreaming?: boolean; branchId?:number }>(`/api/chat/${targetKey}/messages`)
+            result = await apiGet<{ messages: ChatMessage[]; isStreaming?: boolean; branchId?:number; leafId?: string | null }>(`/api/chat/${targetKey}/messages`)
         } catch {
             return // 静默失败不影响使用
         }
@@ -803,6 +806,7 @@ const refreshSettledMessages = (targetKey: string): void => {
             const lateReceipts = sd.chatMessages.filter(m => m.type === 'custom_message' && m.entryId && !fetchedIds.has(m.entryId))
             sd.chatMessages = lateReceipts.length > 0 ? [...result.messages, ...lateReceipts] : result.messages
             sd.settledBranchId = result.isStreaming ? undefined : result.branchId
+            sd.settledLeafId = result.isStreaming ? undefined : result.leafId
             // 本地回执（!!）不在 durable 内，替换后重挂
             remountLocalReceipts(sd)
             // Messages reloaded -> Tree structure definitely valid now
@@ -1299,6 +1303,7 @@ const abortChat = async (sessionKey?: string) => {
             if (result) {
                 if (result.messages) {
                     sd.chatMessages = result.messages
+                    sd.settledLeafId = undefined
                     // 本地回执（!!）不在 durable 内，替换后重挂
                     remountLocalReceipts(sd)
                     // 会话已空闲且刚落地完整快照：标记历史新鲜，消除紧随其后的 attach 空闲 done 重复拉取 /messages + /entries
@@ -1347,7 +1352,7 @@ const loadChatHistory = async (sessionKey?: string, purpose: 'open' | 'read' = '
     if (!snapshotOnly) sd.chatLoading = true
     try {
         const sessionId = targetKey
-        const result = await apiGet<{ messages: ChatMessage[], isStreaming?: boolean; branchId?:number }>(`/api/chat/${sessionId}/messages`, purpose === 'read')
+        const result = await apiGet<{ messages: ChatMessage[], isStreaming?: boolean; branchId?:number; leafId?: string | null }>(`/api/chat/${sessionId}/messages`, purpose === 'read')
         if (epoch !== (sessionCacheEpoch.get(targetKey) ?? 0)) return
         if (snapshotOnly || (purpose === 'read' && (sd.chatSending || sd.chatRunId || result?.isStreaming))) {
             if (result?.isStreaming) attachToSessionIfNeeded(sessionId)
@@ -1355,6 +1360,7 @@ const loadChatHistory = async (sessionKey?: string, purpose: 'open' | 'read' = '
         }
         sd.chatMessages = result?.messages || []
         sd.settledBranchId = result?.isStreaming ? undefined : result?.branchId
+        sd.settledLeafId = result?.isStreaming ? undefined : result?.leafId
         sd.liveToolPatches = {}
         // 本地回执（!!）不在 durable 内，替换后重挂
         remountLocalReceipts(sd)
@@ -1621,6 +1627,7 @@ function beginBranchRewriteSSE(
     let duplicateEdit = false
 
     const applyOptimisticRewrite = () => {
+        sessionData.settledLeafId = undefined
         opts.beginOptimistic(sessionData)
         clearDeltaBuffer(targetKey)
         sessionData.liveToolPatches = {}
@@ -1780,22 +1787,27 @@ const captureEditIdentity = async (entryId: string, targetKey: string): Promise<
     const sd = getSessionData(targetKey)
     if (sd.editReconciling) return null
     const epoch = sessionCacheEpoch.get(targetKey) ?? 0
+    const caps = getSessionCapabilities(useSessionsState().findSessionLocal(targetKey))
+    if (!caps.messageRewrite) return null
     const displayedBranchId = sd.settledBranchId
-    const displayedLeafId = sd.sessionTree === null ? undefined : sd.sessionLeafId
+    const displayedLeafId = caps.branching ? (sd.sessionTree === null ? undefined : sd.sessionLeafId) : sd.settledLeafId
     try {
         const tree = await apiGet<{ branchId: number; leafId: string | null; entries: SessionTreeEntry[] }>(`/api/chat/${targetKey}/entries`, true)
         if (state.sessionKey !== targetKey || epoch !== (sessionCacheEpoch.get(targetKey) ?? 0)
             || sd.chatSending || sd.compacting || sd.editReconciling) return null
         if (!Number.isSafeInteger(tree?.branchId) || (tree.leafId !== null && typeof tree.leafId !== 'string')
             || !Array.isArray(tree.entries)) throw new Error('Missing edit identity')
-        if (displayedBranchId !== tree.branchId || (displayedLeafId !== undefined && displayedLeafId !== tree.leafId && lastDurableEntryId(sd.chatMessages) !== tree.leafId)
-            || !tree.entries.some(entry => entry.id === entryId) || !sd.chatMessages.some(msg => msg.entryId === entryId)) {
+        if (displayedBranchId !== tree.branchId || (!caps.branching && (displayedLeafId === undefined || displayedLeafId !== tree.leafId || sd.settledLeafId !== displayedLeafId || sd.settledBranchId !== displayedBranchId))
+            || (caps.branching && displayedLeafId !== undefined && displayedLeafId !== tree.leafId && lastDurableEntryId(sd.chatMessages) !== tree.leafId)
+            || (caps.branching && !tree.entries.some(entry => entry.id === entryId)) || !sd.chatMessages.some(msg => msg.entryId === entryId)) {
             useToast().warning(i18n.global.t('chat.editStale'))
             await reconcileEditAfterDisconnect(targetKey)
             return null
         }
-        sd.sessionTree = tree.entries
-        sd.sessionLeafId = tree.leafId
+        if (caps.branching) {
+            sd.sessionTree = tree.entries
+            sd.sessionLeafId = tree.leafId
+        }
         return { expectedBranchId: tree.branchId, expectedTipId: tree.leafId }
     } catch {
         useToast().error(i18n.global.t('chat.editIdentityFailed'))
@@ -1817,7 +1829,7 @@ async function reconcileEditAfterDisconnect(targetKey: string): Promise<void> {
     const current = () => epoch === (sessionCacheEpoch.get(targetKey) ?? 0)
         && state.sessionsMap.get(targetKey) === sd
     try {
-        const result = await apiGet<{ messages: ChatMessage[]; isStreaming?: boolean; branchId?: number }>(
+        const result = await apiGet<{ messages: ChatMessage[]; isStreaming?: boolean; branchId?: number; leafId?: string | null }>(
             `/api/chat/${targetKey}/messages`, true,
         )
         if (!current() || !Array.isArray(result?.messages)) return
@@ -1826,6 +1838,7 @@ async function reconcileEditAfterDisconnect(targetKey: string): Promise<void> {
         if (result.branchId !== sd.settledBranchId) sd.localReceipts = []
         sd.chatMessages = result.messages
         sd.settledBranchId = result.isStreaming ? undefined : result.branchId
+        sd.settledLeafId = result.isStreaming ? undefined : result.leafId
         sd.liveToolPatches = {}
         remountLocalReceipts(sd)
         if (result.isStreaming) {
@@ -2195,6 +2208,7 @@ const navigateBranch = async (targetEntryId: string, sessionKey?: string): Promi
         const sd = getSessionData(targetKey)
         sd.chatMessages = result.messages
         sd.settledBranchId = result.branchId
+        sd.settledLeafId = undefined
         sd.liveToolPatches = {}
         // 本地回执重挂：锚点规则自动丢弃不在目标分支的回执（anchor 缺失即弃），
         // 不会把其它分支执行过的 !! 复活进本分支

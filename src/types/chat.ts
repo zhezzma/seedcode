@@ -144,6 +144,8 @@ export interface LiveToolPatch {
 export interface ChatSessionData {
     /** Branch of the latest authoritative full message snapshot. */
     settledBranchId?: number;
+    /** Native tip of the same settled message snapshot, not the visible last message. */
+    settledLeafId?: string | null;
     chatMessages: ChatMessage[]
     /** 仅在 SSE 活跃期存活的历史工具卡增量补丁（避免高频 tool_execution_update 原地改写 chatMessages 击穿 settledResult） */
     liveToolPatches: Record<string, LiveToolPatch>

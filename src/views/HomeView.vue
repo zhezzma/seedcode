@@ -26,7 +26,7 @@ import WorkspaceContextMenu from '../components/workspace/ContextMenu.vue'
 import AgentFormModal from '../components/agents/AgentFormModal.vue'
 
 import { isNewSession, NEW_SESSION_PATH } from '../utils/route-helpers'
-import { tryExecuteExtensionCommand } from '../composables/clientCommands'
+import { tryExecuteExtensionCommand, getAllClientCommands } from '../composables/clientCommands'
 import { collectExtensionPromptOptions, getExtensionViewsBySlot } from '../extensions/extension-registry'
 import { gatewayEpoch } from '../composables/extensions/extension-runtime'
 import ExtensionViewHost from '../components/extensions/ExtensionViewHost.vue'
@@ -34,7 +34,7 @@ import { writeClipboard } from '../utils/clipboard.ts'
 import { useChatState, splitModelId, type ChatSendOverrides } from '../composables/useChatState'
 import { useChatInput, uploadPendingAttachments, revokeAttachmentPreviews } from '../composables/useChatInput'
 import { useCommandState } from '../composables/useCommandState'
-import { SessionRow, useSessionsState, getSessionCapabilities, explicitUnreadSelection } from '../composables/useSessionsState'
+import { SessionRow, useSessionsState, getSessionCapabilities, isSessionCommandAllowed, explicitUnreadSelection } from '../composables/useSessionsState'
 import { useAgentsState } from '../composables/useAgentsState'
 import { useToast } from '../composables/useToast'
 import { useWorkspacePanel } from '../composables/useWorkspacePanel'
@@ -279,7 +279,7 @@ const flashEntry = (entryId: string) => {
 }
 
 const openSessionTree = async () => {
-    if (!chatState.sessionKey) return
+    if (!chatState.sessionKey || !currentSessionCaps.value.branching) return
     const scope = treeJumpScope()
     await chatState.fetchSessionTree()
     if (!treeJumpDisposed && scope === treeJumpScope()) showSessionTreeModal.value = true
@@ -482,6 +482,14 @@ const handleSend = async (mode?: BusySendBehavior) => {
     // /tree：客户端命令——打开会话树弹窗，不经服务端。
     // 纯 UI（只读）操作在 busy 时也放行（同 /taskbar）；若要跳转节点，
     // handleJumpToTreeEntry 内部已有独立的 busy/分支守卫，不会误切运行中的会话。
+    if (!hasAttachments && inputText.startsWith('/')) {
+        const head = (inputText.slice(1).split(/\s/)[0] ?? '').toLowerCase()
+        const command = [...(isLoaded.value ? allCommands.value : []), ...getAllClientCommands()].find(cmd => cmd.name.toLowerCase() === head)
+        if (command && !isSessionCommandAllowed(currentSessionCaps.value, command)) {
+            useToast().info(t('chat.commandBlocked'), 3000)
+            return
+        }
+    }
     const isTreeCommand = inputText.trim().toLowerCase() === '/tree'
     if (isTreeCommand && !hasAttachments) {
         if (chatInputRef.value) {
@@ -510,16 +518,6 @@ const handleSend = async (mode?: BusySendBehavior) => {
     // 先开流发 compaction_start 驱动瞬态压缩行，完成后回执「会话已压缩」并持久化，
     // 展示与其它命令回执一致）。此前拦截到专用端点 + toast 反馈，交互不统一。
 
-    // 通用会话能力门控（capabilities.builtinCommands === false）：放行 prompt/skill 资源命令，拦截内置/扩展命令
-    if (!currentSessionCaps.value.builtinCommands && inputText.startsWith('/') && !hasAttachments) {
-        const head = (inputText.slice(1).split(/\s/)[0] ?? '').toLowerCase()
-        const blocked = isLoaded.value && allCommands.value.some(cmd =>
-            (cmd.source === 'builtin' || cmd.source === 'extension') && cmd.name.toLowerCase() === head)
-        if (blocked) {
-            useToast().info(t('chat.commandBlocked'), 3000)
-            return
-        }
-    }
 
     // 命令表命令名（builtin+extension+prompt）：null 表示未加载，isCommandInvocation 会保守回退为 startsWith 判断
     const knownCommandNames = isLoaded.value ? allCommands.value.map(cmd => cmd.name) : null
