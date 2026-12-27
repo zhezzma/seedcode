@@ -189,7 +189,7 @@ watch([() => props.collapsed, () => route.fullPath, () => store.activeGatewayId]
 <template>
     <nav class="shrink-0 px-3 flex flex-col gap-1" :aria-label="$t('sidebar.navigationLabel')">
         <!-- Even with many explicit pins the conversation list and More stay accessible. -->
-        <div v-if="pinned.length" class="flex flex-col gap-1 max-h-[30vh] overflow-y-auto min-h-0">
+        <div v-if="pinned.length" class="sidebar-scroll flex flex-col gap-1 max-h-[30vh] overflow-y-auto min-h-0">
             <SidebarNavRow v-for="entry in pinned" :key="entry.id" :entry="entry" pinned :collapsed="collapsed" hover-unpin
                 @open="openEntry(entry)" @toggle="togglePin(entry.id)" />
         </div>

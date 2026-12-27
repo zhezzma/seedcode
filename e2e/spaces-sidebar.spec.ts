@@ -242,3 +242,69 @@ test('retained space pages keep live iframe state across real navigation and iso
     await open(ids[0])
     await expect(draftA).toHaveValue('recreated')
 })
+
+
+test('sidebar action icons share a vertical line with and without scrolling', async ({ page, stack, isMobile }, testInfo) => {
+    const createSpace = async (n: number) => {
+        expect((await stack.request(appsPath, 'POST', { id: 'aligned-space-' + n, name: 'Aligned Space ' + n, html })).status).toBe(201)
+    }
+    const createSession = async (n: number) => {
+        const response = await stack.request('/api/sessions/' + stack.agentId, 'POST', { firstMessage: 'Aligned session ' + n })
+        expect(response.ok).toBe(true)
+        return (await response.json()).payload.id as string
+    }
+    await createSpace(1)
+    const archived = await createSession(0)
+    expect((await stack.request('/api/sessions/' + encodeURIComponent(archived) + '/archive', 'POST')).ok).toBe(true)
+    await createSession(1)
+    await stack.open(page)
+    if (isMobile) await page.getByLabel('Open sidebar', { exact: true }).click()
+    const nav = page.getByRole('navigation', { name: 'Navigation', exact: true })
+    const group = page.getByRole('button', { name: 'Group', exact: true })
+    if (await group.getAttribute('aria-pressed') !== 'true') await group.click()
+    const sidebar = group.locator('../..')
+    const pin = nav.getByRole('button', { name: /^Unpin / }).first()
+    const allSpaces = sidebar.getByRole('button', { name: 'All Spaces', exact: true })
+    const spaceMenu = sidebar.getByText(/^Aligned Space [1-5]$/, { exact: true }).first().locator('..').getByRole('button', { name: 'More', exact: true })
+    const add = sidebar.getByRole('button', { name: 'New chat with this agent', exact: true }).first()
+    const sessionMenu = sidebar.locator('a button[aria-haspopup="menu"]').first()
+    const conversationScroll = sidebar.locator('.sidebar-scroll').last()
+    const check = async (width: number, stage: string, viewMore = false) => {
+        const controls = [pin, allSpaces, spaceMenu, group, add, sessionMenu, ...(viewMore ? [sidebar.getByRole('button', { name: moreLabel, exact: true })] : [])]
+        for (const control of controls) await expect(control).toBeAttached()
+        const centers = await Promise.all(controls.map(control => control.locator('svg').evaluate(svg => {
+            const r = svg.getBoundingClientRect()
+            return r.x + r.width / 2
+        })))
+        expect(Math.max(...centers) - Math.min(...centers)).toBeLessThanOrEqual(1)
+        console.log('Sidebar icon centers', width, stage, centers, 'scroll', await conversationScroll.evaluate(el => ({ client: el.clientHeight, content: el.scrollHeight })))
+        await page.screenshot({ path: testInfo.outputPath('sidebar-' + stage + '-' + width + '.png') })
+    }
+    const widths = isMobile ? [390, 320] : [1440]
+    for (const width of widths) {
+        await page.setViewportSize({ width, height: isMobile ? 844 : 900 })
+        await expect.poll(() => conversationScroll.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1)
+        await check(width, 'short')
+    }
+    for (let n = 2; n <= 5; n++) await createSpace(n)
+    for (let n = 2; n <= 16; n++) await createSession(n)
+    await page.reload()
+    if (isMobile && !await page.locator('#sidebar-drawer').isChecked()) await page.getByLabel('Open sidebar', { exact: true }).click()
+    await expect(sidebar.getByRole('button', { name: moreLabel, exact: true })).toBeAttached()
+    for (const width of widths) {
+        await page.setViewportSize({ width, height: isMobile ? 844 : 900 })
+        await expect.poll(() => conversationScroll.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0)
+        await check(width, 'long', true)
+    }
+    // Same icon column in archive, and both folders and menus remain usable.
+    await sidebar.getByRole('tab', { name: 'Archived', exact: true }).click()
+    await check(widths.at(-1)!, 'archived', true)
+    await sessionMenu.click()
+    await expect(page.getByRole('menuitem', { name: 'Unarchive', exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await add.locator('..').click({ position: { x: 8, y: 8 } })
+    await expect(sessionMenu).toHaveCount(0)
+    await add.locator('..').click({ position: { x: 8, y: 8 } })
+    await expect(sessionMenu).toBeAttached()
+    expect(stack.modelRequests).toBe(0)
+})

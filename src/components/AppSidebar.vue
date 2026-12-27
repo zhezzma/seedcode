@@ -1323,7 +1323,7 @@ async function selectPaletteCommand(id: string) {
 
             <!-- 动态扩展侧栏分组（sidebar-section 插槽：主导航与会话区之间，高度受限防挤占会话区） -->
             <template v-if="sidebarSectionViews.length > 0">
-                <div class="min-h-0 px-3 pt-3 pb-2 max-h-[36vh] overflow-y-auto flex flex-col gap-2"
+                <div class="sidebar-scroll min-h-0 px-3 pt-3 pb-2 max-h-[36vh] overflow-y-auto flex flex-col gap-2"
                     :class="isCollapsed && 'lg:px-0 lg:items-center'">
                     <ExtensionViewHost
                         v-for="sec in sidebarSectionViews"
@@ -1342,7 +1342,7 @@ async function selectPaletteCommand(id: string) {
         </div>
 
         <!-- Session Tabs: 核心桶 + 扩展声明式桶（胶囊分段控件）+ 分组开关 -->
-        <div class="shrink-0 px-3 pt-2 pb-1 flex items-center gap-1" :class="isCollapsed && 'lg:hidden'">
+        <div class="sidebar-scroll shrink-0 px-3 pt-2 pb-1 flex items-center gap-1 overflow-y-hidden" :class="isCollapsed && 'lg:hidden'">
             <div role="tablist" class="flex flex-1 min-w-0 items-center gap-0.5 rounded-full bg-base-300 p-1">
                 <button v-for="tab in sessionTabs" :key="tab.key" role="tab" type="button"
                     class="flex flex-1 min-w-0 items-center justify-center rounded-full px-1 py-1 text-xs font-medium whitespace-nowrap cursor-pointer border transition-all duration-200"
@@ -1356,7 +1356,7 @@ async function selectPaletteCommand(id: string) {
                 </button>
             </div>
             <button type="button" @click="toggleGroupByAgent"
-                class="flex shrink-0 items-center rounded-full px-2 py-1 cursor-pointer border transition-all duration-200"
+                class="flex w-8 shrink-0 items-center justify-center rounded-full py-1 cursor-pointer border transition-all duration-200"
                 :class="groupByAgent
                     ? 'bg-primary/10 border-primary/20 text-primary'
                     : 'border-transparent text-base-content/55 hover:text-base-content hover:bg-base-300/60'"
@@ -1366,7 +1366,7 @@ async function selectPaletteCommand(id: string) {
         </div>
 
         <!-- Conversations List - scrollable -->
-        <div class="flex-1 overflow-y-auto px-3 pb-4 min-h-0" :class="isCollapsed && 'lg:hidden'">
+        <div class="sidebar-scroll flex-1 overflow-y-auto px-3 pb-4 min-h-0" :class="isCollapsed && 'lg:hidden'">
             <!-- 回收站：清空按钮（仅回收站 tab 显示，整行带边框） -->
             <div v-if="sessionTab === 'trash' && displaySessions.length > 0 && !tabLoading"
                 class="pb-2">
@@ -1392,7 +1392,7 @@ async function selectPaletteCommand(id: string) {
                 <template v-for="session in sessionListItems" :key="session.key">
                     <!-- 分组头：agent 名（仅分组模式），点击展开/收起该组会话 -->
                     <div v-if="session.kind === 'group'" role="button" tabindex="0"
-                        class="flex items-center gap-2 mt-2.5 mb-1 px-2 py-1  cursor-pointer select-none transition-colors"
+                        class="flex items-center gap-2 mt-2.5 mb-1 pl-2 py-1 cursor-pointer select-none transition-colors"
                         :title="session.label" :aria-expanded="!isGroupCollapsed(session.groupKey)"
                         @click="toggleGroup(session.groupKey)"
                         @keydown.enter.prevent="toggleGroup(session.groupKey)"
@@ -1404,7 +1404,7 @@ async function selectPaletteCommand(id: string) {
                              群行归 hub agent 组同样可建）；click/keydown 阻止冒泡，
                              避免顺带触发展开/收起 -->
                         <button v-if="session.groupKey" type="button"
-                            class="btn btn-ghost btn-circle btn-xs shrink-0 "
+                            class="btn btn-ghost btn-circle btn-xs w-8 shrink-0"
                             :title="$t('sidebar.newChatForAgent')" :aria-label="$t('sidebar.newChatForAgent')"
                             @click.stop="createSessionForAgent(session.groupKey, session.ownerExtensionId)"
                             @keydown.stop>
@@ -1413,7 +1413,7 @@ async function selectPaletteCommand(id: string) {
                     </div>
                     <a v-else @click="selectSession(session.key)"
                         @contextmenu.prevent="openSessionContextMenu(session.key, $event)"
-                        class="flex items-center gap-2 px-3 py-1 rounded-xl cursor-pointer transition-colors group"
+                        class="flex items-center gap-2 pl-3 py-1 rounded-xl cursor-pointer transition-colors group"
                         :class="activeSessionKey === session.key
                             ? 'bg-base-300  '
                             : 'hover:bg-base-300'">
@@ -1444,7 +1444,7 @@ async function selectPaletteCommand(id: string) {
                                 type="button"
                                 :aria-expanded="activeSessionMenuKey === session.key"
                                 aria-haspopup="menu"
-                                class="btn btn-ghost btn-sm min-h-0 h-6 px-1.5 rounded-full opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-opacity hover:bg-base-300"
+                                class="btn btn-ghost btn-sm min-h-0 h-6 w-8 shrink-0 px-1.5 rounded-full opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-opacity hover:bg-base-300"
                                 :title="$t('sidebar.more')"
                                 :aria-label="$t('sidebar.more')"
                                 @click="toggleSessionMenu(session.key, $event)">
@@ -1485,21 +1485,25 @@ async function selectPaletteCommand(id: string) {
 
 <style scoped>
 /* Custom scrollbar for dark theme */
-.overflow-y-auto::-webkit-scrollbar {
+:deep(.sidebar-scroll) {
+    scrollbar-gutter: stable;
+}
+
+:deep(.sidebar-scroll)::-webkit-scrollbar {
     width: 6px;
 }
 
-.overflow-y-auto::-webkit-scrollbar-track {
+:deep(.sidebar-scroll)::-webkit-scrollbar-track {
     background: transparent;
 }
 
-.overflow-y-auto::-webkit-scrollbar-thumb {
+:deep(.sidebar-scroll)::-webkit-scrollbar-thumb {
     /* daisyUI 5 主题变量是 --color-base-*（旧版 --bc 已不存在） */
     background: color-mix(in oklab, var(--color-base-content) 20%, transparent);
     border-radius: 3px;
 }
 
-.overflow-y-auto::-webkit-scrollbar-thumb:hover {
+:deep(.sidebar-scroll)::-webkit-scrollbar-thumb:hover {
     background: color-mix(in oklab, var(--color-base-content) 30%, transparent);
 }
 </style>
