@@ -10,6 +10,7 @@
  */
 import { computed, effectScope, nextTick, reactive, ref, watch, type Component, type EffectScope } from 'vue'
 import { navigateTo } from '../../utils/navigation-bridge'
+import { activeSensitiveForm, openSensitiveForm, closeSensitiveForm } from './sensitive-form'
 import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiPut, getAuthToken } from '../api-client'
 import { clearExtensionEventCache, clearExtensionEventsForExtension, isExtensionEvent, onExtensionEvent, recordExtensionEventSubscription } from '../extension-events'
 import { onServerMessage } from '../notify-server-connection'
@@ -32,7 +33,7 @@ import { resolveChatDraftKeyFromPath, useChatInput } from '../useChatInput'
 import { effectiveGatewayMode, isLocalServerBooting, waitForLocalServerReady } from '../local-server'
 import { resolveMediaUrl } from '../../utils/media-url'
 import { openExternalLink } from '../../utils/external-link'
-import { writeClipboard } from '../../utils/clipboard'
+import { readClipboard, writeClipboard } from '../../utils/clipboard'
 import { pauseOtherChatMedia, registerExclusiveChatMedia } from '../../utils/chat-media'
 import { releaseAudioControl, takeAudioControl } from '../../utils/audioManager'
 import { isMobile as isMobileUa, isTauri } from '../../utils/environment'
@@ -264,6 +265,7 @@ function teardownScopeInstance(scope: ExtensionDisposableScope): void {
     scope.disposed = true
     if (activeDrawer.value?.scopeRef === scope) activeDrawer.value = null
     if (activeModal.value?.scopeRef === scope) activeModal.value = null
+    if (activeSensitiveForm.value?.scopeRef === scope) closeSensitiveForm(activeSensitiveForm.value)
     if (activeTraceDrawer.value?.scopeRef === scope) activeTraceDrawer.value = null
     for (const act of [...scope.viewActivations.values()].reverse()) {
         disposeActivationRecord(act, scope.extensionId)
@@ -312,6 +314,7 @@ function clearExtensionRegistrySideEffects(
     if (activeModal.value?.extensionId === extensionId && !(preserveGlobal && activeModal.value.fromGlobalView)) {
         activeModal.value = null
     }
+    if (activeSensitiveForm.value?.extensionId === extensionId && !preserveGlobal) closeSensitiveForm(activeSensitiveForm.value)
     if (activeTraceDrawer.value?.extensionId === extensionId && !(preserveGlobal && activeTraceDrawer.value.fromGlobalView)) {
         activeTraceDrawer.value = null
     }
@@ -566,6 +569,9 @@ export function createHostContext(
     extensionId: string,
     opts?: {
         instanceDisposers?: Set<() => void>
+        /** Only a real mounted view can initiate the host sensitive input dialog. */
+        allowSensitiveForm?: () => boolean
+        allowClipboardRead?: (event: MouseEvent) => boolean
         activationDisposers?: Set<() => void>
         closeSelf?: () => void
         isCurrent?: () => boolean
@@ -757,6 +763,11 @@ export function createHostContext(
             },
         },
         ui: {
+            openSensitiveForm: options => {
+                if (opts?.allowSensitiveForm?.() !== true || !opts.instanceDisposers || document.hidden || !isContextCurrent() || !canPresentUi()) return
+                const dispose = openSensitiveForm(extensionId, options?.id, scope)
+                if (dispose) trackDisposer(dispose, true)
+            },
             toast: {
                 success: (m, d) => { if (canPresentUi()) useToast().success(m, d) },
                 error: (m, d) => { if (canPresentUi()) useToast().error(m, d) },
@@ -821,12 +832,17 @@ export function createHostContext(
                 }
             },
             openModal: (o) => {
-                if (!canPresentUi()) return () => {}
+                if (!canPresentUi() || !isContextCurrent()) return () => {}
+                const settings = useUiSettingsStore()
+                const { activeGatewayId, apiBaseUrl, token } = settings
                 const entry = {
                     id: o.id,
                     extensionId,
                     title: o.title,
                     size: o.size ?? 'lg',
+                    isCurrent: (): boolean => activeModal.value === entry
+                        && settings.activeGatewayId === activeGatewayId
+                        && settings.apiBaseUrl === apiBaseUrl && settings.token === token,
                     view: o.view,
                     props: o.props ?? {},
                     scopeRef: scope,
@@ -923,6 +939,18 @@ export function createHostContext(
                 } catch {
                     return false
                 }
+            },
+            readClipboard: async event => {
+                const foreground = () => !document.hidden && document.hasFocus() && isContextCurrent() && canPresentUi()
+                if (!event?.isTrusted || event.type !== 'click' || event.eventPhase === Event.NONE
+                    || !navigator.userActivation?.isActive || !opts?.instanceDisposers
+                    || opts.allowClipboardRead?.(event) !== true || !foreground()) throw new Error('Clipboard requires a current user click')
+                const settings = useUiSettingsStore()
+                const { activeGatewayId, apiBaseUrl, token } = settings
+                const text = await readClipboard()
+                if (!foreground() || settings.activeGatewayId !== activeGatewayId || settings.apiBaseUrl !== apiBaseUrl || settings.token !== token)
+                    throw new Error('Clipboard view is no longer current')
+                return text
             },
             renderMarkdown: async (content) => {
                 if (scope.disposed) throw new Error("Extension disposed")

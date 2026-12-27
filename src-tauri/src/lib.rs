@@ -105,9 +105,10 @@ static CLIPBOARD_EXITED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(desktop)]
-async fn run_clipboard_op<F>(app: tauri::AppHandle, op: F) -> Result<(), String>
+async fn run_clipboard_op<T, F>(app: tauri::AppHandle, op: F) -> Result<T, String>
 where
-    F: FnOnce(&mut arboard::Clipboard) -> Result<(), arboard::Error> + Send + 'static,
+    F: FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error> + Send + 'static,
+    T: Send + 'static,
 {
     #[cfg(target_os = "macos")]
     {
@@ -148,19 +149,154 @@ where
     }
 }
 
+// Android WebView 运行在非安全来源，navigator.clipboard 常被禁用；
+// 通过 JNI 调用系统 ClipboardManager 读写文本。
+#[cfg(target_os = "android")]
+async fn android_clipboard(app: tauri::AppHandle, write: Option<String>) -> Result<String, String> {
+    use jni::objects::{JObject, JString, JValue};
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "main window unavailable".to_string())?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    window
+        .with_webview(move |webview| {
+            webview.jni_handle().exec(move |env, activity, _webview| {
+                let result = (|| -> Result<String, String> {
+                    let service_name = env.new_string("clipboard").map_err(|e| e.to_string())?;
+                    let manager = env
+                        .call_method(
+                            activity,
+                            "getSystemService",
+                            "(Ljava/lang/String;)Ljava/lang/Object;",
+                            &[JValue::Object(&service_name)],
+                        )
+                        .map_err(|e| e.to_string())?
+                        .l()
+                        .map_err(|e| e.to_string())?;
+                    if manager.is_null() {
+                        return Err("clipboard unavailable".into());
+                    }
+                    if let Some(value) = write {
+                        let label = env.new_string("SeedCode").map_err(|e| e.to_string())?;
+                        let text = env.new_string(value).map_err(|e| e.to_string())?;
+                        let clip = env
+                            .call_static_method(
+                                "android/content/ClipData",
+                                "newPlainText",
+                                "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;",
+                                &[JValue::Object(&label), JValue::Object(&text)],
+                            )
+                            .map_err(|e| e.to_string())?
+                            .l()
+                            .map_err(|e| e.to_string())?;
+                        env.call_method(
+                            &manager,
+                            "setPrimaryClip",
+                            "(Landroid/content/ClipData;)V",
+                            &[JValue::Object(&clip)],
+                        )
+                        .map_err(|e| e.to_string())?;
+                        return Ok(String::new());
+                    }
+                    let clip = env
+                        .call_method(
+                            &manager,
+                            "getPrimaryClip",
+                            "()Landroid/content/ClipData;",
+                            &[],
+                        )
+                        .map_err(|e| e.to_string())?
+                        .l()
+                        .map_err(|e| e.to_string())?;
+                    if clip.is_null() {
+                        return Ok(String::new());
+                    }
+                    let count = env
+                        .call_method(&clip, "getItemCount", "()I", &[])
+                        .map_err(|e| e.to_string())?
+                        .i()
+                        .map_err(|e| e.to_string())?;
+                    if count <= 0 {
+                        return Ok(String::new());
+                    }
+                    let item = env
+                        .call_method(
+                            &clip,
+                            "getItemAt",
+                            "(I)Landroid/content/ClipData$Item;",
+                            &[JValue::Int(0)],
+                        )
+                        .map_err(|e| e.to_string())?
+                        .l()
+                        .map_err(|e| e.to_string())?;
+                    if item.is_null() {
+                        return Ok(String::new());
+                    }
+                    let text = env
+                        .call_method(
+                            &item,
+                            "coerceToText",
+                            "(Landroid/content/Context;)Ljava/lang/CharSequence;",
+                            &[JValue::Object(activity)],
+                        )
+                        .map_err(|e| e.to_string())?
+                        .l()
+                        .map_err(|e| e.to_string())?;
+                    if text.is_null() {
+                        return Ok(String::new());
+                    }
+                    let s = env
+                        .call_method(&text, "toString", "()Ljava/lang/String;", &[])
+                        .map_err(|e| e.to_string())?
+                        .l()
+                        .map_err(|e| e.to_string())?;
+                    let out: String = env
+                        .get_string(&JString::from(s))
+                        .map_err(|e| e.to_string())?
+                        .into();
+                    Ok(out)
+                })();
+                let _ = tx.send(result);
+            });
+        })
+        .map_err(|e| e.to_string())?;
+    rx.await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn read_clipboard_text(app: tauri::AppHandle) -> Result<String, String> {
+    #[cfg(desktop)]
+    {
+        run_clipboard_op(app, move |clipboard| clipboard.get_text()).await
+    }
+    #[cfg(target_os = "android")]
+    {
+        android_clipboard(app, None).await
+    }
+    #[cfg(all(mobile, not(target_os = "android")))]
+    {
+        let _ = app;
+        Err("read_clipboard_text is only supported on desktop and Android".into())
+    }
+}
+
 // 原生剪贴板写入。WebView 的 navigator.clipboard 异步写入会被 Windows
 // 剪贴板历史服务（Win+V）排除，前端复制统一走这两个命令；
-// 移动端不支持原生写入，返回错误由前端回退 WebView API。
+// Android WebView 通过系统 ClipboardManager 写入。
 #[tauri::command]
 async fn write_clipboard_text(app: tauri::AppHandle, text: String) -> Result<(), String> {
     #[cfg(desktop)]
     {
         run_clipboard_op(app, move |clipboard| clipboard.set_text(text)).await
     }
-    #[cfg(mobile)]
+    #[cfg(target_os = "android")]
+    {
+        android_clipboard(app, Some(text)).await.map(|_| ())
+    }
+    #[cfg(all(mobile, not(target_os = "android")))]
     {
         let _ = (app, text);
-        Err("write_clipboard_text is only supported on desktop".into())
+        Err("write_clipboard_text is only supported on desktop and Android".into())
     }
 }
 
@@ -771,6 +907,7 @@ pub fn run() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            read_clipboard_text,
             write_clipboard_text,
             write_clipboard_image,
             write_clipboard_html,

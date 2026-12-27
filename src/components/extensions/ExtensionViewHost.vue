@@ -53,6 +53,7 @@ const settingsStore = useUiSettingsStore()
 
 const hostEl = ref<HTMLElement | null>(null)
 const loading = ref(false)
+const ready = ref(false)
 const loadError = ref('')
 const useShadow = computed(() => Boolean(props.entry?.shadowDom ?? props.shadowDom))
 
@@ -62,6 +63,7 @@ let mountSeq = 0
 let lastViewProps: Record<string, unknown> | undefined
 
 function cleanupMounted() {
+    ready.value = false
     if (mountHandle) {
         try {
             mountHandle.unmount()
@@ -139,6 +141,9 @@ function doMount(
         const isGlobalView = Boolean(props.fromGlobalView || (props.entry && GLOBAL_VIEW_SLOTS.has(props.entry.slot)))
         const ctx = createHostContext(extId, {
             instanceDisposers,
+            allowSensitiveForm: () => ready.value && seq === mountSeq,
+            allowClipboardRead: event => ready.value && seq === mountSeq
+                && event.currentTarget instanceof HTMLButtonElement && targetEl.contains(event.currentTarget),
             closeSelf: props.closeSelf,
             isCurrent: props.isCurrent,
             isForeground: props.isForeground,
@@ -174,6 +179,7 @@ function doMount(
         } else if (res && typeof res.unmount === 'function') {
             mountHandle = res
         }
+        ready.value = true
     } catch (e: any) {
         cleanupMounted()
         loadError.value = e?.message || String(e)
@@ -182,6 +188,7 @@ function doMount(
 
 async function resolveAndMount() {
     const seq = ++mountSeq
+    ready.value = false
     loadError.value = ''
 
     const extId = props.entry?.extensionId ?? props.extensionId ?? 'unknown'
@@ -306,7 +313,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div :data-seed-ext-host="entry ? `${entry.extensionId}:${entry.id}` : (extensionId ?? 'inline')" class="contents">
+    <div :data-seed-ext-host="entry ? `${entry.extensionId}:${entry.id}` : (extensionId ?? 'inline')" :data-seed-ext-ready="ready && !loading && !loadError ? 'true' : undefined" class="contents">
         <div v-if="loading" class="flex items-center justify-center py-4 text-xs text-base-content/50 gap-2">
             <span class="loading loading-spinner loading-xs"></span>
         </div>

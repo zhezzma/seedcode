@@ -20,6 +20,8 @@ import { useMediaPreview } from '../../composables/useMediaPreview'
 import { useWorkspaceViewer } from '../../composables/useWorkspaceViewer'
 import { useChatState } from '../../composables/useChatState'
 import ExtensionViewHost from './ExtensionViewHost.vue'
+import SensitiveFormDialog from './SensitiveFormDialog.vue'
+import { activeSensitiveForm, closeSensitiveForm } from '../../composables/extensions/sensitive-form'
 import { useUiSettingsStore } from '../../stores/setting'
 
 const ExtensionTraceDrawer = defineAsyncComponent(() => import('./ExtensionTraceDrawer.vue'))
@@ -38,6 +40,8 @@ const hasExtensionOverlay = computed(() =>
 watch(() => [settings.activeGatewayId, settings.apiBaseUrl, settings.token], () => {
     activeTraceDrawer.value = null
     activeDrawer.value = null
+    activeModal.value = null
+    closeSensitiveForm()
 }, { flush: 'sync' })
 
 // 扩展弹层（TraceDrawer/Modal/Drawer）打开期间触发的文件查看/编辑提升至 z-[135]
@@ -64,6 +68,16 @@ const onTraceDrawerBeforeLeave = () => {
 
 const { lightboxOpen, fileViewerOpen } = useMediaPreview()
 
+const fullModal = computed(() => activeModal.value?.size === 'full')
+const fullViewportHeight = ref('100dvh')
+watch(fullModal, (open, _previous, onCleanup) => {
+    const viewport = window.visualViewport
+    if (!open || !viewport) return
+    const resize = () => { fullViewportHeight.value = `${viewport.height}px` }
+    resize()
+    viewport.addEventListener('resize', resize)
+    onCleanup(() => viewport.removeEventListener('resize', resize))
+})
 const modalSizeClass = computed(() => {
     switch (activeModal.value?.size) {
         case 'sm': return 'max-w-sm'
@@ -86,7 +100,11 @@ const onGlobalKeydown = (e: KeyboardEvent) => {
     // 让位给更高层级的原生 <dialog open>（如 ConfirmPlugin）、媒体预览/文件查看弹层或提升态 WorkspaceViewer；
     // hasOpenNativeDialog 含扩展 shadowRoot 穿探，避免与隔离挂载扩展内的 dialog 双重关闭
     if (hasOpenNativeDialog() || lightboxOpen.value || fileViewerOpen.value || workspaceViewer.elevated.value) return
-    if (activeTraceDrawer.value) {
+    if (activeSensitiveForm.value) {
+        closeSensitiveForm()
+        e.preventDefault()
+        e.stopImmediatePropagation()
+    } else if (activeTraceDrawer.value) {
         activeTraceDrawer.value = null
         e.preventDefault()
         e.stopImmediatePropagation()
@@ -113,21 +131,23 @@ onBeforeUnmount(() => {
 <template>
     <!-- 1. 宿主托管 Modal（!z-[120] 覆盖 DaisyUI .modal 默认 999，确保层级低于 TraceDrawer/Lightbox） -->
     <div v-if="activeModal" class="modal modal-open !z-[120]">
-        <div class="modal-box w-full max-h-[90vh] flex flex-col" :class="modalSizeClass">
-            <div class="flex items-center justify-between gap-2 pb-3 border-b border-base-300 shrink-0">
+        <div class="modal-box w-full max-h-[90vh] flex flex-col" :class="fullModal ? 'full-viewport-modal h-[90dvh] max-w-[95vw]' : modalSizeClass" :style="fullModal ? {'--full-viewport-height': fullViewportHeight} : undefined">
+            <div class="modal-heading flex items-center justify-between gap-2 pb-3 border-b border-base-300 shrink-0">
                 <h3 class="font-bold text-base truncate">{{ activeModal.title }}</h3>
                 <button type="button" class="btn btn-ghost btn-xs btn-circle" @click="activeModal = null">
                     <XMarkIcon class="w-4 h-4" />
                 </button>
             </div>
-            <div class="flex-1 min-h-0 overflow-y-auto pt-3">
+            <div class="modal-content flex-1 min-h-0 pt-3" :class="fullModal ? 'flex flex-col overflow-hidden' : 'overflow-y-auto'">
                 <ExtensionViewHost
+                    :class="fullModal ? 'flex-1 min-h-0 flex flex-col' : ''"
                     :key="`${activeModal.extensionId}:${activeModal.id}`"
                     :module="activeModal.view"
                     :extension-id="activeModal.extensionId"
                     :view-id="activeModal.id"
                     :view-props="activeModal.props"
                     :existing-scope-ref="activeModal.scopeRef"
+                    :is-current="activeModal.isCurrent"
                     :isolated="Boolean(activeModal.isolated)"
                     :from-global-view="Boolean(activeModal.fromGlobalView)"
                     :close-self="() => { activeModal = null }"
@@ -195,4 +215,18 @@ onBeforeUnmount(() => {
     <WorkspaceContextMenu
         v-if="!isHomeRoute && workspaceViewer.isActive.value && workspaceViewer.elevated.value && chatState.agentsSelectedId"
     />
+    <SensitiveFormDialog v-if="activeSensitiveForm" :key="activeSensitiveForm.nonce" :prompt="activeSensitiveForm" />
 </template>
+
+<style scoped>
+/* Full-size views own the complete content surface and header. */
+.full-viewport-modal { padding:0; }
+.full-viewport-modal > .modal-heading { padding:.75rem; }
+/* A loading/failed extension may not have rendered a header. The host close
+   control stays visible until the current mounted view is actually ready. */
+.full-viewport-modal:has(> .modal-content > [data-seed-ext-ready="true"]) > .modal-heading { display:none; }
+.full-viewport-modal > .modal-content { padding-top:0; }
+@media (max-width:640px), (max-height:500px) {
+    .full-viewport-modal { width:100%; max-width:100%; height:var(--full-viewport-height); max-height:var(--full-viewport-height); border-radius:0; align-self:start; padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+}
+</style>

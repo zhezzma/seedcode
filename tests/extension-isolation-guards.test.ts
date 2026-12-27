@@ -632,3 +632,23 @@ test('a retained sidebar navigation shortcut requires a matching actual redirect
     assert.match(sidebar, /if \(isConnected\.value && redirectScopes\.get\(key\) === getExtensionScopeEpoch\(entry\.extensionId\)\)/)
     assert.match(sidebar, /const page = hiddenSessionSidebarPage\(row, sidebarPageViews\.value\)\s*if \(page\?\.id === entry\.id && page\.extensionId === entry\.extensionId\)/)
 })
+
+test('only real mounted foreground extension views may initiate host sensitive inputs', () => {
+    const runtime = readFileSync(resolve('src/composables/extensions/extension-runtime.ts'), 'utf-8')
+    const view = readFileSync(resolve('src/components/extensions/ExtensionViewHost.vue'), 'utf-8')
+    const trace = readFileSync(resolve('src/components/extensions/ExtensionTraceDrawer.vue'), 'utf-8')
+    assert.match(runtime, /openSensitiveForm: options => \{\s*if \(opts\?\.allowSensitiveForm\?\.\(\) !== true \|\| !opts\.instanceDisposers \|\| document\.hidden \|\| !isContextCurrent\(\) \|\| !canPresentUi\(\)\) return/)
+    assert.match(view, /createHostContext\(extId, \{\s*instanceDisposers,\s*allowSensitiveForm: \(\) => ready\.value && seq === mountSeq,/)
+    assert.doesNotMatch(trace, /allowSensitiveForm:/)
+})
+
+test('full-size modal retains host close control until its current extension view mounts successfully', () => {
+    const view = readFileSync(resolve('src/components/extensions/ExtensionViewHost.vue'), 'utf-8')
+    const overlay = readFileSync(resolve('src/components/extensions/ExtensionOverlayHost.vue'), 'utf-8')
+    assert.match(view, /function cleanupMounted\(\) \{\s*ready\.value = false/)
+    assert.match(view, /const seq = \+\+mountSeq\s*ready\.value = false/)
+    assert.match(view, /const res = mod\.mount\([\s\S]*?ready\.value = true/)
+    assert.match(view, /:data-seed-ext-ready="ready && !loading && !loadError \? 'true' : undefined"/)
+    assert.match(overlay, /<div class="modal-heading/)
+    assert.match(overlay, /\.full-viewport-modal:has\(> \.modal-content > \[data-seed-ext-ready="true"\]\) > \.modal-heading \{ display:none; \}/)
+})

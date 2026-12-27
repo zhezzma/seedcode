@@ -116,7 +116,7 @@ test('lib.rs & server.rs: 剪贴板退出防竞态重建、register_active_child
     // 1. lib.rs: CLIPBOARD_EXITED 仅在 #[cfg(all(desktop, not(target_os = "macos")))] 声明，
     //    RunEvent::Exit 锁内置位再 take()，run_clipboard_op 锁内检查 Acquire 拒绝重建
     assert.match(libProd, /#\[cfg\(all\(desktop,\s*not\(target_os = "macos"\)\)\)\]\s*static CLIPBOARD_EXITED:/)
-    const runClipOp = extractBracedBlock(libProd, /async fn run_clipboard_op<F>\([\s\S]*?-> Result<\(\), String>[\s\S]*?\{/)
+    const runClipOp = extractBracedBlock(libProd, /async fn run_clipboard_op<T,\s*F>\([\s\S]*?-> Result<T, String>[\s\S]*?\{/)
     assert.ok(runClipOp, 'run_clipboard_op 函数体应可提取')
     assert.match(runClipOp, /CLIPBOARD_EXITED\.load\(std::sync::atomic::Ordering::Acquire\)/)
     const exitBlock = extractBracedBlock(libProd, /if let tauri::RunEvent::Exit = event\s*\{/)

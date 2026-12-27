@@ -14,7 +14,7 @@ const providerId = 'e2e-provider'
 const modelId = 'e2e-model'
 const workerModelId = 'e2e-worker-model'
 const supportedModels = new Set([modelId, workerModelId])
-const extensions = ['project-runtime','familiar','deliverables','subagents','hooks','scheduler','web-search','web-fetch','audio-gen','spaces']
+const extensions = ['project-runtime','familiar','deliverables','subagents','hooks','scheduler','web-search','web-fetch','audio-gen','spaces','browser']
 const delay = (ms:number) => new Promise<void>(r=>setTimeout(r,ms))
 const token = () => randomBytes(32).toString('base64url')
 const json = (res:ServerResponse, data:unknown, status=200) => {
@@ -116,6 +116,38 @@ async function modelProvider(feedResearchFixture=false){
                         else fail()
                     } catch { fail() }
                 } else fail()
+            }
+            if(trimmedPrompt==='E2E BROWSER DEFAULT OPEN'){
+                const names=new Set<string>((Array.isArray(body.tools)?body.tools:[]).flatMap((t:{function?:{name?:string}})=>t.function?.name?[t.function.name]:[]))
+                const results=messages.slice(lastIndex+1).filter(m=>m.role==='tool')
+                const values=results.map(m=>typeof m.content==='string'?m.content:Array.isArray(m.content)?m.content.filter(p=>p.type==='text').map(p=>p.text).join('\n'):'').map(text=>{try{return JSON.parse(text)}catch{return undefined}})
+                const listing=values.find(value=>Array.isArray(value?.profiles)&&typeof value?.defaultProfileId==='string')
+                const opened=values.find(value=>typeof value?.taskId==='string')
+                if(!names.has('browser')&&names.has('tool_search')&&!results.length)action={name:'tool_search',args:{query:'browser',limit:1}}
+                else if(names.has('browser')&&!listing&&results.length<=1)action={name:'browser',args:{action:'list'}}
+                else if(listing&&!opened&&results.length<=2&&listing.profiles.length===1&&listing.profiles.every((p:Record<string,unknown>)=>Object.keys(p).sort().join(',')==='id,name')&&listing.profiles[0].id===listing.defaultProfileId)action={name:'browser',args:{action:'open'}}
+                else content=opened?.state==='running'?'E2E browser default opened':'E2E browser default open failed'
+            }
+            const browserPrompt=/^E2E BROWSER LOGIN ([A-Za-z0-9_-]+) (http:\/\/127\.0\.0\.1:[0-9]+\/login)$/.exec(trimmedPrompt)
+            if(browserPrompt){
+                const names=new Set<string>((Array.isArray(body.tools)?body.tools:[]).flatMap((t:{function?:{name?:string}})=>t.function?.name?[t.function.name]:[]))
+                const results=messages.slice(lastIndex+1).filter(m=>m.role==='tool')
+                const values=results.map(m=>typeof m.content==='string'?m.content:Array.isArray(m.content)?m.content.filter(p=>p.type==='text').map(p=>p.text).join('\n'):'')
+                const parsed=values.map(text=>{try{return JSON.parse(text)}catch{return undefined}})
+                const task=parsed.find(value=>typeof value?.taskId==='string')
+                const previous=parsed.at(-1)
+                const calls=messages.slice(lastIndex+1).filter(m=>m.role==='assistant').flatMap(m=>m.tool_calls??[])
+                const invoked=(name:string)=>calls.some(c=>{try{return JSON.parse((c as {function:{arguments:string}}).function.arguments).action===name}catch{return false}})
+                const submit=Array.isArray(previous?.elements)&&previous.elements.find((el:{role:string;text:string})=>el.role==='button'&&el.text==='Sign in')
+                const alreadyWaited=invoked('wait')
+                if(!names.has('browser')&&names.has('tool_search')&&!results.length)action={name:'tool_search',args:{query:'browser',limit:1}}
+                else if(names.has('browser')&&!task&&results.length<=1)action={name:'browser',args:{action:'open',profileId:browserPrompt[1],url:browserPrompt[2]}}
+                else if(task&&!alreadyWaited&&results.length<=2)action={name:'browser',args:{action:'wait',taskId:task.taskId,mode:'login'}}
+                else if(values.some(v=>v.includes('synthetic-fixture-password')||v.includes('synthetic-fixture-user')))content='E2E unexpected credential in tool result'
+                else if(task&&previous?.control==='agent'&&previous.filled===true&&previous.submitted===false&&previous.next==='snapshot_and_click_submit'&&previous.outcome==='completed')action={name:'browser',args:{action:'snapshot',taskId:task.taskId}}
+                else if(task&&submit&&!invoked('click'))action={name:'browser',args:{action:'click',taskId:task.taskId,tabId:previous.tabId,epoch:previous.epoch,ref:submit.ref}}
+                else if(task&&invoked('click')&&previous?.taskId===task.taskId&&previous.control==='agent'&&results.length<8)action={name:'browser',args:{action:'snapshot',taskId:task.taskId}}
+                else content=invoked('click')&&previous?.text==='Synthetic account signed in'?'E2E browser login verified':'E2E browser login incomplete'
             }
             if(feedResearchFixture && trimmedPrompt.includes('[feed:research]')){
                 const names=new Set<string>((Array.isArray(body.tools)?body.tools:[]).flatMap((t:{function?:{name?:string}})=>t.function?.name?[t.function.name]:[]))
@@ -233,6 +265,8 @@ export async function startStack(options:E2EStackOptions={}):Promise<E2EStack>{
         throw Error('Unexpected E2E run root')
     const root=mkdtempSync(join(runRoot,'seedcode-e2e-')),dataDir=join(root,'data'),workspaceDir=join(root,'workspace'),codeDir=join(root,'code'),home=join(root,'home'),temp=join(root,'temp'),keys=join(root,'keys')
     for(const dir of [dataDir,workspaceDir,codeDir,home,temp,keys])mkdirSync(dir)
+    const localAppData=join(home,'AppData','Local'),appData=join(home,'AppData','Roaming')
+    mkdirSync(localAppData,{recursive:true});mkdirSync(appData,{recursive:true})
     const ownerToken=token(),backupToken=token()
     let provider:Awaited<ReturnType<typeof modelProvider>>|undefined
     let child:ChildProcess|undefined,closing=false,launches=0,launchError='',logs=''
@@ -274,7 +308,7 @@ export async function startStack(options:E2EStackOptions={}):Promise<E2EStack>{
         const env:NodeJS.ProcessEnv={
             Path:process.env.Path??process.env.PATH,PATH:process.env.PATH??process.env.Path,
             SystemRoot:process.env.SystemRoot,ComSpec:process.env.ComSpec,PATHEXT:process.env.PATHEXT,WINDIR:process.env.WINDIR,
-            LANG:'C.UTF-8',TERM:'xterm-256color',HOME:home,USERPROFILE:home,LOCALAPPDATA:home,APPDATA:home,XDG_CONFIG_HOME:home,XDG_CACHE_HOME:home,XDG_DATA_HOME:home,
+            LANG:'C.UTF-8',TERM:'xterm-256color',HOME:home,USERPROFILE:home,LOCALAPPDATA:localAppData,APPDATA:appData,XDG_CONFIG_HOME:home,XDG_CACHE_HOME:home,XDG_DATA_HOME:home,
             TMP:temp,TEMP:temp,TMPDIR:temp,DATA_DIR:dataDir,SEEDAGENT_CODE_ROOT:codeDir,SEEDAGENT_CREDENTIAL_KEY_FILE:join(keys,'master.key'),
             TSX_TSCONFIG_PATH:join(agentDir,'tsconfig.json'),BEARER_TOKEN:ownerToken,SEEDAGENT_LOCAL_BACKUP_TOKEN:backupToken,
             PORT:String(port),HOST:'127.0.0.1',PI_OFFLINE:'1',NODE_ENV:'production',SEEDAGENT_RESTART_MODE:'supervised',

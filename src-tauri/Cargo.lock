@@ -3931,6 +3931,7 @@ dependencies = [
  "arboard",
  "base64 0.22.1",
  "futures-util",
+ "jni",
  "log",
  "openssl",
  "percent-encoding",

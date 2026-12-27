@@ -292,7 +292,7 @@ export interface ExtensionHostContext {
         openModal(opts: {
             id: string
             title: string
-            size?: 'sm' | 'md' | 'lg' | 'xl'
+            size?: 'sm' | 'md' | 'lg' | 'xl' | 'full'
             view: ExtensionViewModule<any>
             props?: Record<string, unknown>
         }): () => void
@@ -303,6 +303,8 @@ export interface ExtensionHostContext {
         openWorkspaceTab(viewId: string): void
         openExternalLink(url: string): void
         writeClipboard(text: string): Promise<boolean>
+        /** Read text only from a trusted, current foreground view button click. */
+        readClipboard(event: MouseEvent): Promise<string>
         renderMarkdown(content: string): Promise<string>
         getMarkdownEditorAssets(): Promise<{ script: string; style: string }>
         bindExclusiveMedia(el: HTMLMediaElement): () => void
@@ -312,6 +314,8 @@ export interface ExtensionHostContext {
         hasHeaderSlot(): boolean
         /** 探测当前是否有打开的原生 <dialog>（含扩展宿主 shadow root 内）；Escape 分层关闭时防止双重关闭 */
         hasOpenDialog(): boolean
+        /** Open a host-rendered form scoped to the extension service. No input values are returned to UI code. */
+        openSensitiveForm(opts: { id: string }): void
         closeSelf?: () => void
     }
     commands: {

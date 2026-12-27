@@ -4,10 +4,11 @@ import { isTauri } from './environment.ts'
 const buildClipboardTextPayload = (text: string) => text.replace(/^\uFEFF/, '')
 const MOBILE_USER_AGENT = /Android|iPhone|iPad|iPod/i
 const isDesktopTauri = () => isTauri() && !MOBILE_USER_AGENT.test(navigator.userAgent)
+const hasNativeTextClipboard = () => isDesktopTauri() || (isTauri() && /Android/i.test(navigator.userAgent))
 
 export const writeClipboard = async (text: string) => {
     const payload = buildClipboardTextPayload(text)
-    if (isDesktopTauri()) {
+    if (hasNativeTextClipboard()) {
         try {
             // 走原生剪贴板：WebView 的 navigator.clipboard 异步写入会被
             // Windows 剪贴板历史（Win+V）按隐私数据处理而排除，进不了历史。
@@ -20,6 +21,11 @@ export const writeClipboard = async (text: string) => {
         }
     }
     return navigator.clipboard.writeText(payload)
+}
+
+export const readClipboard = async (): Promise<string> => {
+    if (hasNativeTextClipboard()) return invoke<string>('read_clipboard_text')
+    return navigator.clipboard.readText()
 }
 
 /** 桌面端富文本写入（text + html 双格式，粘贴到支持 HTML 的目标不失格式）。 */

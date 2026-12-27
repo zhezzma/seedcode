@@ -29,10 +29,11 @@ export interface ActiveDrawerState {
 }
 
 export interface ActiveModalState {
+    isCurrent?: () => boolean
     id: string
     extensionId: string
     title: string
-    size: 'sm' | 'md' | 'lg' | 'xl'
+    size: 'sm' | 'md' | 'lg' | 'xl' | 'full'
     view: ExtensionViewModule<any>
     props: Record<string, unknown>
     scopeRef?: object
