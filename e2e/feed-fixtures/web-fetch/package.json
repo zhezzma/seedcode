@@ -1,0 +1,15 @@
+{
+  "name": "web-fetch",
+  "version": "1.0.0",
+  "type": "module",
+  "engines": {
+    "seedagent": "^1.0.0"
+  },
+  "pi": {
+    "id": "web-fetch",
+    "name": "web-fetch",
+    "extensions": [
+      "./index.mjs"
+    ]
+  }
+}

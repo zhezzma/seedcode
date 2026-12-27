@@ -6,7 +6,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const client = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const extensionIds = ['project-runtime', 'familiar', 'deliverables', 'subagents', 'hooks', 'scheduler', 'web-search', 'web-fetch', 'audio-gen', 'spaces']
+const extensionIds = ['project-runtime', 'familiar', 'deliverables', 'subagents', 'hooks', 'scheduler', 'web-search', 'web-fetch', 'audio-gen', 'spaces', 'feed']
 function verifyCheckout(repo: string, required: string[]) {
     if (!required.every(p => existsSync(join(repo, p)))) {
         throw new Error('E2E checkout/dependencies missing: ' + repo + '. Install repository dependencies and use sibling checkouts.')
@@ -73,6 +73,15 @@ export default function globalSetup() {
             {...env,SEED_E2E_EXTENSION_IDS:JSON.stringify(extensionIds)})
         for (const id of extensionIds) if (!existsSync(join(builtExtensions,id,'package.json'))) throw new Error('Missing built fixture extension: '+id)
         process.env.SEED_E2E_EXTENSION_DIR = builtExtensions
+        // Deterministic research tools are separate built test-only extensions. Only
+        // stackOptions.feedResearchFixture selects them inside a disposable DATA_DIR.
+        const feedTools=join(run,'feed-tools')
+        mkdirSync(feedTools)
+        runNode(hub,['--input-type=module','--eval',
+            "import {buildExtension} from './packages/sdk/bin/build-ext.mjs'; import {join} from 'node:path'; for(const id of ['web-search','web-fetch']) await buildExtension({extDir:join(process.env.SEED_E2E_FEED_SRC,id),outDir:join(process.env.SEED_E2E_BUILD_ROOT,'feed-tools',id)})"],
+            {...env,SEED_E2E_FEED_SRC:join(client,'e2e','feed-fixtures')})
+        process.env.SEED_E2E_FEED_TOOLS_DIR=feedTools
+        process.env.SEED_E2E_FEED_SRC=join(client,'e2e','feed-fixtures')
         if (!existsSync(join(web,'index.html'))) throw new Error('Fresh web build missing index.html')
         process.env.SEED_E2E_WEB_DIR = web
         process.env.SEED_E2E_AGENT_DIR = agent

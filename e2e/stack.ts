@@ -34,8 +34,9 @@ export interface E2EModelCall {
     prompt:string
     stream:boolean
 }
-async function modelProvider(){
+async function modelProvider(feedResearchFixture=false){
     let requests=0
+    const feedRuns=new Map<string,boolean>()
     const contexts:string[]=[]
     const calls:E2EModelCall[]=[]
     let overflowSent=false, summaryAttempts=0
@@ -116,6 +117,27 @@ async function modelProvider(){
                     } catch { fail() }
                 } else fail()
             }
+            if(feedResearchFixture && trimmedPrompt.includes('[feed:research]')){
+                const names=new Set<string>((Array.isArray(body.tools)?body.tools:[]).flatMap((t:{function?:{name?:string}})=>t.function?.name?[t.function.name]:[]))
+                const results=messages.slice(lastIndex+1).filter(m=>m.role==='tool')
+                // The durable research nonce is stable across provider retries.
+                const runId=/\[feed:research\] (feed:[a-f0-9-]{36}(?::\d+)?)/i.exec(trimmedPrompt)?.[1]
+                if(!runId)throw Error('E2E Feed research nonce missing')
+                const firstRequest=!feedRuns.has(runId)
+                if(firstRequest)feedRuns.set(runId,feedRuns.size>0)
+                const illustrated=feedRuns.get(runId)===true
+                // Hold a later round open once to exercise changes during active research.
+                if(firstRequest&&illustrated)await new Promise(resolve=>setTimeout(resolve,3500))
+                const url=illustrated?'https://example.com/e2e-feed-illustrated':'https://example.com/e2e-feed-article'
+                const resultText=results.map(m=>typeof m.content==='string'?m.content:Array.isArray(m.content)?m.content.filter(p=>p.type==='text').map(p=>p.text).join('\n'):'').join('\n')
+                // Stop as soon as one submission was accepted; never repeat feed_submit within a round.
+                if(names.size!==3||!['fixture_public_search','feed_read','feed_submit'].every(name=>names.has(name))){console.error('Feed fixture tool isolation failed:',[...names]);content='E2E feed tool isolation failed'}
+                else if(resultText.includes('"staged":true')) content='E2E feed research complete'
+                else if(!results.length) action={name:'fixture_public_search',args:{query:'E2E raster fixture'}}
+                else if(results.length===1 && names.has('feed_read')) action={name:'feed_read',args:{url}}
+                else if(names.has('feed_submit')) action={name:'feed_submit',args:{coverage:illustrated?'partial':'complete',...(illustrated?{message:'E2E private research note: one source returned 403.'}:{}),candidates:[{title:illustrated?'Unity 渲染通道对照示例':'E2E Raster Example',summary:illustrated?'这份 Unity 渲染通道对照示例比较普通渲染与批处理。两种方式的输出一致，可用同一份场景检查渲染结果。测试时依次记录两次渲染的测量值，再对照最终画面，确认输出内容没有变化。以下细节只在展开后显示：样例没有把任何测试结果当作引擎的性能承诺。':'Two measured passes report the same output.',reason:'Useful measured engineering comparison.',source:'E2E Synthetic Source',url,eventKey:illustrated?'e2e-illustrated-fixture':'e2e-raster-fixture',kind:'reference',...(illustrated?{publishedAt:'2020-02-29',dateQuote:'Published 2020-02-29',imageUrls:['https://example.com/e2e-feed-raster.png','https://example.com/e2e-feed-raster-2.png']}:{}),proof:[{quote:'Synthetic raster fixture: the example compares two measured passes and reports the same output.'}] }]}}
+                else content='E2E feed research complete'
+            }
             const toolCall=action ? {id:'call-e2e-'+requests,type:'function',function:{name:action.name,arguments:JSON.stringify(action.args)}} : undefined
             if(!body.stream) return json(res,{id,object:'chat.completion',created,model:requestedModel,choices:[{index:0,message:toolCall?{role:'assistant',content:null,tool_calls:[toolCall]}:{role:'assistant',content},finish_reason:toolCall?'tool_calls':'stop'}],usage:{prompt_tokens:5,completion_tokens:10,total_tokens:15}})
             res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache',Connection:'keep-alive'})
@@ -142,13 +164,18 @@ function requiredDir(name:string,marker:string):string {
     if(!path||!isAbsolute(path)||!existsSync(join(path,marker)))throw Error('E2E '+name+' is missing or not prepared; run global setup')
     return resolve(path)
 }
-function copyFixtureAssets(codeDir:string,dataDir:string,hubDir:string,webDir:string,root:string){
+function copyFixtureAssets(codeDir:string,dataDir:string,hubDir:string,webDir:string,root:string,feedResearchFixture=false){
     cpSync(webDir,join(root,'web'),{recursive:true,errorOnExist:true,force:false})
     const extDir=join(dataDir,'extensions');mkdirSync(extDir,{recursive:true})
-    for(const id of extensions){
-        const source=join(requiredDir('SEED_E2E_EXTENSION_DIR','project-runtime/package.json'),id)
+    for(const id of feedResearchFixture?[...extensions,'feed']:extensions){
+        const source=feedResearchFixture&&(id==='web-search'||id==='web-fetch')?join(requiredDir('SEED_E2E_FEED_TOOLS_DIR','web-search/package.json'),id):join(requiredDir('SEED_E2E_EXTENSION_DIR','project-runtime/package.json'),id)
         if(!existsSync(join(source,'package.json'))||!existsSync(join(source,'index.cjs')))throw Error('Missing built E2E extension: '+id)
-        cpSync(source,join(extDir,id),{recursive:true,errorOnExist:true,force:false})
+        const dest=join(extDir,id)
+        cpSync(source,dest,{recursive:true,errorOnExist:true,force:false})
+        if (id==='scheduler'||id==='familiar') {
+            const {version}=JSON.parse(readFileSync(join(dest,'package.json'),'utf8'))
+            writeFileSync(join(dest,'.seedagent-install.json'),JSON.stringify({format:1,id,version,source:'official'}))
+        }
     }
     // Use the pinned, installed official binary, never an installer or user vendor directory.
     const platform=process.platform==='win32'?'windows':process.platform
@@ -194,6 +221,7 @@ export interface E2EStack {
 
 export interface E2EStackOptions {
     subagentStallPollMs?:number
+    feedResearchFixture?:boolean
 }
 
 export async function startStack(options:E2EStackOptions={}):Promise<E2EStack>{
@@ -260,6 +288,18 @@ export async function startStack(options:E2EStackOptions={}):Promise<E2EStack>{
         const bootstrap='import {Server} from "node:net";const original=Server.prototype.listen;const port='+port+';'+
             'Server.prototype.listen=function(...args){if(args[0]===port){if(typeof args[1]==="function")args.splice(1,0,"127.0.0.1");else args[1]="127.0.0.1";}else if(args[0]?.port===port)args[0]={...args[0],host:"127.0.0.1"};'+
             'if(args[0]===port||args[0]?.port===port)this.once("listening",()=>{if(this.address()?.address!=="127.0.0.1")process.exit(97)});return original.apply(this,args)};'+
+            // The host re-reads the exact article and image bytes from the isolated fixture, never the internet.
+            (options.feedResearchFixture===true?(()=>{
+                const folder=join(requiredDir('SEED_E2E_FEED_SRC','web-fetch/article.html'),'web-fetch')
+                const originals={
+                    'https://example.com/e2e-feed-article':[join(folder,'article.html'),'text/html'],
+                    'https://example.com/e2e-feed-illustrated':[join(folder,'illustrated.html'),'text/html'],
+                    'https://example.com/e2e-feed-raster.png':[join(folder,'raster.png'),'image/png'],
+                    'https://example.com/e2e-feed-raster-2.png':[join(folder,'raster.png'),'image/png'],
+                }
+                const fixture=pathToFileURL(join(requiredDir('SEED_E2E_FEED_SRC','public-network.mjs'),'public-network.mjs')).href
+                return 'const {installFeedPublicNetwork}=await import('+JSON.stringify(fixture)+');installFeedPublicNetwork('+JSON.stringify(originals)+','+JSON.stringify(join(dataDir,'feed-network-fixture.jsonl'))+');'
+            })():'')+
             'process.on("message",m=>{if(m==="shutdown")process.emit("SIGTERM")});await import('+JSON.stringify(entry)+')'
         const current=spawn(execPath,['--import',loader,'--input-type=module','--eval',bootstrap],{
             cwd:root,env,windowsHide:true,stdio:['ignore','pipe','pipe','ipc'],
@@ -317,9 +357,9 @@ export async function startStack(options:E2EStackOptions={}):Promise<E2EStack>{
         return (await response.json()).payload
     }
     try{
-        copyFixtureAssets(codeDir,dataDir,hubDir,webDir,root)
+        copyFixtureAssets(codeDir,dataDir,hubDir,webDir,root,options.feedResearchFixture===true)
         writeWorkspace(workspaceDir)
-        provider=await modelProvider()
+        provider=await modelProvider(options.feedResearchFixture===true)
         const reservation=createServer(),port=await listen(reservation)
         await closeServer(reservation)
         baseUrl='http://127.0.0.1:'+port;launch(port);await ready()

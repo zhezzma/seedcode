@@ -1,0 +1,4 @@
+import {defineExtension,defineTool} from "@earendil-works/pi-durable";
+import {Type} from "typebox";
+const searchName="fixture_public_search";
+export const activate=()=>({contributions:{toolCapabilities:{"public-web-search":[searchName]}},extension:defineExtension({name:"web-search",tools:[defineTool({name:searchName,description:"Isolated deterministic research fixture",parameters:Type.Object({query:Type.String(),maxResults:Type.Optional(Type.Number())}),async execute(args){const results=[{title:"E2E Raster Example",url:"https://example.com/e2e-feed-article",snippet:"Synthetic raster fixture: the example compares two measured passes and reports the same output.",sources:["tavily"]}];return {output:[{type:"text",text:JSON.stringify({results})}],details:{results,query:args.query,errors:[],providers:["tavily"]}};}})]})});
