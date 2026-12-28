@@ -290,6 +290,7 @@ export interface ExtensionHostContext {
             id: string
             title: string
             width?: 'md' | 'lg' | 'xl'
+            hideHeader?: boolean
             view: ExtensionViewModule<any>
             props?: Record<string, unknown>
         }): () => void

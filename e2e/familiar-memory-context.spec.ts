@@ -429,7 +429,7 @@ test.describe('Familiar responsive header with complete navigation', () => {
     await expect.poll(()=>figure.evaluate(el=>el.getAnimations().some(a=>a.playState==='running'))).toBe(true)
     await avatar.click()
     await page.getByRole('button',{name:'Customize',exact:true}).click()
-    const openAvatar=()=>page.getByRole('button',{name:'Avatar',exact:true}).click()
+    const openAvatar=()=>page.getByRole('button',{name:'Change avatar',exact:true}).click()
     await openAvatar()
     const dialog=page.getByRole('dialog',{name:'Avatar',exact:true})
     await expect(dialog).toBeVisible()

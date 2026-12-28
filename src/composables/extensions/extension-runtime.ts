@@ -815,6 +815,7 @@ export function createHostContext(
                     extensionId,
                     title: o.title,
                     width: o.width ?? 'lg',
+                    hideHeader: o.hideHeader === true,
                     isCurrent: (): boolean => activeDrawer.value === entry
                         && settings.activeGatewayId === activeGatewayId
                         && settings.apiBaseUrl === apiBaseUrl && settings.token === token,

@@ -33,6 +33,26 @@ async function expectViewFillsBody(body: Locator, root: Locator) {
     expect(scrollTop).toBe(0)
 }
 
+async function expectCenteredAvatar(root: Locator, expectedTop?: number) {
+    const rootBox = await box(root)
+    const header = root.locator(':scope > div.shrink-0')
+    const avatar = header.getByRole('button', { name: 'Change avatar', exact: true })
+    const close = root.getByRole('button', { name: 'Close panel', exact: true })
+    const avatarBox = await box(avatar, 'drawer avatar')
+    const closeBox = await box(close, 'drawer close')
+    expect(avatarBox.width).toBe(72)
+    expect(avatarBox.height).toBe(72)
+    expect(Math.abs(avatarBox.x + 36 - (rootBox.x + rootBox.width / 2))).toBeLessThanOrEqual(1)
+    expect(closeBox.x).toBeGreaterThan(avatarBox.x + avatarBox.width)
+    expect(closeBox.y).toBeLessThanOrEqual(avatarBox.y + 1)
+    if (expectedTop !== undefined) expect(Math.abs(avatarBox.y - expectedTop)).toBeLessThanOrEqual(1)
+    await expect(close).toHaveCount(1)
+    await expect(header.getByRole('button', { name: /^(Refresh|Refreshing)$/ })).toHaveCount(0)
+    // Full height ownership means no host header above the extension's own header.
+    expect(Math.abs(rootBox.y - (await box(header)).y)).toBeLessThanOrEqual(1)
+    await expect(header.getByRole('button', { name: /^(Activity|Plans|Messages|Files|Customize)$/ })).toHaveCount(5)
+}
+
 test('Familiar drawer keeps identity header and tabs fixed while only the tab content scrolls', async ({ page, stack }, testInfo) => {
     test.setTimeout(180_000)
     await stack.open(page)
@@ -40,7 +60,11 @@ test('Familiar drawer keeps identity header and tabs fixed while only the tab co
     await page.getByRole('button', { name: 'Familiar', exact: true }).click()
     await page.getByRole('combobox', { name: 'Bind Host Agent' }).selectOption(stack.agentId)
     await page.getByRole('button', { name: 'Start Talking', exact: true }).click()
-    await page.getByRole('button', { name: 'Open Familiar panel' }).click()
+    const chatAvatar = page.getByRole('button', { name: 'Open Familiar panel' })
+    const mobile = (page.viewportSize()?.width ?? 0) < 1024
+    await expect(chatAvatar).toBeVisible()
+    const initialTop = mobile ? (await box(chatAvatar)).y : undefined
+    await chatAvatar.click()
 
     const { body, root } = drawerChain(page, 'familiar')
     const header = root.locator(':scope > div.shrink-0')
@@ -48,6 +72,11 @@ test('Familiar drawer keeps identity header and tabs fixed while only the tab co
     const content = root.locator(':scope > .overflow-y-auto')
     await expect(header).toBeVisible()
     await expect(content).toBeVisible()
+    await expectCenteredAvatar(root, initialTop)
+    const drawer = body.locator('xpath=..')
+    await expect(drawer).toHaveAttribute('role', 'dialog')
+    await expect(drawer.locator(':scope > .border-b')).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath('familiar-centered-light.png'), animations: 'disabled' })
 
     // Real activities created through the panel form until the list outgrows the content region.
     const cap = 40
@@ -84,11 +113,23 @@ test('Familiar drawer keeps identity header and tabs fixed while only the tab co
     expect((await box(oldest, 'oldest activity after scroll back')).y).toBe(oldestY)
     expect((await box(header, 'identity header')).y).toBe(headerY)
 
-    // Other tabs and the activity detail view sit on the same chain.
-    await root.getByRole('button', { name: 'Customize', exact: true }).click()
+    // The avatar is the only editor entry on every tab. Entering files/messages/memory still refreshes automatically.
+    const avatarEditor = header.getByRole('button', { name: 'Change avatar', exact: true })
+    const avatarDialog = root.getByRole('dialog', { name: 'Avatar', exact: true })
+    for (const [tab, endpoint] of [['Activity', ''], ['Plans', ''], ['Messages', 'events'], ['Files', 'files'], ['Customize', 'memory']]) {
+        const tabButton = header.getByRole('button', { name: tab, exact: true })
+        const refreshed = endpoint ? page.waitForResponse(r => r.url().endsWith('/api/extensions/familiar/' + endpoint) && r.request().method() === 'GET' && r.ok()) : undefined
+        await tabButton.click()
+        await refreshed
+        await expect(root.getByRole('button', { name: 'Avatar', exact: true })).toHaveCount(0)
+        await avatarEditor.click()
+        await expect(avatarDialog.getByRole('button', { name: 'Upload image', exact: true })).toBeVisible()
+        await avatarDialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+        await expect(avatarDialog).not.toBeVisible()
+        await expectViewFillsBody(body, root)
+    }
     await expect(root.getByRole('button', { name: /IDENTITY\.md/ })).toBeVisible()
-    await expectViewFillsBody(body, root)
-    await root.getByRole('button', { name: 'Activity', exact: true }).click()
+    await activityTab.click()
     await root.getByText('E2E scroll 1', { exact: true }).click()
     const back = root.getByRole('button', { name: 'Activities', exact: true })
     await expect(back).toBeVisible()
@@ -97,4 +138,39 @@ test('Familiar drawer keeps identity header and tabs fixed while only the tab co
     await back.click()
     await expect(header).toBeVisible()
     await expectViewFillsBody(body, root)
+
+    // Detail retains its own close button; reopening can return to the saved detail.
+    await root.getByText('E2E scroll 1', { exact: true }).click()
+    await root.getByRole('button', { name: 'Close panel', exact: true }).click()
+    await expect(root).toHaveCount(0)
+    await chatAvatar.click()
+    await root.getByRole('button', { name: 'Activities', exact: true }).click()
+    await root.getByRole('button', { name: 'Close panel', exact: true }).click()
+    await expect(root).toHaveCount(0)
+
+    // Perform the real theme command before opening the same panel again.
+    const sidebar = page.getByLabel('Open sidebar', { exact: true })
+    if (await sidebar.isVisible()) await sidebar.click()
+    await page.getByRole('button', { name: 'Search chat messages', exact: true }).click()
+    const search = page.getByRole('dialog', { name: 'Search chat messages' })
+    await search.getByRole('button', { name: /Switch to commands/i }).click()
+    const palette = page.getByRole('dialog', { name: 'Command palette' })
+    await palette.getByRole('combobox').fill('dark')
+    await palette.getByRole('option', { name: /Switch to dark theme/i }).click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+    if (mobile && await page.locator('#sidebar-drawer').isChecked()) {
+        await page.locator('label[for="sidebar-drawer"].drawer-overlay').click({ position: { x: 360, y: 200 } })
+        await expect(page.locator('#sidebar-drawer')).not.toBeChecked()
+    }
+    if (mobile) await page.setViewportSize({ width: 320, height: 844 })
+    const darkTop = mobile ? (await box(chatAvatar)).y : undefined
+    await chatAvatar.click()
+    await expectCenteredAvatar(root, darkTop)
+    await expectViewFillsBody(body, root)
+    await page.screenshot({ path: testInfo.outputPath('familiar-centered-dark.png'), animations: 'disabled' })
+    await root.getByText('E2E scroll 1', { exact: true }).click()
+    await expect(root.getByRole('button', { name: 'Close panel', exact: true })).toBeInViewport()
+    expect(await root.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+    await root.getByRole('button', { name: 'Close panel', exact: true }).click()
+    await expect(root).toHaveCount(0)
 })

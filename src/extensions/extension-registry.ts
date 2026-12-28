@@ -19,6 +19,7 @@ export interface ActiveDrawerState {
     extensionId: string
     title: string
     width: 'md' | 'lg' | 'xl'
+    hideHeader?: boolean
     isCurrent?: () => boolean
     view: ExtensionViewModule<any>
     props: Record<string, unknown>

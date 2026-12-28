@@ -31,11 +31,11 @@ test('ViewHeader supports hiding the bottom border via showBorder (default true)
     )
 })
 
-test('ChatHeader hides the border on the new-session page and shows it in a session', () => {
+test('ChatHeader hides the border on the new-session page and keeps the session border unless explicitly hidden', () => {
     assert.match(
         chatHeaderSource,
         // 后随属性（如 wc-pad 预留悬浮窗口键宽度）不影响 showBorder 绑定语义
-        /<ViewHeader\s+:show-border="isSession"(?:\s[^>]*)?>/,
-        'ChatHeader should bind showBorder to isSession (hidden on the new-session page)',
+        /<ViewHeader\s+:show-border="isSession && !hideBorder"(?:\s[^>]*)?>/,
+        'A session must keep its border by default; an explicit hideBorder opt-out may hide it',
     )
 })
