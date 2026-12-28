@@ -142,9 +142,10 @@ async function modelProvider(feedResearchFixture=false,interactionFixture=false)
                 const alreadyWaited=invoked('wait')
                 if(!names.has('browser')&&names.has('tool_search')&&!results.length)action={name:'tool_search',args:{query:'browser',limit:1}}
                 else if(names.has('browser')&&!task&&results.length<=1)action={name:'browser',args:{action:'open',profileId:browserPrompt[1],url:browserPrompt[2]}}
-                else if(task&&!alreadyWaited&&results.length<=2)action={name:'browser',args:{action:'wait',taskId:task.taskId,mode:'login'}}
+                else if(task&&!alreadyWaited&&!invoked('snapshot'))action={name:'browser',args:{action:'snapshot',taskId:task.taskId}}
+                else if(task&&!alreadyWaited&&previous?.loginTargets?.usernameRefs?.length===1&&previous?.loginTargets?.passwordRefs?.length===1)action={name:'browser',args:{action:'wait',taskId:task.taskId,mode:'login',tabId:previous.tabId,epoch:previous.epoch,usernameRef:previous.loginTargets.usernameRefs[0],passwordRef:previous.loginTargets.passwordRefs[0]}}
                 else if(values.some(v=>v.includes('synthetic-fixture-password')||v.includes('synthetic-fixture-user')))content='E2E unexpected credential in tool result'
-                else if(task&&previous?.control==='agent'&&previous.filled===true&&previous.submitted===false&&previous.next==='snapshot_and_click_submit'&&previous.outcome==='completed')action={name:'browser',args:{action:'snapshot',taskId:task.taskId}}
+                else if(task&&previous?.control==='agent'&&Array.isArray(previous.filled)&&previous.filled.includes('username')&&previous.filled.includes('password')&&previous.submitted===false&&previous.next==='snapshot'&&previous.outcome==='completed')action={name:'browser',args:{action:'snapshot',taskId:task.taskId}}
                 else if(task&&submit&&!invoked('click'))action={name:'browser',args:{action:'click',taskId:task.taskId,tabId:previous.tabId,epoch:previous.epoch,ref:submit.ref}}
                 else if(task&&invoked('click')&&previous?.taskId===task.taskId&&previous.control==='agent'&&results.length<8)action={name:'browser',args:{action:'snapshot',taskId:task.taskId}}
                 else content=invoked('click')&&previous?.text==='Synthetic account signed in'?'E2E browser login verified':'E2E browser login incomplete'

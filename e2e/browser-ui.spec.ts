@@ -44,7 +44,7 @@ async function openSettings(page:Page){
     await expect(panel).toBeVisible()
     return panel
 }
-function fixtureServer(){
+function fixtureServer(restrictLogin=false){
     let clicks=0,text='',scroll=0,loginSeen=false,enters=0,submissions=0,password=''
     const server=createServer((req,res)=>{
         const u=new URL(req.url||'/','http://fixture')
@@ -54,7 +54,7 @@ function fixtureServer(){
         if(u.pathname==='/scroll'){scroll=Number(u.searchParams.get('v'));res.end('ok');return}
         if(u.pathname==='/login-seen'){loginSeen=u.searchParams.get('ok')==='true';res.end('ok');return}
         if(u.pathname==='/password'){password=u.searchParams.get('v')??'';res.end('ok');return}
-        if(u.pathname==='/login'){res.setHeader('Content-Type','text/html');res.end('<!doctype html><form method="post" action="/submit"><input name="username" autocomplete="username"><input name="password" type="password" autocomplete="current-password" oninput="fetch(\'/login-seen?ok=\'+(this.value===\'synthetic-fixture-password\'))"><input type="submit" value="Sign in"></form>');return}
+        if(u.pathname==='/login'){if(restrictLogin)res.setHeader('Content-Security-Policy',"script-src 'none'; frame-src 'none'; object-src 'none'; form-action 'self'");res.setHeader('Content-Type','text/html');res.end('<!doctype html><form method="post" action="/submit"><input name="username" autocomplete="username"><input name="password" type="password" autocomplete="current-password" oninput="fetch(\'/login-seen?ok=\'+(this.value===\'synthetic-fixture-password\'))"><input type="submit" value="Sign in"></form>');return}
         if(u.pathname==='/submit'&&req.method==='POST'){
             submissions++
             let body='';req.on('data',chunk=>{body+=chunk});req.on('end',()=>{
@@ -332,10 +332,10 @@ test('browser settings, real viewport input, lease release and mobile rotation',
     }finally{await new Promise<void>(resolve=>{f.server.close(()=>resolve());f.server.closeAllConnections()})}
 })
 
-for(const auto of [false,true])test(auto?'real saved automatic login resumes the model and submits once':'real native parked login card opens fixed trusted host prompt and submits once after confirmation',async({page,stack,isMobile,browser},info)=>{
+for(const auto of [false,true])test(auto?'real saved automatic login resumes the model and submits once':'real native parked login card opens fixed trusted host prompt and submits once after confirmation',async({page,stack,isMobile},info)=>{
     test.setTimeout(180000)
     const profileId=await setupBrowser(stack)
-    const f=fixtureServer();await new Promise<void>(resolve=>f.server.listen(0,'127.0.0.1',resolve))
+    const f=fixtureServer(auto);await new Promise<void>(resolve=>f.server.listen(0,'127.0.0.1',resolve))
     const origin='http://127.0.0.1:'+(f.server.address() as {port:number}).port
     try{
         const enable=await stack.request('/api/credential-protection/operation','POST',{action:'enable',confirmed:true,password:'synthetic-encryption-only-test'})
@@ -359,7 +359,10 @@ for(const auto of [false,true])test(auto?'real saved automatic login resumes the
         await expect(page).toHaveURL(/\/chat\/[^/?]+/)
         const sessionId=decodeURIComponent(new URL(page.url()).pathname.split('/chat/')[1]!)
         await expect(page.locator('p').filter({hasText:/^E2E reply: E2E prior attached image/})).toBeVisible()
-        await expect(page.locator('.chat-end img[src^="blob:"]')).toBeVisible()
+        // Ordinary chat may use a direct asset URL. Check the actual attachment decoded.
+        const priorAttachment=page.locator('.chat-end [class~="group/att"] img')
+        await expect(priorAttachment).toBeVisible()
+        await expect.poll(()=>priorAttachment.evaluate(el=>el instanceof HTMLImageElement&&el.complete&&el.naturalWidth>0)).toBe(true)
         const before=await stack.request('/api/chat/'+encodeURIComponent(sessionId)+'/messages')
         expect(before.ok).toBe(true)
         const history=(await before.json()).payload.messages as {role:string;content:unknown}[]
@@ -370,7 +373,8 @@ for(const auto of [false,true])test(auto?'real saved automatic login resumes the
         else await composer.press('Control+Enter')
         const verify=async()=>{
             await expect(page.getByText('E2E browser login verified',{exact:true})).toBeVisible({timeout:60000})
-            await expect(page.getByTestId('browser-login-card')).toContainText('已填入账号和密码')
+            if(auto)await expect(page.getByTestId('browser-login-card')).toHaveCount(0)
+            else await expect(page.getByTestId('browser-login-card')).toContainText('已填入账号和密码')
             expect(f.submissions).toBe(1)
             const history=await stack.request('/api/chat/'+encodeURIComponent(sessionId)+'/messages');expect(history.ok).toBe(true)
             expect(await history.text()).not.toMatch(/synthetic-fixture-(password|user)/)
@@ -383,57 +387,10 @@ for(const auto of [false,true])test(auto?'real saved automatic login resumes the
         await page.reload()
         await expect(login).toContainText(origin,{timeout:30000})
         await expect(page.getByTestId('browser-task-card')).toHaveCount(1)
-        await expect(page.locator('.chat-end img[src^="blob:"]')).toBeVisible()
-        const bare=await fetch(stack.baseUrl+imageUrl,{cache:'no-store',redirect:'error'})
-        expect(bare.status).toBe(403)
-        const ownerAsset=await stack.request(imageUrl);expect(ownerAsset.ok).toBe(true)
-        expect(ownerAsset.headers.get('cache-control')).toContain('private, no-store')
-        const pendingTasks=(await payload<{tasks:Task[]}>(stack,'/tasks')).tasks
-        const targetTask=pendingTasks.find(t=>t.state==='running'||t.state==='idle')!
-        expect(targetTask).toBeTruthy()
-        const made=await stack.request('/api/devices/pairing','POST',{});expect(made.ok).toBe(true)
-        const code=(await made.json()).payload.code
-        const redeemed=await stack.request('/api/devices/redeem','POST',{code,label:'Browser synthetic viewer'});expect(redeemed.ok).toBe(true)
-        const pair=(await redeemed.json()).payload as {token:string;device:{id:string}}
-        const deviceFetch=(path:string)=>fetch(stack.baseUrl+path,{headers:{Authorization:'Bearer '+pair.token},cache:'no-store',redirect:'error'})
-        expect((await deviceFetch(imageUrl)).status).toBe(403)
-        const granted=await payload<{grant:{id:string;revision:number}}>(stack,'/device-grants','POST',{deviceId:pair.device.id,scope:{taskId:targetTask.id},permissions:['viewer'],expiresAt:Date.now()+300000})
-        const peerContext=await browser.newContext({viewport:{width:390,height:844}})
-        try{
-            await stack.guardContext(peerContext)
-            const peer=await peerContext.newPage()
-            await peer.addInitScript(({base,token,agentId})=>{
-                if(location.origin!==base)return
-                const profile={id:'paired-fixture',type:'remote',name:'Paired viewer',apiBaseUrl:base,token,lastNewSessionAgentId:agentId}
-                localStorage.setItem('openclaw_config',JSON.stringify({gateways:[profile],activeGatewayId:profile.id,apiBaseUrl:base,token,language:'en'}))
-                const NativeSocket=window.WebSocket
-                window.WebSocket=class extends NativeSocket {
-                    constructor(url:string|URL,protocols?:string|string[]){
-                        super(url,protocols)
-                        if(new URL(String(url),location.href).pathname!=='/ws')return
-                        this.addEventListener('message',event=>{
-                            if(typeof event.data==='string'&&JSON.parse(event.data).event==='hello_ok'){
-                                const root=document.documentElement
-                                root.dataset.fixtureHellos=String(Number(root.dataset.fixtureHellos||0)+1)
-                            }
-                        })
-                        window.addEventListener('fixture-reconnect',()=>this.close(4000,'E2E reconnect'),{once:true})
-                    }
-                }
-            },{base:stack.baseUrl,token:pair.token,agentId:stack.agentId})
-            await peer.goto(stack.baseUrl+'/chat/'+encodeURIComponent(sessionId))
-            const pageRoot=peer.locator('html')
-            await expect(pageRoot).toHaveAttribute('data-fixture-hellos','1')
-            await expect(peer.locator('.chat-end img[src^="blob:"]')).toBeVisible({timeout:30000})
-            expect((await deviceFetch(imageUrl)).ok).toBe(true)
-            await peer.evaluate(()=>window.dispatchEvent(new Event('fixture-reconnect')))
-            await expect(pageRoot).toHaveAttribute('data-fixture-hellos','2')
-            await expect(peer.locator('.chat-end img[src^="blob:"]')).toBeVisible()
-            const revoke=await stack.request(ROOT+'/device-grants/'+granted.grant.id,'DELETE',{expectedRevision:granted.grant.revision})
-            expect(revoke.ok).toBe(true)
-            expect((await deviceFetch(imageUrl)).status).toBe(403)
-            await expect(peer.locator('.chat-end img[src^="blob:"]')).toHaveCount(0,{timeout:15000})
-        }finally{await peerContext.close()}
+        // Browser no longer owns chat attachment policy. The ordinary attachment
+        // must still display after reload while the login request remains pending.
+        await expect(priorAttachment).toBeVisible()
+        await expect.poll(()=>priorAttachment.evaluate(el=>el instanceof HTMLImageElement&&el.complete&&el.naturalWidth>0)).toBe(true)
         await page.screenshot({path:info.outputPath('browser-login-card.png'),fullPage:true})
         await login.getByRole('button',{name:'继续',exact:true}).click()
         const modal=page.getByTestId('sensitive-form')
@@ -443,12 +400,16 @@ for(const auto of [false,true])test(auto?'real saved automatic login resumes the
         const autoUse=modal.getByLabel(/自动使用此登录信息/)
         await expect(autoUse).toBeChecked()
         const mode=modal.locator('select[name=mode]')
-        const secret=modal.locator('input[type=password]')
+        const secret=modal.locator('input[name=password]')
         await secret.fill('synthetic-discarded-mode-input')
         await mode.selectOption('once')
-        await expect(secret).toHaveValue('')
+        await expect(secret).toHaveValue('synthetic-discarded-mode-input')
         await mode.selectOption('save')
-        await expect(secret).toHaveValue('')
+        await expect(secret).toHaveValue('synthetic-discarded-mode-input')
+        await modal.getByRole('button',{name:'显示密码'}).click()
+        await expect(secret).toHaveAttribute('type','text')
+        await modal.getByRole('button',{name:'隐藏密码'}).click()
+        await expect(secret).toHaveAttribute('type','password')
         await expect(autoUse).toBeChecked()
         await modal.getByLabel('用户名').fill('synthetic-fixture-user')
         await modal.getByLabel('密码',{exact:true}).fill('synthetic-fixture-password')

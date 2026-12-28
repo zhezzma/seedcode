@@ -20,6 +20,8 @@ function validGateway() {
 }
 function valid() { return !closed && !controller.signal.aborted && activeSensitiveForm.value===props.prompt && validGateway() }
 function clearInputs() {
+    for (const key of Object.keys(typed))delete typed[key]
+    revealed.value=new Set()
     for (const input of form.value?.querySelectorAll<HTMLInputElement>('input[type="password"],input[type="text"]') ?? []) input.value=''
 }
 function route(action:'open'|'submit'|'cancel') {
@@ -51,16 +53,13 @@ function close(){
 watch(()=>[settings.activeGatewayId,settings.apiBaseUrl,settings.token],close,{flush:'sync'})
 function matches(c?:FormCondition){return !c||c.values.includes(String(values.value[c.field]??''))}
 const fields=computed(()=>schema.value?.form.fields.filter(f=>matches(f.showWhen))??[])
-function changeChoice(id:string, value:string){
-    // When a conditional field is hidden by this change, discard its dependent input;
-    // unrelated fields are preserved. (Generic showWhen handling.)
-    values.value[id]=value
-    for(const f of schema.value?.form.fields??[]) {
-        if(f.showWhen?.field!==id) continue
-        const input=form.value?.elements.namedItem(f.id)
-        if(input instanceof HTMLInputElement&&(f.type==='password'||f.type==='text'))input.value=''
-    }
-}
+// Typed credentials live in a plain (non-reactive) object so switching the mode
+// dropdown preserves them across hidden/reshown fields; they are wiped with the
+// DOM inputs on submit, close and cancel, never entering Vue reactive state.
+const typed:Record<string,string>=Object.create(null)
+const revealed=ref<ReadonlySet<string>>(new Set())
+function onType(id:string,value:string){typed[id]=value}
+function toggleReveal(id:string){const next=new Set(revealed.value);if(next.has(id))next.delete(id);else next.add(id);revealed.value=next}
 async function initialize(){
     try{
         const result=parseSensitiveFormOpen(await request('open',{}))
@@ -109,8 +108,11 @@ onBeforeUnmount(close)
             <div v-if="schema.form.info" class="rounded border border-base-300 p-2 text-sm break-all whitespace-pre-line">{{schema.form.info}}</div>
             <div v-for="f in fields" :key="f.id">
                 <label v-if="f.type==='checkbox'" class="flex items-start gap-2 text-sm"><input type="checkbox" :name="f.id" v-model="values[f.id]" :disabled="busy||f.disabled" :required="f.required" class="checkbox checkbox-sm shrink-0 mt-0.5"/><span>{{f.label}}</span></label>
-                <label v-else-if="f.type==='select'" class="form-control">{{f.label}}<select :name="f.id" :value="values[f.id]" :disabled="busy||f.disabled" :required="f.required" class="select select-sm w-full" @change="changeChoice(f.id,($event.target as HTMLSelectElement).value)"><option value="" disabled>请选择</option><option v-for="choice in f.options" :key="choice.value" :value="choice.value">{{choice.label}}</option></select></label>
-                <label v-else>{{f.label}}<input :type="f.type" :name="f.id" :value="f.type==='password'?undefined:f.defaultValue" :disabled="busy||f.disabled" :required="f.required" :maxlength="f.maxLength??4096" :placeholder="f.placeholder" class="input input-sm w-full" autocomplete="off" spellcheck="false"/></label>
+                <label v-else-if="f.type==='select'" class="form-control">{{f.label}}<select :name="f.id" :value="values[f.id]" :disabled="busy||f.disabled" :required="f.required" class="select select-sm w-full" @change="values[f.id]=($event.target as HTMLSelectElement).value"><option value="" disabled>请选择</option><option v-for="choice in f.options" :key="choice.value" :value="choice.value">{{choice.label}}</option></select></label>
+                <label v-else>{{f.label}}<span v-if="f.type==='password'" class="relative block">
+                    <input :type="revealed.has(f.id)?'text':'password'" :name="f.id" :value="typed[f.id]??''" :disabled="busy||f.disabled" :required="f.required" :maxlength="f.maxLength??4096" :placeholder="f.placeholder" class="input input-sm w-full pr-9" autocomplete="off" spellcheck="false" @input="onType(f.id,($event.target as HTMLInputElement).value)"/>
+                    <button type="button" class="btn btn-ghost btn-xs btn-square absolute right-1 top-1/2 -translate-y-1/2" :aria-label="revealed.has(f.id)?'隐藏密码':'显示密码'" :aria-pressed="revealed.has(f.id)" @click.stop="toggleReveal(f.id)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-4 h-4 pointer-events-none"><template v-if="!revealed.has(f.id)"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></template><template v-else><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><path d="M6.7 6.7C3.9 8.5 1 12 1 12s4 8 11 8a10.9 10.9 0 0 0 5.3-1.4"/><line x1="1" y1="1" x2="23" y2="23"/></template></svg></button>
+                </span><input v-else :type="f.type" :name="f.id" :value="typed[f.id]??f.defaultValue" :disabled="busy||f.disabled" :required="f.required" :maxlength="f.maxLength??4096" :placeholder="f.placeholder" class="input input-sm w-full" autocomplete="off" spellcheck="false" @input="onType(f.id,($event.target as HTMLInputElement).value)"/></label>
             </div>
             <p v-if="schema.form.note" class="text-xs text-base-content/60">{{schema.form.note}}</p>
             <div class="flex justify-end gap-2"><button type="button" class="btn btn-sm btn-ghost" @click="close">取消</button><button class="btn btn-sm btn-primary" :disabled="busy">{{busy?'正在确认…':schema.form.submitLabel}}</button></div>
