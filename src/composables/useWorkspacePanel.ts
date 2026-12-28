@@ -11,6 +11,7 @@ import { validRepoRef, type WorkspaceRepoRef } from "../utils/workspace-repo.ts"
  *   生命周期的依赖陷阱（旧 computed 仍跟踪旧 store 实例）。
  */
 import { computed } from 'vue'
+import { toggleSidebarPin } from '../utils/sidebar-navigation.ts'
 import {
     useUiSettingsStore,
     WORKSPACE_HISTORY_DEFAULT_HEIGHT,
@@ -37,33 +38,7 @@ export function makeExtensionWorkspaceTabId(extensionId: string, viewId: string)
 }
 
 export function isValidWorkspaceTab(tab: unknown): tab is WorkspacePanelTab {
-    return tab === 'files' || tab === 'git' || tab === 'agent' || (typeof tab === 'string' && isExtensionWorkspaceTab(tab))
-}
-
-/** Keep the active tab visible without letting extensions crowd the panel header. */
-export function partitionWorkspaceTabs<T extends { tabId: WorkspacePanelTab }>(
-    tabs: readonly T[], active: WorkspacePanelTab, width: number,
-): { visible: T[]; overflow: T[]; compact: boolean } {
-    const available = width > 0 ? width : 240
-    const minTab = 34
-    const moreWidth = 32
-    const gap = 2 // tabstrip gap-0.5
-    // Agent settings are accessible from More, but never consume a default shortcut.
-    // Extension tabs keep their declared manifest order; the host does not know extension IDs.
-    const candidates = tabs.filter(item => item.tabId !== 'agent')
-    const selected = tabs.find(item => item.tabId === active)
-    if (selected?.tabId === 'agent') candidates.push(selected)
-    const max = Math.min(5, candidates.length)
-    const count = tabs.length === max && available >= max * minTab + Math.max(0, max - 1) * gap
-        ? max
-        : Math.min(max, Math.max(1, Math.floor((available - moreWidth) / (minTab + gap))))
-    const visible = candidates.slice(0, count)
-    if (selected && !visible.includes(selected) && visible.length > 0) visible[visible.length - 1] = selected
-    const overflow = tabs.filter(item => !visible.includes(item))
-    // Compact single-line buttons use a 16px icon, short label, gap and small horizontal padding.
-    const gapCount = Math.max(0, visible.length - 1 + Number(overflow.length > 0))
-    const labelWidth = Math.max(0, visible.length * 56 - 8 + (visible.some(item => item.tabId === 'agent') ? 14 : 0))
-    return { visible, overflow, compact: available - (overflow.length ? moreWidth : 0) - gapCount * gap < labelWidth }
+    return tab === 'files' || tab === 'git' || tab === 'agent' || tab === 'settings' || (typeof tab === 'string' && isExtensionWorkspaceTab(tab))
 }
 
 export const PANEL_MIN_WIDTH = 240
@@ -96,6 +71,7 @@ function persistPanel(patch: Partial<{
     open: boolean
     width: number
     tab: WorkspacePanelTab
+    pinnedTabs: string[] | null
     historyHeight: number
     agentFilesHeight: number
     additionalDirectoriesHeight: number
@@ -121,7 +97,10 @@ function persistPanel(patch: Partial<{
 
 export function useWorkspacePanel() {
     const store = useUiSettingsStore()
+    const pinnedTabs = computed(() => store.workspacePanel.pinnedTabs ?? ['files', 'git', 'settings'])
     return {
+        pinnedTabs,
+        toggleTabPin(tab: WorkspacePanelTab) { persistPanel({ pinnedTabs: toggleSidebarPin(pinnedTabs.value, tab) }) },
         isOpen: computed(() => store.workspacePanel.open),
         width: computed(() => {
             const w = store.workspacePanel.width

@@ -56,6 +56,105 @@ export interface PromptImageBlock {
 
 export type PendingSendMode = 'follow' | 'steer'
 
+// ==================== 通用 Messaging（默认 false 会话能力） ====================
+// 与普通 steer/follow-up 队列完全分离：服务端以 requestId 为唯一幂等键，
+// 客户端乐观气泡、快照对账、重试全部按 requestId 精确匹配，绝不按文本匹配。
+// 线协议复用现有 GET /api/chat/:sessionId/messages（可选 messaging 快照）与
+// POST /api/chat/:sessionId/messages（与 /chat 同口径媒体校验），不新增 WS/SSE。
+
+/** 服务端 pending 快照图片引用 */
+export interface MessagingImageRef {
+    url: string
+    mimeType: string
+}
+
+/** 服务端 pending 快照附件引用（与 POST /chat 的 attachments 同口径） */
+export interface MessagingAttachmentRef {
+    url: string
+    name: string
+    size: number
+}
+
+/** POST /api/chat/:sessionId/messages 请求体（与 /chat 共用媒体校验；identity 由宿主计算，客户端不传） */
+export interface MessagingPostBody {
+    requestId: string
+    retryOf?: string
+    prompt: string
+    images?: PromptImageBlock[]
+    attachments?: Array<{ name: string; url: string; mimeType?: string; size?: number }>
+}
+
+export type MessagingReceiptStatus = 'pending' | 'delivered' | 'unsent' | 'cancelled'
+
+/** POST 回执（标准 reply 信封 payload） */
+export interface MessagingReceipt {
+    requestId: string
+    status: MessagingReceiptStatus
+    entryId?: string
+    withdrawn?: true
+}
+
+/** GET /messages 的 messaging.pending 条目（text 原文，媒体独立） */
+export interface MessagingSnapshotPendingItem {
+    requestId: string
+    text: string
+    timestamp: number
+    images?: MessagingImageRef[]
+    attachments?: MessagingAttachmentRef[]
+    status: 'pending' | 'unsent'
+}
+
+/** GET /messages 的 messaging.delivered 条目（requestId → entryId 精确对账） */
+export interface MessagingSnapshotDeliveredItem {
+    requestId: string
+    entryId: string
+    timestamp: number
+}
+
+/** GET /messages 的可选 messaging 快照（仅 messaging 会话） */
+export interface MessagingSnapshot {
+    revision: number
+    pending: MessagingSnapshotPendingItem[]
+    delivered: MessagingSnapshotDeliveredItem[]
+    cancelled: string[]
+    withdrawn: string[]
+}
+
+export type MessagingItemStatus = 'pending' | 'unsent' | 'delivered' | 'failed' | 'cancelled'
+
+/**
+ * 客户端 messaging 展示条目：服务端 pending/unsent 与本地乐观/失败统一按 requestId 对账。
+ * 只保留一份当前待显示 items[]（含尚未确认的本地 posting/failed），不长期保存
+ * server/local/delivered 三份状态。
+ */
+export interface MessagingQueueItem {
+    requestId: string
+    /** 展示文本（原文 + 附件标记行，供气泡复用渲染） */
+    text: string
+    prompt?: string
+    timestamp: number
+    images?: PromptImageBlock[]
+    attachments?: MessagingAttachmentRef[]
+    status: MessagingItemStatus
+    entryId?: string
+    /** 本地乐观条目（尚未被快照确认）；快照确认后为 false */
+    local?: boolean
+    /** 失败原因（status === 'failed'） */
+    error?: string
+    /** 本地 POST 请求体（重试复用同一 requestId 与内容；服务端条目无此字段） */
+    requestBody?: MessagingPostBody
+    /** Hide after explicit withdrawal while waiting for the authoritative receipt. */
+    withdrawn?: true
+}
+
+/** 单会话 messaging 队列状态（与 pendingQueue 完全分离，绝不按文本匹配） */
+export interface MessagingQueueState {
+    /** 服务端权威快照版本号（0 = 尚未收到快照；单调递增门禁） */
+    revision: number
+    /** 当前待显示条目（服务端已确认项 + 未被接收的在途/失败本地项） */
+    items: MessagingQueueItem[]
+}
+
 export interface PendingItem {
     /** 服务端排队账本签发的 entryId（删除/对账的唯一凭据） */
     id: string
@@ -175,6 +274,8 @@ export interface ChatSessionData {
     /** 上下文压缩进行中（compaction_start/end 事件驱动；手动 /compact、阈值自动压缩、
      * 扩展触发的在线压缩均适用）。瞬态：随 resetStreamState 兑底清零防断连残留 */
     compacting?: boolean
+    /** 通用 messaging 队列（默认 false 能力；与 pendingQueue 完全分离，按 requestId 对账） */
+    messagingQueue?: MessagingQueueState
 }
 
 // ==================== 展示层消息投影 ====================
@@ -226,6 +327,14 @@ export interface DisplayMessage {
     mergedEntryIds?: string[]
     /** steer / follow-up 排队中标识：气泡半透明 + 徽标，无 entryId 时操作按钮自动隐藏 */
     pending?: PendingSendMode
+    /** 通用 messaging 乐观/排队气泡状态（与 pending 分离，按 requestId 对账） */
+    messaging?: {
+        requestId: string
+        status: MessagingItemStatus
+        error?: string
+        local?: boolean
+        canRetry?: boolean
+    }
 }
 
 export interface ChatStateShape {

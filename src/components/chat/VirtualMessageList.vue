@@ -58,6 +58,8 @@ const emit = defineEmits<{
     (e: 'fork', msg: DisplayMessage): void
     (e: 'edit', msg: DisplayMessage, submission: EditMessageSubmission, complete: (accepted: boolean) => void): void
     (e: 'navigate-branch', msg: DisplayMessage, dir: 'prev' | 'next'): void
+    (e: 'messaging-retry', requestId: string): void
+    (e: 'messaging-dismiss', requestId: string): void
 }>()
 
 // 稳定事件转发函数，避免 v-for 模板每次渲染为每行生成新箭头闭包导致 MessageBubble 无效重渲
@@ -67,6 +69,8 @@ const handleRetry = (msg: DisplayMessage) => emit('retry', msg)
 const handleFork = (msg: DisplayMessage) => emit('fork', msg)
 const handleEdit = (msg: DisplayMessage, submission: EditMessageSubmission, complete: (accepted: boolean) => void) => emit('edit', msg, submission, complete)
 const handleNavigateBranch = (msg: DisplayMessage, dir: 'prev' | 'next') => emit('navigate-branch', msg, dir)
+const handleMessagingRetry = (requestId: string) => emit('messaging-retry', requestId)
+const handleMessagingDismiss = (requestId: string) => emit('messaging-dismiss', requestId)
 
 // ──────────────────────────────────────────────────────────────────────────
 // 常量
@@ -105,8 +109,10 @@ const rowRefCallbacks = new Map<string, (el: Element | null) => void>()
 // ──────────────────────────────────────────────────────────────────────────
 // 辅助方法
 // ──────────────────────────────────────────────────────────────────────────
+// Pending rows can change order; retain their actual queue identity so a reused
+// MarkdownRenderer cannot briefly show one message text with another action ID.
 const itemKey = (msg: DisplayMessage, index: number) =>
-    msg.entryId ?? `idx-${index}`
+    msg.entryId ?? (msg.pending ? `idx-pending-${msg.id}` : msg.messaging ? `idx-messaging-${msg.messaging.requestId}` : `idx-${index}`)
 
 const isVolatileKey = (key: string): boolean => key.startsWith('idx-')
 
@@ -585,6 +591,7 @@ watch(
             }
             if (changedIndexes.length > 0 && changedIndexes.length <= 2) {
                 for (const i of changedIndexes) {
+                    if (newKeys.includes(prevKeys[i]) || prevKeys.includes(newKeys[i])) continue
                     const oldH = getRawCachedHeight(prevKeys[i])
                     if (oldH !== undefined) {
                         setHeight(newKeys[i], oldH)
@@ -754,7 +761,8 @@ onBeforeUnmount(() => {
                     @read-aloud="handleReadAloud"
                     @retry="handleRetry" @fork="handleFork"
                     @edit="handleEdit"
-                    @navigate-branch="handleNavigateBranch" />
+                    @navigate-branch="handleNavigateBranch"
+                    @messaging-retry="handleMessagingRetry" @messaging-dismiss="handleMessagingDismiss" />
                 <span v-if="isReadReply(item.msg)" :ref="el => { readMarker = el as HTMLElement | null }" class="block h-px w-full opacity-0 pointer-events-none" data-read-reply-cursor aria-hidden="true" />
             </div>
 

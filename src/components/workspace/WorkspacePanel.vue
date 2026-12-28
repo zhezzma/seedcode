@@ -14,8 +14,9 @@ import { useAgentsState } from "../../composables/useAgentsState.ts"
  * `display:contents` 让 wrapper 不参与布局，splitter 与 aside 仍是父 flex 的 item。
  */
 import { ref, watch, onUnmounted, computed } from 'vue'
-import { useElementSize } from '@vueuse/core'
-import { XMarkIcon, ArrowPathIcon, DocumentPlusIcon, FolderPlusIcon, ArrowUpOnSquareIcon, FolderIcon, CodeBracketIcon, PlusIcon, MinusIcon, ArrowUturnLeftIcon, CommandLineIcon, UserCircleIcon, PuzzlePieceIcon, EllipsisHorizontalIcon } from '@heroicons/vue/24/outline'
+import { useFloatingMenuDismiss } from '../../composables/useFloatingMenuDismiss'
+import SidebarNavRow from '../SidebarNavRow.vue'
+import { XMarkIcon, ArrowPathIcon, DocumentPlusIcon, FolderPlusIcon, ArrowUpOnSquareIcon, FolderIcon, CodeBracketIcon, PlusIcon, MinusIcon, ArrowUturnLeftIcon, CommandLineIcon, UserCircleIcon, Cog6ToothIcon, PuzzlePieceIcon, EllipsisHorizontalIcon } from '@heroicons/vue/24/outline'
 import { useI18n } from 'vue-i18n'
 import { useContextMenu, type ContextMenuItem } from '../../composables/useContextMenu'
 import { useWorkspaceRefresh } from '../../composables/useWorkspaceRefresh'
@@ -28,7 +29,6 @@ import {
     PANEL_MAX_WIDTH,
     isExtensionWorkspaceTab,
     makeExtensionWorkspaceTabId,
-    partitionWorkspaceTabs,
     type WorkspacePanelTab,
 } from '../../composables/useWorkspacePanel'
 import { useWorkspaceTree } from '../../composables/useWorkspaceTree'
@@ -43,6 +43,7 @@ import { sanitizeExtensionSvg } from '../../extensions/extension-guards'
 import { resolveLocalizedLabel } from '../../extensions/types'
 import WorkspaceTabFiles from './WorkspaceTabFiles.vue'
 import WorkspaceTabGit from './WorkspaceTabGit.vue'
+import WorkspaceTabSessionSettings from './WorkspaceTabSessionSettings.vue'
 import AgentDetail from '../agents/AgentDetail.vue'
 import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
 
@@ -84,7 +85,7 @@ watch(
         if (props.mobile && !isOpen) return
         if (!loaded || refreshing || Boolean(err)) return
         if (chatState.sessionKey && !currentSession) return
-        if (isExtensionWorkspaceTab(tab) && !activeExtTab.value) {
+        if ((tab === 'settings' && !chatState.sessionKey) || (isExtensionWorkspaceTab(tab) && !activeExtTab.value)) {
             panel.setTab('files')
         }
     },
@@ -180,29 +181,51 @@ const { isRefreshing, refreshAll } = useWorkspaceRefresh()
 const { t } = useI18n()
 const ctxMenu = useContextMenu()
 
-const tabStrip = ref<HTMLElement | null>(null)
 const moreTabButton = ref<HTMLButtonElement | null>(null)
-const { width: tabsWidth } = useElementSize(tabStrip)
 const allTabs = computed(() => [
     { tabId: 'files' as WorkspacePanelTab, label: t('workspace.tabFiles'), icon: FolderIcon, iconSvg: null },
     { tabId: 'git' as WorkspacePanelTab, label: t('workspace.tabGit'), icon: CodeBracketIcon, iconSvg: null },
     { tabId: 'agent' as WorkspacePanelTab, label: t('workspace.tabAgent'), icon: UserCircleIcon, iconSvg: null },
+    ...(chatState.sessionKey ? [{ tabId: 'settings' as WorkspacePanelTab, label: t('workspace.tabSessionSettings'), icon: Cog6ToothIcon, iconSvg: null }] : []),
     ...extensionTabItems.value.map(item => ({ ...item, icon: PuzzlePieceIcon })),
 ])
-const tabLayout = computed(() => partitionWorkspaceTabs(allTabs.value, panel.activeTab.value, tabsWidth.value))
-const moreTabsOpen = computed(() => ctxMenu.visible && ctxMenu.triggerEl === moreTabButton.value)
-watch([() => props.agentId, tabLayout], () => { if (moreTabsOpen.value) ctxMenu.close() })
-onUnmounted(() => { if (moreTabsOpen.value) ctxMenu.close() })
-function openMoreTabs(event: MouseEvent) {
-    const button = event.currentTarget as HTMLElement
-    ctxMenu.openAtElement(tabLayout.value.overflow.map(item => ({
-        label: item.label,
-        icon: item.icon,
-        action: () => {
-            if (allTabs.value.some(tab => tab.tabId === item.tabId)) panel.setTab(item.tabId)
-        },
-    })), button)
+const pinnedTabs = computed(() => panel.pinnedTabs.value.flatMap(id => {
+    const item = allTabs.value.find(tab => tab.tabId === id)
+    return item ? [item] : []
+}))
+const menuEntries = computed(() => allTabs.value.map(item => ({
+    id: item.tabId, label: item.label, icon: item.icon, iconSvg: item.iconSvg || undefined,
+    extension: isExtensionWorkspaceTab(item.tabId), active: panel.activeTab.value === item.tabId,
+    open: () => panel.setTab(item.tabId),
+})))
+const moreTabsOpen = ref(false)
+const menuPanel = ref<HTMLElement | null>(null)
+const menuStyle = ref<Record<string, string>>({})
+function updateMenuPosition() {
+    const rect = moreTabButton.value?.getBoundingClientRect()
+    if (!rect) return
+    const width = Math.min(280, window.innerWidth - 16)
+    menuStyle.value = {
+        left: Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)) + 'px',
+        top: rect.bottom + 6 + 'px', width: width + 'px',
+        maxHeight: Math.max(48, window.innerHeight - rect.bottom - 14) + 'px',
+    }
 }
+function closeMoreTabs() {
+    const returnFocus = menuPanel.value?.contains(document.activeElement)
+    moreTabsOpen.value = false
+    if (returnFocus) moreTabButton.value?.focus()
+}
+function openMoreTabs() {
+    if (moreTabsOpen.value) return closeMoreTabs()
+    updateMenuPosition()
+    moreTabsOpen.value = true
+}
+useFloatingMenuDismiss(moreTabsOpen, closeMoreTabs, {
+    isInside: target => Boolean(moreTabButton.value?.contains(target) || menuPanel.value?.contains(target)),
+    onViewportChange: updateMenuPosition,
+})
+watch([() => props.agentId, () => chatState.sessionKey, () => panel.isOpen.value], closeMoreTabs)
 
 // Git tab 空白菜单的三个批量动作与 WorkspaceTabGit 分组头按钮共用同一实现
 //（useGitBulkActions 内含 discard 的树缓存失效 / viewer 重载副作用同步）。
@@ -310,28 +333,34 @@ function onPanelContextMenu(e: MouseEvent) {
             <!-- header: tabs（智能体/文件/git）。
                  桌面右侧留白给悬浮窗口键（deep 拖拽使头部空白可拖动窗口/双击最大化）；
                  移动端 drawer 保留刷新/关闭按钮 -->
-            <div class="flex items-center justify-between gap-1 border-b border-base-300 px-2 py-2 shrink-0"
+            <div class="flex items-center justify-between gap-2.5 border-b border-base-300 px-2 py-2 shrink-0"
                 :class="!mobile && isDesktopTauri && 'pr-[144px]'"
                 :data-tauri-drag-region="isDesktopTauri ? 'deep' : undefined">
-                <div ref="tabStrip" class="tabs tabs-sm flex flex-1 min-w-0 flex-nowrap items-center justify-start gap-0.5" role="tablist" :aria-label="$t('workspace.workspace')">
-                    <button v-for="item in tabLayout.visible" :key="item.tabId" type="button" role="tab"
-                        class="tab tab-bordered min-w-0 flex-initial flex-nowrap gap-1 whitespace-nowrap px-1"
+                <div class="tabs tabs-sm flex flex-1 min-w-0 flex-nowrap items-center justify-start gap-1 overflow-x-auto overflow-y-hidden" role="tablist" :aria-label="$t('workspace.workspace')" data-testid="workspace-pinned-tabs" style="scrollbar-width: thin">
+                    <button v-for="item in pinnedTabs" :key="item.tabId" type="button" role="tab"
+                        class="tab tab-bordered flex-none flex-nowrap gap-1 whitespace-nowrap px-2"
                         :class="{ 'tab-active': panel.activeTab.value === item.tabId }"
                         :aria-selected="panel.activeTab.value === item.tabId" :title="item.label" :aria-label="item.label"
                         @click="panel.setTab(item.tabId)">
-                        <span v-if="item.iconSvg" class="h-4 w-4 shrink-0 inline-flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4"
-                            v-html="item.iconSvg"></span>
+                        <span v-if="item.iconSvg" class="h-4 w-4 shrink-0 inline-flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4" v-html="item.iconSvg"></span>
                         <component v-else :is="item.icon" class="h-4 w-4 shrink-0" />
-                        <span v-if="!tabLayout.compact" class="min-w-0 truncate">{{ item.label }}</span>
-                    </button>
-                    <button v-if="tabLayout.overflow.length" ref="moreTabButton" type="button" class="btn btn-ghost btn-sm w-8 px-0 shrink-0"
-                        :title="$t('workspace.moreTabs')" :aria-label="$t('workspace.moreTabs')" aria-haspopup="menu" :aria-expanded="moreTabsOpen"
-                        @click.stop="openMoreTabs">
-                        <EllipsisHorizontalIcon class="h-5 w-5" />
+                        <span>{{ item.label }}</span>
                     </button>
                 </div>
+                <button ref="moreTabButton" type="button" class="btn btn-ghost btn-circle btn-sm shrink-0"
+                    :title="$t('workspace.moreTabs')" :aria-label="$t('workspace.moreTabs')" aria-haspopup="true" :aria-expanded="moreTabsOpen"
+                    @click.stop="openMoreTabs">
+                    <EllipsisHorizontalIcon class="h-5 w-5" />
+                </button>
+                <Teleport to="body">
+                    <div v-if="moreTabsOpen" ref="menuPanel" role="region" :aria-label="$t('workspace.moreTabs')" @click.stop
+                        :style="menuStyle" class="fixed z-[160] rounded-xl border border-base-300 bg-base-100 p-1.5 shadow-xl overflow-y-auto">
+                        <SidebarNavRow v-for="entry in menuEntries" :key="entry.id" :entry="entry"
+                            :pinned="panel.pinnedTabs.value.includes(entry.id)" @open="entry.open(); closeMoreTabs()" @toggle="panel.toggleTabPin(entry.id)" />
+                    </div>
+                </Teleport>
                 <!-- 仅移动端：桌面端该位置被悬浮窗口键占用 -->
-                <div v-if="mobile" class="flex items-center gap-0 shrink-0">
+                <div v-if="mobile" class="flex items-center gap-2.5 shrink-0">
                     <button v-if="panel.activeTab.value === 'files' || panel.activeTab.value === 'git'"
                         class="btn btn-ghost btn-xs btn-circle" :title="$t('common.refresh')"
                         :disabled="isRefreshing" @click="refreshAll(props.agentId, () => props.agentId)">
@@ -355,6 +384,7 @@ function onPanelContextMenu(e: MouseEvent) {
                 <WorkspaceTabFiles v-else-if="panel.activeTab.value === 'files'" :key="'files-' + agentId"
                     :agent-id="agentId" />
                 <WorkspaceTabGit v-else-if="panel.activeTab.value === 'git'" :key="'git-' + agentId" :agent-id="agentId" />
+                <WorkspaceTabSessionSettings v-else-if="panel.activeTab.value === 'settings' && chatState.sessionKey" :key="chatState.sessionKey" :session-id="chatState.sessionKey" :agent-id="agentId" />
                 <ExtensionViewHost
                     v-else-if="activeExtTab"
                     :key="`${activeExtTab.extensionId}:${activeExtTab.id}:${agentId}:${activeExtTab.hash ?? ''}`"

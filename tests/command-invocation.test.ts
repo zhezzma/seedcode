@@ -66,7 +66,7 @@ test('HomeView busy 分支同样使用命令过滤，未知 /xxx 走 steer/follo
     // busy 分支不再裸判 startsWith('/')，而是结合命令表精确匹配
     assert.match(
         homeViewSource,
-        /inputText\.startsWith\('\/'\) && isCommandInvocation\(inputText, knownCommandNames\)/,
+        /inputText\.startsWith\('\/'\) && \(isMessagingSession \? isCommandText : isCommandInvocation\(inputText, knownCommandNames\)\)/,
         'busy branch should command-filter instead of blocking all /-prefixed text',
     )
     // 命令表在 handleSend 顶部统一计算（null 回退）

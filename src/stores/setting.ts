@@ -78,7 +78,7 @@ export const normalizeAsrSilenceTimeout = (value: unknown): number => {
 
 export type GatewayType = 'local' | 'remote'
 
-export type BuiltinWorkspacePanelTab = 'files' | 'git' | 'agent'
+export type BuiltinWorkspacePanelTab = 'files' | 'git' | 'agent' | 'settings'
 export type ExtensionWorkspacePanelTab = `ext:${string}:${string}`
 export type WorkspacePanelTab = BuiltinWorkspacePanelTab | ExtensionWorkspacePanelTab
 
@@ -151,6 +151,7 @@ export interface UiSettings {
         open: boolean
         width: number
         tab: WorkspacePanelTab
+        pinnedTabs: string[] | null
         repoByAgent: Record<string, WorkspaceRepoRef>
         /** 可折叠区域的展开状态，跨 session 持久化。
          *  - history: Git tab 的提交历史（默认展开，主要内容）
@@ -438,6 +439,7 @@ const getDefaultSettings = (): UiSettings => ({
         open: false,
         width: 360,
         tab: 'files',
+        pinnedTabs: null,
         repoByAgent: {},
         bottomSections: {
             history: true,
@@ -517,6 +519,7 @@ const loadConfig = (): UiSettings => {
             // 发送快捷键：老配置无此字段 / 手改坏值回落默认，随下方「规范化后回写」落盘
             normalized.sendShortcut = normalizeSendShortcut(normalized.sendShortcut)
             normalized.sidebarNavigationPins = normalizeSidebarPins(normalized.sidebarNavigationPins)
+            normalized.workspacePanel.pinnedTabs = normalizeSidebarPins(normalized.workspacePanel.pinnedTabs)
             normalized.startPage = normalizeStartPage(normalized.startPage)
             const serializedSaved = JSON.stringify(parsed)
             const serializedNormalized = JSON.stringify(normalized)

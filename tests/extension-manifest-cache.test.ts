@@ -546,7 +546,7 @@ test('manifest recognizes the bundle chat header center and validates category m
     for (const slot of ['tool-card', 'message-block', 'agent-tab', 'headless', 'sidebar-page', 'create-action']) {
         assert.equal(isValidManifestEntry({ ...view, slot }), false)
     }
-    for (const slot of ['chat-header-action', 'chat-header-center', 'chat-mobile-top', 'chat-dock', 'chat-message-footer', 'chat-input-action', 'workspace-tab']) {
+    for (const slot of ['chat-header-action', 'chat-header-center', 'chat-mobile-top', 'chat-dock', 'chat-message-footer', 'chat-input-action', 'workspace-tab', 'session-settings']) {
         assert.equal(isValidManifestEntry({ ...view, slot }), true)
     }
 })

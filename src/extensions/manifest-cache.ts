@@ -21,7 +21,7 @@ const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const VALID_VIEW_MODES = new Set(['bundle', 'declarative'])
 const SESSION_CATEGORY_VIEW_SLOTS = new Set([
     'chat-header-action', 'chat-header-center', 'chat-mobile-top', 'chat-dock',
-    'chat-message-footer', 'chat-input-action', 'workspace-tab',
+    'chat-message-footer', 'chat-input-action', 'workspace-tab', 'session-settings',
 ])
 const VALID_MODAL_SIZES = new Set(['sm', 'md', 'lg', 'xl'])
 const MATCH_STRING_ARRAY_FIELDS = ['toolNames', 'toolNamePrefixes', 'excludeToolNames', 'customTypes'] as const
@@ -151,7 +151,7 @@ export function isValidManifestEntry(v: unknown): v is ExtensionUiManifestEntry 
     if (!isNonEmptySafeId(rec.extensionId) || !isNonEmptySafeId(rec.id)) return false
     if (typeof rec.slot !== 'string' || rec.slot.length === 0) return false
     if (typeof rec.mode !== 'string' || !VALID_VIEW_MODES.has(rec.mode)) return false
-    if ((rec.slot === 'chat-header-center' || rec.slot === 'chat-mobile-top') && rec.mode !== 'bundle') return false
+    if ((rec.slot === 'chat-header-center' || rec.slot === 'chat-mobile-top' || rec.slot === 'session-settings') && rec.mode !== 'bundle') return false
     if (rec.mode === 'bundle') {
         if (typeof rec.url !== 'string' || !rec.url.startsWith('/api/extensions/') || !isSafeApiEndpoint(rec.url)) return false
         if (typeof rec.hash !== 'string' || rec.hash.length === 0) return false

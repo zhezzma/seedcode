@@ -39,11 +39,26 @@ import type {
     ChatSessionData,
     LiveToolPatch,
     LocalReceipt,
+    MessagingPostBody,
+    MessagingQueueState,
+    MessagingReceipt,
+    MessagingSnapshot,
     PendingItem,
     PendingSendMode,
     PromptImageBlock,
     SessionTreeEntry,
 } from '../types/chat'
+import {
+    addMessagingLocalItem,
+    applyMessagingReceipt,
+    applyMessagingSnapshot,
+    buildMessagingDisplayText,
+    createMessagingQueueState,
+    dismissMessagingLocalItem,
+    failMessagingLocalItem,
+    messagingMessagesPaths,
+    retryMessagingLocalItem,
+} from '../utils/messaging-queue'
 
 // ==================== Types ====================
 
@@ -353,6 +368,7 @@ function createEmptySessionData(): ChatSessionData {
         chatRunId: null,
         chatLoading: false,
         compacting: false,
+        messagingQueue: createMessagingQueueState(),
     }
 }
 
@@ -364,6 +380,7 @@ const EMPTY_SESSION_DATA: Readonly<ChatSessionData> = Object.freeze({
     liveToolPatches: Object.freeze({}) as Record<string, LiveToolPatch>,
     pendingQueue: Object.freeze([]) as unknown as PendingItem[],
     localReceipts: Object.freeze([]) as unknown as LocalReceipt[],
+    messagingQueue: Object.freeze(createMessagingQueueState()) as unknown as MessagingQueueState,
 })
 
 /** 非活跃会话内存缓存 LRU 上限（当前会话、活跃 SSE、在飞 settled 刷新与历史加载永不驱逐）。 */
@@ -466,6 +483,7 @@ function createReactiveSessionData(): ChatSessionData {
         chatRunId: null as string | null,
         chatLoading: false,
         compacting: false,
+        messagingQueue: shallowRef<MessagingQueueState>(createMessagingQueueState()),
     }) as ChatSessionData
 }
 
@@ -544,6 +562,178 @@ function optimisticAttachmentMarkers(attachments?: ChatAttachment[]): string[] {
 
 function appendAttachmentMarkersText(text: string, attachments?: ChatAttachment[]): string {
     return buildOptimisticUserContent(text, [], optimisticAttachmentMarkers(attachments)) as string
+}
+
+// ==================== Messaging（默认 false 能力，与 pendingQueue 完全分离） ====================
+// 服务端权威：GET /messages 的可选 messaging 快照（revision 门禁 + requestId 对账）。
+// 本地只维护一份当前待显示 items[]（含未确认的在途/失败乐观项），不长期保存
+// server/local/delivered 三份状态。WS 提前/乱序/切换/相同文本全部按 requestId 收敛。
+
+/** 把 GET /messages 携带的 messaging 快照对齐到会话状态（服务端只有 GET snapshot）。
+ *  visibleEntryIds 取当次历史可见 entryId，一次性消掉已提交记录。 */
+function applyMessagingSnapshotToSession(
+    sd: ChatSessionData,
+    snapshot: MessagingSnapshot | null | undefined,
+): void {
+    if (!snapshot || typeof snapshot.revision !== 'number') return
+    const visibleEntryIds = new Set(
+        sd.chatMessages.map(message => message.entryId).filter((id): id is string => Boolean(id)),
+    )
+    sd.messagingQueue = applyMessagingSnapshot(sd.messagingQueue ?? createMessagingQueueState(), snapshot, visibleEntryIds)
+}
+
+type MessagingMessagesResponse = { messages: ChatMessage[]; isStreaming?: boolean; branchId?: number; leafId?: string | null; messaging?: MessagingSnapshot }
+
+function fetchMessagingMessages(targetKey: string, queue: MessagingQueueState | undefined, silent: boolean): Promise<MessagingMessagesResponse> {
+    const paths = messagingMessagesPaths(targetKey, queue)
+    const first = apiGet<MessagingMessagesResponse>(paths[0]!, silent)
+    if (paths.length === 1) return first
+    return first.then(async result => {
+        if (!result.messaging) return result
+        // Terminal receipts from each bounded batch remain valid. Retain the newest complete pending snapshot/history.
+        const delivered = new Map(result.messaging.delivered.map(receipt => [receipt.requestId, receipt]))
+        const cancelled = new Set(result.messaging.cancelled)
+        const withdrawn = new Set(result.messaging.withdrawn)
+        for (const path of paths.slice(1)) {
+            const next = await apiGet<MessagingMessagesResponse>(path, silent)
+            if (!next.messaging) continue
+            for (const receipt of next.messaging.delivered) delivered.set(receipt.requestId, receipt)
+            for (const id of next.messaging.cancelled) cancelled.add(id)
+            for (const id of next.messaging.withdrawn) withdrawn.add(id)
+            if (next.messaging.revision >= result.messaging!.revision) result = next
+        }
+        return { ...result, messaging: { ...result.messaging!, delivered: [...delivered.values()], cancelled: [...cancelled], withdrawn: [...withdrawn] } }
+    })
+}
+
+/** 构造 POST /messages 请求体（与 /chat 同口径：prompt + images + attachments） */
+function buildMessagingPostBody(
+    requestId: string,
+    text: string,
+    imageBlocks: PromptImageBlock[],
+    attachmentRefs: ReturnType<typeof buildPromptAttachmentRefs>,
+): MessagingPostBody {
+    const body: MessagingPostBody = { requestId, prompt: text }
+    if (imageBlocks.length > 0) body.images = imageBlocks
+    if (attachmentRefs.length > 0) body.attachments = attachmentRefs
+    return body
+}
+
+/** POST /messages 回执对账：WS 提前/乱序时快照可能先于回执到达，旧回执不覆盖后到权威状态。 */
+function postMessagingMessage(targetKey: string, body: MessagingPostBody): void {
+    const epoch = sessionCacheEpoch.get(targetKey) ?? 0
+    apiPost<MessagingReceipt>(`/api/chat/${encodeURIComponent(targetKey)}/messages`, body, true)
+        .then((receipt) => {
+            if (epoch !== (sessionCacheEpoch.get(targetKey) ?? 0)) return
+            const sd = state.sessionsMap.get(targetKey)
+            if (!sd) return
+            sd.messagingQueue = applyMessagingReceipt(sd.messagingQueue ?? createMessagingQueueState(), receipt)
+            // delivered 后主动刷新历史（服务端也会发 refreshMessages），让真实气泡上屏
+            if (receipt?.status) void refreshSettledMessages(targetKey)
+        })
+        .catch((err: any) => {
+            if (epoch !== (sessionCacheEpoch.get(targetKey) ?? 0)) return
+            const sd = state.sessionsMap.get(targetKey)
+            if (!sd) return
+            sd.messagingQueue = failMessagingLocalItem(
+                sd.messagingQueue ?? createMessagingQueueState(),
+                body.requestId,
+                err?.message || 'Failed to send message',
+            )
+            void refreshSettledMessages(targetKey)
+        })
+}
+
+/**
+ * 通用 messaging 发送：独立 requestId 乐观气泡 + POST /messages（服务端决定 pending/delivered/unsent）。
+ * 命令文本走原 /chat 控制通道，不进本函数。POST 失败保留乐观气泡并明示 failed（可重试）。
+ */
+const sendMessagingMessage = (text: string, attachments?: ChatAttachment[], sessionKey?: string): boolean => {
+    const targetKey = sessionKey || state.sessionKey
+    if (!targetKey) {
+        console.error('[useChatState] sendMessagingMessage called without sessionKey')
+        return false
+    }
+    if (state.sessionsMap.get(targetKey)?.editReconciling) return false
+    const imageBlocks = buildPromptImageBlocks(attachments)
+    const attachmentRefs = buildPromptAttachmentRefs(attachments)
+    if (!text.trim() && imageBlocks.length === 0 && attachmentRefs.length === 0) {
+        if (attachments && attachments.length > 0) {
+            useToast().error('Invalid attachment format', 5000)
+        }
+        return false
+    }
+
+    const requestId = createRuntimeId('msg')
+    const body = buildMessagingPostBody(requestId, text, imageBlocks, attachmentRefs)
+    const messagingAttachments = attachmentRefs.map(ref => ({ url: ref.url, name: ref.name, size: ref.size ?? 0 }))
+    const sd = getSessionData(targetKey)
+    // 乐观气泡：展示文本追加附件标记行（与落盘回显同口径），媒体独立保留
+    sd.messagingQueue = addMessagingLocalItem(sd.messagingQueue ?? createMessagingQueueState(), {
+        requestId,
+        prompt: text,
+        text: buildMessagingDisplayText(text, messagingAttachments),
+        timestamp: Date.now(),
+        ...(imageBlocks.length > 0 ? { images: imageBlocks } : {}),
+        ...(messagingAttachments.length > 0 ? { attachments: messagingAttachments } : {}),
+        status: 'pending',
+        local: true,
+        requestBody: body,
+    })
+    void postMessagingMessage(targetKey, body)
+    return true
+}
+
+/** 重试失败的本地 messaging 条目：复用同一 requestId 与 requestBody（服务端同 id 同内容幂等）。 */
+const retryMessagingMessage = (requestId: string, sessionKey?: string): boolean => {
+    const targetKey = sessionKey || state.sessionKey
+    if (!targetKey || useSessionsState().findSessionLocal(targetKey)?.interactionMode !== 'messaging') return false
+    const sd = state.sessionsMap.get(targetKey)
+    if (!sd?.messagingQueue || sd.editReconciling) return false
+    const item = sd.messagingQueue.items.find(entry => entry.requestId === requestId)
+    if (!item?.requestBody || !['failed', 'cancelled', 'unsent'].includes(item.status)) return false
+    if (item.status === 'cancelled' || item.status === 'unsent') {
+        if (sd.messagingQueue.items.some(next => next.requestBody?.retryOf === requestId)) return false
+        const body = { ...item.requestBody, requestId: createRuntimeId('msg'), retryOf: item.status === 'unsent' ? requestId : undefined }
+        const queue = item.status === 'cancelled' ? dismissMessagingLocalItem(sd.messagingQueue, requestId) : sd.messagingQueue
+        sd.messagingQueue = addMessagingLocalItem(queue, {
+            ...item, requestId: body.requestId, timestamp: Date.now(), status: 'pending', requestBody: body, error: undefined,
+        })
+        void postMessagingMessage(targetKey, body)
+    } else {
+        sd.messagingQueue = retryMessagingLocalItem(sd.messagingQueue ?? createMessagingQueueState(), requestId)
+        void postMessagingMessage(targetKey, item.requestBody)
+    }
+    return true
+}
+
+const withdrawalsInFlight = new Set<string>()
+const dismissMessagingMessage = async (requestId: string, sessionKey?: string): Promise<void> => {
+    const targetKey = sessionKey || state.sessionKey
+    if (!targetKey) return
+    const sd = state.sessionsMap.get(targetKey)
+    const item = sd?.messagingQueue?.items.find(entry => entry.requestId === requestId)
+    if (!sd?.messagingQueue || !item || item.withdrawn) return
+    if (item.status === 'failed' || item.status === 'cancelled') {
+        sd.messagingQueue = dismissMessagingLocalItem(sd.messagingQueue, requestId)
+        return
+    }
+    if (item.local || (item.status !== 'pending' && item.status !== 'unsent')) return
+    const key = targetKey + '\0' + requestId
+    if (withdrawalsInFlight.has(key)) return
+    withdrawalsInFlight.add(key)
+    const epoch = sessionCacheEpoch.get(targetKey) ?? 0
+    try {
+        const receipt = await apiDelete<MessagingReceipt>(`/api/chat/${encodeURIComponent(targetKey)}/messages/${encodeURIComponent(requestId)}`, true)
+        if (epoch !== (sessionCacheEpoch.get(targetKey) ?? 0)) return
+        const current = state.sessionsMap.get(targetKey)
+        if (current?.messagingQueue) current.messagingQueue = applyMessagingReceipt(current.messagingQueue, receipt)
+    } catch (error) {
+        if (epoch === (sessionCacheEpoch.get(targetKey) ?? 0)) useToast().error(error instanceof Error ? error.message : String(error))
+    } finally {
+        withdrawalsInFlight.delete(key)
+        if (epoch === (sessionCacheEpoch.get(targetKey) ?? 0)) refreshSettledMessages(targetKey)
+    }
 }
 
 
@@ -731,6 +921,8 @@ const handleCommandDelta = (data: any, targetKey: string) => {
             sessionData.liveToolPatches = {}
             sessionData.chatStream = null
             sessionData.localReceipts = []
+            // messaging 快照是 branch-scoped：reset 后本地队列一并清空，等新快照
+            sessionData.messagingQueue = createMessagingQueueState()
             break
         case 'name': {
             // /name 命令：更新会话名称（后端已持久化，此处仅同步前端状态）
@@ -788,7 +980,7 @@ const refreshSettledMessages = (targetKey: string): void => {
     const job = (async () => {
         let result: { messages: ChatMessage[]; isStreaming?: boolean; branchId?:number; leafId?: string | null } | undefined
         try {
-            result = await apiGet<{ messages: ChatMessage[]; isStreaming?: boolean; branchId?:number; leafId?: string | null }>(`/api/chat/${targetKey}/messages`)
+            result = await fetchMessagingMessages(targetKey, state.sessionsMap.get(targetKey)?.messagingQueue, true)
         } catch {
             return // 静默失败不影响使用
         }
@@ -808,6 +1000,9 @@ const refreshSettledMessages = (targetKey: string): void => {
             sd.settledLeafId = result.isStreaming ? undefined : result.leafId
             // 本地回执（!!）不在 durable 内，替换后重挂
             remountLocalReceipts(sd)
+            // 通用 messaging 快照（仅 messaging 会话，GET /messages 可选字段）：
+            // 当次历史可见 id 一次性消掉已提交记录
+            applyMessagingSnapshotToSession(sd, (result as { messaging?: MessagingSnapshot } | undefined)?.messaging)
             // Messages reloaded -> Tree structure definitely valid now
             fetchSessionTree(targetKey)
         }
@@ -1334,6 +1529,10 @@ const abortChat = async (sessionKey?: string) => {
         // attach 本就是空闲会话的常规姿态（shouldAttachSession = 无活跃 SSE 即附着）。
         attachToSessionIfNeeded(targetKey)
 
+        // 停止后服务端把当前待提交 messaging 批次标记 unsent 并触发 refreshMessages；
+        // 这里显式重拉 GET /messages 快照（WS 断连时也要对齐 unsent 明示）。
+        void refreshSettledMessages(targetKey)
+
         // Refresh tree structure just in case the aborted message was saved
         fetchSessionTree(targetKey)
     }
@@ -1350,7 +1549,7 @@ const loadChatHistory = async (sessionKey?: string, purpose: 'open' | 'read' = '
     if (!snapshotOnly) sd.chatLoading = true
     try {
         const sessionId = targetKey
-        const result = await apiGet<{ messages: ChatMessage[], isStreaming?: boolean; branchId?:number; leafId?: string | null }>(`/api/chat/${sessionId}/messages`, purpose === 'read')
+        const result = await fetchMessagingMessages(sessionId, sd.messagingQueue, purpose === 'read')
         if (epoch !== (sessionCacheEpoch.get(targetKey) ?? 0)) return
         if (snapshotOnly || (purpose === 'read' && (sd.chatSending || sd.chatRunId || result?.isStreaming))) {
             if (result?.isStreaming) attachToSessionIfNeeded(sessionId)
@@ -1362,6 +1561,8 @@ const loadChatHistory = async (sessionKey?: string, purpose: 'open' | 'read' = '
         sd.liveToolPatches = {}
         // 本地回执（!!）不在 durable 内，替换后重挂
         remountLocalReceipts(sd)
+        // 页面刷新/切会话恢复：messaging 快照（GET /messages 可选字段）与消息同帧对齐
+        applyMessagingSnapshotToSession(sd, (result as { messaging?: MessagingSnapshot } | undefined)?.messaging)
         // 记录全量加载时间：紧随其后的 attach 若收到空闲 done，据此跳过重复刷新
         historyLoadedAt.set(sessionId, performance.now())
         // 页面刷新/切会话恢复：排队队列由紧随其后的 attach 快照（message_state）权威下发
@@ -1411,7 +1612,7 @@ const setSessionKey = async (key: string) => {
     // 获取 session 信息（未缓存时拉取并 upsert 进列表桶）。
     // currentSession 由 computed 从列表行推导，无需在此赋值。
     const sessionsState = useSessionsState()
-    const session = await sessionsState.getSessionById(key)
+    const session = await sessionsState.getSessionById(key, { forceRefresh: true })
     if (state.sessionKey !== key) return
     if (session?.agentId) {
         state.agentsSelectedId = session.agentId
@@ -1421,6 +1622,11 @@ const setSessionKey = async (key: string) => {
         await loadChatHistory(key)
     } else {
         attachToSessionIfNeeded(key)
+        // 缓存会话切回：attach message_state 不携带 messaging（服务端只有 GET snapshot），
+        // messaging 会话需 GET 刷新快照，对齐离开期间的变化（其他窗口投递/flush/取消）。
+        if (useSessionsState().findSessionLocal(key)?.interactionMode === 'messaging') {
+            void refreshSettledMessages(key)
+        }
     }
 }
 
@@ -1627,6 +1833,8 @@ function beginBranchRewriteSSE(
         clearDeltaBuffer(targetKey)
         sessionData.liveToolPatches = {}
         sessionData.localReceipts = []
+        // 分支改写后 messaging 快照是 branch-scoped：清空本地队列，等 done 重拉新分支快照
+        sessionData.messagingQueue = createMessagingQueueState()
         if (opts.inFlightEchoText) sessionData.inFlightSendTexts = [opts.inFlightEchoText]
     }
     if (!opts.awaitEditReceipt) applyOptimisticRewrite()
@@ -1824,9 +2032,7 @@ async function reconcileEditAfterDisconnect(targetKey: string): Promise<void> {
     const current = () => epoch === (sessionCacheEpoch.get(targetKey) ?? 0)
         && state.sessionsMap.get(targetKey) === sd
     try {
-        const result = await apiGet<{ messages: ChatMessage[]; isStreaming?: boolean; branchId?: number; leafId?: string | null }>(
-            `/api/chat/${targetKey}/messages`, true,
-        )
+        const result = await fetchMessagingMessages(targetKey, sd.messagingQueue, true)
         if (!current() || !Array.isArray(result?.messages)) return
         const newerConnection = sseConnections.get(targetKey)
         if (newerConnection && newerConnection !== connection) return
@@ -1836,6 +2042,7 @@ async function reconcileEditAfterDisconnect(targetKey: string): Promise<void> {
         sd.settledLeafId = result.isStreaming ? undefined : result.leafId
         sd.liveToolPatches = {}
         remountLocalReceipts(sd)
+        applyMessagingSnapshotToSession(sd, (result as { messaging?: MessagingSnapshot } | undefined)?.messaging)
         if (result.isStreaming) {
             sd.chatSending = true
             sd.chatRunId ||= generateUUID()
@@ -2208,6 +2415,9 @@ const navigateBranch = async (targetEntryId: string, sessionKey?: string): Promi
         // 本地回执重挂：锚点规则自动丢弃不在目标分支的回执（anchor 缺失即弃），
         // 不会把其它分支执行过的 !! 复活进本分支
         remountLocalReceipts(sd)
+        // messaging 快照是 branch-scoped：切换分支后清空本地队列并重拉新分支快照
+        sd.messagingQueue = createMessagingQueueState()
+        void refreshSettledMessages(targetKey)
         sd.sessionLeafId = targetEntryId
         if (Array.isArray(result.extensionEvents)) {
             for (const ev of result.extensionEvents) {
@@ -2250,6 +2460,8 @@ const chatRunId = computed(() => getCurrentSessionDataReadonly().chatRunId)
 const chatLoading = computed(() => getCurrentSessionDataReadonly().chatLoading)
 const compacting = computed(() => getCurrentSessionDataReadonly().compacting === true)
 const pendingQueue = computed(() => getCurrentSessionDataReadonly().pendingQueue)
+// 通用 messaging 队列（默认 false 能力）：与 pendingQueue 完全分离的独立展示源
+const messagingQueue = computed(() => getCurrentSessionDataReadonly().messagingQueue)
 const currentAgent = computed(() => {
     const agentsState = useAgentsState()
     return agentsState.agentsList?.find(a => a.id === state.agentsSelectedId) || null
@@ -2270,7 +2482,8 @@ const _methods = {
     currentSession,
     chatSending, editReconciling, chatRunId, chatLoading, currentAgent,
     compacting,
-    pendingQueue, removePendingItem,
+    pendingQueue, removePendingItem, messagingQueue,
+    sendMessagingMessage, retryMessagingMessage, dismissMessagingMessage,
     sendMessage, steerMessage, followMessage, abortChat, loadChatHistory,
     setSessionModel, setSessionThinkingLevel, patchSessionRowEverywhere,
     setSessionKey, createNewSession, selectAgent, getSessionData,
@@ -2305,8 +2518,23 @@ function refreshReadState(){
 }
 onServerMessage((msg: any) => {
     if (msg?.type !== 'event') return
-    if(msg.event==='session_reads_changed'||msg.event==='hello_ok'){refreshReadState();return}
+    if(msg.event==='hello_ok'){
+        refreshReadState()
+        // Reconnect also reconciles the selected session's setting (including hidden sessions).
+        if(state.sessionKey) void useSessionsState().refreshSessionInfoInPlace(state.sessionKey)
+        return
+    }
+    if(msg.event==='session_reads_changed'){refreshReadState();return}
 
+    if (msg.event === 'session_changed') {
+        const { sessionId, interactionMode } = msg.payload ?? {}
+        if (typeof sessionId !== 'string') return
+        if (interactionMode === 'task' || interactionMode === 'messaging') {
+            useSessionsState().observeInteractionMode(sessionId, interactionMode)
+        }
+        if (state.sessionsMap.has(sessionId)) refreshSettledMessages(sessionId)
+        return
+    }
     if (msg.event === 'queue_state') {
         const sessionId = msg.payload?.sessionId
         const sd = sessionId ? state.sessionsMap.get(sessionId) : undefined

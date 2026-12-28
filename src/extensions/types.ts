@@ -18,6 +18,7 @@ export type ExtensionViewSlot =
     | 'page'
     | 'agent-tab'
     | 'workspace-tab'
+    | 'session-settings'
     | 'gateway-menu'
     | 'headless'
 

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, expect } from './fixtures'
@@ -209,8 +209,13 @@ test.describe('Familiar responsive header with complete navigation', () => {
     for(let i=1;i<=3;i++){
         const lines=Array.from({length:28},(_,j)=>'const fixtureRow'+(i*100+j)+' = '+(i*100+j)+';').join('\n')
         const prompt='Synthetic scroll fixture '+i+'\n\n'+String.fromCharCode(96,96,96)+'js\n'+lines+'\n'+String.fromCharCode(96,96,96)
-        const response=await stack.request('/api/chat/'+encodeURIComponent(sessionId)+'/chat','POST',{prompt})
-        expect(response.ok).toBe(true);expect(await response.text()).toContain('event: done')
+        const base='/api/chat/'+encodeURIComponent(sessionId)+'/messages'
+        const response=await stack.request(base,'POST',{prompt,requestId:randomUUID()})
+        expect(response.ok).toBe(true)
+        await expect.poll(async()=>{
+            const history=(await (await stack.request(base)).json()).payload
+            return !history.isStreaming && history.messages.some((message:{role:string;content:unknown})=>message.role==='assistant'&&JSON.stringify(message.content).includes('Synthetic scroll fixture '+i))
+        }).toBe(true)
     }
     const ordinary = await stack.request('/api/sessions/' + stack.agentId, 'POST', { firstMessage: 'Synthetic ordinary header test' })
     expect(ordinary.ok).toBe(true)
@@ -295,7 +300,7 @@ test.describe('Familiar responsive header with complete navigation', () => {
             await scroll.evaluate((el,y)=>{el.scrollTop=y},before)
         }
         await expect(page.getByTitle('Start voice call', { exact: true })).toBeVisible()
-        await expect(page.getByTitle('Notifications: Disabled', { exact: true })).toBeVisible()
+        await expect(page.getByTitle('Notifications: Disabled', { exact: true })).toHaveCount(0)
         const geometry = await avatar.evaluate(button => {
             const bar = button.closest('[data-seed-content-area="chat"]')!.querySelector('.navbar')!
             const image = button.firstElementChild!.getBoundingClientRect()
@@ -322,7 +327,7 @@ test.describe('Familiar responsive header with complete navigation', () => {
         expect(geometry.inside).toBe(!isMobile)
         expect(geometry.image).toBe(isMobile ? 72 : 28)
         expect(geometry.gap).toBe('10px')
-        expect(geometry.controls).toBe(isMobile ? 5 : 4)
+        expect(geometry.controls).toBe(isMobile ? 4 : 3)
         if(isMobile) expect(geometry.leftControls).toBe(1)
         expect(geometry.overlap).toBe(false)
         expect(geometry.allClickable).toBe(true)

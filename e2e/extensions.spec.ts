@@ -26,42 +26,173 @@ async function openWorkspace(page: Page) {
 async function selectWorkspaceTab(page: Page, name: RegExp) {
     const tabs = await openWorkspace(page)
     const tab = tabs.getByRole('tab', { name })
-    const menuItem = page.getByRole('menuitem', { name })
-    const more = tabs.getByRole('button', { name: MORE_TABS })
-    // Extension registration and the measured tab strip both update after the
-    // panel opens. The overflow menu can close as its contents change. Wait
-    // for the actual target in either current location, not a stale first read.
-    const menu = page.getByRole('menu')
-    await expect.poll(async () => {
-        if (await menuItem.isVisible()) {
-            await menuItem.click()
-            return true
-        }
-        if (await tab.isVisible()) {
-            if (await menu.isVisible()) {
-                // The real context-menu overlay intercepts direct tab clicks.
-                await page.keyboard.press('Escape')
-                await expect(menu).not.toBeVisible()
-                return false
-            }
-            await tab.click()
-            return true
-        }
-        if (await more.isVisible() && await more.getAttribute('aria-expanded') === 'false') {
-            await more.click()
-        }
-        return false
-    }).toBe(true)
-    await expect(tab).toHaveAttribute('aria-selected', 'true')
+    const menu = page.getByRole('region', { name: MORE_TABS })
+    const menuItem = menu.getByRole('button', { name })
+    const more = page.getByRole('button', { name: MORE_TABS })
+    if (await tab.isVisible()) {
+        await tab.click()
+        await expect(tab).toHaveAttribute('aria-selected', 'true')
+    } else {
+        await more.click()
+        await menuItem.click()
+        // An unpinned active tab remains unpinned and is marked active in the menu.
+        await more.click()
+        await expect(menuItem).toHaveAttribute('aria-current','page')
+        await page.keyboard.press('Escape')
+    }
     return tabs
 }
 
+test('workspace pins keep text, all tabs in the menu, and active content across unpin and reload', async ({ page, stack, isMobile }, testInfo) => {
+    const created = await stack.request('/api/sessions/' + stack.agentId, 'POST', { firstMessage: 'Pinned workspace fixture' })
+    expect(created.ok).toBe(true)
+    const route = '/chat/' + encodeURIComponent((await created.json()).payload.id)
+    await stack.open(page, route)
+    const tabs = await openWorkspace(page)
+    const more = page.getByRole('button', { name: MORE_TABS })
+    const menu = page.getByRole('region', { name: MORE_TABS })
+    const settings = page.getByTestId('session-settings')
+    const settingsTab = tabs.getByRole('tab', { name: 'Session' })
+    await expect(tabs.getByRole('tab')).toHaveCount(3)
+    await settingsTab.click()
+    await expect(settings).toBeVisible()
+    const strategy = settings.getByRole('combobox', { name: 'Strategy' })
+    await strategy.selectOption('override')
+    await more.click()
+    await expect(menu.getByRole('button', { name: 'Session', exact: true })).toHaveAttribute('aria-current', 'page')
+    await menu.getByRole('button', { name: 'Unpin Session', exact: true }).click()
+    await expect(settingsTab).toHaveCount(0)
+    await expect(strategy).toHaveValue('override')
+    await expect(menu.getByRole('button', { name: 'Session', exact: true })).toHaveAttribute('aria-current', 'page')
+    // Every entry, including already pinned and dynamic extension tabs, stays in the open menu.
+    await expect(menu.getByRole('button', { name: 'Unpin Files', exact: true })).toBeVisible()
+    await expect(menu.getByRole('button', { name: 'Pin Terminal', exact: true })).toBeVisible()
+    await expect(menu.getByRole('button', { name: 'Pin Ports', exact: true })).toBeVisible()
+    const pinButtons = menu.locator('button[aria-pressed]')
+    const count = await pinButtons.count()
+    expect(count).toBeGreaterThanOrEqual(6)
+    for (let i=0;i<count;i++) {
+        const pin = pinButtons.nth(i)
+        if (await pin.getAttribute('aria-pressed') === 'false') await pin.click()
+    }
+    await expect(tabs.getByRole('tab')).toHaveCount(count)
+    expect(await pinButtons.count()).toBe(count)
+    await page.keyboard.press('Escape')
+    await expect(menu).not.toBeVisible()
+    for (const width of isMobile ? [390,360,320] : [1440]) {
+        await page.setViewportSize({width,height:isMobile?844:900})
+        const measure=()=>tabs.evaluate(el=>{
+            const header=el.parentElement!,buttons=Array.from(header.querySelectorAll<HTMLButtonElement>(':scope > button, :scope > div:not([role=tablist]) > button'))
+            const rect=el.getBoundingClientRect()
+            const controls=buttons.filter(b=>b.getClientRects().length>0).map(b=>{const r=b.getBoundingClientRect();return {left:r.left,right:r.right,clickable:b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}})
+            const labels=Array.from(el.querySelectorAll('[role=tab]')).map(b=>b.textContent?.trim())
+            el.scrollLeft=el.scrollWidth
+            return {width:el.clientWidth,scroll:el.scrollWidth,left:el.scrollLeft,right:rect.right,controls,labels}
+        })
+        // The mobile drawer animates after reopen; measure the settled clickable geometry rather than a transient frame.
+        await expect.poll(async()=>{const g=await measure();return g.controls.length>0&&g.controls.every(c=>c.clickable&&c.left>=g.right-1&&c.right<=width+1)}).toBe(true)
+        const geometry = await measure()
+        expect(geometry.labels.every(Boolean)).toBe(true)
+        expect(geometry.scroll).toBeGreaterThan(geometry.width)
+        expect(geometry.left).toBeGreaterThan(0)
+        expect(geometry.controls.every(c=>c.clickable&&c.left>=geometry.right-1&&c.right<=width+1)).toBe(true)
+        const fieldWidths = await settings.locator('select, input[type=number]').evaluateAll(els => els.map(el => el.getBoundingClientRect().width))
+        expect(fieldWidths).toHaveLength(5)
+        expect(Math.max(...fieldWidths)-Math.min(...fieldWidths)).toBeLessThanOrEqual(1)
+        await more.click();await expect(menu).toBeVisible();await expect(pinButtons).toHaveCount(count)
+        await page.screenshot({path:testInfo.outputPath(`workspace-pins-menu-${width}.png`),animations:'disabled'})
+        await page.keyboard.press('Escape')
+        await expect(settings).toBeVisible()
+        await page.screenshot({path:testInfo.outputPath(`workspace-settings-${width}.png`),animations:'disabled'})
+        if(isMobile){
+            await tabs.locator('..').getByTitle('Close',{exact:true}).click()
+            await expect(page.locator('#workspace-drawer')).not.toBeChecked()
+            await openWorkspace(page)
+            await expect(settings).toBeVisible()
+        }
+    }
+    await page.reload();await openWorkspace(page)
+    await expect(tabs.getByRole('tab')).toHaveCount(count)
+    await expect(settings).toBeVisible()
+    await stack.open(page, '/new')
+    await openWorkspace(page)
+    await expect(tabs.getByRole('tab')).toHaveCount(count-1)
+    await stack.open(page, route)
+    await openWorkspace(page)
+    await expect(tabs.getByRole('tab')).toHaveCount(count)
+})
+test('session compaction queued writes stay with the original session when navigating', async ({ page, stack, isMobile }) => {
+    const create = async (name: string) => {
+        const res = await stack.request('/api/sessions/' + stack.agentId, 'POST', { firstMessage: name })
+        expect(res.ok).toBe(true)
+        return (await res.json()).payload.id as string
+    }
+    const originalName = 'Original compaction fixture'
+    const otherName = 'Other compaction fixture'
+    const originalId = await create(originalName)
+    const otherId = await create(otherName)
+    const path = (id: string) => '/api/chat/' + encodeURIComponent(id) + '/compaction'
+    const read = async (id: string) => (await (await stack.request(path(id))).json()).payload.compaction
+    await stack.open(page, '/chat/' + encodeURIComponent(originalId))
+    const settings = page.getByTestId('session-settings')
+    const strategy = settings.getByRole('combobox', { name: 'Strategy' })
+    const openSettings = async () => {
+        await openWorkspace(page)
+        if (!await settings.isVisible()) await page.getByRole('tab', { name: 'Session', exact: true }).click()
+        await expect(settings).toBeVisible()
+    }
+    const switchSession = async (name: string, id: string) => {
+        if (isMobile) await page.getByRole('tablist', { name: 'Workspace' }).locator('..').getByTitle('Close', { exact: true }).click()
+        const sidebar = page.getByLabel('Open sidebar', { exact: true })
+        if (await sidebar.isVisible()) await sidebar.click()
+        await page.locator('a').getByText(name, { exact: true }).click()
+        await expect(page).toHaveURL(new RegExp('/chat/' + encodeURIComponent(id) + '$'))
+        await openSettings()
+        await expect(settings.getByText('Session ID', { exact: true }).locator('..').locator('dd')).toHaveText(id)
+    }
+    await openSettings()
+    await strategy.selectOption('override')
+    await expect.poll(() => read(originalId)).not.toBeNull()
+    let release!: () => void
+    const delayed = new Promise<void>(resolve => { release = resolve })
+    let arrive!: () => void
+    const arrived = new Promise<void>(resolve => { arrive = resolve })
+    let held = false
+    await page.route('**' + path(originalId), async route => {
+        if (!held && route.request().method() === 'POST') {
+            held = true
+            arrive()
+            await delayed
+        }
+        await route.continue()
+    })
+    try {
+        const reserve = settings.getByRole('spinbutton', { name: 'Reserve tokens' })
+        await reserve.fill('1000')
+        await reserve.press('Enter')
+        await arrived
+        const keep = settings.getByRole('spinbutton', { name: 'Keep recent tokens' })
+        await keep.fill('2000')
+        await keep.press('Enter')
+        await switchSession(otherName, otherId)
+        await expect(strategy).toHaveValue('follow')
+        expect(await read(otherId)).toBeNull()
+        release()
+        await expect.poll(() => read(originalId)).toMatchObject({reserveTokens:1000,keepRecentTokens:2000})
+        await expect(strategy).toHaveValue('follow')
+        expect(await read(otherId)).toBeNull()
+        await switchSession(originalName, originalId)
+        await expect(strategy).toHaveValue('override')
+        await expect(reserve).toHaveValue('1000')
+        await expect(keep).toHaveValue('2000')
+    } finally { release() }
+})
 test('official workspace tabs overflow, real PTY input/output, stop and delete', async ({ page, stack }) => {
     test.setTimeout(120_000)
     await stack.open(page)
     const tabs = await openWorkspace(page)
     // The agent/settings tab deliberately lives in the overflow by default.
-    await expect(tabs.getByRole('button', { name: MORE_TABS })).toBeVisible()
+    await expect(page.getByRole('button', { name: MORE_TABS })).toBeVisible()
     await expect(tabs.getByRole('tab', { name: TAB_AGENT })).not.toBeVisible()
     await selectWorkspaceTab(page, TAB_AGENT)
     await selectWorkspaceTab(page, TAB_TERMINAL)

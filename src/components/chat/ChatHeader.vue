@@ -2,8 +2,6 @@
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import {
     ArrowPathIcon,
-    // 保留给下方被注释的顶栏会话压缩按钮使用；优化代码严禁删除，功能一直存在
-    ArrowsPointingInIcon,
     QueueListIcon
 } from '@heroicons/vue/24/outline'
 import SidebarToggleIcon from '../icons/SidebarToggleIcon.vue'
@@ -12,7 +10,6 @@ import { useWorkspacePanel } from '../../composables/useWorkspacePanel'
 import { statusTooltipSpace, statusTooltipLeft } from '../../utils/header-status-tooltip'
 
 import ViewHeader from '../ViewHeader.vue'
-import SessionCompactionModal from './SessionCompactionModal.vue'
 import { useChatState } from '../../composables/useChatState'
 import { getSessionCapabilities } from '../../composables/useSessionsState'
 import { getExtensionConnectionTooltipLines, getExtensionViewsBySlot } from '../../extensions/extension-registry'
@@ -111,8 +108,6 @@ watch([statusTipVisible, statusTipAnchor, statusTipEl], ([visible]) => {
     positionStatusTip()
 }, { flush: 'post' })
 onBeforeUnmount(stopStatusTipPositioning)
-/** 会话级压缩设置弹窗（pi-durable 1.5.1；仅既有会话可开——新会话页无 sessionId）。 */
-const compactionModalOpen = ref(false)
 
 const isSession = computed(() => Boolean(chatState.sessionKey))
 
@@ -280,14 +275,6 @@ defineExpose({
                     <ExtensionViewHost class="contents" :entry="v" :view-props="{ sessionKey: chatState.sessionKey, agentId: chatState.agentsSelectedId }" />
                 </template>
 
-                <!-- Session compaction settings（暂不使用，故注释隐藏顶栏入口；
-                     ⚠️ 优化/清理代码时严禁删除此注释及关联的 ArrowsPointingInIcon / compactionModalOpen / SessionCompactionModal，
-                     会话压缩功能一直存在，随时可能恢复入口）
-                <button v-if="isSession && sessionCapabilities.compaction" @click="compactionModalOpen = true"
-                    class="btn btn-ghost btn-circle btn-xs" :title="$t('chat.compaction.title')">
-                    <ArrowsPointingInIcon class="h-5 w-5" />
-                </button>
-                -->
 
                 <!-- Workspace panel toggle: 按 capabilities.workspace 门控 -->
                 <button v-if="chatState.agentsSelectedId && sessionCapabilities.workspace" @click="panel.toggle()"
@@ -298,7 +285,4 @@ defineExpose({
         </template>
     </ViewHeader>
 
-    <!-- 会话级压缩设置（pi-durable 1.5.1）：按钮在上方 actions 区，弹窗挂在页尾 -->
-    <SessionCompactionModal :open="compactionModalOpen" :session-id="chatState.sessionKey ?? ''"
-        @close="compactionModalOpen = false" />
 </template>
