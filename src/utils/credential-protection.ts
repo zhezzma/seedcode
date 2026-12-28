@@ -3,7 +3,7 @@ import { normalizeDeviceGateway } from './device-pairing.ts'
 export interface CredentialGateway { id: string; apiBaseUrl: string; token: string }
 export interface CredentialProtectionFile {
     path: string
-    scope: 'file' | 'extensions' | 'wechat-peers'
+    scope: 'file' | 'extensions'
 }
 export interface CredentialProtectionStatus {
     state: 'plaintext' | 'enabled' | 'migrating' | 'locked'
@@ -81,7 +81,7 @@ export async function credentialProtectionStatus(gateway: CredentialGateway, sig
         Array.isArray(files) && files.length <= 10_000 &&
         files.every(file => file && typeof file.path === 'string' && file.path.length > 0 && file.path.length <= 4096 &&
             !/[\\:\u0000-\u001f\u007f]/.test(file.path) && file.path.split('/').every(part => part && part !== '.' && part !== '..') &&
-            ['file','extensions','wechat-peers'].includes(file.scope))) {
+            ['file','extensions'].includes(file.scope))) {
         return { ...rest, files: files.map(({path,scope}) => ({path,scope})) }
     }
     return rest as CredentialProtectionStatus

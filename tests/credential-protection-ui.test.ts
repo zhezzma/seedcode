@@ -103,11 +103,11 @@ test('shows safe specific rejection codes and does not retry or surface server-s
         assert.match(credentialRejectionMessage(new CredentialOperationError(409,'unknown'),(_zh,en)=>en),/HTTP 409/)
     } finally {globalThis.fetch=original}
 })
-test('optional inventory preserves existing files and scopes only when safe to display; old servers remain compatible',async()=>{
+test('optional inventory displays only generic supported file scopes',async()=>{
     const original=globalThis.fetch
     const files=[
         {path:'application.json',scope:'extensions',ignored:'not displayed'},
-        {path:'extension-data/channel-wechat/state.sqlite',scope:'wechat-peers'},
+        {path:'extension-data/example/credentials.json',scope:'file'},
         {path:'mcp/oauth/example.json',scope:'file'}
     ]
     try {
@@ -117,7 +117,7 @@ test('optional inventory preserves existing files and scopes only when safe to d
         }
         globalThis.fetch=async()=>ok({...plaintext,files:[]})
         assert.deepEqual((await credentialProtectionStatus(gateway,new AbortController().signal)).files,[])
-        for(const snapshot of [plaintext,{...plaintext,files:[{path:'foo.json',scope:'unknown'}]},{...plaintext,files:[null]},...['/foo.json','C:/foo.json','../foo.json','a/../foo.json','a\\foo.json'].map(path=>({...plaintext,files:[{path,scope:'file'}]})),{...enabled,files,busy:true},{...enabled,files,state:'locked'},{...enabled,files,state:'migrating'},{...enabled,files,canManage:false,reason:'owner-required'}]){
+        for(const snapshot of [plaintext,{...plaintext,files:[{path:'foo.json',scope:'unknown'}]},{...plaintext,files:[{path:'foo.json',scope:'wechat-peers'}]},{...plaintext,files:[null]},...['/foo.json','C:/foo.json','../foo.json','a/../foo.json','a\\foo.json'].map(path=>({...plaintext,files:[{path,scope:'file'}]})),{...enabled,files,busy:true},{...enabled,files,state:'locked'},{...enabled,files,state:'migrating'},{...enabled,files,canManage:false,reason:'owner-required'}]){
             globalThis.fetch=async()=>ok(snapshot)
             assert.equal((await credentialProtectionStatus(gateway,new AbortController().signal)).files,undefined)
         }
@@ -132,7 +132,7 @@ test('inventory disclosure shows exact paths, distinct scopes and empty/unavaila
     assert.match(panel,/v-for="file in status.files"/)
     assert.match(panel,/\{\{ file.path \}\}/)
     assert.match(panel,/file.scope === 'extensions'/)
-    assert.match(panel,/file.scope === 'wechat-peers'/)
+    assert.match(panel,/Whole file encrypted/)
     assert.match(panel,/credential-seal.json stores protected-key and recovery metadata; it is not counted above/)
     assert.match(panel,/No files to list at present/)
     assert.match(panel,/File inventory is unavailable/)

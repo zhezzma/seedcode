@@ -160,7 +160,6 @@ async function run() {
                                 <li v-for="file in status.files" :key="file.path" class="min-w-0 py-2">
                                     <code class="block break-all text-xs">{{ file.path }}</code>
                                     <span v-if="file.scope === 'extensions'" class="block mt-1 text-xs text-base-content/70">{{ tr('仅扩展配置字段加密。','Only extension configuration fields are encrypted.') }}</span>
-                                    <span v-else-if="file.scope === 'wechat-peers'" class="block mt-1 text-xs text-base-content/70">{{ tr('仅微信会话凭据记录加密。','Only WeChat peer credential records are encrypted.') }}</span>
                                     <span v-else class="block mt-1 text-xs text-base-content/70">{{ tr('整个文件加密。','Whole file encrypted.') }}</span>
                                 </li>
                             </ul>

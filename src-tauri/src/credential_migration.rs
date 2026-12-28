@@ -417,9 +417,8 @@ mod desktop {
         port: u16,
         path: &str,
         body: Option<Value>,
-        allow_missing: bool,
         lease: Option<&str>,
-    ) -> Result<Option<Value>, String> {
+    ) -> Result<Value, String> {
         let url = format!("http://127.0.0.1:{port}{path}");
         let req = if let Some(body) = body {
             client
@@ -443,9 +442,6 @@ mod desktop {
             req
         };
         let response = req.send().map_err(|_| "Local server request failed")?;
-        if allow_missing && response.status().as_u16() == 404 {
-            return Ok(None);
-        }
         if !response.status().is_success() {
             return Err(
                 "Local server rejected credential maintenance; wait for active work to finish"
@@ -458,7 +454,7 @@ mod desktop {
         let response: Value =
             serde_json::from_slice(&bytes).map_err(|_| "Invalid local server response")?;
         if path == "/api/health" {
-            return Ok(Some(response));
+            return Ok(response);
         }
         if response.get("ok").and_then(Value::as_bool) != Some(true) {
             return Err("Local server operation failed".into());
@@ -466,7 +462,6 @@ mod desktop {
         response
             .get("payload")
             .cloned()
-            .map(Some)
             .ok_or_else(|| "Invalid local server response".into())
     }
     fn is_fresh_status(value: &Value) -> bool {
@@ -482,9 +477,8 @@ mod desktop {
         else {
             return false;
         };
-        request(&client, mgr, port, "/api/backup/status", None, false, None)
+        request(&client, mgr, port, "/api/backup/status", None, None)
             .ok()
-            .flatten()
             .as_ref()
             .is_some_and(is_fresh_status)
     }
@@ -510,10 +504,8 @@ mod desktop {
                 port,
                 "/api/backup/maintenance/begin",
                 Some(json!({})),
-                false,
                 None,
-            )?
-            .ok_or("Maintenance lease unavailable")?;
+            )?;
             let lease = response
                 .get("lease")
                 .and_then(Value::as_str)
@@ -529,30 +521,24 @@ mod desktop {
                 released: false,
             })
         }
-        fn request(
-            &self,
-            path: &str,
-            body: Option<Value>,
-            allow_missing: bool,
-        ) -> Result<Option<Value>, String> {
+        fn request(&self, path: &str, body: Option<Value>) -> Result<Value, String> {
             request(
                 &self.client,
                 self.mgr,
                 self.port,
                 path,
                 body,
-                allow_missing,
                 Some(&self.lease),
             )
         }
         fn stop(&mut self) -> Result<(), String> {
-            self.request("/api/backup/maintenance/stop", Some(json!({})), false)?;
+            self.request("/api/backup/maintenance/stop", Some(json!({})))?;
             self.released = true;
             Ok(())
         }
         fn end(&mut self) -> Result<(), String> {
             if !self.released {
-                self.request("/api/backup/maintenance/end", Some(json!({})), false)?;
+                self.request("/api/backup/maintenance/end", Some(json!({})))?;
                 self.released = true;
             }
             Ok(())
@@ -565,9 +551,7 @@ mod desktop {
     }
 
     fn idle(gate: &HostGate<'_>) -> Result<(), String> {
-        let health = gate
-            .request("/api/health", None, false)?
-            .ok_or("Invalid health response")?;
+        let health = gate.request("/api/health", None)?;
         if health.get("status").and_then(Value::as_str) != Some("ok")
             || !health
                 .get("activeStreams")
@@ -576,37 +560,9 @@ mod desktop {
         {
             return Err("Wait for active work to finish".into());
         }
-        let backup = gate
-            .request("/api/backup/status", None, false)?
-            .ok_or("Invalid backup status")?;
+        let backup = gate.request("/api/backup/status", None)?;
         if backup.get("busy").and_then(Value::as_bool) != Some(false) {
             return Err("Wait for active backup or work to finish".into());
-        }
-        let agents = gate
-            .request("/api/agents", None, false)?
-            .ok_or("Invalid agent list")?;
-        for agent in agents.as_array().ok_or("Invalid agent list")? {
-            let id = agent
-                .get("id")
-                .and_then(Value::as_str)
-                .ok_or("Invalid agent identity")?;
-            let id = percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC);
-            let path = format!("/api/extensions/project-runtime/agents/{id}/terminals");
-            let Some(list) = gate.request(&path, None, true)? else {
-                continue;
-            };
-            let rows = list
-                .get("terminals")
-                .and_then(Value::as_array)
-                .ok_or("Invalid terminal list")?;
-            if rows.iter().any(|row| {
-                matches!(
-                    row.get("status").and_then(Value::as_str),
-                    Some("opening" | "running")
-                )
-            }) {
-                return Err("Stop running project terminals before migrating credentials".into());
-            }
         }
         Ok(())
     }
@@ -750,12 +706,7 @@ mod desktop {
             let pid = snapshot.pid.ok_or("Managed local server unavailable")?;
             let gate = HostGate::acquire(&mgr, port, pid)?;
             idle(&gate)?;
-            if fresh
-                && !gate
-                    .request("/api/backup/status", None, false)?
-                    .as_ref()
-                    .is_some_and(is_fresh_status)
-            {
+            if fresh && !is_fresh_status(&gate.request("/api/backup/status", None)?) {
                 return Err(
                     "Existing data requires a verified backup before credential migration".into(),
                 );
@@ -770,9 +721,7 @@ mod desktop {
                     .request(
                         "/api/backup/create",
                         Some(json!({"directory":directory,"password":backup_password})),
-                        false,
-                    )?
-                    .ok_or("Backup verification failed")?;
+                    )?;
                 backup_path = Some(
                     backup
                         .get("path")
@@ -949,14 +898,13 @@ mod desktop {
             assert!(begin(&mgr).is_err());
         }
 
-        #[test]
-        fn rejected_idle_check_releases_the_host_gate_without_shutdown() {
+        fn idle_fixture(active: bool, busy: bool) {
             use std::io::{BufRead, BufReader, Read};
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
             listener.set_nonblocking(true).unwrap();
             let server = std::thread::spawn(move || {
-                for (path, needs_lease, response) in [
+                let mut requests = vec![
                     (
                         "/api/backup/maintenance/begin",
                         false,
@@ -965,14 +913,14 @@ mod desktop {
                     (
                         "/api/health",
                         true,
-                        json!({"status":"ok","activeStreams":[{"sessionId":"synthetic"}]}),
+                        json!({"status":"ok","activeStreams":if active { vec![json!({"sessionId":"synthetic"})] } else { vec![] }}),
                     ),
-                    (
-                        "/api/backup/maintenance/end",
-                        true,
-                        json!({"ok":true,"payload":{}}),
-                    ),
-                ] {
+                ];
+                if !active {
+                    requests.push(("/api/backup/status", true, json!({"ok":true,"payload":{"busy":busy}})));
+                }
+                requests.push(("/api/backup/maintenance/end", true, json!({"ok":true,"payload":{}})));
+                for (path, needs_lease, response) in requests {
                     let deadline = Instant::now() + Duration::from_secs(5);
                     let mut stream = loop {
                         match listener.accept() {
@@ -1046,9 +994,20 @@ mod desktop {
                 }),
             };
             let gate = HostGate::acquire(&mgr, port, 1).unwrap();
-            assert!(idle(&gate).is_err());
+            assert_eq!(idle(&gate).is_err(), active || busy);
             drop(gate);
             server.join().unwrap();
+        }
+
+        #[test]
+        fn rejected_idle_check_releases_the_host_gate_without_shutdown() {
+            idle_fixture(true, false);
+            idle_fixture(false, true);
+        }
+
+        #[test]
+        fn idle_uses_only_shared_host_status() {
+            idle_fixture(false, false);
         }
 
         #[test]
