@@ -3,7 +3,6 @@ import { useUiSettingsStore } from '../stores/setting'
 import type { ChatStateShape, DisplayBlock, DisplayMessage } from '../types/chat'
 import { ensureRenderableBlocks, markErroredToolBlocks } from '../utils/chatMessageRender'
 import { isLiveStreamBlock, isActiveStreamBlock } from '../utils/chat-attach'
-import { messagingDisplayItems } from '../utils/messaging-queue'
 import { resolveMediaUrl } from '../utils/media-url'
 import { i18n } from '../i18n'
 import { findMessageBlockView } from '../extensions/extension-registry.ts'
@@ -384,11 +383,9 @@ export function useChatMessages(state: ChatStateShape) {
         const compacting = state.compacting === true
         const streamArr = state.chatStream
         const pendingQueue = state.pendingQueue || []
-        const messagingQueue = state.messagingQueue
         const hasStream = Boolean(streamArr && Array.isArray(streamArr) && streamArr.length > 0)
         const hasPending = pendingQueue.length > 0
-        const hasMessaging = Boolean(messagingQueue && messagingQueue.items.length > 0)
-        const convertToBlocks = (hasStream || hasPending || hasMessaging) ? createContentConverter() : null
+        const convertToBlocks = (hasStream || hasPending) ? createContentConverter() : null
 
         const streamBlocks: DisplayBlock[] = hasStream && convertToBlocks
             ? convertToBlocks(streamArr)
@@ -487,47 +484,6 @@ export function useChatMessages(state: ChatStateShape) {
                 timestamp: entry.timestamp,
                 pending: entry.mode,
             })
-        }
-
-        // 5. 通用 messaging 队列（默认 false 能力）：与普通 pendingQueue 完全分离，
-        //    按 requestId 精确对账（绝不按文本匹配），复用 user 气泡渲染。
-        //    已上屏（entryId 在当次历史可见）的已提交项由 messagingDisplayItems 过滤，避免双气泡。
-        if (hasMessaging && convertToBlocks) {
-            const visibleEntryIds = new Set(
-                displayMessages.map(message => message.entryId).filter((id): id is string => Boolean(id)),
-            )
-            for (const item of messagingDisplayItems(messagingQueue!, visibleEntryIds)) {
-                const blocks: DisplayBlock[] = item.text ? convertToBlocks(item.text) : []
-                if (item.images && item.images.length > 0) {
-                    for (const img of item.images) {
-                        const resolvedUrl = resolveMediaUrl(img.url, settings.apiBaseUrl)
-                        if (resolvedUrl) {
-                            blocks.push({
-                                type: 'image',
-                                source: {
-                                    type: 'url',
-                                    media_type: img.mimeType,
-                                    rawUrl: img.url,
-                                    url: resolvedUrl,
-                                },
-                            })
-                        }
-                    }
-                }
-                displayMessages.push({
-                    id: `messaging-${item.requestId}`,
-                    role: 'user',
-                    blocks: blocks.length > 0 ? blocks : [{ type: 'text', text: item.text }],
-                    timestamp: item.timestamp,
-                    messaging: {
-                        requestId: item.requestId,
-                        status: item.status,
-                        canRetry: !!item.requestBody && ['failed', 'unsent', 'cancelled'].includes(item.status),
-                        ...(item.error ? { error: item.error } : {}),
-                        ...(item.local ? { local: true } : {}),
-                    },
-                })
-            }
         }
 
         return {

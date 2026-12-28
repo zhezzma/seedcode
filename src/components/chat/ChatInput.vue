@@ -78,13 +78,6 @@ const emit = defineEmits<{
 // busy 双通道主色高亮跟随设置：'steer' → 「插入」主色；默认 'follow' → 「排队」主色。
 // busySendBehavior 决定发送键的默认通道（HomeView 无 mode 时回落该设置），发送键本身见 设置 › 输入框 › 发送快捷键；此处仅管视觉
 const busySteerEmphasized = computed(() => settingsStore.busySendBehavior === 'steer')
-// 通用 messaging 会话（默认 false）：独立消息通道，服务端决定 pending/delivered/unsent。
-const isMessaging = computed(() => chatState.currentSession?.interactionMode === 'messaging')
-// Stop also cancels a pending batch before it is delivered.
-const hasUnflushedMessaging = computed(() =>
-    (chatState.messagingQueue?.items ?? []).some(item => item.status === 'pending'),
-)
-
 const { allCommands, isLoaded: commandsLoaded } = useCommandState()
 
 const {
@@ -892,51 +885,40 @@ defineExpose({
                         <SparklesIcon class="h-4 w-4" />
                     </button>
                     <!-- Send / Stop / busy 双通道 -->
-                    <!-- 通用 messaging 会话（默认 false）：独立停止按钮 + 永远纸飞机发送按钮 -->
-                    <template v-if="isMessaging">
-                        <button v-if="isBusy || hasUnflushedMessaging" @mousedown.prevent @click="onStop"
-                            class="btn btn-circle btn-sm btn-ghost border border-base-content/20 hover:border-base-content/40 hover:bg-base-300 dark:hover:bg-base-content/10 transition-all"
-                            :disabled="disabled" :title="$t('chat.messaging.stopTitle')" :aria-label="$t('chat.messaging.stopTitle')"
-                            data-testid="messaging-stop">
-                            <StopIcon class="h-5 w-5" />
+                    <!-- 单发送交互：忙时通过原生 steer，停止与发送分离。 -->
+                    <button v-if="sessionCapabilities.sendAsSteer && isBusy" @mousedown.prevent @click="onStop"
+                        class="btn btn-circle btn-sm btn-ghost border border-base-content/20 hover:border-base-content/40 hover:bg-base-300 dark:hover:bg-base-content/10 transition-all"
+                        :disabled="disabled" :title="$t('chat.stopReply')" :aria-label="$t('chat.stopReply')"
+                        data-testid="stop-reply">
+                        <StopIcon class="h-5 w-5" />
+                    </button>
+                    <!-- busy + 输入框有文字或附件 + 非命令文本：显式双选——「插入」立即注入当前回复(steer) /
+                         「排队」作为后续追问(follow-up)。主色跟随 busySendBehavior 设置；
+                         小屏（<sm）退化为纯图标。发送键（由设置决定）不携带 mode，默认通道由设置决定。
+                         命令文本（/xxx）走既有命令分支，mode 不被消费 → 回退下方原发送按钮 -->
+                    <template v-if="!sessionCapabilities.sendAsSteer && isBusy && (inputText.trim() || attachments.length > 0) && !busyCommandText">
+                        <button v-if="sessionCapabilities.steer" @mousedown.prevent @click="onSend('steer')"
+                            class="btn btn-sm rounded-full gap-1 font-normal transition-all hover:scale-105 active:scale-95 w-8 p-0 sm:w-auto sm:px-3"
+                            :class="busySteerEmphasized ? 'btn-warning shadow-md hover:shadow-lg' : 'btn-ghost border border-base-content/20 hover:border-base-content/40 hover:bg-base-300'"
+                            :disabled="disabled || hasUploadingAttachments" :title="$t('chat.busySend.steerTitle')" :aria-label="$t('chat.busySend.steerTitle')">
+                            <BoltIcon class="h-4 w-4" />
+                            <span class="hidden sm:inline">{{ $t('chat.busySend.steer') }}</span>
                         </button>
-                        <button @mousedown.prevent @click="onSend()"
-                            class="btn btn-circle btn-sm btn-primary shadow-md hover:shadow-lg transition-all hover:scale-105 active:scale-95 dark:disabled:bg-secondary dark:disabled:text-primary-content dark:disabled:border-transparent"
-                            :disabled="disabled || hasUploadingAttachments || (!inputText.trim() && attachments.length === 0)"
-                            data-testid="messaging-send">
-                            <PaperAirplaneIcon class="h-5 w-5 -rotate-45 translate-x-0.5 translate-y-px" />
-                        </button>
-                    </template>
-                    <!-- 普通会话：以下 markup 与 messaging 无关，完全不变 -->
-                    <template v-else>
-                        <!-- busy + 输入框有文字或附件 + 非命令文本：显式双选——「插入」立即注入当前回复(steer) /
-                             「排队」作为后续追问(follow-up)。主色跟随 busySendBehavior 设置；
-                             小屏（<sm）退化为纯图标。发送键（由设置决定）不携带 mode，默认通道由设置决定。
-                             命令文本（/xxx）走既有命令分支，mode 不被消费 → 回退下方原发送按钮 -->
-                        <template v-if="isBusy && (inputText.trim() || attachments.length > 0) && !busyCommandText">
-                            <button v-if="sessionCapabilities.steer" @mousedown.prevent @click="onSend('steer')"
-                                class="btn btn-sm rounded-full gap-1 font-normal transition-all hover:scale-105 active:scale-95 w-8 p-0 sm:w-auto sm:px-3"
-                                :class="busySteerEmphasized ? 'btn-warning shadow-md hover:shadow-lg' : 'btn-ghost border border-base-content/20 hover:border-base-content/40 hover:bg-base-300'"
-                                :disabled="disabled || hasUploadingAttachments" :title="$t('chat.busySend.steerTitle')" :aria-label="$t('chat.busySend.steerTitle')">
-                                <BoltIcon class="h-4 w-4" />
-                                <span class="hidden sm:inline">{{ $t('chat.busySend.steer') }}</span>
-                            </button>
-                            <button @mousedown.prevent @click="onSend('follow')"
-                                class="btn btn-sm rounded-full gap-1 font-normal transition-all hover:scale-105 active:scale-95 w-8 p-0 sm:w-auto sm:px-3"
-                                :class="(!busySteerEmphasized || !sessionCapabilities.steer) ? 'btn-primary shadow-md hover:shadow-lg' : 'btn-ghost border border-base-content/20 hover:border-base-content/40 hover:bg-base-300'"
-                                :disabled="disabled || hasUploadingAttachments" :title="$t('chat.busySend.followTitle')" :aria-label="$t('chat.busySend.followTitle')">
-                                <InboxArrowDownIcon class="h-4 w-4" />
-                                <span class="hidden sm:inline">{{ $t('chat.busySend.follow') }}</span>
-                            </button>
-                        </template>
-                        <!-- idle 发送 / busy+空输入停止：保持原单按钮（v-else 分支） -->
-                        <button v-else @mousedown.prevent @click="onSend()"
-                            class="btn btn-circle btn-sm btn-primary shadow-md hover:shadow-lg transition-all hover:scale-105 active:scale-95 dark:disabled:bg-secondary dark:disabled:text-primary-content dark:disabled:border-transparent"
-                            :disabled="disabled || hasUploadingAttachments || ((!inputText.trim() && attachments.length === 0) && !isBusy)">
-                            <StopIcon v-if="isBusy && !inputText.trim() && attachments.length === 0" class="h-5 w-5" />
-                            <PaperAirplaneIcon v-else class="h-5 w-5 -rotate-45 translate-x-0.5 translate-y-px" />
+                        <button @mousedown.prevent @click="onSend('follow')"
+                            class="btn btn-sm rounded-full gap-1 font-normal transition-all hover:scale-105 active:scale-95 w-8 p-0 sm:w-auto sm:px-3"
+                            :class="(!busySteerEmphasized || !sessionCapabilities.steer) ? 'btn-primary shadow-md hover:shadow-lg' : 'btn-ghost border border-base-content/20 hover:border-base-content/40 hover:bg-base-300'"
+                            :disabled="disabled || hasUploadingAttachments" :title="$t('chat.busySend.followTitle')" :aria-label="$t('chat.busySend.followTitle')">
+                            <InboxArrowDownIcon class="h-4 w-4" />
+                            <span class="hidden sm:inline">{{ $t('chat.busySend.follow') }}</span>
                         </button>
                     </template>
+                    <!-- idle 发送 / busy+空输入停止：保持原单按钮（v-else 分支） -->
+                    <button v-else @mousedown.prevent @click="onSend()"
+                        class="btn btn-circle btn-sm btn-primary shadow-md hover:shadow-lg transition-all hover:scale-105 active:scale-95 dark:disabled:bg-secondary dark:disabled:text-primary-content dark:disabled:border-transparent"
+                        :disabled="disabled || hasUploadingAttachments || ((!inputText.trim() && attachments.length === 0) && (!isBusy || sessionCapabilities.sendAsSteer))">
+                        <StopIcon v-if="!sessionCapabilities.sendAsSteer && isBusy && !inputText.trim() && attachments.length === 0" class="h-5 w-5" />
+                        <PaperAirplaneIcon v-else class="h-5 w-5 -rotate-45 translate-x-0.5 translate-y-px" />
+                    </button>
                 </div>
             </div>
         </div>

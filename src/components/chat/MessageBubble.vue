@@ -78,8 +78,6 @@ const emit = defineEmits<{
     (e: 'fork', msg: DisplayMessage): void
     (e: 'edit', msg: DisplayMessage, submission: EditMessageSubmission, complete: (accepted: boolean) => void): void
     (e: 'navigate-branch', msg: DisplayMessage, direction: 'prev' | 'next'): void
-    (e: 'messaging-retry', requestId: string): void
-    (e: 'messaging-dismiss', requestId: string): void
 }>()
 const { t } = useI18n()
 
@@ -315,23 +313,6 @@ const onBubbleImageLoad = (e: Event) => {
 
 const currentAgent = computed(() => chatState.currentAgent)
 const assistantName = computed(() => props.agentName || currentAgent.value?.name || 'Assistant')
-// 通用 messaging 状态徽标（与 steer/follow 排队分离，按 requestId 对账）
-const messagingBadgeText = computed(() => {
-    const status = props.message.messaging?.status
-    if (status === 'pending') return t('chat.messaging.pending')
-    if (status === 'unsent') return t('chat.messaging.unsent')
-    if (status === 'delivered') return t('chat.messaging.delivered')
-    if (status === 'failed') return t('chat.messaging.failed')
-    if (status === 'cancelled') return t('chat.messaging.cancelled')
-    return ''
-})
-const messagingBadgeClass = computed(() => {
-    const status = props.message.messaging?.status
-    if (status === 'failed') return 'text-error border-error/30'
-    if (status === 'unsent' || status === 'cancelled') return 'text-warning border-warning/30'
-    if (status === 'delivered') return 'text-base-content/40 border-base-content/10'
-    return 'text-base-content/60 border-base-content/20'
-})
 const assistantAvatar = computed(() => {
     if (props.readonly) return null
     const avatar = currentAgent.value?.avatar
@@ -474,22 +455,14 @@ const extBlockViewMap = computed(() => {
                 class="badge badge-ghost badge-xs ml-1 font-normal text-base-content/60 border-dashed border-base-content/20">
                 {{ message.pending === 'follow' ? $t('chat.pendingQueue.followBadge') : $t('chat.pendingQueue.steerBadge') }}
             </span>
-            <!-- 通用 messaging 状态徽标（与 steer/follow 排队分离，按 requestId 对账） -->
-            <span v-if="message.messaging"
-                class="badge badge-ghost badge-xs ml-1 font-normal border-dashed"
-                :class="messagingBadgeClass"
-                :data-testid="message.messaging.status === 'failed' ? 'messaging-failed-badge' : 'messaging-status-badge'">
-                {{ messagingBadgeText }}
-            </span>
             <time v-if="message.timestamp" class="ml-1">{{ formatTime(message.timestamp) }}</time>
-
         </div>
 
         <!-- User Message Bubble -->
         <!-- pending（排队中）气泡：半透明标识未落盘状态，转正后恢复 -->
         <div v-if="message.role === 'user'"
             class="max-w-full md:max-w-[90%] chat-bubble user-chat-bubble bg-primary/10 text-base-content dark:bg-primary dark:text-primary-content dark:px-3.5 relative transition-opacity duration-200 px-2"
-            :class="[message.pending ? 'opacity-70' : '', message.messaging?.status === 'pending' || message.messaging?.status === 'unsent' ? 'opacity-70' : '']">
+            :class="message.pending ? 'opacity-70' : ''">
             <div class="whitespace-normal flex flex-col gap-2  ">
                 <!-- Keep the edit draft in normal flow, independent of the old bubble. -->
                 <div v-if="isEditing" class="w-[min(32rem,68vw)] max-w-full min-w-0 flex flex-col gap-2"
@@ -553,18 +526,6 @@ const extBlockViewMap = computed(() => {
                         <MarkdownRenderer v-if="block.type === 'text'" :content="block.text || ''" :file-source="markdownSource" />
 
                     </template>
-
-                    <!-- 通用 messaging 失败明示 + 重试（复用同一 requestId 幂等重发） -->
-                    <div v-if="message.messaging && ['failed', 'unsent', 'cancelled'].includes(message.messaging.status)" class="flex items-center gap-2 mt-1 text-xs" :class="message.messaging.status === 'failed' ? 'text-error' : 'text-warning'" :data-testid="message.messaging.status === 'failed' ? 'messaging-failed' : 'messaging-terminal'">
-                        <span class="min-w-0 flex-1 truncate">{{ message.messaging.error || (message.messaging.status === 'cancelled' && !message.messaging.canRetry ? $t('chat.messaging.reattach') : messagingBadgeText) }}</span>
-                        <button v-if="message.messaging.canRetry && chatState.currentSession?.interactionMode === 'messaging'" type="button" @click.stop="emit('messaging-retry', message.messaging.requestId)"
-                            class="btn btn-ghost btn-xs btn-circle shrink-0 text-error hover:bg-error/10"
-                            :title="$t('chat.messaging.retry')" :aria-label="$t('chat.messaging.retry')"
-                            data-testid="messaging-retry">
-                            <ArrowPathIcon class="h-3.5 w-3.5" />
-                        </button>
-                        <button v-if="message.messaging.status !== 'unsent'" type="button" class="btn btn-ghost btn-xs btn-circle shrink-0" :aria-label="$t('chat.messaging.dismiss')" :title="$t('chat.messaging.dismiss')" @click.stop="emit('messaging-dismiss', message.messaging.requestId)"><XMarkIcon class="h-3.5 w-3.5" /></button>
-                    </div>
 
                     <!-- Uploaded attachment cards (new session attachments contract) -->
                     <div v-if="userAttachments.length > 0" class="flex flex-wrap gap-2 mt-1">
@@ -653,10 +614,10 @@ const extBlockViewMap = computed(() => {
                     :title="$t('common.copy')">
                     <ClipboardIcon class="h-4 w-4" />
                 </button>
-                <button v-if="message.pending || (message.messaging && !message.messaging.local && ['pending', 'unsent'].includes(message.messaging.status))"
+                <button v-if="message.pending"
                     type="button" class="btn btn-ghost btn-sm btn-circle text-base-content/60 hover:text-primary hover:bg-base-300"
-                    :title="$t('chat.messaging.withdraw')" :aria-label="$t('chat.messaging.withdraw')"
-                    data-testid="messaging-withdraw" @click.stop="message.pending ? chatState.removePendingItem(message.id) : message.messaging && emit('messaging-dismiss', message.messaging.requestId)">
+                    :title="$t('chat.withdraw')" :aria-label="$t('chat.withdraw')"
+                    data-testid="queue-withdraw" @click.stop="chatState.removePendingItem(message.id)">
                     <ArrowUturnLeftIcon class="h-4 w-4" />
                 </button>
                 <button v-if="!isBusy && message.entryId && allowEdit" @click="startEdit" :disabled="editPreparing"

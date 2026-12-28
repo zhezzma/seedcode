@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test'
-import { test, expect } from './fixtures'
+import { test, expect, selectFamiliarChatModel } from './fixtures'
 
 /**
  * Extension drawer layout contract: the host hands the mounted view a definite
@@ -50,7 +50,7 @@ async function expectCenteredAvatar(root: Locator, expectedTop?: number) {
     await expect(header.getByRole('button', { name: /^(Refresh|Refreshing)$/ })).toHaveCount(0)
     // Full height ownership means no host header above the extension's own header.
     expect(Math.abs(rootBox.y - (await box(header)).y)).toBeLessThanOrEqual(1)
-    await expect(header.getByRole('button', { name: /^(Activity|Plans|Messages|Files|Customize)$/ })).toHaveCount(5)
+    await expect(header.getByRole('button', { name: /^(Activity|Plans|Events|Files|Customize)$/ })).toHaveCount(5)
 }
 
 test('Familiar drawer keeps identity header and tabs fixed while only the tab content scrolls', async ({ page, stack }, testInfo) => {
@@ -58,7 +58,7 @@ test('Familiar drawer keeps identity header and tabs fixed while only the tab co
     await stack.open(page)
     if ((page.viewportSize()?.width ?? 0) < 1024) await page.getByLabel('Open sidebar', { exact: true }).click()
     await page.getByRole('button', { name: 'Familiar', exact: true }).click()
-    await page.getByRole('combobox', { name: 'Bind Host Agent' }).selectOption(stack.agentId)
+    await selectFamiliarChatModel(page)
     await page.getByRole('button', { name: 'Start Talking', exact: true }).click()
     const chatAvatar = page.getByRole('button', { name: 'Open Familiar panel' })
     const mobile = (page.viewportSize()?.width ?? 0) < 1024
@@ -113,10 +113,10 @@ test('Familiar drawer keeps identity header and tabs fixed while only the tab co
     expect((await box(oldest, 'oldest activity after scroll back')).y).toBe(oldestY)
     expect((await box(header, 'identity header')).y).toBe(headerY)
 
-    // The avatar is the only editor entry on every tab. Entering files/messages/memory still refreshes automatically.
+    // The avatar is the only editor entry on every tab. Entering files/events/memory still refreshes automatically.
     const avatarEditor = header.getByRole('button', { name: 'Change avatar', exact: true })
     const avatarDialog = root.getByRole('dialog', { name: 'Avatar', exact: true })
-    for (const [tab, endpoint] of [['Activity', ''], ['Plans', ''], ['Messages', 'events'], ['Files', 'files'], ['Customize', 'memory']]) {
+    for (const [tab, endpoint] of [['Activity', ''], ['Plans', ''], ['Events', 'events'], ['Files', 'files'], ['Customize', 'memory']]) {
         const tabButton = header.getByRole('button', { name: tab, exact: true })
         const refreshed = endpoint ? page.waitForResponse(r => r.url().endsWith('/api/extensions/familiar/' + endpoint) && r.request().method() === 'GET' && r.ok()) : undefined
         await tabButton.click()

@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test'
-import { test, expect } from './fixtures'
+import { test, expect, selectFamiliarChatModel } from './fixtures'
 
 test.use({ stackOptions: { feedResearchFixture: true, headerActionsFixture: true } })
 
@@ -50,7 +50,7 @@ test('shared top navigation uses the same PC spacing for chat and extension acti
     const sidebar = page.getByLabel('Open sidebar', { exact: true })
     if (await sidebar.isVisible()) await sidebar.click()
     await page.getByRole('button', { name: 'Familiar', exact: true }).click()
-    await page.getByRole('combobox', { name: 'Bind Host Agent' }).selectOption(stack.agentId)
+    await selectFamiliarChatModel(page)
     await page.getByRole('button', { name: 'Start Talking', exact: true }).click()
     await expect(page.getByRole('button', { name: 'Open Familiar panel' })).toBeVisible()
     const familiarRoute = new URL(page.url()).pathname

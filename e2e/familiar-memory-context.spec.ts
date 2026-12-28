@@ -1,14 +1,14 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { test, expect } from './fixtures'
+import { test, expect, selectFamiliarChatModel } from './fixtures'
 
 test('Familiar provider receives bounded relevant context, one open checkpoint and no completed activity replay', async ({ page, stack, isMobile }) => {
     await stack.open(page)
     const sidebar = page.getByLabel('Open sidebar', { exact: true })
     if (await sidebar.isVisible()) await sidebar.click()
     await page.getByRole('button', { name: 'Familiar', exact: true }).click()
-    await page.getByRole('combobox', { name: 'Bind Host Agent' }).selectOption(stack.agentId)
+    await selectFamiliarChatModel(page)
     await page.getByRole('button', { name: 'Start Talking', exact: true }).click()
     await expect(page.getByRole('button', { name: 'Open Familiar panel' })).toBeVisible()
     const dir = join(stack.dataDir, 'extension-data', 'familiar')
@@ -68,7 +68,7 @@ test('Familiar rewrites messages without exposing branches and clears the fixed 
     const sidebar = page.getByLabel('Open sidebar', { exact: true })
     if (await sidebar.isVisible()) await sidebar.click()
     await page.getByRole('button', { name: 'Familiar', exact: true }).click()
-    await page.getByRole('combobox', { name: 'Bind Host Agent' }).selectOption(stack.agentId)
+    await selectFamiliarChatModel(page)
     await page.getByRole('button', { name: 'Start Talking', exact: true }).click()
     await expect(page.getByRole('button', { name: 'Open Familiar panel' })).toBeVisible()
     await expect(page).toHaveURL(/\/chat\/[^/?]+/)
@@ -90,7 +90,7 @@ test('Familiar rewrites messages without exposing branches and clears the fixed 
         await expect(page).toHaveURL(new RegExp('/chat/' + encodeURIComponent(sessionId) + '(?:[/?#]|$)'))
         const current = await config()
         expect(current.sessionId).toBe(sessionId)
-        expect(current.boundAgentId).toBe(stack.agentId)
+        expect(current.boundAgentId).toBe('familiar')
     }
     const sessions = async () => (await requestPayload('/api/sessions')).sessions.map((row: { id: string }) => row.id).sort()
     const send = async (value: string) => {
@@ -199,7 +199,7 @@ test.describe('Familiar responsive header with complete navigation', () => {
     const sidebar = page.getByLabel('Open sidebar', { exact: true })
     if (await sidebar.isVisible()) await sidebar.click()
     await page.getByRole('button', { name: 'Familiar', exact: true }).click()
-    await page.getByRole('combobox', { name: 'Bind Host Agent' }).selectOption(stack.agentId)
+    await selectFamiliarChatModel(page)
     await page.getByRole('button', { name: 'Start Talking', exact: true }).click()
     const avatar = page.getByRole('button', { name: 'Open Familiar panel' })
     await expect(avatar).toBeVisible()
@@ -209,13 +209,8 @@ test.describe('Familiar responsive header with complete navigation', () => {
     for(let i=1;i<=3;i++){
         const lines=Array.from({length:28},(_,j)=>'const fixtureRow'+(i*100+j)+' = '+(i*100+j)+';').join('\n')
         const prompt='Synthetic scroll fixture '+i+'\n\n'+String.fromCharCode(96,96,96)+'js\n'+lines+'\n'+String.fromCharCode(96,96,96)
-        const base='/api/chat/'+encodeURIComponent(sessionId)+'/messages'
-        const response=await stack.request(base,'POST',{prompt,requestId:randomUUID()})
-        expect(response.ok).toBe(true)
-        await expect.poll(async()=>{
-            const history=(await (await stack.request(base)).json()).payload
-            return !history.isStreaming && history.messages.some((message:{role:string;content:unknown})=>message.role==='assistant'&&JSON.stringify(message.content).includes('Synthetic scroll fixture '+i))
-        }).toBe(true)
+        const response=await stack.request('/api/chat/'+encodeURIComponent(sessionId)+'/chat','POST',{prompt})
+        expect(response.ok).toBe(true);expect(await response.text()).toContain('event: done')
     }
     const ordinary = await stack.request('/api/sessions/' + stack.agentId, 'POST', { firstMessage: 'Synthetic ordinary header test' })
     expect(ordinary.ok).toBe(true)

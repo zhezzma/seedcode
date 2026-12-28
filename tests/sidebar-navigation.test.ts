@@ -47,10 +47,12 @@ test('only a unique sidebar page represents its active hidden extension session'
     const entries = [familiar, scheduler]
     const hidden = { ownerExtensionId: familiar.extensionId, hiddenFromListings: true }
     assert.equal(hiddenSessionSidebarPage(hidden, entries), familiar)
-    const native = { hiddenFromListings: true, sessionCategory: 'familiar', origin: { familiar: { mode: 'companion' } } }
+    const native = { hiddenFromListings: true, sessionCategory: 'familiar', origin: { 'familiar-dedicated': { mode: 'companion' } } }
     assert.equal(hiddenSessionSidebarPage(native, entries), familiar)
-    assert.equal(hiddenSessionSidebarPage({ ...native, origin: {} }, entries), undefined)
-    assert.equal(hiddenSessionSidebarPage({ ...native, origin: { another: {} } }, entries), undefined)
+    const unknownOld = { hiddenFromListings: true, sessionCategory: 'default', origin: { familiar: { mode: 'companion' } } }
+    assert.equal(hiddenSessionSidebarPage(unknownOld, entries), undefined)
+    assert.equal(hiddenSessionSidebarPage({ ...native, hiddenFromListings: false }, entries), undefined)
+    assert.equal(hiddenSessionSidebarPage({ ...native, ownerDisabled: true }, entries), undefined)
     assert.equal(hiddenSessionSidebarPage({ ...native, ownerExtensionId: 'scheduler' }, entries), scheduler)
 
     assert.equal(hiddenSessionSidebarPage({ ...hidden, hiddenFromListings: false }, entries), undefined)

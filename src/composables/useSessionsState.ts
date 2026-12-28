@@ -24,6 +24,7 @@ export const DEFAULT_SESSION_CAPABILITIES: SessionCapabilities = {
     branching: true,
     messageRewrite: true,
     steer: true,
+    sendAsSteer: false,
     modelConfig: true,
     compaction: true,
     builtinCommands: true,
@@ -42,6 +43,7 @@ export function getSessionCapabilities(
         branching: row.capabilities.branching !== false,
         messageRewrite: row.capabilities.messageRewrite ?? (row.capabilities.branching !== false),
         steer: row.capabilities.steer !== false,
+        sendAsSteer: row.capabilities.sendAsSteer === true,
         modelConfig: row.capabilities.modelConfig !== false,
         compaction: row.capabilities.compaction !== false,
         builtinCommands: row.capabilities.builtinCommands !== false,
@@ -91,8 +93,6 @@ export interface SessionRow {
     deleteAction?: SessionDeleteActionMeta
     /** 会话能力矩阵（缺省全 true） */
     capabilities?: SessionCapabilities
-    interactionMode?: 'task' | 'messaging'
-    interactionModeEditable?: boolean
     archived?: boolean
     pinned?: boolean
     /** 软删（回收站桶标记；归档过再删的恢复后回归档桶，archived 独立保留） */
@@ -182,56 +182,13 @@ const clearDetachedSessions = () => {
     state.detachedSessions = {}
 }
 
-// Only interactionMode is mutable across devices while list/detail requests are
-// in flight. Retain the newest observation for that field in the current gateway.
-type InteractionMode = NonNullable<SessionRow['interactionMode']>
-let modeSequence = 0
-let modeScope = { gateway: '', values: new Map<string, { sequence: number; mode: InteractionMode }>() }
-const currentModeScope = () => {
-    const settings = useUiSettingsStore()
-    const gateway = [settings.activeGatewayId, settings.apiBaseUrl, settings.token].join('\0')
-    if (modeScope.gateway !== gateway) modeScope = { gateway, values: new Map() }
-    return modeScope
-}
-const beginModeObservation = () => ({ scope: currentModeScope(), sequence: ++modeSequence })
-type ModeObservation = ReturnType<typeof beginModeObservation>
-
-function reconcileMode(row: Pick<SessionRow, 'id' | 'interactionMode'>, observation: ModeObservation) {
-    const previous = observation.scope.values.get(row.id)
-    if (previous && previous.sequence > observation.sequence) {
-        row.interactionMode = previous.mode
-    } else if (row.interactionMode) {
-        observation.scope.values.set(row.id, { sequence: observation.sequence, mode: row.interactionMode })
-    }
-}
-function reconcileModes(result: SessionsResult, observation: ModeObservation) {
-    for (const row of result.sessions ?? []) reconcileMode(row, observation)
-}
-const observeInteractionMode = (id: string, interactionMode: InteractionMode, observation = beginModeObservation()) => {
-    if (observation.scope !== currentModeScope()) return
-    const row = { id, interactionMode }
-    reconcileMode(row, observation)
-    updateSessionLocal(id, { interactionMode: row.interactionMode })
-    return row.interactionMode
-}
-const changeInteractionMode = async (id: string, interactionMode: InteractionMode): Promise<void> => {
-    const observation = beginModeObservation()
-    const result = await apiPost<{ interactionMode: InteractionMode }>(
-        `/api/chat/${encodeURIComponent(id)}/interaction-mode`, { interactionMode }, true,
-    )
-    const observed = observeInteractionMode(id, result.interactionMode, observation)
-    // A later-started read may have reached the server before this write. In
-    // that conflict, read current detail once rather than guessing execution order.
-    if (observed && observed !== result.interactionMode) await refreshSessionInfoInPlace(id)
-}
-
 let sessionLoadSeq=0
 const loadSessions = async (opts?: { silent?: boolean }) => {
-    const seq=++sessionLoadSeq, observation=beginModeObservation()
+    const settings=useUiSettingsStore(),seq=++sessionLoadSeq
+    const gateway=[settings.activeGatewayId,settings.apiBaseUrl,settings.token].join('\0')
     const result = await apiGet<SessionsResult>('/api/sessions', Boolean(opts?.silent))
-    if(seq!==sessionLoadSeq||observation.scope!==currentModeScope())return
+    if(seq!==sessionLoadSeq||gateway!==[settings.activeGatewayId,settings.apiBaseUrl,settings.token].join('\0'))return
     const next = result || { sessions: [] }
-    reconcileModes(next, observation)
     state.sessionsResult = next
     for (const s of next.sessions ?? []) {
         if (s.id in state.detachedSessions) {
@@ -284,14 +241,12 @@ const loadExtensionBucketSessions = async (
     }
     const requestId = (bucketRequestIds.get(bucketKey) ?? 0) + 1
     bucketRequestIds.set(bucketKey, requestId)
-    const observation = beginModeObservation()
     try {
         const sep = endpoint.includes('?') ? '&' : '?'
         const result = await apiGet<SessionsResult>(
             `${endpoint}${sep}page=${page}&pageSize=${pageSize}`,
             Boolean(opts?.silent),
         )
-        if (observation.scope !== currentModeScope()) return { sessions: [] }
         if (bucketRequestIds.get(bucketKey) !== requestId) return result || { sessions: [] }
         // 若在途期间该扩展桶被热禁用，放弃写回陈旧数据
         const isActiveBucket = getExtensionViewsBySlot('sidebar-session-bucket').some(
@@ -299,7 +254,6 @@ const loadExtensionBucketSessions = async (
         )
         if (!isActiveBucket) return { sessions: [] }
         const normalized = result || { sessions: [] }
-        reconcileModes(normalized, observation)
         state.extensionBuckets = { ...state.extensionBuckets, [bucketKey]: normalized }
         return normalized
     } catch (error) {
@@ -309,15 +263,12 @@ const loadExtensionBucketSessions = async (
 }
 
 const loadArchivedSessions = async (page = 1, pageSize = 50): Promise<SessionsResult | null> => {
-    const requestId = ++archivedSessionsRequestId, observation = beginModeObservation()
+    const requestId = ++archivedSessionsRequestId
     try {
         const result = await apiGet<SessionsResult>(`/api/sessions/archived?page=${page}&pageSize=${pageSize}`)
-        if (observation.scope !== currentModeScope()) return { sessions: [] }
         if (requestId !== archivedSessionsRequestId) return result || { sessions: [] }
-        const next = result || { sessions: [] }
-        reconcileModes(next, observation)
-        state.archivedSessionsResult = next
-        return next
+        state.archivedSessionsResult = result || { sessions: [] }
+        return result || { sessions: [] }
     } catch (error) {
         console.error('Failed to load archived sessions', error)
         return null
@@ -325,15 +276,12 @@ const loadArchivedSessions = async (page = 1, pageSize = 50): Promise<SessionsRe
 }
 
 const loadDeletedSessions = async (page = 1, pageSize = 50): Promise<SessionsResult | null> => {
-    const requestId = ++deletedSessionsRequestId, observation = beginModeObservation()
+    const requestId = ++deletedSessionsRequestId
     try {
         const result = await apiGet<SessionsResult>(`/api/sessions/deleted?page=${page}&pageSize=${pageSize}`)
-        if (observation.scope !== currentModeScope()) return { sessions: [] }
         if (requestId !== deletedSessionsRequestId) return result || { sessions: [] }
-        const next = result || { sessions: [] }
-        reconcileModes(next, observation)
-        state.deletedSessionsResult = next
-        return next
+        state.deletedSessionsResult = result || { sessions: [] }
+        return result || { sessions: [] }
     } catch (error) {
         console.error('Failed to load deleted sessions', error)
         return null
@@ -568,13 +516,8 @@ const commitNewSession = async (agentId: string, inputText?: string): Promise<st
     return session.id
 }
 
-const fetchSessionInfo = async (id: string, silent = false) => {
-    const observation = beginModeObservation()
-    const row = await apiGet<SessionRow>(`/api/sessions/${encodeURIComponent(id)}/info`, silent)
-    if (!row || observation.scope !== currentModeScope()) return undefined
-    reconcileMode(row, observation)
-    return row
-}
+const fetchSessionInfo = (id: string, silent = false) =>
+    apiGet<SessionRow>(`/api/sessions/${encodeURIComponent(id)}/info`, silent)
 
 /** 静默就地刷新会话信息（archived / deleted / extensionBuckets 就地合并并清 detached 缓存；其余未在主列表中的会话写入 detachedSessions；404 时清除 detached 缓存）。 */
 const refreshSessionInfoInPlace = async (id: string): Promise<void> => {
@@ -598,7 +541,6 @@ const refreshSessionInfoInPlace = async (id: string): Promise<void> => {
             if (extHit) Object.assign(extHit, info)
             delete state.detachedSessions[id]
         } else if (state.sessionsResult?.sessions?.some((s) => s.id === id)) {
-            updateSessionLocal(id, { interactionMode: info.interactionMode, interactionModeEditable: info.interactionModeEditable })
             delete state.detachedSessions[id]
         } else {
             state.detachedSessions[id] = info
@@ -660,8 +602,6 @@ const _sessionsState = Object.assign(state, {
     loadDeletedSessions,
     patchSession,
     updateSessionLocal,
-    observeInteractionMode,
-    changeInteractionMode,
     archiveSession,
     unarchiveSession,
     pinSession,

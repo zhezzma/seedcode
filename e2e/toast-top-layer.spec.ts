@@ -1,5 +1,5 @@
 import type { Locator, Page, TestInfo } from '@playwright/test'
-import { test, expect } from './fixtures'
+import { test, expect, selectFamiliarChatModel } from './fixtures'
 
 const toast = (page: Page, message: string) => page.locator('.host-toast-layer .alert').filter({ hasText: message })
 
@@ -98,8 +98,8 @@ test('Familiar official native document editor renders saved toast over itself a
     await stack.open(page)
     if ((page.viewportSize()?.width ?? 0) < 1024) await page.getByLabel('Open sidebar', { exact: true }).click()
     await page.getByRole('button', { name: 'Familiar', exact: true }).click()
-    await page.getByRole('combobox', { name: 'Bind Host Agent' }).selectOption(stack.agentId)
     await page.getByRole('textbox', { name: 'Name', exact: true }).fill('E2E Toast Companion')
+    await selectFamiliarChatModel(page)
     await page.getByRole('button', { name: 'Start Talking', exact: true }).click()
     await page.getByRole('button', { name: 'Open Familiar panel' }).click()
     await page.getByRole('button', { name: 'Customize', exact: true }).click()

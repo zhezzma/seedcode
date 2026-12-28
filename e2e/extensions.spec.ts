@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import type { Page } from '@playwright/test'
-import { test, expect } from './fixtures'
+import { test, expect, selectFamiliarChatModel } from './fixtures'
 
 const TAB_TERMINAL = /^(Terminal|终端)$/
 const TAB_PORTS = /^(Ports|端口)$/
@@ -98,7 +98,7 @@ test('workspace pins keep text, all tabs in the menu, and active content across 
         expect(geometry.scrollbarWidth).toBe('none')
         expect(geometry.controls.every(c=>c.clickable&&c.left>=geometry.right-1&&c.right<=width+1)).toBe(true)
         const fieldWidths = await settings.locator('select, input[type=number]').evaluateAll(els => els.map(el => el.getBoundingClientRect().width))
-        expect(fieldWidths).toHaveLength(5)
+        expect(fieldWidths).toHaveLength(4)
         expect(Math.max(...fieldWidths)-Math.min(...fieldWidths)).toBeLessThanOrEqual(1)
         await more.click();await expect(menu).toBeVisible();await expect(pinButtons).toHaveCount(count)
         await page.screenshot({path:testInfo.outputPath(`workspace-pins-menu-${width}.png`),animations:'disabled'})
@@ -410,16 +410,16 @@ test('current session directory is in model context and a managed PTY serves a d
     }
 })
 
-test('Familiar binds an agent, records an activity, independently saves four documents and avatar, and reads automatic memory', async ({ page, stack, isMobile }, testInfo) => {
+test('Familiar creates its dedicated agent, records an activity, independently saves four documents and avatar, and reads automatic memory', async ({ page, stack, isMobile }, testInfo) => {
     test.setTimeout(90_000)
     await stack.open(page)
     if ((page.viewportSize()?.width ?? 0) < 1024) {
         await page.getByLabel(/^(Open sidebar|打开侧栏)$/).click()
     }
     await page.getByRole('button', { name: FAMILIAR }).click()
-    await page.getByRole('combobox', { name: /Bind Host Agent|绑定宿主智能体/ }).selectOption(stack.agentId)
     const name = 'E2E Companion'
     await page.getByRole('textbox', { name: /^(Name|陪伴精灵名字)$/ }).fill(name)
+    await selectFamiliarChatModel(page)
     await page.getByRole('button', { name: /^(Start Talking|开启陪伴精灵对话)$/ }).click()
     await page.getByRole('button', { name: /^(Open Familiar panel|打开陪伴精灵面板)/ }).click()
     await page.getByRole('button', { name: /^(New|记录事项)$/ }).click()
@@ -435,7 +435,7 @@ test('Familiar binds an agent, records an activity, independently saves four doc
         return (await response.json()).payload as { config: { name: string; boundAgentId: string; sessionId: string; memorySyncEnabled: boolean; memoryModel?: { provider: string; modelId: string } }; activities: { title: string }[] }
     }
     await expect.poll(async () => (await readState()).activities.map(activity => activity.title)).toContain(title)
-    expect((await readState()).config).toMatchObject({ boundAgentId: stack.agentId, name })
+    expect((await readState()).config).toMatchObject({ boundAgentId: 'familiar', name })
     expect((await readState()).config.sessionId).toBeTruthy()
     const statusSelect = page.getByRole('combobox', { name: /^(Activity status|活动状态)$/ })
     await expect(statusSelect).toBeVisible()
@@ -637,7 +637,7 @@ test('Familiar binds an agent, records an activity, independently saves four doc
     const now = Date.now()
     const storedRecord = JSON.stringify([{ id: 'e2e-record', kind: 'fact', topic: 'e2e topic', key: 'e2e key',
         content: 'Original organized memory', createdAt: now, updatedAt: now, source: { kind: 'manual', ts: now } }])
-    const storedEpisode = JSON.stringify({ id: 'e2e-episode', ts: now, agentId: stack.agentId,
+    const storedEpisode = JSON.stringify({ id: 'e2e-episode', ts: now, agentId: (await readState()).config.boundAgentId,
         sessionId: (await readState()).config.sessionId, user: 'E2E captured question', assistant: 'E2E full captured reply' }) + '\n'
     writeFileSync(join(scenes, 'e2e-scene.md'), storedScene)
     writeFileSync(join(scenes, 'e2e-auto-scene.md'), storedAutoScene)
@@ -894,7 +894,7 @@ test('Familiar revisits the existing hidden session without re-entering its setu
     }
     await openSidebar()
     await page.getByRole('button', { name: FAMILIAR }).click()
-    await page.getByRole('combobox', { name: /Bind Host Agent|绑定宿主智能体/ }).selectOption(stack.agentId)
+    await selectFamiliarChatModel(page)
     await page.getByRole('button', { name: /^(Start Talking|开启陪伴精灵对话)$/ }).click()
     await expect(page.getByRole('button', { name: /^(Open Familiar panel|打开陪伴精灵面板)/ })).toBeVisible()
     const chatUrl = page.url()

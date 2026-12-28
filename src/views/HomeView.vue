@@ -476,19 +476,8 @@ const handleSend = async (mode?: BusySendBehavior) => {
     // Check if there are any attachments
     const rawAttachments = chatInputRef.value?.attachments ?? []
     const hasAttachments = rawAttachments.length > 0
-    // 通用 messaging 会话（默认 false）：空输入不触发停止（停止由独立按钮显式触发），
-    // 快捷键发送不会意外变成停止；非命令文本走独立 POST /messages 消息通道。
-    const isMessagingSession = chatState.currentSession?.interactionMode === 'messaging'
 
-    if (!inputText && !hasAttachments && !isBusy.value) return
-    if (isMessagingSession && !inputText && !hasAttachments) return
-
-    if (isMessagingSession && !hasAttachments && inputText.startsWith('/') && !isLoaded.value) {
-        const targetKey = chatState.sessionKey
-        await loadCommands(chatState.agentsSelectedId || undefined, { silent: true })
-        if (targetKey !== chatState.sessionKey || (chatInputRef.value?.inputText?.trim() || '') !== inputText) return
-        if (!isLoaded.value) { useToast().warning(t('sidebar.commandFailed')); return }
-    }
+    if (!inputText && !hasAttachments && (!isBusy.value || currentSessionCaps.value.sendAsSteer)) return
 
     // /tree：客户端命令——打开会话树弹窗，不经服务端。
     // 纯 UI（只读）操作在 busy 时也放行（同 /taskbar）；若要跳转节点，
@@ -532,24 +521,21 @@ const handleSend = async (mode?: BusySendBehavior) => {
 
     // 命令表命令名（builtin+extension+prompt）：null 表示未加载，isCommandInvocation 会保守回退为 startsWith 判断
     const knownCommandNames = isLoaded.value ? allCommands.value.map(cmd => cmd.name) : null
-    // 斜杠/! 命令继续走原 /chat 控制通道（普通会话完全不变，不硬编码具体扩展）。
-    const isCommandText = !hasAttachments && (isMessagingSession && knownCommandNames?.length === 0
-        ? inputText.trimStart().startsWith('!') : isCommandInvocation(inputText, knownCommandNames))
 
     const { pushInputHistory } = useChatInput()
 
-    // Case 1: Busy + no text & no attachments → abort（普通会话；messaging 由独立停止按钮显式触发）
-    if (!isMessagingSession && isBusy.value && !inputText && !hasAttachments) {
+    // Case 1: Busy + no text & no attachments → abort
+    if (isBusy.value && !inputText && !hasAttachments) {
         await chatState.abortChat()
         return
     }
 
     // 控制命令（/follow-up /steer /abort）：先校验再清空，避免清空窗口与上传完成回调竞态
-    if ((!isMessagingSession || !hasAttachments) && inputText && await trySendDeliveryCommand(inputText, rawAttachments, pushInputHistory)) return
+    if (inputText && await trySendDeliveryCommand(inputText, rawAttachments, pushInputHistory)) return
 
     // 先做全部同步前置校验（先于 pushInputHistory 与清空输入框）：
     // 防止上传中按快捷键触发清空→微任务竞态导致附件永久转圈与预览失效
-    if (isBusy.value && inputText && inputText.startsWith('/') && (isMessagingSession ? isCommandText : isCommandInvocation(inputText, knownCommandNames)) && !isBusyAllowedCommand(inputText)) {
+    if (isBusy.value && inputText && inputText.startsWith('/') && isCommandInvocation(inputText, knownCommandNames) && !isBusyAllowedCommand(inputText)) {
         useToast().warning(t('home.commandNotAvailableWhileBusy'))
         return
     }
@@ -579,22 +565,11 @@ const handleSend = async (mode?: BusySendBehavior) => {
         chatInputRef.value.attachments = []
     }
 
-    // Case 2m: 通用 messaging 通道（非命令文本，已有会话）：独立 requestId 乐观气泡 +
-    // POST /messages，服务端决定 pending/delivered/unsent（忙时插话只入下一轮）。
-    // 新会话页（/new）无服务端能力声明，首条仍走原 /chat 创建路径。
-    if (isMessagingSession && !isNew && !isCommandText) {
-        if (!chatState.sendMessagingMessage(inputText, rawAttachments)) {
-            restoreChatInput(inputText, rawAttachments)
-            return
-        }
-        revokeAttachmentPreviews(rawAttachments)
-        scrollToBottom(true)
-        return
-    }
-
     // Case 2: Busy + has text or attachments
-    if (isBusy.value && (inputText || hasAttachments)) {
-        const rawMode = mode === 'steer' || mode === 'follow' ? mode : settingsStore.busySendBehavior
+    // 单发送交互始终走同一个原生入口，避免空闲 /chat 与紧随其后的 /steer 请求竞态；命令沿原路径。
+    const sendAsSteer = currentSessionCaps.value.sendAsSteer && !isNew && (hasAttachments || !isCommandInvocation(inputText, knownCommandNames))
+    if (sendAsSteer || (isBusy.value && (inputText || hasAttachments))) {
+        const rawMode = currentSessionCaps.value.sendAsSteer ? 'steer' : mode === 'steer' || mode === 'follow' ? mode : settingsStore.busySendBehavior
         const sendMode = currentSessionCaps.value.steer ? rawMode : 'follow'
         const sent = sendMode === 'follow'
             ? await chatState.followMessage(inputText, undefined, rawAttachments)
@@ -773,12 +748,6 @@ const retryMessage = async (msg: DisplayMessage) => {
     }
 }
 
-// 通用 messaging 失败条目重试：复用同一 requestId 与请求体（服务端幂等）
-const retryMessagingMessage = (requestId: string) => {
-    chatState.retryMessagingMessage(requestId)
-}
-
-// 独立停止按钮：中止当前 run（不消费输入框内容）
 const handleStop = async () => {
     await chatState.abortChat()
     scrollToBottom(true)
@@ -1223,7 +1192,7 @@ async function applyDefaultSessionBehavior() {
                             :scroll-container="messagesContainerRef" :flash-entry-id="flashEntryId" :read-entry-id="observableReply" @reply-visible="onReplyVisible"
                             :get-branch-info="getBranchInfo" @copy="copyMessage" @read-aloud="readAloud"
                             @retry="retryMessage" @edit="editMessage"
-                            @fork="forkMessage" @navigate-branch="navigateBranch" @messaging-retry="retryMessagingMessage" @messaging-dismiss="chatState.dismissMessagingMessage" />
+                            @fork="forkMessage" @navigate-branch="navigateBranch" />
                         <!-- 通用消息流底部扩展槽位（chat-message-footer，如群聊成员等待气泡） -->
                         <template v-for="v in messageFooterViews" :key="`${v.extensionId}:${v.id}:${v.hash ?? ''}`">
                             <ExtensionViewHost

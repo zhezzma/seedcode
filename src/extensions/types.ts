@@ -77,6 +77,7 @@ export interface SessionCapabilities {
     branching: boolean
     messageRewrite: boolean
     steer: boolean
+    sendAsSteer?: boolean
     modelConfig: boolean
     compaction: boolean
     builtinCommands: boolean

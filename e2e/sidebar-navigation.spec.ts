@@ -1,4 +1,4 @@
-import { test, expect } from './fixtures'
+import { test, expect, selectFamiliarChatModel } from './fixtures'
 
 test('real core and extension sidebar pages can be pinned, unpinned, and reopened from More', async ({ page, stack, isMobile }, testInfo) => {
     await stack.open(page)
@@ -193,13 +193,23 @@ test('Familiar stays selected after navigating into its real hidden conversation
     const nav = page.getByRole('navigation', { name: 'Navigation', exact: true })
     const familiar = nav.getByRole('button', { name: 'Familiar', exact: true })
     await familiar.click()
-    await page.getByRole('combobox', { name: /Bind Host Agent/ }).selectOption(stack.agentId)
     await page.getByRole('textbox', { name: 'Name', exact: true }).fill('E2E Sidebar Familiar')
+    await selectFamiliarChatModel(page)
     await page.getByRole('button', { name: 'Start Talking', exact: true }).click()
     await expect(page).toHaveURL(/\/chat\/[^/?]+/)
     await openSidebar()
     await expect(familiar).toHaveAttribute('aria-current', 'page')
     await expect(familiar.locator('..')).toHaveClass(/bg-base-300/)
+    const familiarId=decodeURIComponent(new URL(page.url()).pathname.split('/chat/')[1]!)
+    const agents=await stack.request('/api/agents')
+    expect(agents.ok).toBe(true)
+    expect((await agents.json()).payload).toContainEqual(expect.objectContaining({id:'familiar',name:'\u966a\u4f34\u7cbe\u7075 \u00b7 E2E Sidebar Familiar'}))
+    const session=await stack.request('/api/sessions/'+encodeURIComponent(familiarId)+'/info')
+    expect(session.ok).toBe(true)
+    expect((await session.json()).payload).toMatchObject({agentId:'familiar',sessionCategory:'familiar',hiddenFromListings:true,origin:{'familiar-dedicated':expect.any(Object)}})
+    const sessions=await stack.request('/api/sessions')
+    expect(sessions.ok).toBe(true)
+    expect((await sessions.json()).payload.sessions.some((row:{id:string})=>row.id===familiarId)).toBe(false)
     await page.screenshot({ path: testInfo.outputPath('familiar-active.png') })
 
     // Active selection must be derived, not remembered from the clicked button.

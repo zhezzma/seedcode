@@ -24,19 +24,14 @@ export function hiddenSessionSidebarPage<T extends { extensionId: string }>(
         ownerDisabled?: boolean
         deleted?: boolean
         sessionCategory?: string
-        origin?: Readonly<Record<string, unknown>>
     } | null | undefined,
     pages: readonly T[],
 ): T | undefined {
     if (!session?.hiddenFromListings || session.ownerDisabled || session.deleted) return undefined
-    // Shared sessions declare a bound owner. Native hidden sessions can instead
-    // declare an origin/category with the extension's own identity (both must
-    // agree; a category alone is not sufficient to identify the destination).
-    const category = session.sessionCategory
-    const nativeId = category && session.origin && Object.hasOwn(session.origin, category)
-        && session.origin[category] != null ? category : undefined
-    const owner = session.ownerExtensionId ?? nativeId
-    if (!owner) return undefined
+    // Use the server-classified category for native hidden sessions; origin keys
+    // need not match their category. A bound owner still takes precedence.
+    const owner = session.ownerExtensionId ?? session.sessionCategory
+    if (!owner || (!session.ownerExtensionId && owner === 'default')) return undefined
     const owned = pages.filter(page => page.extensionId === owner)
     return owned.length === 1 ? owned[0] : undefined
 }
