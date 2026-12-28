@@ -358,7 +358,10 @@ export async function startStack(options:E2EStackOptions={}):Promise<E2EStack>{
             // The host re-reads the exact article and image bytes from the isolated fixture, never the internet.
             (options.feedResearchFixture===true?(()=>{
                 const folder=join(requiredDir('SEED_E2E_FEED_SRC','web-fetch/article.html'),'web-fetch')
+                const rss=join(dataDir,"feed-source-fixture.xml")
+                writeFileSync(rss,`<rss version="2.0"><channel><title>E2E Feed</title><item><title>Fixture source preview</title><link>https://example.com/e2e-feed-article</link><description>Current fixture item.</description><pubDate>${new Date().toUTCString()}</pubDate></item></channel></rss>`)
                 const originals={
+                    "https://example.com/e2e-feed-source.xml":[rss,"application/rss+xml"],
                     'https://example.com/e2e-feed-article':[join(folder,'article.html'),'text/html'],
                     'https://example.com/e2e-feed-illustrated':[join(folder,'illustrated.html'),'text/html'],
                     'https://example.com/e2e-feed-raster.png':[join(folder,'raster.png'),'image/png'],
