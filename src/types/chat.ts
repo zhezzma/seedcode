@@ -1,8 +1,7 @@
 /**
- * 聊天域共享纯类型定义（零内部运行时依赖，仅同层引用 ./a2ui）
+ * 聊天域共享纯类型定义（零内部运行时依赖）
  */
 
-import type { A2UIComponent } from './a2ui'
 
 // ==================== 模型协议 ====================
 
@@ -181,7 +180,7 @@ export interface ChatSessionData {
 // ==================== 展示层消息投影 ====================
 
 export interface DisplayBlock {
-    type: 'text' | 'tool' | 'image' | 'thinking' | 'error' | 'unknown' | 'a2ui' | 'a2ui_loading' | 'a2ui-action' | 'compacting' | 'ext-block'
+    type: 'text' | 'tool' | 'image' | 'thinking' | 'error' | 'unknown' | 'compacting' | 'ext-block'
     /** ext-block 专用：服务端 custom_message 或双面 InputEntry 的 customType 与原始结构化载荷 */
     extCustomType?: string
     extPayload?: unknown
@@ -208,14 +207,6 @@ export interface DisplayBlock {
         url?: string
         name?: string
     }
-    // A2UI 相关字段
-    a2uiComponents?: A2UIComponent[]
-    a2uiDataModel?: Record<string, any>
-    a2uiSurfaceId?: string
-    a2uiRootIds?: string[]
-    // A2UI User Action 字段
-    a2uiEventName?: string
-    a2uiPayload?: any
 }
 
 export interface DisplayMessage {

@@ -3,9 +3,9 @@
  *
  * 与用户手点 <a target="_blank"> 同走 WebView 新窗口机制，由系统默认浏览器接管
  * （Tauri 桌面即外部浏览器，纯 Web 即新标签页）。仓库既有同模式先例：
- * useA2UIState.openUrl、fileDownload 的浏览器下载兜底、mermaid SVG 下载。
+ * fileDownload 的浏览器下载兜底、mermaid SVG 下载。
  * 刻意不用的两条路：
- * - window.open：Tauri WebView 内不可靠（useA2UIState 同款注释的结论）
+ * - window.open：Tauri WebView 内不可靠
  * - @tauri-apps/plugin-opener：为一个链接引插件，过度设计
  */
 

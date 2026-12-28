@@ -34,7 +34,7 @@ export interface E2EModelCall {
     prompt:string
     stream:boolean
 }
-async function modelProvider(feedResearchFixture=false){
+async function modelProvider(feedResearchFixture=false,interactionFixture=false){
     let requests=0
     const feedRuns=new Map<string,boolean>()
     const contexts:string[]=[]
@@ -170,6 +170,37 @@ async function modelProvider(feedResearchFixture=false){
                 else if(names.has('feed_submit')) action={name:'feed_submit',args:{coverage:illustrated?'partial':'complete',...(illustrated?{message:'E2E private research note: one source returned 403.'}:{}),candidates:[{title:illustrated?'Unity 渲染通道对照示例':'E2E Raster Example',summary:illustrated?'这份 Unity 渲染通道对照示例比较普通渲染与批处理。两种方式的输出一致，可用同一份场景检查渲染结果。测试时依次记录两次渲染的测量值，再对照最终画面，确认输出内容没有变化。以下细节只在展开后显示：样例没有把任何测试结果当作引擎的性能承诺。':'Two measured passes report the same output.',reason:'Useful measured engineering comparison.',source:'E2E Synthetic Source',url,eventKey:illustrated?'e2e-illustrated-fixture':'e2e-raster-fixture',kind:'reference',...(illustrated?{publishedAt:'2020-02-29',dateQuote:'Published 2020-02-29',imageUrls:['https://example.com/e2e-feed-raster.png','https://example.com/e2e-feed-raster-2.png']}:{}),proof:[{quote:'Synthetic raster fixture: the example compares two measured passes and reports the same output.'}] }]}}
                 else content='E2E feed research complete'
             }
+            if(interactionFixture){
+                const names=new Set<string>((Array.isArray(body.tools)?body.tools:[]).flatMap((t:{function?:{name?:string}})=>t.function?.name?[t.function.name]:[]))
+                const results=messages.slice(lastIndex+1).filter(m=>m.role==='tool')
+                const called=(name:string)=>messages.slice(lastIndex+1).some(m=>m.tool_calls?.some((call:any)=>call.function?.name===name))
+                const writeMatch=/^E2E PERMISSION WRITE (allow|deny|cancel|session|repeat|abort)$/.exec(trimmedPrompt)
+                const questions=[
+                    {id:'choice',type:'single',text:'Select fixture color',options:[{label:'Blue',value:'blue'},{label:'Red',value:'red'}]},
+                    {id:'text',type:'fill',text:'Enter fixture text'},
+                ]
+                if(writeMatch){
+                    const mode=writeMatch[1]
+                    if(!called('write') && names.has('write')) action={name:'write',args:{path:'interaction-'+(mode==='repeat'?'session':mode)+'.txt',content:'synthetic approved '+mode}}
+                    else content='E2E permission completed '+mode
+                }else if(trimmedPrompt==='E2E ASK QUESTION'){
+                    if(!called('ask_question') && names.has('ask_question')) action={name:'ask_question',args:{question:'Select a fixture option',options:[{label:'Alpha',value:'alpha'},{label:'Beta',value:'beta'}],allowCustom:true}}
+                    else content='E2E question awaiting answer'
+                }else if(trimmedPrompt.startsWith('Question answered:')){
+                    content='E2E question answer received '+trimmedPrompt
+                }else if(trimmedPrompt==='E2E QUESTIONNAIRE'){
+                    if(!called('show_questionnaire') && names.has('show_questionnaire'))action={name:'show_questionnaire',args:{title:'Fixture questionnaire',questions}}
+                    else content='E2E questionnaire awaiting submission'
+                }else if(trimmedPrompt.startsWith('Questionnaire submitted:')){
+                    if(!called('show_questionnaire') && names.has('show_questionnaire'))action={name:'show_questionnaire',args:{title:'Fixture questionnaire',questions:questions.map(q=>({...q,result:q.id==='choice'?'Correct fixture choice':'Correct fixture text'})),submitted:true,summaryText:'Fixture score: 2/2'}}
+                    else content='E2E questionnaire graded'
+                }else if(/^E2E MCP ELICIT (accept|decline|cancel|disable-pending|disabled)$/.test(trimmedPrompt)){
+                    const tool=[...names].find(name=>name.startsWith('mcp__e2einteraction__')&&name.endsWith('collect'))
+                    if(tool && !called(tool))action={name:tool,args:{mode:trimmedPrompt.split(' ').at(-1)}}
+                    else if(!tool&&names.has('tool_search')&&results.length===0)action={name:'tool_search',args:{query:'mcp__e2einteraction__collect',limit:1}}
+                    else content='E2E MCP completed '+trimmedPrompt.split(' ').at(-1)+' '+(results.map(r=>typeof r.content==='string'?r.content:JSON.stringify(r.content)).find(result=>result.includes('MCP fixture action'))??'unexpected tool result')
+                }
+            }
             const toolCall=action ? {id:'call-e2e-'+requests,type:'function',function:{name:action.name,arguments:JSON.stringify(action.args)}} : undefined
             if(!body.stream) return json(res,{id,object:'chat.completion',created,model:requestedModel,choices:[{index:0,message:toolCall?{role:'assistant',content:null,tool_calls:[toolCall]}:{role:'assistant',content},finish_reason:toolCall?'tool_calls':'stop'}],usage:{prompt_tokens:5,completion_tokens:10,total_tokens:15}})
             res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache',Connection:'keep-alive'})
@@ -196,15 +227,15 @@ function requiredDir(name:string,marker:string):string {
     if(!path||!isAbsolute(path)||!existsSync(join(path,marker)))throw Error('E2E '+name+' is missing or not prepared; run global setup')
     return resolve(path)
 }
-function copyFixtureAssets(codeDir:string,dataDir:string,hubDir:string,webDir:string,root:string,feedResearchFixture=false,headerActionsFixture=false){
+function copyFixtureAssets(codeDir:string,dataDir:string,hubDir:string,webDir:string,root:string,feedResearchFixture=false,headerActionsFixture=false,interactionFixture=false){
     cpSync(webDir,join(root,'web'),{recursive:true,errorOnExist:true,force:false})
     const extDir=join(dataDir,'extensions');mkdirSync(extDir,{recursive:true})
-    for(const id of [...extensions,...(feedResearchFixture?['feed']:[]),...(headerActionsFixture?['notify','voice-call']:[])]){
+    for(const id of [...extensions,...(feedResearchFixture?['feed']:[]),...(headerActionsFixture?['notify','voice-call']:[]),...(interactionFixture?['permission-gate','question','questionnaire','mcp-elicitation']:[])]){
         const source=feedResearchFixture&&(id==='web-search'||id==='web-fetch')?join(requiredDir('SEED_E2E_FEED_TOOLS_DIR','web-search/package.json'),id):join(requiredDir('SEED_E2E_EXTENSION_DIR','project-runtime/package.json'),id)
-        if(!existsSync(join(source,'package.json'))||!existsSync(join(source,'index.cjs')))throw Error('Missing built E2E extension: '+id)
+        if(!existsSync(join(source,'package.json'))||!(id==='mcp-elicitation'?existsSync(join(source,'ui','elicitation.mjs')):existsSync(join(source,'index.cjs'))))throw Error('Missing built E2E extension: '+id)
         const dest=join(extDir,id)
         cpSync(source,dest,{recursive:true,errorOnExist:true,force:false})
-        if (id==='scheduler'||id==='familiar') {
+        if (id==='scheduler'||id==='familiar'||id==='mcp-elicitation') {
             const {version}=JSON.parse(readFileSync(join(dest,'package.json'),'utf8'))
             writeFileSync(join(dest,'.seedagent-install.json'),JSON.stringify({format:1,id,version,source:'official'}))
         }
@@ -255,6 +286,7 @@ export interface E2EStackOptions {
     subagentStallPollMs?:number
     feedResearchFixture?:boolean
     headerActionsFixture?:boolean
+    interactionFixture?:boolean
 }
 
 export async function startStack(options:E2EStackOptions={}):Promise<E2EStack>{
@@ -392,9 +424,9 @@ export async function startStack(options:E2EStackOptions={}):Promise<E2EStack>{
         return (await response.json()).payload
     }
     try{
-        copyFixtureAssets(codeDir,dataDir,hubDir,webDir,root,options.feedResearchFixture===true,options.headerActionsFixture===true)
+        copyFixtureAssets(codeDir,dataDir,hubDir,webDir,root,options.feedResearchFixture===true,options.headerActionsFixture===true,options.interactionFixture===true)
         writeWorkspace(workspaceDir)
-        provider=await modelProvider(options.feedResearchFixture===true)
+        provider=await modelProvider(options.feedResearchFixture===true,options.interactionFixture===true)
         const reservation=createServer(),port=await listen(reservation)
         await closeServer(reservation)
         baseUrl='http://127.0.0.1:'+port;launch(port);await ready()
@@ -402,6 +434,12 @@ export async function startStack(options:E2EStackOptions={}):Promise<E2EStack>{
         await expectOk('/api/models/providers/'+providerId+'/models',{id:modelId,name:'E2E Model',reasoning:false,input:['text'],contextWindow:32768,maxTokens:4096,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}})
         await expectOk('/api/models/providers/'+providerId+'/models',{id:workerModelId,name:'E2E Worker Model',reasoning:false,input:['text'],contextWindow:32768,maxTokens:4096,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}})
         await expectOk('/api/agents',{id:agentId,name:'E2E Agent',workspaceDir,defaultProvider:providerId,defaultModel:modelId,defaultThinkingLevel:'off'})
+        if(options.interactionFixture){
+            const fixture=join(workspaceDir,'interaction-mcp.mjs')
+            cpSync(new URL('./interaction-mcp.mjs',import.meta.url),fixture)
+            await expectOk('/api/mcp/servers',{id:'e2einteraction',enabled:true,agents:[agentId],description:'Synthetic interaction fixture',transport:{type:'stdio',command:process.execPath,args:[fixture]}})
+            await expectOk('/api/mcp/servers/e2einteraction/connect',{})
+        }
         return {
             baseUrl,modelBaseUrl:provider.baseUrl,ownerToken,backupToken,dataDir,workspaceDir,agentId,request,guardContext,allowPreviewServer,get modelRequests(){return provider!.count},get modelContexts(){return provider!.contexts},get modelCalls(){return provider!.calls},
             async open(page,path='/'){

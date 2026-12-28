@@ -168,7 +168,7 @@ test('ChatInput: 回焦定位器注入（不全局查 textarea）', () => {
     assert.doesNotMatch(
         composableSource,
         /focusTextareaAt[\s\S]{0,200}document\.querySelector/,
-        'focusTextareaAt 不应全局查找 textarea（会命中消息区 a2ui 字段）',
+        'focusTextareaAt 不应全局查找 textarea（会命中消息区 扩展表单字段）',
     )
 })
 

@@ -1,11 +1,3 @@
-<script lang="ts">
-/**
- * 模块级递增代际号：`<Transition>` 离开动画期间旧实例尚未卸载，若此时快速重开新实例，
- * 旧实例延迟清理时不得误清已被新实例占用的全局 `trace:` A2UI surface。
- */
-let latestTraceDrawerGen = 0
-</script>
-
 <script setup lang="ts">
 /**
  * ExtensionTraceDrawer — 通用只读轨迹回放抽屉原语（零具体扩展知识，通过调用方注入的
@@ -23,7 +15,6 @@ import ExtensionViewHost from './ExtensionViewHost.vue'
 import MessageBubble from '../chat/MessageBubble.vue'
 import { createContentConverter } from '../../composables/useChatMessages'
 import type { DisplayMessage } from '../../types/chat'
-import { clearSurfacesByPrefix, deleteSurface } from '../../composables/useA2UISurfaces'
 import { useTTS } from '../../composables/useTTS'
 import { writeClipboard } from '../../utils/clipboard'
 import { createTraceMessageProjector } from '../../utils/trace-messages'
@@ -60,8 +51,6 @@ const traceTabDone = ref<boolean | undefined>(undefined)
 const traceScrollRef = ref<HTMLElement | null>(null)
 const traceFollowTail = ref(true)
 
-const instanceGen = ++latestTraceDrawerGen
-
 let unmounted = false
 let traceUnsubDelta: (() => void) | null = null
 let traceDrawerDisposers = new Set<() => void>()
@@ -69,27 +58,9 @@ let traceReconcileTimer: ReturnType<typeof setInterval> | null = null
 let traceFetchSeq = 0
 let traceIncrementalInFlight = false
 let traceDeltaPending = false
-let traceRenderedSurfaces = new Set<string>()
 const traceProjector = createTraceMessageProjector({
-    convertContent: createContentConverter(traceRenderedSurfaces, { namespacePrefix: 'trace:' }),
+    convertContent: createContentConverter(),
     maxMessages: MAX_TRACE_MESSAGES,
-    onDropMessages(dropped) {
-        const retained = new Set<string>()
-        for (const msg of traceProjector.getSnapshot().messages) {
-            for (const b of msg.blocks) {
-                if (b.a2uiSurfaceId) retained.add(b.a2uiSurfaceId)
-            }
-        }
-        for (const msg of dropped) {
-            for (const b of msg.blocks) {
-                const sid = b.a2uiSurfaceId
-                if (sid && sid.startsWith('trace:') && !retained.has(sid)) {
-                    deleteSurface(sid)
-                    traceRenderedSurfaces.delete(sid)
-                }
-            }
-        }
-    },
 })
 const traceLiveStatusSeq = new Map<string, number>()
 const traceLiveTurnsSeq = new Map<string, number>()
@@ -167,8 +138,7 @@ const showTraceSubHeader = computed(() =>
 )
 
 function resetTraceProjection() {
-    traceRenderedSurfaces = new Set<string>()
-    traceProjector.reset(createContentConverter(traceRenderedSurfaces, { namespacePrefix: 'trace:' }))
+    traceProjector.reset(createContentConverter())
     traceOmittedCount.value = 0
     traceMessages.value = []
 }
@@ -351,7 +321,6 @@ async function loadTraceEntries(tabId: string, reset: boolean) {
         const incoming = Array.isArray(res?.entries) ? res.entries : []
         const reportedTotal = typeof res?.total === 'number' ? res.total : reqOffset + incoming.length
         if (reset) {
-            clearSurfacesByPrefix('trace:')
             resetTraceProjection()
             if (incoming.length > 0) {
                 if (appendTraceEntries(incoming)) {
@@ -397,9 +366,6 @@ function cleanupTraceSubscription() {
     stopTraceReconcile()
     traceUnsubDelta?.()
     traceUnsubDelta = null
-    if (instanceGen === latestTraceDrawerGen) {
-        clearSurfacesByPrefix('trace:')
-    }
     for (const fn of [...traceDrawerDisposers]) {
         try { fn() } catch { /* ignore */ }
     }

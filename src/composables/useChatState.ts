@@ -17,7 +17,6 @@ import { buildEditEchoSignature, buildOptimisticUserContent } from '../utils/edi
 import { blocksTextSignature, hasAssistantTextContent, hasAssistantToolCalls, solidifyAssistantContent } from '../utils/chat-solidify'
 import { findToolBlockInMessages } from '../utils/tool-event-target'
 import { useToast } from './useToast'
-import { clearSurfacesExceptPrefix } from './useA2UISurfaces'
 import { createRuntimeId } from '../utils/runtime-id.ts'
 import { emitExtensionEvent, isExtensionEvent } from './extension-events'
 import { onServerMessage } from './notify-server-connection'
@@ -232,7 +231,7 @@ function isHistoryLoadFresh(targetKey: string): boolean {
     return loadedAt !== undefined && performance.now() - loadedAt < HISTORY_LOAD_FRESH_MS
 }
 
-// 导出供跨 composable 复用（useA2UIActions：面板提交后服务端 steer 续跑 run 的流附着入口）。
+// 导出供跨 composable 复用（扩展面板提交后服务端 steer 续跑 run 的流附着入口）。
 // 语义：已有活跃 SSE 时跳过（shouldAttachSession）；且只为「当前会话」建流。
 // 非当前会话不得建 attach（2026-11 状态条丢失 bug 根因）：attach 快照线只在
 // 建流时发一次（服务端 chat.ts collect 一遍扩展现态），而切换会话的 watch 会
@@ -1162,8 +1161,7 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
             break
         }
         case 'custom_message': {
-            // 展示类 custom 条目（服务端通道归位：question-render / questionnaire-render /
-            // generated_image 等）：统一构造为与 /messages 投影完全一致的
+            // 展示类 custom 条目（服务端通道归位：扩展面板、generated_image 等）：统一构造为与 /messages 投影完全一致的
             // { type: 'custom_message', role: 'assistant', customType, content, entryId }，
             // 展示层（useChatMessages 1.15）按 customType 决定并入前一条 assistant 气泡
             // 或独立成泡，done 全量刷新幂等。
@@ -1405,9 +1403,6 @@ const setSessionKey = async (key: string) => {
 
     // 在设置 sessionKey 之前先判断是否需要加载历史
     const needsLoad = !state.sessionsMap.has(key)
-
-    // 切换会话时清空主聊天 A2UI Surface（保留 trace: 命名空间，防止误伤全局打开的 TraceDrawer）
-    clearSurfacesExceptPrefix('trace:')
 
     state.sessionKey = key
     touchSessionAccess(key)

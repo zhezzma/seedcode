@@ -53,7 +53,7 @@ function stubPlugin() {
 
 let runHarnessBuildSeq = 0
 async function runHarness(entry: string): Promise<any> {
-    // Node 环境兜底（a2uiClient/useA2UISurfaces 引用 window/localStorage）
+    // Node 环境提供 UI 依赖所需的最小浏览器 API。
     ;(globalThis as any).window ??= { matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }), addEventListener: () => {}, removeEventListener: () => {} }
     ;(globalThis as any).localStorage ??= { getItem: () => null, setItem: () => {}, removeItem: () => {} }
     ;(globalThis as any).document ??= { createElement: () => ({ style: {} }), addEventListener: () => {}, removeEventListener: () => {} }
@@ -78,20 +78,22 @@ async function runHarness(entry: string): Promise<any> {
     return mod.run()
 }
 
-const PANEL_A2UI = `<a2ui>\n{"version":"v1.0","createSurface":{"surfaceId":"surf-1","catalogId":"dev.seedcode/basic"}}\n{"version":"v1.0","updateComponents":{"surfaceId":"surf-1","components":[{"id":"root","component":"Column","children":["q1"]},{"id":"q1","component":"Text","text":"选哪个？"}]}}\n</a2ui>`
+const PANEL = { requestId: 'test-request', question: '选哪个？' }
 
 test('custom_message（/messages 新形状）并入前一条 assistant 气泡，不独立成第二条 AI 回复', async () => {
     const result = await runHarness(`
 import { reactive } from 'vue'
 import { useChatMessages } from '../../src/composables/useChatMessages'
+import { manifestViews } from '../../src/extensions/extension-registry'
 
 export async function run() {
+    manifestViews.value = [{ extensionId: 'test-panel', slot: 'message-block', match: { customTypes: ['test:panel'] } }] as any
     const state = reactive({
         sessionKey: 's1',
         chatMessages: [
             { role: 'user', content: [{ type: 'text', text: '给我一个提问' }], timestamp: 1, entryId: 'e-u' },
             { role: 'assistant', content: [{ type: 'text', text: '好的，我来问你' }], timestamp: 2, entryId: 'e-a' },
-            { type: 'custom_message', role: 'assistant', customType: 'question-render', content: ${JSON.stringify(PANEL_A2UI)}, timestamp: 3, entryId: 'e-panel' },
+            { type: 'custom_message', role: 'assistant', customType: 'test:panel', content: ${JSON.stringify(PANEL)}, timestamp: 3, entryId: 'e-panel' },
         ],
         chatStream: null,
     })
@@ -102,13 +104,15 @@ export async function run() {
         roles: msgs.map((m: any) => m.role),
         lastBlocks: msgs[msgs.length - 1].blocks.map((b: any) => b.type),
         lastEntryId: msgs[msgs.length - 1].lastEntryId,
+        payload: msgs[msgs.length - 1].blocks.find((b: any) => b.type === 'ext-block')?.extPayload,
     }
 }
 `)
     assert.equal(result.count, 2, '应为 2 个气泡（用户 1 + AI 1），面板并入 AI 气泡')
     assert.deepEqual(result.roles, ['user', 'assistant'])
     assert.ok(result.lastBlocks.includes('text'), 'AI 气泡应保留原文本 block')
-    assert.ok(result.lastBlocks.includes('a2ui'), '面板 a2ui block 应并入同一条 AI 气泡')
+    assert.ok(result.lastBlocks.includes('ext-block'), '扩展块应并入同一条 AI 气泡')
+    assert.deepEqual(result.payload, PANEL)
     assert.equal(result.lastEntryId, 'e-panel', '合并气泡的 lastEntryId 应跟随面板 entry')
 })
 
@@ -116,32 +120,36 @@ test('前面无 assistant 气泡时兜底独立成 assistant 气泡（不丢面�
     const result = await runHarness(`
 import { reactive } from 'vue'
 import { useChatMessages } from '../../src/composables/useChatMessages'
+import { manifestViews } from '../../src/extensions/extension-registry'
 
 export async function run() {
+    manifestViews.value = [{ extensionId: 'test-panel', slot: 'message-block', match: { customTypes: ['test:panel'] } }] as any
     const state = reactive({
         sessionKey: 's1',
         chatMessages: [
             { role: 'user', content: [{ type: 'text', text: 'hi' }], timestamp: 1, entryId: 'e-u' },
-            { type: 'custom_message', role: 'assistant', customType: 'question-render', content: ${JSON.stringify(PANEL_A2UI)}, timestamp: 2, entryId: 'e-panel' },
+            { type: 'custom_message', role: 'assistant', customType: 'test:panel', content: ${JSON.stringify(PANEL)}, timestamp: 2, entryId: 'e-panel' },
         ],
         chatStream: null,
     })
     const { processedMessages } = useChatMessages(state as any)
     const msgs = processedMessages.value
-    return { count: msgs.length, roles: msgs.map((m: any) => m.role), lastHasA2ui: msgs[msgs.length - 1].blocks.some((b: any) => b.type === 'a2ui') }
+    return { count: msgs.length, roles: msgs.map((m: any) => m.role), lastHasPanel: msgs[msgs.length - 1].blocks.some((b: any) => b.type === 'ext-block') }
 }
 `)
     assert.equal(result.count, 2)
     assert.deepEqual(result.roles, ['user', 'assistant'])
-    assert.ok(result.lastHasA2ui, '兜底气泡应渲染面板')
+    assert.ok(result.lastHasPanel, '兜底气泡应渲染面板')
 })
 
-test('排队中的 /a2ui-event 面板提交渲染为动作 chip，不裸显 JSON 文本', async () => {
+test('排队中的扩展面板提交文本正常显示为待发送用户气泡', async () => {
     const result = await runHarness(`
 import { reactive } from 'vue'
 import { useChatMessages } from '../../src/composables/useChatMessages'
+import { manifestViews } from '../../src/extensions/extension-registry'
 
 export async function run() {
+    manifestViews.value = [{ extensionId: 'test-panel', slot: 'message-block', match: { customTypes: ['test:panel'] } }] as any
     const state = reactive({
         sessionKey: 's1',
         chatMessages: [
@@ -151,7 +159,7 @@ export async function run() {
         chatStream: null,
         pendingQueue: [{
             id: 'q1',
-            text: '/a2ui-event {"version":"v1.0","action":{"name":"question.submit","surfaceId":"surf-1","context":{"value":"full_plan_b","label":"全修","customAnswer":""}}}',
+            text: 'Question answered: Selected: 全修 (full_plan_b)',
             mode: 'followUp',
             timestamp: 3,
         }],
@@ -164,13 +172,13 @@ export async function run() {
         lastRole: last.role,
         lastPending: last.pending,
         blockTypes: last.blocks.map((b: any) => b.type),
-        eventName: last.blocks[0]?.a2uiEventName,
+        text: last.blocks[0]?.text,
     }
 }
 `)
     assert.equal(result.count, 3, '排队条目仍是尾部半透明 user 气泡')
     assert.equal(result.lastRole, 'user')
     assert.equal(result.lastPending, 'followUp')
-    assert.deepEqual(result.blockTypes, ['a2ui-action'], '/a2ui-event 应转动作 chip，而非裸文本')
-    assert.equal(result.eventName, 'question.submit')
+    assert.deepEqual(result.blockTypes, ['text'])
+    assert.equal(result.text, 'Question answered: Selected: 全修 (full_plan_b)')
 })

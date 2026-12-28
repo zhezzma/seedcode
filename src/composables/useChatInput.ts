@@ -220,7 +220,7 @@ const updatePathMention = (caret: number, agentId: string | null) => {
 }
 
 // 回焦依赖调用方注入的 textarea 定位器（ChatInput setup 里用 textareaRef 注册）。
-// 不能用 document.querySelector('textarea')：消息区 a2ui longText 字段等更靠前的
+// 不能用 document.querySelector('textarea')：消息区 扩展面板长文本字段等更靠前的
 // textarea 常驻 DOM，会抢走焦点。selectCommand/confirmCommandSuggestion 的同款全局
 // 查找是既有行为，未在本次一并改动。
 let textareaResolver: (() => HTMLTextAreaElement | null) | null = null

@@ -14,7 +14,6 @@ import { installNativeCopyInterceptor } from './utils/clipboard'
 import { registerNavigator } from './utils/navigation-bridge'
 import { installSeedSharedRuntime } from './composables/extensions/shared-runtime'
 import MarkdownRenderer from './components/chat/MarkdownRenderer.vue'
-import { A2UIRenderer } from './components/a2ui'
 import ToolDiffView from './components/chat/ToolDiffView.vue'
 import ToolInvocation from './components/chat/ToolInvocation.vue'
 import AgentAvatar from './components/agents/AgentAvatar.vue'
@@ -68,7 +67,6 @@ registerNavigator((to) => router.push(to))
 // 挂载宿主共享 Vue 运行时与核心原语组件（供动态加载的扩展前端视图复用 appContext）
 installSeedSharedRuntime(app, {
     MarkdownRenderer,
-    A2UIRenderer,
     ToolDiffView,
     ToolCard: ToolInvocation,
     AgentAvatar,

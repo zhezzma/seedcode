@@ -220,7 +220,7 @@ const enrichedItems = computed<EnrichedItem[]>(() => {
     // 独立导出后可逐拓扑表驱动断言，而不是在 SFC 里只能做源码字符串钉子。
     const branchTailFlags = computeBranchTailFlags(props.messages)
     // 尾锚跳过排队态气泡（见 chatDisplayTail 头注：拿排队气泡当尾锚会让待作答的
-    // A2UI 面板被交互遮罩锁死——排队消息要等 run 边界，而 run 正卡在那张表单上）
+    // 扩展面板交互被禁用——排队消息要等 run 边界，而 run 正卡在那张表单上）
     const tailIndex = computeDisplayTailIndex(props.messages)
     const nextTopology: TopologySnapshot[] = new Array(messages.length)
     const next = messages.map((msg, i) => {

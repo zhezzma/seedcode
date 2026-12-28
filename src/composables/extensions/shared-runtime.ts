@@ -5,7 +5,7 @@
  *    编译器辅助函数（openBlock / vModelText / Teleport 等）做死代码裁剪；
  * 2. 不全量挂载 Heroicons（避免宿主首屏膨胀 ~380KB），由扩展按需 tree-shake 内联；
  * 3. `mountVueWithHostContext` 使用 `h() + render()` 并绑定 `hostApp._context`，
- *    确保扩展内复用 MarkdownRenderer / A2UIRenderer / ModelSelectMenuContent 时
+ *    确保扩展内复用 MarkdownRenderer / ModelSelectMenuContent 时
  *    完整继承宿主的 vue-i18n / Pinia / vue-router 上下文。
  */
 import * as VueRuntime from 'vue'

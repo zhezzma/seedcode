@@ -506,7 +506,7 @@ test('SWR wiring guards in useAppInit, ExtensionRouteHostView, bundle-cache, and
     assert.match(bundleCacheSrc, /isLocalServerBootFailed\(\)/)
 })
 
-test('E-08 & E-07: validateManifestSdkVersion fails closed on mismatch/missing version and rejects retired mode=a2ui', () => {
+test('E-08 & E-07: validateManifestSdkVersion fails closed on mismatch/missing version and rejects unsupported modes', () => {
     const validView = makeView()
     const okRes = validateManifestSdkVersion({ sdkVersion: 1, views: [validView] }, 1, 'global')
     assert.equal(okRes.ok, true)
@@ -523,8 +523,8 @@ test('E-08 & E-07: validateManifestSdkVersion fails closed on mismatch/missing v
     assert.equal(validateManifestSdkVersion(null, 1, 'global').ok, false)
     assert.equal(validateManifestSdkVersion(undefined, 1, 'global').ok, false)
 
-    // Retired extension view mode 'a2ui' is rejected by manifest validator
-    assert.equal(isValidManifestEntry(makeView({ mode: 'a2ui' as any })), false)
+    // Unsupported view modes are rejected by manifest validator.
+    assert.equal(isValidManifestEntry(makeView({ mode: 'unknown-mode' as any })), false)
     assert.equal(isValidManifestEntry(makeView({ mode: 'bundle' })), true)
 })
 

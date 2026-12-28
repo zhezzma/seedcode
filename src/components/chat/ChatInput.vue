@@ -187,7 +187,7 @@ const commandSuggestionsPanelRef = ref<HTMLDivElement | null>(null)
 const pathMentionPanelRef = ref<HTMLDivElement | null>(null)
 
 // 注入聊天输入框定位器：useChatInput 确认补全后的回焦/光标定位用它，
-// 避免全局 document.querySelector('textarea') 命中消息区更靠前的 a2ui 字段
+// 避免全局 document.querySelector('textarea') 命中消息区更靠前的 扩展面板字段
 setTextareaResolver(() => textareaRef.value)
 
 const { openLightbox } = useMediaPreview()

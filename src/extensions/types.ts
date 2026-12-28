@@ -354,7 +354,6 @@ export interface ToolCardProps {
 
 export type SharedComponentName =
     | 'MarkdownRenderer'
-    | 'A2UIRenderer'
     | 'ToolDiffView'
     | 'ToolCard'
     | 'AgentAvatar'

@@ -9,17 +9,17 @@ import { computeBlockKeys } from '../src/utils/blockKeys.ts'
 const testDir = path.dirname(fileURLToPath(import.meta.url))
 const bubblePath = path.resolve(testDir, '../src/components/chat/MessageBubble.vue')
 
-test('tool blocks key by toolCallId, a2ui by surfaceId', () => {
+test('tool blocks key by toolCallId, extension blocks by ordinal', () => {
     const keys = computeBlockKeys([
         { type: 'tool', toolCallId: 'call-1' },
-        { type: 'a2ui', a2uiSurfaceId: 'surf-1' },
+        { type: 'ext-block' },
         { type: 'tool', toolCallId: 'call-2' },
     ])
-    assert.deepEqual(keys, ['tool-call-1', 'a2ui-surf-1', 'tool-call-2'])
+    assert.deepEqual(keys, ['tool-call-1', 'ext-block-0', 'tool-call-2'])
 })
 
 test('per-type ordinal: inserting a foreign block does not shift same-type keys', () => {
-    // 流式中段分裂场景：a2ui 把 text 块分裂为 [text, a2ui, text]。
+    // 扩展块插入普通文本之间。
     // 关键不变量：thinking 的类型内序号不受异类块插入影响 →
     // 状态子组件（如展开状态）不丢
     const before = computeBlockKeys([
@@ -28,12 +28,12 @@ test('per-type ordinal: inserting a foreign block does not shift same-type keys'
     ])
     const after = computeBlockKeys([
         { type: 'text' },
-        { type: 'a2ui', a2uiSurfaceId: 'surf-1' },
+        { type: 'ext-block' },
         { type: 'text' },
         { type: 'thinking' },
     ])
     assert.deepEqual(before, ['text-0', 'thinking-0'])
-    assert.deepEqual(after, ['text-0', 'a2ui-surf-1', 'text-1', 'thinking-0'])
+    assert.deepEqual(after, ['text-0', 'ext-block-0', 'text-1', 'thinking-0'])
     // thinking 键在插入前后保持不变（这正是状态保持的依据）
     assert.equal(before[1], after[3])
 })

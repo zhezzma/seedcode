@@ -27,18 +27,15 @@ import MarkdownRenderer from './MarkdownRenderer.vue'
 import { sessionMarkdownSource } from '../../utils/markdown-file-path'
 import ToolInvocationHost from './ToolInvocationHost.vue'
 import ThinkingBlock from './ThinkingBlock.vue'
-import { A2UIRenderer } from '../a2ui'
-import { handleA2UIAction } from '../../composables/useA2UIActions'
 import { reservedImageStyle, recordImageElementDimensions } from '../../utils/imageDimensions'
 import { resolveDisplayImageSrc } from '../../utils/session-image-gallery'
-import { getSurface } from '../../composables/useA2UISurfaces'
 import { useChatState } from '../../composables/useChatState'
 import { getSessionCapabilities } from '../../composables/useSessionsState'
 import { useTTS } from '../../composables/useTTS'
 import { computeBlockKeys } from '../../utils/blockKeys'
 import type { DisplayMessage, EditMessageIdentity, EditMessageSubmission } from '../../types/chat'
 import { findMessageBlockView } from '../../extensions/extension-registry'
-import { resolveLocalizedLabel, type ExtensionUiManifestEntry } from '../../extensions/types'
+import { type ExtensionUiManifestEntry } from '../../extensions/types'
 import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
 import { extractAttachmentsFromText, formatAttachmentSize, isSendableImageAttachment, MAX_ATTACHMENT_BYTES } from '../../utils/attachment-markers'
 import { buildEditMedia, buildOptimisticEditContent, canSubmitEdit, type EditDraftItem } from '../../utils/edit-message'
@@ -59,7 +56,7 @@ const props = defineProps<{
     isLoading?: boolean
     isBusy?: boolean
     branchInfo?: BranchInfo | null
-    /** 是否是最后一条消息，只有最后一条消息的 A2UI Surface 才允许交互 */
+    /** 是否是最后一条消息，供扩展展示块判断是否允许交互 */
     isLastMessage?: boolean
     /** 分支尾锚：紧随其后的显示项不是本回合 assistant 回复（VirtualMessageList 计算）。
      *  user 气泡的分支导航门控：仅分支尾部的 user 消息需要承担导航锚点（尾部无已渲染
@@ -81,7 +78,7 @@ const emit = defineEmits<{
     (e: 'edit', msg: DisplayMessage, submission: EditMessageSubmission, complete: (accepted: boolean) => void): void
     (e: 'navigate-branch', msg: DisplayMessage, direction: 'prev' | 'next'): void
 }>()
-const { t, locale } = useI18n()
+const { t } = useI18n()
 
 // Session organization and message rewriting have independent capabilities.
 const allowBranching = computed(() => !props.readonly && getSessionCapabilities(chatState.currentSession).branching)
@@ -97,37 +94,6 @@ const markdownSource = computed(() => {
 })
 const { currentReadingMsgId } = useTTS()
 
-// A2UI action handling
-function onA2UIAction(action: any, dataModel: Record<string, any>, surfaceId: string, sourceComponentId: string) {
-    handleA2UIAction(action, dataModel, surfaceId, sourceComponentId)
-}
-
-// A2UI Action Block 友好展示：纯通用协议（优先读取服务端 action.displayLabel / action.displaySummary，
-// 其次通用 context.label / context.value），零具体扩展字段硬编码、零旧数据回退。
-function formatA2UIAction(block: any): { label: string; summary: string } {
-    const name = block.a2uiEventName || ''
-    const payload = block.a2uiPayload || {}
-    const context = payload.action?.context || {}
-
-    const resolvedDisplayLabel = resolveLocalizedLabel(payload.action?.displayLabel, locale.value, '')
-    const label = resolvedDisplayLabel.trim()
-        || name
-        || t('chat.a2uiAction')
-
-    const resolvedSummary = resolveLocalizedLabel(payload.action?.displaySummary, locale.value, '')
-    if (resolvedSummary.trim()) {
-        return { label, summary: resolvedSummary.trim() }
-    }
-    const sep = locale.value.toLowerCase().startsWith('zh') ? '：' : ': '
-    if (typeof context.label === 'string' && context.label.trim()) {
-        return { label, summary: `${t('chat.a2uiActionAnswerChoice')}${sep}${context.label.trim()}` }
-    }
-    if (typeof context.value === 'string' && context.value.trim()) {
-        return { label, summary: `${t('chat.a2uiActionAnswerChoice')}${sep}${context.value.trim()}` }
-    }
-    return { label, summary: '' }
-}
-
 // Inline edit: text and media form one isolated draft. No disk deletion.
 const isEditing = ref(false)
 const editPreparing = ref(false)
@@ -142,7 +108,7 @@ let editIdentity: EditMessageIdentity | null = null
 let lastSubmission: { key: string; requestId: string } | null = null
 let editGeneration = 0
 const allowImages = computed(() => getSessionCapabilities(chatState.currentSession).imageAttachments)
-const allowEdit = computed(() => allowMessageRewrite.value && !props.message.blocks.some(b => b.type === 'a2ui-action'))
+const allowEdit = computed(() => allowMessageRewrite.value)
 const editCanSubmit = computed(() => Boolean(editIdentity)
     && canSubmitEdit(editText.value, editItems.value, Boolean(props.isBusy || editSubmitting.value)))
 const editHasUploads = computed(() => editItems.value.some(item => item.uploading))
@@ -558,30 +524,6 @@ const extBlockViewMap = computed(() => {
                     <template v-for="(block, bIndex) in userParsedBlocks" :key="'text-' + bIndex">
                         <MarkdownRenderer v-if="block.type === 'text'" :content="block.text || ''" :file-source="markdownSource" />
 
-                        <!-- A2UI Action Block（用户对交互面板的操作记录） -->
-                        <div v-else-if="block.type === 'a2ui-action'" class="my-1 min-w-[240px] max-w-sm">
-                            <div
-                                class="collapse collapse-arrow border border-base-content/10 bg-base-200/50 dark:bg-base-200 dark:text-base-content dark:border-base-300 shadow-sm rounded-lg">
-                                <input type="checkbox" />
-                                <div class="collapse-title p-2 min-h-0 flex items-center gap-2">
-                                    <span class="text-lg opacity-80">⚡</span>
-                                    <div class="flex flex-col flex-1 min-w-0 pr-2 gap-0.5">
-                                        <span class="text-sm font-medium text-base-content/90 truncate">{{
-                                            formatA2UIAction(block).label }}</span>
-                                        <span v-if="formatA2UIAction(block).summary"
-                                            class="text-xs text-base-content/60 truncate">{{
-                                            formatA2UIAction(block).summary }}</span>
-                                    </div>
-                                </div>
-                                <div class="collapse-content p-0 pb-2 px-3 cursor-text">
-                                    <div
-                                        class="text-[10px] font-semibold text-base-content/40 uppercase tracking-wider mb-1 mt-1">
-                                        {{ $t('chat.a2uiActionRaw') }}</div>
-                                    <pre
-                                        class="text-[11px] leading-tight bg-base-300/50 p-2 rounded overflow-x-auto text-base-content/60 whitespace-pre-wrap max-h-60 overflow-y-auto">{{ JSON.stringify(block.a2uiPayload, null, 2) }}</pre>
-                                </div>
-                            </div>
-                        </div>
                     </template>
 
                     <!-- Uploaded attachment cards (new session attachments contract) -->
@@ -731,28 +673,6 @@ const extBlockViewMap = computed(() => {
                     <ToolInvocationHost v-else-if="block.type === 'tool'" :toolName="block.toolName || 'Unknown Tool'"
                         :args="block.toolArgs || {}" :result="block.toolResult" :state="block.toolState"
                         :errorMessage="block.toolError" :details="block.toolDetails" />
-                    <!-- A2UI 组件渲染 -->
-                    <!-- a2uiSurfaceId 非空由 v-else-if 守卫保证，但守卫收窄无法穿透进事件闭包，需非空断言 -->
-                    <A2UIRenderer v-else-if="block.type === 'a2ui' && block.a2uiComponents && block.a2uiSurfaceId"
-                        :components="block.a2uiComponents"
-                        :data-model="getSurface(block.a2uiSurfaceId)?.dataModel || {}" :root-ids="block.a2uiRootIds"
-                        :disabled="!isLastMessage" class="my-2"
-                        @action="(action: any, dm: any, sourceId: string) => onA2UIAction(action, dm, block.a2uiSurfaceId!, sourceId)" />
-                    <!-- A2UI 加载中（流式接收，标签未闭合） -->
-                    <div v-else-if="block.type === 'a2ui_loading'" class="my-2">
-                        <div class="collapse collapse-arrow border border-base-300 bg-base-100 rounded-box">
-                            <input type="checkbox" />
-                            <div class="collapse-title text-sm font-medium opacity-70 flex items-center gap-2">
-                                <span class="loading loading-spinner loading-xs"></span>
-                                {{ $t('chat.a2ui_loading') }}
-                            </div>
-                            <div class="collapse-content">
-                                <div
-                                    class="opacity-50 text-xs font-mono border-t border-base-300 pt-2 mt-2 whitespace-pre-wrap break-all max-h-40 overflow-auto">
-                                    {{ block.text }}</div>
-                            </div>
-                        </div>
-                    </div>
                     <template v-else-if="block.type === 'image_gallery'">
                     <!-- 内层 v-if 是 vue-tsc 类型收窄需要的显式守卫（可选链表达 images 可能不存在，
                          但进入此分支时必为 gallery 形状）；直接用 block.images 会报 TS2339 -->

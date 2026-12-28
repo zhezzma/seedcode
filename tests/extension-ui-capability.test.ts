@@ -50,9 +50,6 @@ test('hasOpenNativeDialog: 顶层 dialog[open] 与 dialog.modal-open 均命中',
     const closed = { querySelector: () => null, querySelectorAll: () => [] }
     assert.equal(hasOpenNativeDialog(closed as unknown as Document), false)
 
-    // E-10a: A2UIModal 原生 <dialog> 带 open 属性
-    const a2uiModalSource = readFileSync(path.join(root, 'src/components/a2ui/A2UIModal.vue'), 'utf8')
-    assert.match(a2uiModalSource, /<dialog\s+v-if="isOpen"\s+open\s+class="modal modal-open/)
 })
 
 test('hasOpenNativeDialog: 忽略 isConnected === false 的断连宿主且不再调用 doc.querySelectorAll', () => {
