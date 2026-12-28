@@ -182,12 +182,13 @@ test.describe('Familiar messaging', () => {
         expect(snapshot.delivered.some(item => item.requestId === requestId)).toBe(true)
         await page.screenshot({ path: testInfo.outputPath('messaging-idempotent-receipt.png'), animations: 'disabled' })
 
-        // Warm up one fully settled round first, so the rapid pair below starts
-        // from an idle session instead of racing the previous flush.
-        const warmup = 'E2E MESSAGING RAPID WARMUP'
+        // Start a separate idle turn immediately, keeping its real model stream
+        // busy while the rapid pair is accepted for the next round.
+        const warmup = 'E2E MEDIA QUEUE HOLD messaging rapid warmup'
         await sendByClick(page, warmup)
+        await waitForModelCall(stack, warmup)
         await waitForUserDelivered(stack, sessionId, warmup)
-        await waitForSettle(stack, sessionId)
+        await expect.poll(async () => (await readMessages(stack, sessionId)).isStreaming).toBe(true)
         expect(stack.modelCalls.filter(call => call.stream && call.prompt.includes(warmup))).toHaveLength(1)
 
         // Truly rapid identical sends: no waiting between them. The client must
@@ -195,6 +196,8 @@ test.describe('Familiar messaging', () => {
         const rapid = 'E2E MESSAGING RAPID SAME'
         await sendByClick(page, rapid)
         await sendByClick(page, rapid)
+        await expect.poll(async () => (await readMessaging(stack, sessionId)).pending.filter(item => item.text === rapid && item.status === 'pending').length).toBe(2)
+        expect(stack.modelCalls.filter(call => call.stream && call.prompt.includes(rapid))).toHaveLength(0)
         await expect.poll(async () => {
             const payload = await readMessages(stack, sessionId)
             return payload.messages.filter(item => item.role === 'user' && messageText(item.content).includes(rapid)).length

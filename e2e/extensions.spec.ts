@@ -87,7 +87,7 @@ test('workspace pins keep text, all tabs in the menu, and active content across 
             const controls=buttons.filter(b=>b.getClientRects().length>0).map(b=>{const r=b.getBoundingClientRect();return {left:r.left,right:r.right,clickable:b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}})
             const labels=Array.from(el.querySelectorAll('[role=tab]')).map(b=>b.textContent?.trim())
             el.scrollLeft=el.scrollWidth
-            return {width:el.clientWidth,scroll:el.scrollWidth,left:el.scrollLeft,right:rect.right,controls,labels}
+            return {width:el.clientWidth,scroll:el.scrollWidth,left:el.scrollLeft,right:rect.right,controls,labels,scrollbarWidth:getComputedStyle(el).scrollbarWidth}
         })
         // The mobile drawer animates after reopen; measure the settled clickable geometry rather than a transient frame.
         await expect.poll(async()=>{const g=await measure();return g.controls.length>0&&g.controls.every(c=>c.clickable&&c.left>=g.right-1&&c.right<=width+1)}).toBe(true)
@@ -95,6 +95,7 @@ test('workspace pins keep text, all tabs in the menu, and active content across 
         expect(geometry.labels.every(Boolean)).toBe(true)
         expect(geometry.scroll).toBeGreaterThan(geometry.width)
         expect(geometry.left).toBeGreaterThan(0)
+        expect(geometry.scrollbarWidth).toBe('none')
         expect(geometry.controls.every(c=>c.clickable&&c.left>=geometry.right-1&&c.right<=width+1)).toBe(true)
         const fieldWidths = await settings.locator('select, input[type=number]').evaluateAll(els => els.map(el => el.getBoundingClientRect().width))
         expect(fieldWidths).toHaveLength(5)
@@ -111,6 +112,16 @@ test('workspace pins keep text, all tabs in the menu, and active content across 
             await expect(settings).toBeVisible()
         }
     }
+    // The hidden scrollbar does not prevent keyboard focus from exposing a clipped tab.
+    await tabs.evaluate(el => { el.scrollLeft = 0 })
+    const lastTab = tabs.getByRole('tab').last()
+    await lastTab.focus()
+    await expect.poll(() => tabs.evaluate(el => el.scrollLeft)).toBeGreaterThan(0)
+    await lastTab.press('Enter')
+    await expect(lastTab).toHaveAttribute('aria-selected','true')
+    await settingsTab.focus()
+    await settingsTab.press('Enter')
+    await expect(settings).toBeVisible()
     await page.reload();await openWorkspace(page)
     await expect(tabs.getByRole('tab')).toHaveCount(count)
     await expect(settings).toBeVisible()

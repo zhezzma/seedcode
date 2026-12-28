@@ -336,7 +336,7 @@ function onPanelContextMenu(e: MouseEvent) {
             <div class="flex items-center justify-between gap-2.5 border-b border-base-300 px-2 py-2 shrink-0"
                 :class="!mobile && isDesktopTauri && 'pr-[144px]'"
                 :data-tauri-drag-region="isDesktopTauri ? 'deep' : undefined">
-                <div class="tabs tabs-sm flex flex-1 min-w-0 flex-nowrap items-center justify-start gap-1 overflow-x-auto overflow-y-hidden" role="tablist" :aria-label="$t('workspace.workspace')" data-testid="workspace-pinned-tabs" style="scrollbar-width: thin">
+                <div class="tabs tabs-sm flex flex-1 min-w-0 flex-nowrap items-center justify-start gap-1 overflow-x-auto overflow-y-hidden" role="tablist" :aria-label="$t('workspace.workspace')" data-testid="workspace-pinned-tabs" style="scrollbar-width: none">
                     <button v-for="item in pinnedTabs" :key="item.tabId" type="button" role="tab"
                         class="tab tab-bordered flex-none flex-nowrap gap-1 whitespace-nowrap px-2"
                         :class="{ 'tab-active': panel.activeTab.value === item.tabId }"
