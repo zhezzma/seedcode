@@ -123,6 +123,7 @@ const CATEGORY_ORDER: readonly ExtensionCategory[] = [
 const CATEGORY_COLLAPSE_LIMIT = 6
 const MAX_ARCHIVE_BYTES = 15 * 1024 * 1024
 const ARCHIVE_NAME_RE = /\.(tgz|tar\.gz)$/i
+const SERVER_ARCHIVE_PATH_RE = /^(?:[A-Za-z]:[\\/]|\/)/
 
 const route = useRoute()
 const router = useRouter()
@@ -906,7 +907,7 @@ async function runDirectPreview() {
             fd.append('file', localFileBlob.value, localFileName.value || 'extension.tgz')
             preview = await apiUpload<InstallPreviewResult>('/api/extensions/install/preview', fd, true)
         } else {
-            preview = await apiPost<InstallPreviewResult>('/api/extensions/install/preview', { spec }, true)
+            preview = await apiPost<InstallPreviewResult>('/api/extensions/install/preview', SERVER_ARCHIVE_PATH_RE.test(spec) ? { localPath: spec } : { spec }, true)
         }
         if (seq !== directPreviewSeq) return
         directPreview.value = preview
@@ -936,11 +937,9 @@ async function confirmDirectInstall() {
         } else {
             result = await apiPost(
                 '/api/extensions/install',
-                {
-                    install: preview.install,
-                    ...(preview.repo ? { repo: preview.repo } : {}),
-                    expected: preview.expected,
-                },
+                preview.source === 'local'
+                    ? { localPath: directSpec.value.trim(), expected: preview.expected }
+                    : { install: preview.install, ...(preview.repo ? { repo: preview.repo } : {}), expected: preview.expected },
                 true,
             )
         }
@@ -1687,8 +1686,9 @@ onUnmounted(() => {
                 <div v-show="!directPreview">
                     <div class="space-y-4">
                         <div class="form-control gap-1.5">
-                            <label class="text-xs font-medium">{{ t('extensions.directInstallSpecLabel') }}</label>
+                            <label for="direct-install-spec" class="text-xs font-medium">{{ t('extensions.directInstallSpecLabel') }}</label>
                             <input
+                                id="direct-install-spec"
                                 v-model="directSpec"
                                 type="text"
                                 class="input input-bordered input-sm font-mono w-full"
@@ -1696,6 +1696,7 @@ onUnmounted(() => {
                                 :disabled="Boolean(localFileBlob) || localFileReading || directPreviewing || directInstalling"
                                 @keydown.enter="runDirectPreview"
                             />
+                            <p class="text-xs text-base-content/60">{{ t('extensions.directInstallServerPathHint') }}</p>
                         </div>
 
                         <div class="divider text-xs text-base-content/50">{{ t('extensions.directInstallOrDivider') }}</div>

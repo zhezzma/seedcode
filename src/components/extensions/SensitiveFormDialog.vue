@@ -3,15 +3,17 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { activeSensitiveForm, closeSensitiveForm, sensitiveFormGatewayIdentity, type SensitiveFormRequest } from '../../composables/extensions/sensitive-form'
 import { parseSensitiveFormOpen, type FormCondition, type SensitiveFormOpen } from '../../extensions/sensitive-form-schema'
 import { useUiSettingsStore } from '../../stores/setting'
+import { useToast } from '../../composables/useToast'
 
 const props = defineProps<{ prompt: SensitiveFormRequest }>()
 const settings = useUiSettingsStore()
+const toast = useToast()
 const identity = sensitiveFormGatewayIdentity()
 const dialog = ref<HTMLDialogElement>()
 const form = ref<HTMLFormElement>()
 const schema = ref<SensitiveFormOpen>()
 const values = ref<Record<string,string|boolean>>({})
-const loading = ref(true), busy = ref(false), done = ref(false), message = ref('')
+const loading = ref(true), busy = ref(false), message = ref('')
 let closed = false, ticket = ''
 const controller = new AbortController()
 function validGateway() {
@@ -67,11 +69,11 @@ async function initialize(){
         ticket=result.ticket
         schema.value=result
         for(const f of result.form.fields)if(f.type==='checkbox'||f.type==='select')values.value[f.id]=f.defaultValue??(f.type==='checkbox'?false:'')
-    }catch{if(valid())message.value='无法确认当前请求。请关闭表单并重新打开。'}
+    }catch{if(valid()){toast.warning('无法确认当前请求，请重新打开表单。');close()}}
     finally{loading.value=false}
 }
 async function submit(){
-    if(!valid()||busy.value||done.value||!ticket||!form.value)return
+    if(!valid()||busy.value||!ticket||!form.value)return
     const submitted:Record<string,string|boolean>=Object.create(null)
     const data=new FormData(form.value)
     for(const field of fields.value){
@@ -85,12 +87,9 @@ async function submit(){
     try{
         const r=await request('submit',{ticket:t,values:submitted})
         if(!r||typeof r!=='object')throw new Error('Unexpected response')
-        const result=r as {message?:unknown;close?:unknown}
-        done.value=true
-        if(result.close===true){close();return}
-        message.value=typeof result.message==='string'&&result.message.length<=1000?result.message:'操作已结束。请查看状态。'
-    }catch{done.value=true;message.value='操作未确认，输入已清空。请检查当前状态后重新发起，不能自动重试。'}
-    finally{for(const key of Object.keys(submitted))delete submitted[key];clearInputs();busy.value=false}
+        // The input dialog has no result mode. Extension cards own business results.
+    }catch{if(valid())toast.warning('操作未确认，输入已清空。请检查当前状态，不能自动重试。')}
+    finally{for(const key of Object.keys(submitted))delete submitted[key];clearInputs();busy.value=false;close()}
 }
 function hidden(){if(document.hidden)close()}
 onMounted(()=>{dialog.value?.showModal();document.addEventListener('visibilitychange',hidden);void initialize()})
@@ -103,7 +102,7 @@ onBeforeUnmount(close)
         <p class="text-xs text-base-content/70">由 SeedCode 宿主直接提交至 {{prompt.extensionId}} 扩展服务，不进入聊天或模型上下文。</p>
         <div v-if="loading" class="flex justify-center p-6"><span class="loading loading-spinner"/></div>
         <p v-if="message" class="text-sm" role="status">{{message}}</p>
-        <form v-if="!loading&&!done&&schema" ref="form" class="flex flex-col gap-3" autocomplete="off" @submit.prevent="submit">
+        <form v-if="!loading&&schema" ref="form" class="flex flex-col gap-3" autocomplete="off" @submit.prevent="submit">
             <p v-if="schema.form.description" class="text-sm">{{schema.form.description}}</p>
             <div v-if="schema.form.info" class="rounded border border-base-300 p-2 text-sm break-all whitespace-pre-line">{{schema.form.info}}</div>
             <div v-for="f in fields" :key="f.id">

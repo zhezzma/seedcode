@@ -97,6 +97,44 @@ test('one browser profile hosts two tasks with independent tabs until the last s
         expect((await stack.request(ROOT+'/tasks/'+b.task.id+'/stop','POST',{})).ok).toBe(true)
     }finally{await new Promise<void>(resolve=>{f.server.close(()=>resolve());f.server.closeAllConnections()})}
 })
+test('sensitive input dialog closes for every completed request outcome without a result dialog',async({page,stack})=>{
+    test.setTimeout(150000)
+    await payload(stack,'/profiles','POST',{name:'Synthetic form profile'})
+    const enable=await stack.request('/api/credential-protection/operation','POST',{action:'enable',confirmed:true,password:'synthetic-encryption-only-test'})
+    expect(enable.status).toBe(202)
+    await expect.poll(async()=>{try{const r=await stack.request('/api/credential-protection/status');return r.ok&&(await r.json()).payload.state==='enabled'}catch{return false}},{timeout:90000}).toBe(true)
+    await payload(stack,'/settings','PUT',{trust:'trusted-host',acknowledgeRisk:true,modelEnabled:false})
+    await stack.open(page,'/extensions?tab=installed')
+    await page.getByPlaceholder(/Search installed extensions/).fill('browser')
+    const panel=await openSettings(page)
+    await panel.getByRole('button',{name:'网站账号',exact:true}).click()
+    const submitUrl=/\/sensitive-forms\/account(?:%3A|:)new\/submit(?:\?|$)/i
+    for(const outcome of ['success','keep-open','http-error','disconnect'] as const){
+        let submissions=0
+        await page.route(submitUrl,async route=>{
+            submissions++
+            if(outcome==='disconnect')return route.abort()
+            if(outcome==='http-error')return route.fulfill({status:409,json:{ok:false}})
+            return route.fulfill({status:200,json:{ok:true,payload:{close:outcome==='success',message:'Synthetic result'}}})
+        })
+        try{
+            await panel.getByRole('button',{name:'添加账号'}).click()
+            const modal=page.getByTestId('sensitive-form')
+            await expect(modal.locator('input[name=password]')).toBeVisible()
+            await modal.locator('input[name=origin]').fill('https://fixture.invalid')
+            await modal.locator('input[name=label]').fill('Synthetic only')
+            await modal.locator('input[name=username]').fill('synthetic-user')
+            await modal.locator('input[name=password]').fill('synthetic-password')
+            await modal.locator('input[name=auto]').uncheck()
+            await modal.getByRole('button',{name:'保存',exact:true}).click()
+            await expect(modal).toHaveCount(0)
+            expect(submissions).toBe(1)
+            await expect(page.getByText('Synthetic result',{exact:true})).toHaveCount(0)
+            if(outcome==='http-error'||outcome==='disconnect')await expect(page.getByText('操作未确认，输入已清空。请检查当前状态，不能自动重试。',{exact:true}).first()).toBeVisible()
+        }finally{await page.unroute(submitUrl)}
+    }
+})
+
 test('browser settings, real viewport input, lease release and mobile rotation',async({page,stack},info)=>{
     test.setTimeout(150000)
     await setupBrowser(stack)

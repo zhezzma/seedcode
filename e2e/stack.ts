@@ -228,10 +228,10 @@ function requiredDir(name:string,marker:string):string {
     if(!path||!isAbsolute(path)||!existsSync(join(path,marker)))throw Error('E2E '+name+' is missing or not prepared; run global setup')
     return resolve(path)
 }
-function copyFixtureAssets(codeDir:string,dataDir:string,hubDir:string,webDir:string,root:string,feedResearchFixture=false,headerActionsFixture=false,interactionFixture=false){
+function copyFixtureAssets(codeDir:string,dataDir:string,hubDir:string,webDir:string,root:string,feedResearchFixture=false,headerActionsFixture=false,interactionFixture=false,sessionPromptFixture=false){
     cpSync(webDir,join(root,'web'),{recursive:true,errorOnExist:true,force:false})
     const extDir=join(dataDir,'extensions');mkdirSync(extDir,{recursive:true})
-    for(const id of [...extensions,...(feedResearchFixture?['feed']:[]),...(headerActionsFixture?['notify','voice-call']:[]),...(interactionFixture?['permission-gate','question','questionnaire','mcp-elicitation']:[])]){
+    for(const id of [...extensions,...(feedResearchFixture?['feed']:[]),...(headerActionsFixture?['notify','voice-call']:[]),...(interactionFixture?['permission-gate','question','questionnaire','mcp-elicitation']:[]),...(sessionPromptFixture?['session-prompt']:[])]){
         const source=feedResearchFixture&&(id==='web-search'||id==='web-fetch')?join(requiredDir('SEED_E2E_FEED_TOOLS_DIR','web-search/package.json'),id):join(requiredDir('SEED_E2E_EXTENSION_DIR','project-runtime/package.json'),id)
         if(!existsSync(join(source,'package.json'))||!(id==='mcp-elicitation'?existsSync(join(source,'ui','elicitation.mjs')):existsSync(join(source,'index.cjs'))))throw Error('Missing built E2E extension: '+id)
         const dest=join(extDir,id)
@@ -288,6 +288,7 @@ export interface E2EStackOptions {
     feedResearchFixture?:boolean
     headerActionsFixture?:boolean
     interactionFixture?:boolean
+    sessionPromptFixture?:boolean
 }
 
 export async function startStack(options:E2EStackOptions={}):Promise<E2EStack>{
@@ -428,7 +429,7 @@ export async function startStack(options:E2EStackOptions={}):Promise<E2EStack>{
         return (await response.json()).payload
     }
     try{
-        copyFixtureAssets(codeDir,dataDir,hubDir,webDir,root,options.feedResearchFixture===true,options.headerActionsFixture===true,options.interactionFixture===true)
+        copyFixtureAssets(codeDir,dataDir,hubDir,webDir,root,options.feedResearchFixture===true,options.headerActionsFixture===true,options.interactionFixture===true,options.sessionPromptFixture===true)
         writeWorkspace(workspaceDir)
         provider=await modelProvider(options.feedResearchFixture===true,options.interactionFixture===true)
         const reservation=createServer(),port=await listen(reservation)

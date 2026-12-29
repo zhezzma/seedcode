@@ -6,6 +6,7 @@ const pendingWrites = new Map<string, Promise<void>>()
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { ArrowsPointingInIcon, AdjustmentsHorizontalIcon, ArchiveBoxIcon, ClockIcon, QueueListIcon } from '@heroicons/vue/24/outline'
 import { useToast } from '../../composables/useToast'
 import { apiGet, apiPost } from '../../composables/api-client'
 import { useUiSettingsStore } from '../../stores/setting'
@@ -119,32 +120,32 @@ function finishNumber(event: KeyboardEvent) {
         <div v-if="loading" class="px-3 py-2.5 text-sm opacity-60">{{ t('common.loading') }}…</div>
         <template v-else>
             <div class="rounded-lg bg-base-100 divide-y divide-base-300">
-                <label class="flex items-center justify-between gap-3 px-3 py-2.5 text-sm font-semibold">
-                    <span class="min-w-0">{{ t('workspace.compactionStrategy') }}</span>
+                <label class="flex min-h-10 items-center gap-3 px-3 py-2.5 text-sm font-medium">
+                    <ArrowsPointingInIcon class="w-5 h-5 shrink-0 text-base-content/55" aria-hidden="true" /><span class="min-w-0 flex-1">{{ t('workspace.compactionStrategy') }}</span>
                     <select v-model="mode" :disabled="!loaded" @change="save" class="select select-bordered select-sm w-[48%] min-w-0 max-w-44 shrink-0 font-normal">
                         <option value="follow">{{ t('chat.compaction.followAgent') }}</option>
                         <option value="override">{{ t('chat.compaction.override') }}</option>
                     </select>
                 </label>
                 <template v-if="mode === 'override'">
-                    <label class="flex items-center justify-between gap-3 px-3 py-2.5 text-sm font-semibold">
-                        <span>{{ t('chat.compaction.enabled') }}</span>
+                    <label class="flex min-h-10 items-center gap-3 px-3 py-2.5 text-sm font-medium">
+                        <AdjustmentsHorizontalIcon class="w-5 h-5 shrink-0 text-base-content/55" aria-hidden="true" /><span class="min-w-0 flex-1">{{ t('chat.compaction.enabled') }}</span>
                         <input type="checkbox" v-model="enabled" @change="save" class="toggle toggle-sm toggle-primary" />
                     </label>
-                    <label class="flex items-center justify-between gap-3 px-3 py-2.5 text-sm font-semibold">
-                        <span class="min-w-0">{{ t('chat.compaction.reserveTokens') }}</span>
+                    <label class="flex min-h-10 items-center gap-3 px-3 py-2.5 text-sm font-medium">
+                        <ArchiveBoxIcon class="w-5 h-5 shrink-0 text-base-content/55" aria-hidden="true" /><span class="min-w-0 flex-1">{{ t('chat.compaction.reserveTokens') }}</span>
                         <input type="number" min="0" step="1" v-model.number="reserveTokens" @input="editSeq++" @change="save" @keydown.enter.prevent="finishNumber"
                             class="input input-bordered input-sm w-[48%] min-w-0 max-w-44 shrink-0 font-normal" :class="{ 'input-error': tokenInvalid(reserveTokens) }"
                             :placeholder="t('chat.compaction.tokenPlaceholder')" />
                     </label>
-                    <label class="flex items-center justify-between gap-3 px-3 py-2.5 text-sm font-semibold">
-                        <span class="min-w-0">{{ t('chat.compaction.keepRecentTokens') }}</span>
+                    <label class="flex min-h-10 items-center gap-3 px-3 py-2.5 text-sm font-medium">
+                        <ClockIcon class="w-5 h-5 shrink-0 text-base-content/55" aria-hidden="true" /><span class="min-w-0 flex-1">{{ t('chat.compaction.keepRecentTokens') }}</span>
                         <input type="number" min="0" step="1" v-model.number="keepRecentTokens" @input="editSeq++" @change="save" @keydown.enter.prevent="finishNumber"
                             class="input input-bordered input-sm w-[48%] min-w-0 max-w-44 shrink-0 font-normal" :class="{ 'input-error': tokenInvalid(keepRecentTokens) }"
                             :placeholder="t('chat.compaction.tokenPlaceholder')" />
                     </label>
-                    <label class="flex items-center justify-between gap-3 px-3 py-2.5 text-sm font-semibold" :title="t('chat.compaction.backgroundHint')">
-                        <span class="min-w-0">{{ t('chat.compaction.backgroundTokens') }}</span>
+                    <label class="flex min-h-10 items-center gap-3 px-3 py-2.5 text-sm font-medium" :title="t('chat.compaction.backgroundHint')">
+                        <QueueListIcon class="w-5 h-5 shrink-0 text-base-content/55" aria-hidden="true" /><span class="min-w-0 flex-1">{{ t('chat.compaction.backgroundTokens') }}</span>
                         <input type="number" min="0" step="1" v-model.number="backgroundTokens" @input="editSeq++" @change="save" @keydown.enter.prevent="finishNumber"
                             class="input input-bordered input-sm w-[48%] min-w-0 max-w-44 shrink-0 font-normal" :class="{ 'input-error': tokenInvalid(backgroundTokens) }"
                             :placeholder="t('chat.compaction.tokenPlaceholder')" />
