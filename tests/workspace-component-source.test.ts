@@ -310,6 +310,122 @@ test('WorkspaceFileView: 默认可编辑 + 保存 + dirty 追踪，无 view/edit
         'media branch must clear old Monaco model via clearEditorModel')
 })
 
+// PDF 预览：复用媒体管线（raw → blob → objectURL），交给 pdf.js 内嵌查看器（PdfJsViewer）。
+// 桌面 / 安卓 WebView / 移动 Web 统一走同一组件：不再按 navigator.pdfViewerEnabled 分流，也没有
+// iframe 原生查看器分支（安卓 WebView 没有原生查看器，iframe 只会空白）。
+// 约束钉死：① 查看器是异步组件块（打开 PDF 才下载）；② blob 显式定型 application/pdf、64MB 预览上限不变；
+// ③ 工具栏下载与 ⋮ 菜单走同一服务端通道；④ 已废弃的「环境不支持」提示不得残留。
+test('WorkspaceFileView: PDF 统一走 PdfJsViewer 异步组件，无 iframe / pdfViewerEnabled 分流，blob 定型与 64MB 上限不变', () => {
+    const src = read('src/components/workspace/WorkspaceFileView.vue')
+    assert.match(src, /defineAsyncComponent\(\{\s*\n\s*loader: \(\) => import\('\.\/PdfJsViewer\.vue'\)/,
+        'PdfJsViewer must be an async component chunk, downloaded only when a PDF opens')
+    // 异步块加载失败 / 超时兜底：必须有用户可见的错误态（重试 + 下载），不能一直空白
+    assert.match(src, /errorComponent: defineComponent\(\{\s*\n\s*inheritAttrs: false,\s*\n\s*props: \{ error: \{ type: Error, default: null \} \}/,
+        'async viewer must define an error component')
+    assert.match(src, /h\('p', t\('workspace\.pdf\.viewerLoadError'\)\)/)
+    assert.match(src, /onClick: \(\) => \{ pdfViewerEpoch\.value\+\+ \} \}, t\('common\.retry'\)\)/, 'error state must offer a retry')
+    assert.match(src, /onClick: downloadPdf \}, t\('workspace\.menu\.download'\)\)/, 'error state must keep the download escape hatch')
+    assert.match(src, /timeout: 30_000,\s*\n\s*\}\)/, 'async chunk load must time out instead of spinning forever')
+    assert.match(src, /<PdfJsViewer v-else-if="mediaKind === 'pdf' && mediaObjectUrl" :src="mediaObjectUrl" :key="pdfViewerEpoch"/,
+        'retry re-mounts the async wrapper via its key')
+    assert.match(src, /<PdfJsViewer v-else-if="mediaKind === 'pdf' && mediaObjectUrl" :src="mediaObjectUrl"/,
+        'pdf branch must render PdfJsViewer bound to the object URL')
+    assert.doesNotMatch(src, /<iframe v-else-if="mediaKind === 'pdf'/, 'native iframe viewer branch must be gone')
+    assert.doesNotMatch(src, /pdfViewerEnabled|canEmbedPdf/, 'no platform split on navigator.pdfViewerEnabled')
+    // ② blob 显式定型（同源 object URL，不依赖服务端 content-type）+ 预览大小硬顶
+    assert.match(src, /new Blob\(\[blob\], \{ type: 'application\/pdf' \}\)/,
+        'pdf blob must be re-typed as application/pdf before createObjectURL')
+    assert.match(src, /fetchRawFile\(props\.agentId, path, scope\.value, abort\.signal, \{\s*\n\s*directoryId: props\.directoryId,\s*\n\s*maxBytes: 64 \* 1024 \* 1024,/,
+        'preview must keep the 64MB cap (larger files go through the download channel)')
+    // ③ 下载入口：工具栏下载按钮 → 与 ⋮ 菜单同一流程（服务端流式落盘）
+    assert.match(src, /@download="downloadPdf"/, 'PdfJsViewer download must be wired')
+    assert.match(src, /function downloadPdf\(\) \{\s*\n\s*downloadCurrentFile\(props\.agentId, props\.path, scope\.value, props\.directoryId\)/,
+        'toolbar download must reuse the viewer menu download flow')
+    assert.match(read('src/composables/useViewerActions.ts'),
+        /export function downloadCurrentFile\(agentId: string, path: string, scope: 'workspace' \| 'agent' \| 'absolute', directoryId\?: string\): void \{\s*\n\s*void downloadFlow\(/,
+        'downloadCurrentFile must delegate to the menu download flow')
+    // ④ 旧提示键删除；新键由 i18n-keys 测试按字面量用法校验 zh / en 都存在
+    for (const locale of ['zh', 'en']) {
+        const messages = read(`src/i18n/${locale}.ts`)
+        assert.doesNotMatch(messages, /pdfPreviewUnsupported/, `${locale} locale must drop the unused pdfPreviewUnsupported key`)
+        assert.match(messages, /\n\s+pdf: \{\s*\n\s+toolbar:/, `${locale} locale must define the workspace.pdf toolbar group`)
+    }
+})
+
+// PdfJsViewer + pdfjs-loader + vite 插件三者的契约：pdf.js 必须懒加载，CJK 文档所需的 CMap / 标准字体 /
+// ICC / wasm 资源以稳定路径进产物，渲染处理设备像素比并限制 canvas 规模，文本层提供选择 / 复制。
+test('PdfJsViewer / pdfjs-loader / vite 插件：pdf.js 懒加载 + CMap 与字体资源管线 + DPR 渲染 + 文本层', () => {
+    const viewer = read('src/components/workspace/PdfJsViewer.vue')
+    const loader = read('src/components/workspace/pdfjs-loader.ts')
+    const vite = read('vite.config.ts')
+    // 懒加载：查看器组件不静态引入 pdf.js（只允许 type-only 导入），核心库由 loader 动态 import 成独立 chunk
+    assert.doesNotMatch(viewer, /import (?!type \{)[^\n]*from 'pdfjs-dist'/,
+        'PdfJsViewer must not statically import pdf.js')
+    assert.match(loader, /import\('pdfjs-dist\/legacy\/build\/pdf\.min\.mjs'\)/, 'pdf.js core must be a dynamic import')
+    assert.match(loader, /import workerUrl from 'pdfjs-dist\/legacy\/build\/pdf\.worker\.min\.mjs\?url'/,
+        'worker must be referenced as a URL asset instead of being bundled or eval-ed')
+    assert.match(loader, /GlobalWorkerOptions\.workerSrc = absoluteUrl\(workerUrl\)/)
+    assert.doesNotMatch(loader, /\beval\(|new Function\(|importScripts\(/, 'no eval-style code loading')
+    // 运行期资源目录（日文 / 中文 PDF 必需）：四个目录齐全，地址解析成绝对 URL（seedui:// / tauri.localhost / 同源 http 都能请求），
+    // 由谁取按协议判定：http(s) 交给 worker fetch（ICC 可用），自定义协议才由主线程代取——不得一刀切 useWorkerFetch: false
+    assert.match(loader, /import \{ assetPath \} from 'virtual:seed-pdfjs-assets'/, 'asset path must come from the vite plugin (single source of truth)')
+    assert.match(loader, /cMapUrl: `\$\{base\}cmaps\/`,\s*\n\s*cMapPacked: true,/)
+    assert.match(loader, /standardFontDataUrl: `\$\{base\}standard_fonts\/`/)
+    assert.match(loader, /iccUrl: `\$\{base\}iccs\/`/)
+    assert.match(loader, /wasmUrl: `\$\{base\}wasm\/`/)
+    assert.match(loader, /function absoluteUrl\(path: string\): string \{\s*\n\s*return new URL\(path, document\.baseURI\)\.href/,
+        'runtime URLs must be resolved to absolute URLs against the document base (custom protocols)')
+    assert.match(loader, /GlobalWorkerOptions\.workerSrc = absoluteUrl\(workerUrl\)/, 'worker URL must be absolute too')
+    assert.match(loader, /const base = absoluteUrl\(`\$\{import\.meta\.env\.BASE_URL\}\$\{assetPath\}`\)/)
+    assert.match(loader, /return \/\^https\?:\$\/\.test\(new URL\(baseUrl\)\.protocol\)/, 'worker fetch must be decided per protocol (http/https only)')
+    assert.match(loader, /useWorkerFetch,\s*\n\s*\}\)/, 'useWorkerFetch must be the protocol-based value, not a hard-coded false (false disables ICC in pdf.js 5.x)')
+    assert.doesNotMatch(loader, /useWorkerFetch: false/, 'blanket useWorkerFetch:false silently disables ICC color management')
+    // vite 插件：带版本号的稳定路径发进 static/（immutable 长缓存下升级即换路径），文档脚本沙箱的 wasm 不进产物
+    assert.match(vite, /const assetPath = `static\/pdfjs\/\$\{version\}\/`/)
+    assert.match(vite, /export const assetPath = \$\{JSON\.stringify\(assetPath\)\}/)
+    assert.match(vite, /this\.emitFile\(\{ type: 'asset', fileName: `\$\{assetPath\}\$\{entry\[0\]}\/\$\{file\}`/)
+    assert.match(vite, /'wasm', file => file\.startsWith\('LICENSE'\) \|\| \(file\.endsWith\('\.wasm'\) && !file\.startsWith\('quickjs'\)\)/,
+        'quickjs (document script sandbox) wasm must not ship')
+    assert.match(read('package.json'), /"pdfjs-dist": "5\.7\.284"/, 'pdfjs-dist must be pinned to an exact version')
+    // 渲染：object URL → ArrayBuffer → getDocument；DPR 清晰度 + canvas 像素上限
+    assert.match(viewer, /fetch\(src\)\.then\(response => response\.arrayBuffer\(\)\)/)
+    assert.match(viewer, /new pdfJs\.OutputScale\(\)\s*\n\s*output\.limitCanvas\(viewport\.width, viewport\.height, maxCanvasPixels, MAX_CANVAS_EDGE\)/,
+        'canvas bitmap must follow devicePixelRatio but be capped for WebView limits')
+    assert.match(viewer, /transform: output\.scaled \? \[output\.sx, 0, 0, output\.sy, 0, 0\] : undefined/,
+        'render transform must scale PDF coordinates onto the device-pixel canvas')
+    assert.match(viewer, /state\.canvas\.width = Math\.max\(1, Math\.floor\(viewport\.width \* output\.sx\)\)/)
+    // 窗口化：只给视口附近的页建 canvas / 文本层，滚远即取消渲染并移除，并释放该页解码缓存（page.cleanup，pdf.js 官方
+    // 查看器销毁页视图同口径）；取页途中离屏的也立刻 cleanup；卸载时销毁文档（连带 worker）
+    assert.match(viewer, /if \(entry\.isIntersecting\) activate\(page\)\s*\n\s*else deactivate\(page\)/)
+    assert.match(viewer, /state\.task\?\.cancel\(\)\s*\n\s*state\.text\?\.cancel\(\)\s*\n\s*state\.canvas\.remove\(\)\s*\n\s*state\.textLayer\?\.remove\(\)\s*\n\s*state\.page\?\.cleanup\(\)/,
+        'offscreen pages must release their decoded image cache (page.cleanup) after cancelling the render')
+    assert.match(viewer, /if \(!isLive\(page, state, token\)\) \{\s*\n\s*pdfPage\.cleanup\(\)/, 'a page fetched after it went offscreen must be cleaned up too')
+    assert.match(viewer, /if \(opened\) void opened\.destroy\(\)/, 'closing the viewer must destroy the document and its worker')
+    // 文本层缩放链逐页解析：--scale-factor 在页盒内联、--user-unit 由 renderPage 按该页写入文本层容器、--total-scale-factor 在
+    // .textLayer 上求值（根节点读不到子页的变量），带 /Rotate 的页由 data-main-rotation 样式对齐
+    assert.match(viewer, /'--scale-factor': scale \}/, 'each page box carries its own --scale-factor')
+    assert.match(viewer, /container\.style\.setProperty\('--user-unit', String\(viewport\.userUnit \|\| 1\)\)/, 'text layer container must get the page user unit')
+    assert.match(viewer, /\.pdf-js-viewer \.textLayer \{[\s\S]*?--total-scale-factor: calc\(var\(--scale-factor\) \* var\(--user-unit\)\)/,
+        '--total-scale-factor must resolve on the text layer container, where --scale-factor is in scope')
+    assert.doesNotMatch(viewer, /\.pdf-js-viewer \{\s*\n\s*--user-unit/, 'the root node cannot read per-page --scale-factor: no var chain there')
+    for (const rotation of ['90', '180', '270']) {
+        assert.match(viewer, new RegExp(`\\.pdf-js-viewer \\.textLayer\\[data-main-rotation="${rotation}"\\] \\{`), `rotated pages need the data-main-rotation=${rotation} transform`)
+    }
+    // 渲染失败可见：页上盖 role=alert 提示 + 重试，首屏失败也要揭开加载层；混排页尺寸回填按滚动锚点补偿
+    assert.match(viewer, /failedPages\.value\.set\(page, error instanceof Error \? error\.message : String\(error\)\)\s*\n\s*firstRenderDone\.value = true/,
+        'a failed page render must surface to the user (and lift the loading overlay)')
+    assert.match(viewer, /class="pdf-page-error" role="alert"[\s\S]*?@click="retryPage\(index \+ 1\)"/)
+    assert.match(viewer, /const anchor = scroller \? scrollAnchorAt\(pageSizes\.value, scroller\.scrollTop, scroller\.clientHeight, scale\.value\) : null[\s\S]*?size\.height = viewport\.height[\s\S]*?await nextTick\(\)[\s\S]*?scroller\.scrollTop = scrollTopForAnchor\(/,
+        'page size backfill must compensate scrollTop by the viewport-centre anchor')
+    // 文本层（选择 / 复制）+ 缩放手势 + 下载按钮
+    assert.match(viewer, /new pdfJs\.TextLayer\(\{ textContentSource: pdfPage\.streamTextContent\(\), container, viewport \}\)/)
+    assert.match(viewer, /@pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointercancel="onPointerUp"/,
+        'pinch zoom tracks two touch pointers')
+    assert.match(viewer, /addEventListener\('wheel', onWheel, \{ passive: false \}\)/, 'ctrl+wheel zoom must be able to preventDefault')
+    assert.match(viewer, /touch-action: pan-x pan-y;/, 'native panning stays with the browser; pinch events reach the script')
+    assert.match(viewer, /@click="emit\('download'\)"/, 'toolbar must keep a download button')
+})
+
 // 防回归：SVG 预览必须走空 sandbox iframe——内嵌 <script>/事件处理器一律不执行，
 // 且不得与主文档同源；将来不得“好心”加回 allow-scripts / allow-same-origin
 test('WorkspacePreviewPane: SVG 预览走空 sandbox iframe，FileView 与 DiffEditor 共同复用', () => {

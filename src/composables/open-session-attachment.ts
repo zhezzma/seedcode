@@ -4,6 +4,8 @@
  * 严格按方案 §3.4 分流：
  * - 图片（白名单扩展名且体积 ≤32MB）：直连 /assets 开灯箱；超 32MB 或 0B 走认证下载（避开 /assets 413）；
  * - 音视频（白名单扩展名）：经 WorkspaceViewer.openAbsolute(att.url) 直连 /assets 播放；
+ * - PDF：经 WorkspaceViewer.openAbsolute(att.absPath) 打开——/assets 公开端点不收文档类（415），
+ *   WorkspaceFileView 按真实路径走认证 raw 端点取 blob，交 pdf.js 内嵌查看器（PdfJsViewer）渲染；
  * - 已知二进制扩展名（isBinaryExt）：跳过 POST /api/files/open 5MB 嗅探，直接认证流式下载；
  * - 文本/代码等其他文件：POST /api/files/open 预览，仅服务端判 binary 时回退下载；请求异常直接报错不二次请求。
  */
@@ -57,6 +59,13 @@ export async function openSessionAttachment(att: UploadedAttachmentActionTarget)
 
     if (mediaKind === 'audio' || mediaKind === 'video') {
         workspaceViewer.openAbsolute(att.url)
+        return
+    }
+
+    // PDF 不能直连 att.url（/assets 对非媒体恒 415）：传真实磁盘路径，由 WorkspaceFileView
+    // 经认证的 /api/files/raw 取 blob 渲染。
+    if (mediaKind === 'pdf') {
+        workspaceViewer.openAbsolute(att.absPath)
         return
     }
 

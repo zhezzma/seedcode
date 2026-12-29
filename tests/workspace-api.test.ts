@@ -479,6 +479,39 @@ test('fetchRawFile: maxBytes 预检——content-length 超限抛 413 不拉 bod
     }
 })
 
+test('fetchRawFile: 有合法且未超限的 content-length 时同样累计实际字节——实收超 64MiB 上限即 cancel + 413（解压 / 转码后长度头不可信）', async () => {
+    // 长度头声明 10 字节（未超 maxBytes=20），但流式实际吐出 6×50=300 字节：必须在第 4 块（24>20）就止损
+    // （ReadableStream 默认会预拉一块，阈值留足余量）
+    let cancelled = false
+    let emitted = 0
+    globalThis.fetch = (async () => {
+        const stream = new ReadableStream<Uint8Array>({
+            pull(controller) {
+                emitted++
+                controller.enqueue(new Uint8Array(6))
+                if (emitted >= 50) controller.close()
+            },
+            cancel() { cancelled = true },
+        })
+        return new Response(stream, { status: 200, headers: { 'content-type': 'application/pdf', 'content-length': '10' } })
+    }) as any
+    await assert.rejects(
+        () => api.fetchRawFile('coder', 'lied.pdf', 'workspace', undefined, { maxBytes: 20 }),
+        (err: any) => err.name === 'WorkspaceApiError' && err.code === 413 && /文件过大/.test(err.message),
+        'a plausible content-length must not bypass the actual byte count',
+    )
+    assert.equal(cancelled, true, 'stream reader must be cancelled as soon as actual bytes exceed maxBytes')
+    assert.ok(emitted < 10, `no further chunks may be pulled after the limit (pulled ${emitted})`)
+
+    // 长度头与实际一致且未超限：正常组装 Blob，类型保留
+    globalThis.fetch = (async () =>
+        new Response(new Blob([new Uint8Array(12)], { type: 'application/pdf' }), { status: 200, headers: { 'content-length': '12' } })) as any
+    const blob = await api.fetchRawFile('coder', 'honest.pdf', 'workspace', undefined, { maxBytes: 20 })
+    assert.ok(blob instanceof Blob)
+    assert.equal(blob.size, 12)
+    assert.equal(blob.type, 'application/pdf')
+})
+
 test('uploadFile: POST multipart 到 /upload，parentPath 进 query，含 file 字段', async () => {
     let captured: { url: string, init?: RequestInit } | null = null
     globalThis.fetch = (async (url: string, init?: RequestInit) => {
@@ -533,6 +566,17 @@ test('mediaKindFromPath: 视频扩展名 → video', () => {
     }
 })
 
+test('mediaKindFromPath: PDF 扩展名 → pdf（大小写不敏感、剥 query/hash；其它文档格式不在名单）', () => {
+    assert.equal(api.mediaKindFromPath('manual.pdf'), 'pdf')
+    assert.equal(api.mediaKindFromPath('MANUAL.PDF'), 'pdf')
+    assert.equal(api.mediaKindFromPath('/assets/x/ref/doc.pdf?v=2'), 'pdf')
+    assert.equal(api.mediaKindFromPath('C:\\data\\ref\\doc.pdf'), 'pdf')
+    // 其它 office / 电子书格式仍不可预览；伪装末段不命中
+    for (const p of ['a.docx', 'a.epub', 'a.pdf.txt', 'evil.html?.pdf']) {
+        assert.equal(api.mediaKindFromPath(p), null, p)
+    }
+})
+
 test('mediaKindFromPath: 非媒体 / 伪装扩展名 → null', () => {
     // SVG 仍在名单外（防同源脚本）；avi 等容器不在白名单
     for (const p of ['a.txt', 'a.md', 'a.html', 'a.svg', 'a.avi', 'a.png.txt', 'noext', 'a.']) {
@@ -541,18 +585,21 @@ test('mediaKindFromPath: 非媒体 / 伪装扩展名 → null', () => {
 })
 
 test('isBinaryExt: 媒体三类 + 常见二进制格式全命中（openDiff 分流的判定源）', () => {
-    // 媒体三类（mediaKindFromPath 同步清单，大小写不敏感）
-    for (const p of ['a.png', 'b.JPG', 'c.mp3', 'd.webm', 'e.ico', 'f.flac']) {
+    // 可预览媒体四类（mediaKindFromPath 同步清单，大小写不敏感）：PDF 已从 BINARY_EXTS
+    // 移到媒体清单，但仍是二进制（openDiff 工作区模式照旧改开预览，不进 git 二进制占位 diff）
+    for (const p of ['a.png', 'b.JPG', 'c.mp3', 'd.webm', 'e.ico', 'f.flac', 'manual.pdf', 'SPEC.PDF']) {
         assert.equal(api.isBinaryExt(p), true, p)
     }
     // 压缩包/安装包、文档、字体、可执行、数据库、keystore、3D 资源、ML 权重
     for (const p of [
-        'x.zip', 'dist.tar.gz', 'app.apk', 'spec.pdf', 'report.docx', 'font.woff2',
+        'x.zip', 'dist.tar.gz', 'app.apk', 'report.docx', 'font.woff2',
         'bin.exe', 'lib.so', 'cache.sqlite', 'data.parquet', 'release.keystore',
         'cert.p12', 'model.glb', 'icon.tiff', 'weights.safetensors', 'train.ckpt',
     ]) {
         assert.equal(api.isBinaryExt(p), true, p)
     }
+    // pdf 不再列入 BINARY_EXTS（由媒体清单判定，与 png/mp4 同等待遇）
+    assert.equal(api.BINARY_EXTS.has('pdf'), false)
 })
 
 test('isBinaryExt: 文本格式（刻意排除项）与无扩展名不误判', () => {

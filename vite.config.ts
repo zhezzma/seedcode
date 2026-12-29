@@ -1,6 +1,7 @@
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 import tailwindcss from '@tailwindcss/vite'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { build as bundle } from 'esbuild'
 import type { Plugin } from 'vite'
@@ -60,6 +61,65 @@ function markdownEditorAssets(): Plugin {
   }
 }
 
+/** pdf.js 在运行期按文件名逐个请求的静态资源（CJK CMap、标准字体、ICC、图像解码 wasm）。
+ *  pdf.js 以「目录 URL + 文件名」拼接请求，无法按哈希单文件引用，因此保持原目录结构、
+ *  以带包版本号的稳定路径原样拷入产物。/static/* 是 immutable 长缓存：升级 pdfjs-dist
+ *  即换路径，不会命中旧文件。开发期同一路径由中间件从 node_modules 直出。
+ *  路径的唯一权威源是本插件导出的 virtual:seed-pdfjs-assets
+ *  （消费方见 src/components/workspace/pdfjs-loader.ts）。 */
+function pdfJsAssets(): Plugin {
+  const id = 'virtual:seed-pdfjs-assets'
+  const resolved = '\0' + id
+  const pkgRoot = path.resolve(__dirname, 'node_modules/pdfjs-dist')
+  const version: string = JSON.parse(readFileSync(path.join(pkgRoot, 'package.json'), 'utf8')).version
+  const assetPath = `static/pdfjs/${version}/`
+  /** 收录目录及文件过滤。wasm 只带 pdf.js 按名请求的解码/色彩模块：quickjs-eval*
+   *  （文档内 JS 脚本沙箱，查看器不启用脚本）与 *_nowasm_fallback.js（无 WebAssembly
+   *  环境的 JS 兜底，目标 WebView 均支持 wasm）不进产物；LICENSE* 随目录保留第三方声明。 */
+  const directories = new Map<string, (file: string) => boolean>([
+    ['cmaps', () => true],
+    ['standard_fonts', () => true],
+    ['iccs', () => true],
+    ['wasm', file => file.startsWith('LICENSE') || (file.endsWith('.wasm') && !file.startsWith('quickjs'))],
+  ])
+  const filesOf = ([dir, keep]: [string, (file: string) => boolean]) =>
+    readdirSync(path.join(pkgRoot, dir)).filter(keep)
+  return {
+    name: 'seed-pdfjs-assets',
+    configureServer(server) {
+      const prefix = `${server.config.base}${assetPath}`
+      server.middlewares.use((req, res, next) => {
+        const url = (req.url ?? '').split('?')[0]
+        if (!url.startsWith(prefix)) return next()
+        const [dir, file, ...rest] = url.slice(prefix.length).split('/')
+        const keep = dir ? directories.get(dir) : undefined
+        const target = dir && file && keep && !file.includes('\\') && file !== '.' && file !== '..'
+          ? path.join(pkgRoot, dir, file) : ''
+        if (!keep || !target || rest.length > 0 || !keep(file) || !statSync(target, { throwIfNoEntry: false })?.isFile()) {
+          res.statusCode = 404
+          res.end()
+          return
+        }
+        res.setHeader('Content-Type', file.endsWith('.wasm') ? 'application/wasm' : 'application/octet-stream')
+        res.setHeader('Cache-Control', 'no-store')
+        res.end(readFileSync(target))
+      })
+    },
+    resolveId(source) { return source === id ? resolved : undefined },
+    load(source) {
+      if (source !== resolved) return undefined
+      return `export const assetPath = ${JSON.stringify(assetPath)}`
+    },
+    generateBundle() {
+      for (const entry of directories) {
+        for (const file of filesOf(entry)) {
+          this.emitFile({ type: 'asset', fileName: `${assetPath}${entry[0]}/${file}`, source: readFileSync(path.join(pkgRoot, entry[0], file)) })
+        }
+      }
+    },
+  }
+}
+
 const host = process.env.TAURI_DEV_HOST;
 
 const VENDOR_VUE_PKGS = new Set(['vue', 'pinia', 'vue-router', 'vue-i18n']);
@@ -96,6 +156,7 @@ export default defineConfig(async () => ({
     vue(),
     tailwindcss(),
     markdownEditorAssets(),
+    pdfJsAssets(),
   ],
   resolve: {
     alias: {

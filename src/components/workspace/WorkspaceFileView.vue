@@ -7,8 +7,10 @@
  * - Ctrl/Cmd+S 保存；父组件头部也提供 Save 按钮
  * - dirty 追踪：内容 vs baseline 比对，关闭/切换文件前由父组件 confirm
  * - 二进制 / 截断的文件强制 readOnly（编辑后保存会写入损坏 / 截断数据 → 安全约束，不是 UX 选项）
- * - 媒体文件（图片/音频/视频）走专用 raw 端点（workspace / agent / absolute）拿 blob 后
+ * - 媒体文件（图片/音频/视频/PDF）走专用 raw 端点（workspace / agent / absolute）拿 blob 后
  *   用 <img>/<audio>/<video> 渲染，不走 monaco；音视频用原生 controls（播放/进度/音量/全屏）
+ * - PDF 交给 pdf.js 内嵌查看器（PdfJsViewer：canvas + 文本层，连续滚动 / 缩放 / 下载）：安卓 WebView
+ *   没有原生 PDF 查看器，桌面 / 安卓 / 移动 Web 统一走同一组件；查看器与 pdf.js 都是异步块，打开 PDF 才加载
  * - HTML 预览（previewMode）用 iframe srcdoc 盖在编辑器之上，内容跟 dirty buffer
  * - SVG 预览（previewMode）源码包成完整 HTML 文档走 iframe srcdoc + 空 sandbox
  *   （无 allow-scripts / allow-same-origin，内嵌脚本/事件处理器一律不执行，比 HTML 更严格）
@@ -22,7 +24,7 @@
  *   isDirty / isSaving / isBinary / isTruncated / isReadOnly / mediaKind
  *   previewMode / togglePreview / content / getContent / save
  */
-import { ref, watch, onMounted, onBeforeUnmount, useTemplateRef, computed, nextTick } from 'vue'
+import { ref, watch, onMounted, onBeforeUnmount, useTemplateRef, computed, nextTick, h, defineAsyncComponent, defineComponent } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type * as monaco from 'monaco-editor'
 import {
@@ -41,6 +43,11 @@ import { loadMonacoSetup, type MonacoSetup } from './monaco-loader'
 import WorkspacePreviewPane from './WorkspacePreviewPane.vue'
 import WorkspaceVisualMarkdown from './WorkspaceVisualMarkdown.vue'
 import { useViewerSelection } from '../../composables/useViewerSelection'
+import { buildAbsolutePath, runOpenerAction, shouldShowLocalOpenItems } from '../../composables/useFileActions'
+import { downloadCurrentFile } from '../../composables/useViewerActions'
+import { effectiveGatewayMode } from '../../composables/local-server'
+import { isTauri } from '../../composables/notify-server-connection'
+import { useAgentsState } from '../../composables/useAgentsState'
 
 const props = defineProps<{
     /** agentId：workspace/agent scope 需要（走 agent-scoped API）；absolute/text 不用（传空串）。 */
@@ -90,9 +97,53 @@ const error = ref<string | null>(null)
 const isSaving = ref(false)
 const isBinary = ref(false)
 const isTruncated = ref(false)
-/** 媒体预览：图片/音频/视频扩展名命中 → 走 raw 获取 blob URL 渲染（三个 scope 都支持）。 */
+/** 媒体预览：图片/音频/视频/PDF 扩展名命中 → 走 raw 获取 blob URL 渲染（三个 scope 都支持）。 */
 const mediaKind = ref<MediaKind | null>(null)
 const mediaObjectUrl = ref<string | null>(null)
+/** 异步块加载失败 / 超时后的重试：换 key 重新挂载异步组件包装器，loader 会重新执行。 */
+const pdfViewerEpoch = ref(0)
+/** PDF 查看器（异步块）：打开 PDF 时才下载查看器代码与 pdf.js。加载期间先铺转圈占位，避免先空白一拍；
+ *  加载失败或超时（30s）渲染可见的错误态（含重试 / 下载），不能让界面一直空白。 */
+const PdfJsViewer = defineAsyncComponent({
+    loader: () => import('./PdfJsViewer.vue'),
+    // 异步块加载期间的转圈占位；inheritAttrs:false → 不把 src / name 等透传属性写到占位元素上
+    loadingComponent: defineComponent({
+        inheritAttrs: false,
+        setup: () => () => h('div', { class: 'absolute inset-0 flex items-center justify-center bg-base-100/60 pointer-events-none' },
+            [h('span', { class: 'loading loading-spinner loading-md text-primary' })]),
+    }),
+    // 加载失败 / 超时：包装器以 { error } 渲染本组件（此时没有文档级错误 UI，必须自己可见）；下载与工具栏同一流程
+    errorComponent: defineComponent({
+        inheritAttrs: false,
+        props: { error: { type: Error, default: null } },
+        setup(props) {
+            return () => h('div', { role: 'alert', class: 'absolute inset-0 flex flex-col items-center justify-center gap-2 bg-base-100 p-6 text-center text-sm text-error' }, [
+                h('p', t('workspace.pdf.viewerLoadError')),
+                props.error?.message ? h('p', { class: 'max-w-full wrap-anywhere font-mono text-xs opacity-60' }, props.error.message) : null,
+                h('div', { class: 'flex gap-2' }, [
+                    h('button', { type: 'button', class: 'btn btn-sm', onClick: () => { pdfViewerEpoch.value++ } }, t('common.retry')),
+                    h('button', { type: 'button', class: 'btn btn-sm', onClick: downloadPdf }, t('workspace.menu.download')),
+                ]),
+            ])
+        },
+    }),
+    delay: 0,
+    timeout: 30_000,
+})
+/** PDF 查看器工具栏的「下载」：与 ⋮ 菜单的 Download 同一流程（服务端流式落盘，不受预览的 64MB 上限约束）。 */
+function downloadPdf() {
+    downloadCurrentFile(props.agentId, props.path, scope.value, props.directoryId)
+}
+/** PDF 查看器工具栏的「用系统程序打开」：门控与 ⋮ 菜单的本地打开一致——仅 Tauri 桌面 + 本地网关，
+ *  且拿得到真实绝对路径（/assets URL 不是磁盘路径）。返回点击回调，不可用时为 null。 */
+const pdfOpenLocally = computed<(() => void) | null>(() => {
+    if (mediaKind.value !== 'pdf' || !shouldShowLocalOpenItems(isTauri, effectiveGatewayMode()) || props.path.startsWith('/assets/')) return null
+    const agent = useAgentsState().agentsList.find(a => a.id === props.agentId)
+    const root = scope.value === 'agent' ? agent?.agentDir
+        : props.directoryId ? agent?.additionalDirectories?.find(d => d.id === props.directoryId)?.path : agent?.workspaceDir
+    const absPath = scope.value === 'absolute' ? props.path : root ? buildAbsolutePath(root, props.path) : null
+    return absPath ? () => void runOpenerAction('workspace.menu.openLocally', opener => opener.openPath(absPath)) : null
+})
 /** 预览模式（html/svg iframe、md 渲染器）—— true 时预览渲染替换编辑器。
  *  父组件通过 togglePreview() 控制。 */
 const previewMode = ref(false)
@@ -320,21 +371,27 @@ async function loadFile(path: string) {
     // load 末尾会按 isReadOnly.value 恢复。
     editor?.updateOptions({ readOnly: true })
 
-    // 媒体分支（图片/音频/视频）：扩展名命中即可，三个 scope 都走专用 raw 端点。
+    // 媒体分支（图片/音频/视频/PDF）：扩展名命中即可，三个 scope 都走专用 raw 端点。
     //   workspace → /raw，agent → /agent-raw（后端带 workspace/sessions 顶层过滤），
     //   absolute → /api/files/raw。SVG 不在白名单：避免含脚本的 SVG 在同源下被执行。
+    //   PDF 注意：/assets 公开端点不收文档类，absolute scope 必须传真实磁盘路径。
     const kind = mediaKindFromPath(path)
     if (kind) {
         try {
             // 预览大小硬顶：超限不整段 blob() 进 WebView 内存（移动端 OOM/长白屏），
             // 引导走下载（下载通道无限制）。音频产物远小于此，只拦工作区大视频。
-            const blob = await fetchRawFile(props.agentId, path, scope.value, abort.signal, {
+            let blob = await fetchRawFile(props.agentId, path, scope.value, abort.signal, {
                 directoryId: props.directoryId,
                 maxBytes: 64 * 1024 * 1024,
             })
             // 过期响应守卫：卸载、被更新的加载取代或本次加载已被中止
             // → 丢弃响应，绝不 createObjectURL（否则无人 revoke）。
             if (unmounted || seq !== loadSeq || abort.signal.aborted) return
+            if (kind === 'pdf') {
+                // 显式定型为 application/pdf：HTTP 响应是信任边界，不依赖服务端 content-type。这份 object URL
+                // 只交给 pdf.js 读字节，但类型写死后即使被别处以同源方式打开也不会被当成 HTML 执行。
+                blob = new Blob([blob], { type: 'application/pdf' })
+            }
             mediaKind.value = kind
             mediaObjectUrl.value = URL.createObjectURL(blob)
             // 媒体不过 monaco：复用与二进制分支同款的清理逻辑，避免旧大文本 buffer 滞留内存。
@@ -611,6 +668,11 @@ defineExpose({
                 class="absolute inset-0 flex items-center justify-center overflow-auto p-4">
                 <video :src="mediaObjectUrl" controls playsinline class="max-w-full max-h-full" />
             </div>
+
+            <!-- PDF：pdf.js 内嵌查看器（异步块，打开 PDF 才加载；桌面 / 安卓 WebView / 移动 Web 同一组件）。
+                 blob 经认证 raw 端点取回并显式定型为 application/pdf；下载与「用系统程序打开」走服务端通道。 -->
+            <PdfJsViewer v-else-if="mediaKind === 'pdf' && mediaObjectUrl" :src="mediaObjectUrl" :key="pdfViewerEpoch" :name="path"
+                :can-open-locally="pdfOpenLocally !== null" @download="downloadPdf" @open-locally="pdfOpenLocally?.()" />
 
             <!-- HTML / SVG / Markdown 预览（统一沙箱策略见 WorkspacePreviewPane） -->
             <WorkspaceVisualMarkdown v-else-if="previewMode && visualMarkdown && previewKind === 'md'" ref="visualRef" :key="scope + ':' + agentId + ':' + (directoryId || '') + ':' + path"

@@ -309,9 +309,10 @@ function rawRequestTarget(
     }
 }
 
-/** 拉取媒体文件的原始字节（raw 端点白名单内的图片/音频/视频）。返回 Blob，调用方负责转为
+/** 拉取可预览文件的原始字节（raw 端点白名单内的图片/音频/视频/PDF）。返回 Blob，调用方负责转为
  *  object URL 并在不用时 revokeObjectURL。signal 用于中止下载（切文件/卸载时，
- *  避免下载完成后创建无人 revoke 的 objectURL）。 */
+ *  避免下载完成后创建无人 revoke 的 objectURL）。注意 PDF 只在认证 raw 端点收：absolute
+ *  scope 传 /assets/ URL 会 415，调用方需传真实磁盘路径。 */
 export async function fetchRawFile(
     agentId: string,
     path: string,
@@ -322,14 +323,13 @@ export async function fetchRawFile(
     const { url, headers } = rawRequestTarget(agentId, path, scope, 'raw', options?.directoryId)
     const response = await fetch(url, { method: 'GET', headers, signal })
     await assertOk(response)
-    // content-length 预检：大文件不整段 blob() 进 WebView 内存（移动端 OOM/长白屏）。
+    // content-length 预检：声明长度已超限就不拉 body（大文件不整段 blob() 进 WebView 内存，移动端 OOM/长白屏）。
     const maxBytes = options?.maxBytes
     rejectIfTooLarge(response, maxBytes)
-    // 缺或非法 content-length 且设置了 maxBytes 时（代理剥离 / chunked 传输 / 空串或非数字头）：
-    // 流式读取并累计字节，超限即 cancel reader 并抛 413，防止无界缓冲导致 WebView OOM。
-    const rawContentLength = response.headers.get('content-length')?.trim()
-    const hasContentLength = rawContentLength !== undefined && /^\d+$/.test(rawContentLength)
-    if (maxBytes !== undefined && !hasContentLength && response.body?.getReader) {
+    // 设了 maxBytes 就一律流式读取并累计实际接收字节，超限即 cancel reader 并抛 413：不能因为有 content-length 就信它——
+    // 长度头描述的是传输字节，代理解压 / 转码后实际到手的可能更多（gzip 的 64MiB 解并后远超 64MiB），
+    // 只有实收字节才是进 WebView 内存的量。
+    if (maxBytes !== undefined && response.body?.getReader) {
         const reader = response.body.getReader()
         const chunks: BlobPart[] = []
         let total = 0
@@ -409,6 +409,7 @@ export {
     IMAGE_EXTS,
     AUDIO_EXTS,
     VIDEO_EXTS,
+    DOC_EXTS,
     BINARY_EXTS,
     mediaKindFromPath,
     isBinaryExt,

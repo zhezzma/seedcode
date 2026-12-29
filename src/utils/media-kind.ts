@@ -5,8 +5,8 @@
  * 供 useMediaPreview、workspace-api 等纯函数与轻量模块安全复用。
  */
 
-/** 可预览媒体的类别（raw 端点支持的三类渲染分支）。 */
-export type MediaKind = 'image' | 'audio' | 'video'
+/** 可预览媒体的类别（raw 端点支持的渲染分支：原生 <img>/<audio>/<video>，以及 PDF 的 pdf.js 内嵌查看器）。 */
+export type MediaKind = 'image' | 'audio' | 'video' | 'pdf'
 
 /** 可预览图片扩展名（小写，不含点；不含 SVG 以防同源脚本执行）。 */
 export const IMAGE_EXTS: ReadonlySet<string> = new Set([
@@ -21,6 +21,13 @@ export const AUDIO_EXTS: ReadonlySet<string> = new Set([
 /** 可预览视频扩展名（小写，不含点）。 */
 export const VIDEO_EXTS: ReadonlySet<string> = new Set([
     'mp4', 'm4v', 'webm', 'ogv', 'mov', 'mkv', '3gp', '3g2',
+])
+
+/** 可内嵌预览的文档扩展名（小写，不含点）：由 pdf.js 内嵌查看器（PdfJsViewer）渲染，不依赖平台原生 PDF 能力。与后端 DOC_MIME
+ *  同步；后端只收认证 raw 端点（/api/files/raw、workspace /raw、/agent-raw），/assets 公开
+ *  端点对 PDF 仍 415——PDF 预览必须走真实路径经 raw 取 blob，不能直连 /assets URL。 */
+export const DOC_EXTS: ReadonlySet<string> = new Set([
+    'pdf',
 ])
 
 /** 常见二进制文件扩展名（小写，不含点）。与 mediaKindFromPath 的媒体清单
@@ -43,8 +50,8 @@ export const BINARY_EXTS: ReadonlySet<string> = new Set([
     // 音视频容器（媒体清单之外的编码 / 容器）
     'mid', 'midi', 'aiff', 'aif', 'wma',
     'avi', 'wmv', 'flv', 'mpg', 'mpeg', 'm2ts', 'asf', 'rm', 'rmvb',
-    // 文档（office 家族与电子书）
-    'pdf', 'doc', 'docx', 'dot', 'dotx', 'xls', 'xlsx', 'xlsm', 'xlt',
+    // 文档（office 家族与电子书；pdf 已属可预览媒体，由 mediaKindFromPath 判二进制）
+    'doc', 'docx', 'dot', 'dotx', 'xls', 'xlsx', 'xlsm', 'xlt',
     'ppt', 'pptx', 'pptm', 'odt', 'ods', 'odp', 'odg',
     'epub', 'mobi', 'azw3', 'pages', 'numbers',
     // 字体
@@ -63,10 +70,11 @@ export const BINARY_EXTS: ReadonlySet<string> = new Set([
     'blend', 'fbx', 'glb', 'usdz', 'pak', 'img', 'lnk', 'torrent', 'ds_store',
 ])
 
-/** 按扩展名判断是否为可预览媒体（图片/音频/视频），返回类别；null 表示非媒体。
- *  需与后端 raw 端点的白名单（seedagent server/workspace/media-whitelist.ts 的
- *  MEDIA_MIME）保持一致。SVG 不在名单：避免含脚本的 SVG 在同源下被执行。
- *  名单内但浏览器解不动的编码（如个别 mkv 轨道）由 <video>/<audio> 原生报错。
+/** 按扩展名判断是否为可预览媒体（图片/音频/视频/PDF），返回类别；null 表示非媒体。
+ *  需与后端认证 raw 端点的白名单（seedagent utils/media-whitelist.ts 的 MEDIA_MIME ∪ DOC_MIME，
+ *  即 rawPreviewMimeFromPath）保持一致。SVG 不在名单：避免含脚本的 SVG 在同源下被执行。
+ *  名单内但浏览器解不动的编码（如个别 mkv 轨道）由 <video>/<audio> 原生报错；PDF 依赖
+ *  由 pdf.js 内嵌查看器渲染（WorkspaceFileView → PdfJsViewer，桌面 / 安卓 WebView 同一组件）。
  *  入参先剥 query/hash 再取扩展名：签名/带参/时间戳 URL（x.mp3?t=1）才不会被
  *  末段 ?xx 整体当扩展名漏判，也掐掉 evil.html?.mp3 的伪命中；workspace 文件
  *  路径不含 ?/#，剥离无副作用。 */
@@ -78,10 +86,11 @@ export function mediaKindFromPath(path: string): MediaKind | null {
     if (IMAGE_EXTS.has(ext)) return 'image'
     if (AUDIO_EXTS.has(ext)) return 'audio'
     if (VIDEO_EXTS.has(ext)) return 'video'
+    if (DOC_EXTS.has(ext)) return 'pdf'
     return null
 }
 
-/** 按扩展名判定是否二进制文件：媒体三类（图/音/视，mediaKindFromPath 同步
+/** 按扩展名判定是否二进制文件：可预览媒体（图/音/视/PDF，mediaKindFromPath 同步
  *  清单）+ BINARY_EXTS 常见二进制格式。入参与 mediaKindFromPath 同策略先剥
  *  query/hash 再取扩展名（带参/时间戳 URL 不误判，伪后缀不漏判）。 */
 export function isBinaryExt(path: string): boolean {

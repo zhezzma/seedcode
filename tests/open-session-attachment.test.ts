@@ -44,6 +44,13 @@ export function setFetchAbsoluteFileImpl(fn: (path: string) => Promise<any>) {
     fetchAbsoluteFileImpl = fn
 }
 
+/** mediaKindFromPath 可控实现：默认 'other'（非媒体，走文本/二进制分流），PDF 用例改为 'pdf'。 */
+export let mediaKindImpl: (p: string) => string | null = (_p: string) => 'other'
+
+export function setMediaKindImpl(fn: (p: string) => string | null) {
+    mediaKindImpl = fn
+}
+
 export function resetCalls() {
     calls.openLightbox.length = 0
     calls.openFileViewer.length = 0
@@ -52,6 +59,7 @@ export function resetCalls() {
     calls.toastSuccess.length = 0
     calls.downloadToFile.length = 0
     calls.fetchAbsoluteFile.length = 0
+    mediaKindImpl = (_p: string) => 'other'
 }
 `
 
@@ -92,8 +100,8 @@ export const useToast = () => ({
 })
 `,
                     'workspace-api': `
-import { calls, fetchAbsoluteFileImpl } from '__test_state__'
-export const mediaKindFromPath = (_p: string) => 'other'
+import { calls, fetchAbsoluteFileImpl, mediaKindImpl } from '__test_state__'
+export const mediaKindFromPath = (p: string) => mediaKindImpl(p)
 export const isBinaryExt = (_p: string) => false
 export const fetchAbsoluteFile = async (path: string) => {
     calls.fetchAbsoluteFile.push(path)
@@ -117,7 +125,7 @@ async function loadModule() {
     const outfile = join(tmpDir, 'entry.mjs')
     await writeFile(infile, `
 export { openSessionAttachment } from '../../src/composables/open-session-attachment'
-export { calls, resetCalls, setFetchAbsoluteFileImpl } from '__test_state__'
+export { calls, resetCalls, setFetchAbsoluteFileImpl, setMediaKindImpl } from '__test_state__'
 `, 'utf8')
     await build({
         entryPoints: [infile],
@@ -218,4 +226,22 @@ test('A11: /api/files/open 抛 404 时仍仅 toast 报错，不二次触发下�
     await mod.openSessionAttachment(sampleAtt)
     assert.deepEqual(mod.calls.toastError, ['File does not exist'])
     assert.equal(mod.calls.downloadToFile.length, 0)
+})
+
+test('PDF 附件：按真实磁盘路径 openAbsolute（/assets 对 PDF 恒 415，不能直连 url），不唤探 /open、不下载', async () => {
+    const mod = await getMod()
+    mod.resetCalls()
+    mod.setMediaKindImpl((p: string) => (p.toLowerCase().endsWith('.pdf') ? 'pdf' : 'other'))
+    const pdfAtt = {
+        name: 'manual.pdf',
+        sizeText: '5 MB',
+        absPath: 'D:\\data\\agents\\a\\sessions\\s1\\ref\\manual.pdf',
+        url: '/assets/agents/a/sessions/s1/ref/manual.pdf',
+    }
+
+    await mod.openSessionAttachment(pdfAtt)
+    assert.deepEqual(mod.calls.openAbsolute, [pdfAtt.absPath], '必须传 absPath 走认证 raw 端点，而非 /assets url')
+    assert.equal(mod.calls.fetchAbsoluteFile.length, 0, 'PDF 可预览，不走 /api/files/open 文本唤探')
+    assert.equal(mod.calls.downloadToFile.length, 0, 'PDF 可预览，不直接下载')
+    assert.equal(mod.calls.toastError.length, 0)
 })

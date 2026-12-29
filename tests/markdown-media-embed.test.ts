@@ -94,19 +94,23 @@ test('mediaKindFromPath 剥 query/hash：带参 URL 不漏判、伪扩展不误�
 })
 
 test('mediaKindFromPath 全集 pin：与服务端 media-whitelist 同步的镜像清单', async () => {
-  // 跨仓契约钉：服务端 seedagent/src/server/workspace/media-whitelist.ts 的
-  // IMAGE_MIME（7）+ AV_MIME 音频（9）+ AV_MIME 视频（8）。服务端扩名单而前端
-  // 落后时，本测试红——新增类型会退化为纯链接（预览/内嵌播放器不生效）。
+  // 跨仓契约钉：服务端 seedagent/src/utils/media-whitelist.ts 的
+  // IMAGE_MIME（7）+ AV_MIME 音频（9）+ AV_MIME 视频（8）+ DOC_MIME 文档（1：pdf）。
+  // 服务端扩名单而前端落后时，本测试红——新增类型会退化为纯链接（预览/内嵌播放器不生效）。
   const { mediaKindFromPath } = await import('../src/composables/workspace-api.ts')
   const images = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico']
   const audios = ['mp3', 'wav', 'ogg', 'oga', 'opus', 'm4a', 'aac', 'flac', 'weba']
   const videos = ['mp4', 'm4v', 'webm', 'ogv', 'mov', 'mkv', '3gp', '3g2']
+  const docs = ['pdf']
   for (const ext of images) assert.equal(mediaKindFromPath(`/x/file.${ext}`), 'image', ext)
   for (const ext of audios) assert.equal(mediaKindFromPath(`/x/file.${ext}`), 'audio', ext)
   for (const ext of videos) assert.equal(mediaKindFromPath(`/x/file.${ext}`), 'video', ext)
-  // 白名单外容器（avi）与扩展名大小写不敏感
+  for (const ext of docs) assert.equal(mediaKindFromPath(`/x/file.${ext}`), 'pdf', ext)
+  // 白名单外容器（avi）与其它文档格式（docx）不在名单；扩展名大小写不敏感
   assert.equal(mediaKindFromPath('/x/file.avi'), null)
+  assert.equal(mediaKindFromPath('/x/file.docx'), null)
   assert.equal(mediaKindFromPath('/x/CLIP.MOV'), 'video')
+  assert.equal(mediaKindFromPath('/x/MANUAL.PDF'), 'pdf')
 })
 
 test('内嵌播放器共享图片的 hover 下载按钮与包装', () => {

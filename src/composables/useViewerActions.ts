@@ -86,6 +86,12 @@ async function downloadFlow(agentId: string, path: string, scope: 'workspace' | 
     }
 }
 
+/** 下载当前文件（file / agent-file / absolute 三种 scope），与 ⋮ 菜单的 Download 走同一流程；
+ *  供 PDF 查看器工具栏这类内嵌入口复用。 */
+export function downloadCurrentFile(agentId: string, path: string, scope: 'workspace' | 'agent' | 'absolute', directoryId?: string): void {
+    void downloadFlow(agentId, path, scope, basenameOf(path), directoryId)
+}
+
 export function buildViewerMenuItems(args: ViewerMenuArgs): ContextMenuItem[] {
     const { agentId, target, fileContent, diffContent, getUnifiedDiff, onClose } = args
     const toast = useToast()
