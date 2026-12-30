@@ -22,7 +22,7 @@ src-tauri\resources\seedagent\ 目录的过程。该目录会被 tauri 打进安
   ④ tauri build：默认 --no-bundle 只编译裸 seedcode.exe（快）；-Installers 时才打 MSI/NSIS
      安装包（WiX/NSIS 要压缩近 3 万个文件，5~20 分钟，日常迭代别开）
   ⑤ 收集产物：默认只准备便携版目录（exe + resources）；-Installers 额外收集安装包并压便携版 zip
-  ⑥ 部署：便携版内容镜像到 $DeployDir（先结束部署目录内运行中的 seedcode/node 进程）
+  ⑥ 部署：仅覆盖 $DeployDir 下的 seedcode.exe 与 resources（先结束旧实例）
   ⑦ 自动启动：部署成功后拉起 $DeployDir\seedcode.exe（-NoLaunch 可关）。
      ⑥ 会终止旧实例（含正在里面跑的 agent 会话），不拉起的话桌面端停留在退出状态。
      脚本本身可能就是被杀实例的子进程（在会话里发起构建）——Windows 不连坐杀孤儿，
@@ -78,6 +78,51 @@ function Assert-Staging([string]$Dir) {
     foreach ($p in @('node.exe', 'seedserver.mjs', 'seed-credentials.mjs', 'dist\assets', 'node_modules', 'web\index.html', 'web\static')) {
         if (-not (Test-Path (Join-Path $Dir $p))) { throw "staging incomplete at ${Dir}: missing $p" }
     }
+}
+
+# 部署根目录属于用户；只允许更新固定的程序产物，不能镜像整个根目录。
+function Get-DeploymentTarget([string]$Dir, [string]$RelativePath) {
+    $base = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Dir)
+    $prefix = $base.TrimEnd('\', '/') + '\'
+    $target = [System.IO.Path]::GetFullPath((Join-Path $base $RelativePath))
+    if (-not $target.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Deployment target outside deployment directory: $target"
+    }
+    # 不跟随已有的 junction/symlink 到部署范围外进行镜像或覆盖。
+    for ($current = $target; $current.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase); $current = Split-Path -Parent $current) {
+        $item = Get-Item -LiteralPath $current -Force -ErrorAction SilentlyContinue
+        if ($item -and ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+            throw "Deployment target is a reparse point: $current"
+        }
+    }
+    return $target
+}
+
+function Copy-PortableDeployment([string]$PortableDir, [string]$Dir) {
+    $source = (Get-Item -LiteralPath $PortableDir).FullName.TrimEnd('\', '/')
+    $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Dir).TrimEnd('\', '/')
+    if (($destination + '\').StartsWith($source + '\', [StringComparison]::OrdinalIgnoreCase) -or
+        ($source + '\').StartsWith($destination + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Portable and deployment directories overlap"
+    }
+    $resources = Get-DeploymentTarget $Dir 'resources'
+    $exe = Get-DeploymentTarget $Dir 'seedcode.exe'
+    $sourceResources = Join-Path $source 'resources'
+    $sourceExe = Join-Path $source 'seedcode.exe'
+    if (-not (Test-Path -LiteralPath $sourceResources -PathType Container) -or
+        -not (Test-Path -LiteralPath $sourceExe -PathType Leaf)) {
+        throw "Portable build incomplete at $source"
+    }
+    if (((Test-Path -LiteralPath $resources) -and -not (Test-Path -LiteralPath $resources -PathType Container)) -or
+        ((Test-Path -LiteralPath $exe) -and -not (Test-Path -LiteralPath $exe -PathType Leaf))) {
+        throw "Invalid program target under $Dir"
+    }
+    # 路径和产物检查完成后才停止旧实例，避免无效部署引起停机。
+    Stop-ProcessesUnder $Dir "部署目录内运行中的旧实例"
+    # 仅清理程序资源目录中的旧构建文件。根下的数据、配置及其他文件原样保留。
+    robocopy $sourceResources $resources /MIR /XJ /NFL /NDL /NJH /NJS | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "deploy resources failed (exit $LASTEXITCODE)" }
+    Copy-Item -LiteralPath $sourceExe -Destination $exe -Force
 }
 
 # PS 5.1 的 Remove-Item/Copy-Item 对超过 260 字符的深路径（node_modules 常见）会失败。
@@ -163,8 +208,9 @@ function Start-DeployedApp {
 # 结束从指定目录内运行的 seedcode/node 进程（文件被锁定会导致 staging/部署目录无法重建）。
 # 注意只杀路径匹配的进程，不动系统里其他 node（如本脚本自身依赖的 npm/node）。
 function Stop-ProcessesUnder([string]$Dir, [string]$Reason) {
+    $prefix = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Dir).TrimEnd('\', '/') + '\'
     $victims = Get-Process -Name seedcode, node -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -and ($_.Path -like "$Dir*") }
+        Where-Object { $_.Path -and $_.Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) }
     foreach ($p in $victims) {
         Write-Host "    killing $($p.ProcessName) (pid $($p.Id)) — $Reason"
         Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
@@ -321,9 +367,9 @@ if ($StageOnly) {
 # 唯一需要全量打包的改动 = Rust 代码 / Tauri 配置。
 if ($HostUpdateServer) {
     Write-Host "==> -HostUpdateServer: skip tauri build, hot-update server into $DeployDir"
-    $target = Join-Path $DeployDir 'resources\seedagent'
+    $target = Get-DeploymentTarget $DeployDir 'resources\seedagent'
     Stop-ProcessesUnder $DeployDir "热更新：结束部署目录内运行中的旧实例（释放文件锁）"
-    robocopy $staging $target /MIR /NFL /NDL /NJH /NJS | Out-Null
+    robocopy $staging $target /MIR /XJ /NFL /NDL /NJH /NJS | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "hot-update robocopy failed (exit $LASTEXITCODE)" }
     Write-Host "==> hot-update OK: $target"
     Start-DeployedApp
@@ -384,16 +430,7 @@ $deployed = $false
 if (-not $SkipDeploy) {
     Write-Host "==> deploying to $DeployDir ..."
 
-    # 先结束部署目录里运行中的进程（seedcode.exe 及其拉起的 node.exe），
-    # 否则 exe/node_modules 被锁，robocopy 覆盖会失败。
-    Stop-ProcessesUnder $DeployDir "部署目录内运行中的旧实例"
-
-    # /MIR 镜像同步：部署目录与便携版完全一致（清掉旧文件）；robocopy 走 \\?\ 长路径 API。
-    # 例外：/XD + /XF 绝对路径写法只豁免部署目录根下的 data/（便携模式数据目录）与
-    # .env（DATA_DIR/PORT 覆盖配置）——运行时/用户数据不随镜像被清；
-    # 自定义 DATA_DIR 指向其他名字/位置的不在此保护范围。
-    robocopy $portable $DeployDir /MIR /XD "$DeployDir\data" /XF "$DeployDir\.env" /NFL /NDL /NJH /NJS | Out-Null
-    if ($LASTEXITCODE -ge 8) { throw "deploy robocopy failed (exit $LASTEXITCODE)" }
+    Copy-PortableDeployment $portable $DeployDir
     Write-Host "==> deploy OK: $DeployDir"
     $deployed = $true
 
