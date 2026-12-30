@@ -215,6 +215,7 @@ const {
     userScrolledUp,
     scrollToBottom,
     scheduleDelayedScrollToBottom,
+    releaseAutoScrollByUserIntent,
     setupScrollWatchers,
     restoreIfSaved,
 } = useScrollManager({
@@ -372,6 +373,30 @@ const handleJumpToTreeEntry = async (entryId: string, searchCurrent?: () => bool
             if (located) flashEntry(target)
             else useToast().error(t(searchCurrent ? 'chat.searchJumpUnavailable' : 'chat.treeJumpFailed'))
         }
+    } finally {
+        activeTreeJumps.value.delete(scope)
+    }
+}
+
+/** 定位当前分支内的条目（引用回复点击 / 待处理导航）：只滚动到真实条目并闪光，不切分支。
+ *  目标不在当前分支时调用方本就不渲染为可点；点击瞬间目标已离开历史则静默忽略。 */
+const locateEntryInCurrentBranch = async (entryId: string) => {
+    if (!chatState.chatMessages.some(message => message.type === 'custom_message' && message.entryId === entryId)) return
+    const scope = treeJumpScope()
+    if (activeTreeJumps.value.has(scope)) {
+        useToast().warning(t('chat.searchJumpBusy'))
+        return
+    }
+    const seq = routeWatchSeq
+    const current = () => !treeJumpDisposed && seq === routeWatchSeq && scope === treeJumpScope()
+    activeTreeJumps.value.add(scope)
+    try {
+        if (!virtualMessageListRef.value) return
+        releaseAutoScrollByUserIntent()
+        const located = await virtualMessageListRef.value.scrollToEntry(entryId, current)
+        if (!current()) return
+        if (located) flashEntry(entryId)
+        else useToast().error(t('chat.searchJumpUnavailable'))
     } finally {
         activeTreeJumps.value.delete(scope)
     }
@@ -1192,6 +1217,7 @@ async function applyDefaultSessionBehavior() {
                             :scroll-container="messagesContainerRef" :flash-entry-id="flashEntryId" :read-entry-id="observableReply" @reply-visible="onReplyVisible"
                             :get-branch-info="getBranchInfo" @copy="copyMessage" @read-aloud="readAloud"
                             @retry="retryMessage" @edit="editMessage"
+                            @locate-entry="locateEntryInCurrentBranch"
                             @fork="forkMessage" @navigate-branch="navigateBranch" />
                         <!-- 通用消息流底部扩展槽位（chat-message-footer，如群聊成员等待气泡） -->
                         <template v-for="v in messageFooterViews" :key="`${v.extensionId}:${v.id}:${v.hash ?? ''}`">
@@ -1213,8 +1239,8 @@ async function applyDefaultSessionBehavior() {
                 </div>
             </div>
 
-            <!-- 输入框上方扩展 dock 区（各 widget 自决定显隐，新会话页不挂载） -->
-            <ChatDockArea v-if="!isNewSessionPage && !isCreatingSession" />
+            <!-- 输入框上方扩展 dock 区（各 widget 自决定显隐，新会话页不挂载）；待处理导航的定位回到虚拟列表 -->
+            <ChatDockArea v-if="!isNewSessionPage && !isCreatingSession" @locate-entry="locateEntryInCurrentBranch" />
 
             <!-- 归属扩展已禁用时的通用只读提示条（零具体扩展特判） -->
             <div v-if="!isNewSessionPage && !isCreatingSession && isOwnerExtensionDisabled"

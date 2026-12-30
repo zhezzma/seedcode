@@ -58,6 +58,8 @@ const emit = defineEmits<{
     (e: 'fork', msg: DisplayMessage): void
     (e: 'edit', msg: DisplayMessage, submission: EditMessageSubmission, complete: (accepted: boolean) => void): void
     (e: 'navigate-branch', msg: DisplayMessage, dir: 'prev' | 'next'): void
+    /** 引用回复点击（MessageBubble 冒泡）：交给宿主定位当前分支内的原卡 */
+    (e: 'locate-entry', entryId: string): void
 }>()
 
 // 稳定事件转发函数，避免 v-for 模板每次渲染为每行生成新箭头闭包导致 MessageBubble 无效重渲
@@ -67,6 +69,33 @@ const handleRetry = (msg: DisplayMessage) => emit('retry', msg)
 const handleFork = (msg: DisplayMessage) => emit('fork', msg)
 const handleEdit = (msg: DisplayMessage, submission: EditMessageSubmission, complete: (accepted: boolean) => void) => emit('edit', msg, submission, complete)
 const handleNavigateBranch = (msg: DisplayMessage, dir: 'prev' | 'next') => emit('navigate-branch', msg, dir)
+const handleLocateEntry = (entryId: string) => emit('locate-entry', entryId)
+
+/** 气泡自身条目：首条 / 合并组尾 / 合并成员。若也命中可渲染的扩展块，
+ *  MessageBubble 负责只闪该块；这里保留气泡归属供定位使用。 */
+const ownsBubbleEntry = (msg: DisplayMessage, entryId: string): boolean =>
+    msg.entryId === entryId
+    || msg.lastEntryId === entryId
+    || msg.mergedEntryIds?.includes(entryId) === true
+
+/** 气泡是否拥有该条目：气泡自身条目 / 并入的扩展卡（ext-block 自带真实 entryId）。
+ *  定位据此把条目 id 解析到所在行 */
+const ownsEntry = (msg: DisplayMessage, entryId: string): boolean =>
+    ownsBubbleEntry(msg, entryId)
+    || msg.blocks.some(block => block.type === 'ext-block' && block.extEntryId === entryId)
+
+const isFlashTarget = (msg: DisplayMessage): boolean => {
+    const entryId = props.flashEntryId
+    return !!entryId && ownsBubbleEntry(msg, entryId)
+}
+
+/** 行内条目锚点（MessageBubble 给扩展卡标的 data-entry-id）：按 dataset 比较，不拼选择器免转义 */
+const findEntryAnchor = (row: HTMLElement, entryId: string): HTMLElement | null => {
+    for (const el of Array.from(row.querySelectorAll<HTMLElement>('[data-entry-id]'))) {
+        if (el.dataset.entryId === entryId) return el
+    }
+    return null
+}
 
 // ──────────────────────────────────────────────────────────────────────────
 // 常量
@@ -221,8 +250,8 @@ const enrichedItems = computed<EnrichedItem[]>(() => {
     // 拓扑相关的（死胡同末项 / 续写分支 / 正常回合 / 排队尾 / 瞬态行各有期望值），
     // 独立导出后可逐拓扑表驱动断言，而不是在 SFC 里只能做源码字符串钉子。
     const branchTailFlags = computeBranchTailFlags(props.messages)
-    // 尾锚跳过排队态气泡（见 chatDisplayTail 头注：拿排队气泡当尾锚会让待作答的
-    // 扩展面板交互被禁用——排队消息要等 run 边界，而 run 正卡在那张表单上）
+    // 尾锚跳过排队态气泡（见 chatDisplayTail 头注：常驻渲染键与 loading 指示器要落在
+    // 真正的对话尾部，而不是尚未进对话流的排队气泡上）
     const tailIndex = computeDisplayTailIndex(props.messages)
     const nextTopology: TopologySnapshot[] = new Array(messages.length)
     const next = messages.map((msg, i) => {
@@ -643,7 +672,8 @@ const scrollToEntry = async (entryId: string, stillCurrent = () => true): Promis
     const container = props.scrollContainer
     if (!container) return false
 
-    const findItem = () => enrichedItems.value.find(item => item.msg.entryId === entryId)
+    // 条目 id 可指向气泡首条、合并成员或并入的扩展卡，统一解析到所在行
+    const findItem = () => enrichedItems.value.find(item => ownsEntry(item.msg, entryId))
     const valid = () => stillCurrent() && props.scrollContainer === container && container.isConnected
     // Virtual spacers share data-key; success requires an actual mounted message row.
     // A short retry lets a normal pending Vue render/measurement settle, but never claims a spacer.
@@ -665,7 +695,11 @@ const scrollToEntry = async (entryId: string, stillCurrent = () => true): Promis
         const row = isRow(cached) ? cached : Array.from(container.querySelectorAll<HTMLElement>('[data-key]'))
             .find(el => el.dataset.key === item.key && isRow(el))
         if (row) {
-            row.scrollIntoView({ block: 'center', inline: 'nearest' })
+            // 长行 / 长合并气泡内精确落到目标：并入的扩展卡命中块级锚点则居中到卡，否则整行居中
+            const anchor = item.msg.entryId === entryId ? null : findEntryAnchor(row, entryId)
+            const focus = anchor ?? row
+            focus.scrollIntoView({ block: 'center', inline: 'nearest' })
+            updateVisibleRange()
             return true
         }
         if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 16))
@@ -749,14 +783,14 @@ onBeforeUnmount(() => {
             <!-- 已挂载的行 -->
             <div v-if="visibleKeys.has(item.key)" :ref="setRowRef(item.key) as any" class="virtual-row" :data-key="item.key">
                 <MessageBubble :message="item.msg" :is-loading="isBusy && (item.isLast || item.msg.id === 'streaming-pending')" :is-busy="isBusy"
-                    :is-last-message="item.isLast"
                     :is-branch-tail="item.isBranchTail"
-                    :flash="!!item.msg.entryId && item.msg.entryId === flashEntryId"
+                    :flash="isFlashTarget(item.msg)" :flash-entry-id="flashEntryId"
                     :branch-info="item.msg.entryId ? (branchInfoMap.get(item.msg.entryId) ?? null) : null"
                     @copy="handleCopy"
                     @read-aloud="handleReadAloud"
                     @retry="handleRetry" @fork="handleFork"
                     @edit="handleEdit"
+                    @locate-entry="handleLocateEntry"
                     @navigate-branch="handleNavigateBranch" />
                 <span v-if="isReadReply(item.msg)" :ref="el => { readMarker = el as HTMLElement | null }" class="block h-px w-full opacity-0 pointer-events-none" data-read-reply-cursor aria-hidden="true" />
             </div>

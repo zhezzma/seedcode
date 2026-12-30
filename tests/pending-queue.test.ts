@@ -268,3 +268,90 @@ test('多模态与纯图排队条目：imageUrls/imageCount 透传、非图片�
     assert.equal(hitMix.item.id, 'q-mix')
     assert.equal(hitMix.rest.length, 0)
 })
+
+// ==================== 交互回答回显与普通回显分离（replyTo） ====================
+// 服务端契约：queue_state 条目仅交互回答携带 replyTo；回答落位时 user message_start
+// 的 content 是短展示（如 Alpha），与 pending 的模型 JSON 文本不同。两种回显必须
+// 明确分离，否则同文本时互相误认领（普通 echo 吃掉回答项 / 回答 echo 吃掉普通项）。
+
+const answer = (over: Partial<PendingItem> = {}): PendingItem => item({
+    id: 'a1',
+    text: 'Question answered: {"panelId":"p1","question":"Q","answer":"Alpha"}',
+    queuePreview: 'Alpha',
+    replyTo: { entryId: 'card-1', quote: 'Q' },
+    ...over,
+})
+
+test('consumeQueueHead: 带 replyTo 的 echo 只按 entryId 匹配（短展示与模型 JSON 文本不同）', () => {
+    const normal = item({ id: 'n1', text: 'Alpha', mode: 'steer' })
+    const ans = answer({ id: 'a1', mode: 'steer' })
+    const result = consumeQueueHead([normal, ans], 'Alpha', 0, { entryId: 'card-1', quote: 'Q' })
+    assert.deepEqual(result?.item, ans)
+    assert.deepEqual(result?.rest, [normal])
+})
+
+test('consumeQueueHead: 普通 echo 不得消费带 replyTo 的回答项（文本相同也不行）', () => {
+    const normal = item({ id: 'n1', text: 'Alpha', mode: 'steer' })
+    const ans = answer({ id: 'a1', mode: 'steer' })
+    const result = consumeQueueHead([normal, ans], 'Alpha')
+    assert.deepEqual(result?.item, normal)
+    assert.deepEqual(result?.rest, [ans])
+})
+
+test('consumeQueueHead: 带 replyTo 的 echo 不得消费普通项（文本相同也不行）', () => {
+    const normal = item({ id: 'n1', text: 'Alpha', mode: 'steer' })
+    const result = consumeQueueHead([normal], 'Alpha', 0, { entryId: 'card-1', quote: 'Q' })
+    assert.equal(result, null)
+})
+
+test('consumeQueueHead: 回答项与普通项 raw text 相同时仍按 replyTo 分离', () => {
+    const normal = item({ id: 'n1', text: 'Alpha', mode: 'steer' })
+    const ans = answer({ id: 'a1', text: 'Alpha', mode: 'steer' })
+    const normalEcho = consumeQueueHead([normal, ans], 'Alpha')
+    assert.deepEqual(normalEcho?.item, normal)
+    const answerEcho = consumeQueueHead([ans], 'Alpha', 0, { entryId: 'card-1', quote: 'Q' })
+    assert.deepEqual(answerEcho?.item, ans)
+})
+
+test('consumeQueueHead: 同名回答（不同 panelId/entryId）各按 entryId 消费', () => {
+    const ans1 = answer({ id: 'a1', replyTo: { entryId: 'card-1', quote: 'Q' } })
+    const ans2 = answer({ id: 'a2', replyTo: { entryId: 'card-2', quote: 'Q' } })
+    const first = consumeQueueHead([ans1, ans2], 'Alpha', 0, { entryId: 'card-2', quote: 'Q' })
+    assert.deepEqual(first?.item, ans2)
+    assert.deepEqual(first?.rest, [ans1])
+    const second = consumeQueueHead(first!.rest, 'Alpha', 0, { entryId: 'card-1', quote: 'Q' })
+    assert.deepEqual(second?.item, ans1)
+    assert.deepEqual(second?.rest, [])
+})
+
+test('consumeQueueHead: 短展示相同的普通消息与回答互不误认领', () => {
+    const normal = item({ id: 'n1', text: 'Alpha', mode: 'steer' })
+    const ans = answer({ id: 'a1', mode: 'steer' })
+    // 普通 echo 先到：只吃普通项
+    const normalEcho = consumeQueueHead([normal, ans], 'Alpha')
+    assert.deepEqual(normalEcho?.item, normal)
+    // 回答 echo 后到：只吃回答项
+    const answerEcho = consumeQueueHead(normalEcho!.rest, 'Alpha', 0, { entryId: 'card-1', quote: 'Q' })
+    assert.deepEqual(answerEcho?.item, ans)
+    assert.deepEqual(answerEcho?.rest, [])
+})
+
+test('consumeInFlightSend: 带 replyTo 的 echo 不吞在途登记，也不被在途登记误判', () => {
+    const target: QueueSnapshotTarget & { inFlightSendTexts?: string[] } = { pendingQueue: [] }
+    target.inFlightSendTexts = ['Alpha']
+    // 回答回显（同文本）到达：不得消费在途登记
+    assert.equal(consumeInFlightSend(target, 'Alpha', { entryId: 'card-1', quote: 'Q' }), false)
+    assert.deepEqual(target.inFlightSendTexts, ['Alpha'], '在途登记保留给真正的本地发送回显')
+    // 随后的普通回显（同文本）仍命中在途登记
+    assert.equal(consumeInFlightSend(target, 'Alpha'), true)
+    assert.deepEqual(target.inFlightSendTexts, [])
+})
+
+test('toPendingItems: 透传结构化 replyTo（仅交互回答携带）', () => {
+    const result = toPendingItems([
+        { id: 'a1', mode: 'steer', text: 'Question answered: {...}', queuePreview: 'Alpha', replyTo: { entryId: 'card-1', quote: 'Q' } },
+        { id: 'n1', mode: 'steer', text: 'Alpha' },
+    ])
+    assert.deepEqual(result[0].replyTo, { entryId: 'card-1', quote: 'Q' })
+    assert.equal('replyTo' in result[1], false)
+})

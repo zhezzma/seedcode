@@ -31,7 +31,7 @@ test('useChatState: message_start user 回显命中队头时立即出队转正�
     assert.match(handler, /case 'message_start': \{/)
     assert.match(handler, /extractUserText\(echoMsg\.content\)/)
     assert.match(handler, /extractUserImageCount\(echoMsg\.content\)/)
-    assert.match(handler, /consumeQueueHead\(sessionData\.pendingQueue, echoText, echoImageCount\)/)
+    assert.match(handler, /consumeQueueHead\(sessionData\.pendingQueue, echoText, echoImageCount, echoReplyTo\)/)
     assert.match(handler, /sessionData\.pendingQueue = consumed\.rest/)
     // 服务端权威：本地不再持久化队列
     assert.ok(!handler.includes('persistPendingQueue'), 'queue persistence must be gone')
@@ -41,13 +41,14 @@ test('useChatState: message_start user 回显命中队头时立即出队转正�
     //（乐观气泡/乐观分支已覆盖；否则 retry/edit 的历史消息与排队条目同内容时，
     // 队头误吃本回显并重复 append；删除排队消息后同文本发送则兜底误补双气泡）。
     // 先验存在再比顺序：否则行文本漂移时 indexOf 返回 -1、-1 < 任意位置恒真（vacuous-pass）
-    const inFlightPos = handler.indexOf('const inFlightEcho = exactEditEcho || (echoKey ? consumeInFlightSend(sessionData, echoKey) : false)')
-    const queueHeadPos = handler.indexOf('consumeQueueHead(sessionData.pendingQueue, echoText, echoImageCount)')
+    const inFlightPos = handler.indexOf('const inFlightEcho = exactEditEcho || (canConsume ? consumeInFlightSend(sessionData, echoKey, echoReplyTo) : false)')
+    const queueHeadPos = handler.indexOf('consumeQueueHead(sessionData.pendingQueue, echoText, echoImageCount, echoReplyTo)')
     assert.ok(inFlightPos >= 0, 'in-flight judgment missing')
     assert.ok(queueHeadPos > inFlightPos, 'in-flight judgment must precede queue-head promotion')
-    // 转正与兜底两分支都必须过 inFlightEcho 门禁（echoKey 覆盖纯文本、图文与纯图）
-    assert.match(handler, /echoKey && !inFlightEcho[\s\S]*?\? consumeQueueHead\(sessionData\.pendingQueue, echoText, echoImageCount\)/)
-    assert.match(handler, /else if \(echoKey && !inFlightEcho\)/)
+    // 转正与兜底两分支都必须过 inFlightEcho 门禁（canConsume = echoKey || replyTo，
+    // 覆盖纯文本、图文、纯图与交互回答短展示）
+    assert.match(handler, /canConsume && !inFlightEcho[\s\S]*?\? consumeQueueHead\(sessionData\.pendingQueue, echoText, echoImageCount, echoReplyTo\)/)
+    assert.match(handler, /else if \(canConsume && !inFlightEcho\)/)
 })
 
 test('useChatState: retry/edit 经 beginBranchRewriteSSE 登记回显守卫文本', () => {

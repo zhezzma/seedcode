@@ -594,7 +594,13 @@ export function useScrollManager(options: ScrollManagerOptions) {
     }
 
     const releaseAutoScrollByUserIntent = () => {
-        if (isRestoringSavedPosition) return
+        if (isRestoringSavedPosition) {
+            // 用户主动操作优先：取消恢复。
+            isRestoringSavedPosition = false
+            clearRestoreTimer()
+            ++autoScrollSeq
+            isAutoScrolling.value = false
+        }
         if (isAutoScrolling.value || autoScrollReleaseRafId !== null || autoScrollReleaseFallbackTimer !== null) {
             ++autoScrollSeq
             clearAutoScrollReleaseTimer()
@@ -989,6 +995,8 @@ export function useScrollManager(options: ScrollManagerOptions) {
         scrollToBottom,
         /** 托管延迟滚动到底部（切会话 / 卸载时统一回收，防止跨会话误滚） */
         scheduleDelayedScrollToBottom,
+        /** 消息区外的显式定位也应取消待执行的自动贴底 */
+        releaseAutoScrollByUserIntent,
         /** 注册所有 watcher（在 onMounted 中调用） */
         setupScrollWatchers,
         /** 恢复保存的滚动位置或滚动到底部（在 onMounted / 路由切换时调用） */

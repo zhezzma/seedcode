@@ -40,6 +40,7 @@ import { type ExtensionUiManifestEntry } from '../../extensions/types'
 import ExtensionViewHost from '../extensions/ExtensionViewHost.vue'
 import { extractAttachmentsFromText, formatAttachmentSize, isSendableImageAttachment, MAX_ATTACHMENT_BYTES } from '../../utils/attachment-markers'
 import { buildEditMedia, buildOptimisticEditContent, canSubmitEdit, type EditDraftItem } from '../../utils/edit-message'
+import { findReplyTargetCard } from '../../utils/chat-interactions'
 import { extractClipboardFiles } from '../../utils/clipboard-files'
 import { isSendShortcut } from '../../utils/send-shortcut'
 import { createRuntimeId } from '../../utils/runtime-id'
@@ -57,14 +58,14 @@ const props = defineProps<{
     isLoading?: boolean
     isBusy?: boolean
     branchInfo?: BranchInfo | null
-    /** 是否是最后一条消息，供扩展展示块判断是否允许交互 */
-    isLastMessage?: boolean
     /** 分支尾锚：紧随其后的显示项不是本回合 assistant 回复（VirtualMessageList 计算）。
      *  user 气泡的分支导航门控：仅分支尾部的 user 消息需要承担导航锚点（尾部无已渲染
      *  回复或分支被续写后分叉点不再是末项），避免与 assistant 气泡的导航重复渲染 n/n */
     isBranchTail?: boolean
     /** 跳转定位闪光：rail/树跳转落到本气泡时短暂高亮（HomeView 定时清除） */
     flash?: boolean
+    /** 块级闪光目标 entryId：并入本气泡的扩展卡条目（引用回复 / 待处理导航的定位落点） */
+    flashEntryId?: string | null
     /** 覆盖助手显示名（代理轨迹抽屉传代理名）；不传用当前 agent 名 */
     agentName?: string
     /** 只读回放模式（如轨迹抽屉）：隐藏编辑/分叉/重试动作，且不借用主聊天的当前智能体头像 */
@@ -78,6 +79,8 @@ const emit = defineEmits<{
     (e: 'fork', msg: DisplayMessage): void
     (e: 'edit', msg: DisplayMessage, submission: EditMessageSubmission, complete: (accepted: boolean) => void): void
     (e: 'navigate-branch', msg: DisplayMessage, direction: 'prev' | 'next'): void
+    /** 引用回复点击：请求定位当前分支内被回答的原卡（仅滚动 + 闪光，不切分支） */
+    (e: 'locate-entry', entryId: string): void
 }>()
 const { t } = useI18n()
 
@@ -406,17 +409,32 @@ const { openLightbox, downloadImage } = useMediaPreview()
 // 故用纯数据推导的稳定键（详见 utils/blockKeys.ts）。computed 缓存，仅 blocks 变化时重算。
 const assistantBlockKeys = computed(() => computeBlockKeys(assistantParsedBlocks.value))
 
-// 预索引当前消息中出现的 ext-block 视图条目，避免模板内对同一 customType 双次线性查找
-const extBlockViewMap = computed(() => {
-    const map = new Map<string, ExtensionUiManifestEntry>()
+// 索引当前扩展块的视图；若同一定位也命中可渲染的块，由该块独占闪光。
+const extBlockRender = computed(() => {
+    const views = new Map<string, ExtensionUiManifestEntry>()
+    let flashBubble = props.flash
     for (const block of assistantParsedBlocks.value) {
-        if (block.type === 'ext-block' && block.extCustomType && !map.has(block.extCustomType)) {
+        if (block.type !== 'ext-block' || !block.extCustomType) continue
+        if (!views.has(block.extCustomType)) {
             const view = findMessageBlockView(block.extCustomType)
-            if (view) map.set(block.extCustomType, view)
+            if (view) views.set(block.extCustomType, view)
+        }
+        if (flashBubble && block.extEntryId && block.extEntryId === props.flashEntryId && views.has(block.extCustomType)) {
+            flashBubble = false
         }
     }
-    return map
+    return { views, flashBubble }
 })
+
+// 引用回复（宿主结构化 meta.replyTo）：原文按纯文本展示，不做 markdown 渲染。
+// 可定位 = 原卡仍在当前会话当前分支且由已注册 message-block 视图渲染；只读回放
+// （轨迹抽屉）没有主列表可滚。目标不在当前分支时仅展示原文，不切分支。
+const replyQuoteText = computed(() => props.message.replyTo?.quote || t('chat.replyQuote.fallback'))
+const replyTargetLocatable = computed(() => !props.readonly && !!findReplyTargetCard(
+    props.message.replyTo,
+    chatState.chatMessages,
+    customType => Boolean(findMessageBlockView(customType)),
+))
 </script>
 
 <template>
@@ -428,7 +446,7 @@ const extBlockViewMap = computed(() => {
             </template>
         </div>
     </div>
-    <div v-else class="chat group" :data-editing="isEditing ? '' : undefined" :class="[message.role === 'user' ? 'chat-end' : 'chat-start', { 'bubble-flash': flash }]">
+    <div v-else class="chat group" :data-editing="isEditing ? '' : undefined" :class="[message.role === 'user' ? 'chat-end' : 'chat-start', { 'bubble-flash': extBlockRender.flashBubble }]">
         <!-- Avatar -->
         <div class="chat-image avatar hidden md:block">
             <div class="w-10 rounded-full bg-base-300 flex items-center justify-center overflow-hidden">
@@ -464,6 +482,21 @@ const extBlockViewMap = computed(() => {
             class="max-w-full md:max-w-[90%] chat-bubble user-chat-bubble bg-primary/10 text-base-content dark:bg-primary dark:text-primary-content dark:px-3.5 relative transition-opacity duration-200 px-2"
             :class="message.pending ? 'opacity-70' : ''">
             <div class="whitespace-normal flex flex-col gap-2  ">
+                <!-- 引用回复：正文上方展示被回答卡片的原文。只认宿主 meta.replyTo（结构化字段），
+                     绝不从正文文本解析；原卡可定位时点击滚动过去，否则只读展示 -->
+                <button v-if="message.replyTo && replyTargetLocatable" type="button" data-testid="reply-quote"
+                    :data-reply-to-entry-id="message.replyTo.entryId" :aria-label="$t('chat.replyQuote.jumpLabel', { quote: replyQuoteText })"
+                    class="flex max-w-full min-w-0 items-start gap-1.5 rounded-r-md border-l-2 border-primary/60 dark:border-primary-content/60 bg-base-content/5 dark:bg-primary-content/15 px-2 py-1 text-left text-xs opacity-90 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 cursor-pointer"
+                    :title="$t('chat.replyQuote.jump')" @click="emit('locate-entry', message.replyTo.entryId)">
+                    <ArrowUturnLeftIcon class="mt-0.5 h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden="true" />
+                    <span class="line-clamp-2 min-w-0 break-words">{{ replyQuoteText }}</span>
+                </button>
+                <div v-else-if="message.replyTo" data-testid="reply-quote" :data-reply-to-entry-id="message.replyTo.entryId"
+                    :title="$t('chat.replyQuote.unavailable')"
+                    class="flex max-w-full min-w-0 items-start gap-1.5 rounded-r-md border-l-2 border-base-content/30 dark:border-primary-content/40 bg-base-content/5 dark:bg-primary-content/15 px-2 py-1 text-xs opacity-80">
+                    <ArrowUturnLeftIcon class="mt-0.5 h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden="true" />
+                    <span class="line-clamp-2 min-w-0 break-words">{{ replyQuoteText }}</span>
+                </div>
                 <!-- Keep the edit draft in normal flow, independent of the old bubble. -->
                 <div v-if="isEditing" class="w-[min(32rem,68vw)] max-w-full min-w-0 flex flex-col gap-2"
                     @keydown="handleEditKeydown" data-testid="message-edit-draft">
@@ -620,7 +653,7 @@ const extBlockViewMap = computed(() => {
                     data-testid="queue-withdraw" @click.stop="chatState.removePendingItem(message.id)">
                     <ArrowUturnLeftIcon class="h-4 w-4" />
                 </button>
-                <button v-if="!isBusy && message.entryId && allowEdit" @click="startEdit" :disabled="editPreparing"
+                <button v-if="!isBusy && message.entryId && allowEdit && !message.replyTo" @click="startEdit" :disabled="editPreparing"
                     class="btn btn-ghost btn-sm btn-circle text-base-content/60 hover:text-info hover:bg-info/10"
                     :title="$t('common.edit')">
                     <PencilSquareIcon class="h-4 w-4" />
@@ -640,7 +673,7 @@ const extBlockViewMap = computed(() => {
                         <path d="M12 12v3" />
                     </svg>
                 </button>
-                <button v-if="!isBusy && message.entryId && allowMessageRewrite" @click="emit('retry', message)"
+                <button v-if="!isBusy && message.entryId && allowMessageRewrite && !message.replyTo" @click="emit('retry', message)"
                     class="btn btn-ghost btn-sm btn-circle text-base-content/60 hover:text-warning hover:bg-warning/10"
                     :title="$t('chat.retry')">
                     <ArrowPathIcon class="h-4 w-4" />
@@ -725,11 +758,15 @@ const extBlockViewMap = computed(() => {
                         <span class="loading loading-dots loading-sm opacity-60"></span>
                         <span>{{ $t('chat.contextCompacting') }}</span>
                     </div>
-                    <ExtensionViewHost
-                        v-else-if="block.type === 'ext-block' && block.extCustomType && extBlockViewMap.has(block.extCustomType)"
-                        :entry="extBlockViewMap.get(block.extCustomType)"
-                        :view-props="{ customType: block.extCustomType, data: block.extPayload, entryId: message.entryId, isLastMessage }"
-                    />
+                    <!-- 扩展展示卡：外层锚点 div 常驻光 DOM（data-entry-id = 卡片条目真实 entryId），
+                         定位时在长合并气泡内精确落到本卡；视图加载 / 出错期间锚点依然可见可滚 -->
+                    <div v-else-if="block.type === 'ext-block' && block.extCustomType && extBlockRender.views.has(block.extCustomType)"
+                        :data-entry-id="block.extEntryId" data-testid="ext-block"
+                        :class="{ 'bubble-flash': !!block.extEntryId && block.extEntryId === flashEntryId }">
+                        <ExtensionViewHost
+                            :entry="extBlockRender.views.get(block.extCustomType)"
+                            :view-props="{ customType: block.extCustomType, data: block.extPayload, entryId: block.extEntryId ?? message.entryId }" />
+                    </div>
                     <div v-else-if="block.type === 'unknown'" class="alert alert-warning text-xs p-2 my-1">
                         <svg xmlns="http://www.w3.org/2000/svg" class="stroke-current shrink-0 h-4 w-4" fill="none"
                             viewBox="0 0 24 24">
@@ -786,7 +823,7 @@ const extBlockViewMap = computed(() => {
                     <path d="M12 12v3" />
                 </svg>
             </button>
-            <button v-if="!isBusy && message.entryId && allowMessageRewrite" @click="emit('retry', message)"
+            <button v-if="!isBusy && message.entryId && allowMessageRewrite && !message.isInteractionReply" @click="emit('retry', message)"
                 class="btn btn-ghost btn-sm btn-circle text-base-content/60 hover:text-warning hover:bg-warning/10"
                 :title="$t('chat.retry')">
                 <ArrowPathIcon class="h-4 w-4" />

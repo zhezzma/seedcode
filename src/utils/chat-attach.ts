@@ -2,6 +2,7 @@ import type { ChatMessage, ChatSessionData, LocalReceipt } from '../types/chat.t
 import { applyQueueSnapshot, type ServerQueueEntry } from './pending-queue.ts'
 
 export interface AttachMessageState {
+    branchId?: number
     messages?: ChatMessage[]
     deltaMessages?: ChatMessage[]
     streamMessage?: {
@@ -140,6 +141,9 @@ export function remountLocalReceipts(sessionData: ChatSessionData): void {
     const next = [...sessionData.chatMessages]
     for (const receipt of receipts) {
         if (next.some((message) => message.id === receipt.id)) continue
+        // 跨分支不复活：回执登记分支与当前权威分支不同则丢弃（共享祖先 anchor
+        // 仍会命中）。当前分支未知（服务端快照未带 branchId）时保持锚点规则。
+        if (receipt.branchId !== undefined && sessionData.settledBranchId !== undefined && receipt.branchId !== sessionData.settledBranchId) continue
         if (receipt.anchor) {
             const anchorIdx = next.findIndex((message) => message.entryId === receipt.anchor)
             if (anchorIdx === -1) continue
@@ -159,6 +163,17 @@ export function remountLocalReceipts(sessionData: ChatSessionData): void {
 }
 
 export function applyAttachMessageState(sessionData: ChatSessionData, state: AttachMessageState): void {
+    // 先对齐快照所属分支，随后才按该分支重挂回执。增量路径也可能跨分支：
+    // 旧缓存的末条 durable 消息是共享祖先时，合法的 deltaMessages 不会包含旧分支本地回执。
+    if (state.branchId !== undefined && state.branchId !== sessionData.settledBranchId && !Array.isArray(state.messages)) {
+        const staleReceipts = new Set((sessionData.localReceipts ?? [])
+            .filter(receipt => receipt.branchId !== undefined && receipt.branchId !== state.branchId)
+            .map(receipt => receipt.id))
+        if (staleReceipts.size > 0) {
+            sessionData.chatMessages = sessionData.chatMessages.filter(message => !staleReceipts.has(message.id))
+        }
+    }
+    sessionData.settledBranchId = state.branchId
     // SSE message snapshots do not carry the native tip identity.
     if (Array.isArray(state.messages) || (state.deltaMessages?.length ?? 0) > 0 || state.isStreaming || state.compacting) sessionData.settledLeafId = undefined
     // 1. 对齐当前分支的持久化消息历史。
@@ -168,6 +183,7 @@ export function applyAttachMessageState(sessionData: ChatSessionData, state: Att
         // 本地回执（!! bash-receipt）不在权威快照内，替换后重挂（锚点定位，
         // 跨窗口 reset / 跨分支自动丢弃，见 remountLocalReceipts）
         remountLocalReceipts(sessionData)
+        sessionData.settledRevision += 1
     } else if (Array.isArray(state.deltaMessages) && state.deltaMessages.length > 0) {
         const existingEntryIds = new Set(sessionData.chatMessages.map(message => message.entryId).filter(Boolean))
         const deduped = state.deltaMessages.filter(message => !message.entryId || !existingEntryIds.has(message.entryId))

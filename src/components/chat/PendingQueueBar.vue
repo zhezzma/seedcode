@@ -48,7 +48,9 @@ const displayItems = computed(() => {
             }
         }
         const parts: string[] = []
-        if (extracted.text) parts.push(extracted.text)
+        // 展示摘要优先；附件仍从服务端 text 解析（chips 与普通回显对账同口径）
+        const previewText = item.queuePreview ?? extracted.text
+        if (previewText) parts.push(previewText)
         if ((item.imageCount ?? 0) > 0 && imageUrls.length === 0) {
             parts.push(t('chat.pendingQueue.imageTag', { n: item.imageCount }))
         }

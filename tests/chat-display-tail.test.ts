@@ -8,10 +8,9 @@ import { computeDisplayTailIndex } from '../src/utils/chatDisplayTail.ts'
 
 const testDir = path.dirname(fileURLToPath(import.meta.url))
 
-// 背景 bug：工具调用挂起、等 扩展交互面板
-// 作答时，用户在输入框点「插入(steer)/排队(follow-up)」→ 排队气泡追加到显示列表末尾
-// → 尾锚落到排队气泡上 → 面板所在的 assistant 气泡判成非尾部 → MessageBubble 向扩展展示块传 isLastMessage=false → 面板不可点；而排队消息
-// 要等 run 边界才被消费，run 又正卡在等这张表单上 → 死锁，唯一出口是「停止回合」。
+// 背景 bug：工具调用挂起、等扩展交互面板作答时，用户在输入框点「插入(steer)/排队(follow-up)」
+// → 排队气泡追加到显示列表末尾 → 尾锚落到排队气泡上 → loading 指示器与「常驻渲染」键
+// 离开真正的对话尾部（排队消息要等 run 边界才被消费）。
 // 尾锚必须跳过排队态（pending）气泡。
 test('尾锚跳过排队态气泡，落在真正的对话尾部', () => {
     const messages = [{ role: 'user' }, { role: 'assistant' }, { role: 'user', pending: 'steer' }]
@@ -34,13 +33,14 @@ test('空列表 → -1（与原 isLast 计算一致）', () => {
     assert.equal(computeDisplayTailIndex([]), -1)
 })
 
-test('VirtualMessageList 的 isLast 走该纯函数（防回退）', () => {
+test('VirtualMessageList 的 isLast 走该纯函数（防回退），且不再透传已废弃的 isLastMessage', () => {
     const source = readFileSync(path.resolve(testDir, '../src/components/chat/VirtualMessageList.vue'), 'utf8')
     assert.match(source, /const tailIndex = computeDisplayTailIndex\(props\.messages\)/)
     assert.match(source, /isLast: i === tailIndex/)
+    assert.doesNotMatch(source, /is-last-message/)
 })
 
-test('MessageBubble 将尾部标识传递给通用扩展展示块', () => {
+test('MessageBubble 不再向通用扩展展示块透传已废弃的 isLastMessage', () => {
     const bubble = readFileSync(path.resolve(testDir, '../src/components/chat/MessageBubble.vue'), 'utf8')
-    assert.match(bubble, /:view-props="\{[^"]*isLastMessage[^"]*\}"/)
+    assert.doesNotMatch(bubble, /isLastMessage/)
 })

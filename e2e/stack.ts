@@ -175,7 +175,10 @@ async function modelProvider(feedResearchFixture=false,interactionFixture=false)
                 const names=new Set<string>((Array.isArray(body.tools)?body.tools:[]).flatMap((t:{function?:{name?:string}})=>t.function?.name?[t.function.name]:[]))
                 const results=messages.slice(lastIndex+1).filter(m=>m.role==='tool')
                 const called=(name:string)=>messages.slice(lastIndex+1).some(m=>m.tool_calls?.some((call:any)=>call.function?.name===name))
-                const writeMatch=/^E2E PERMISSION WRITE (allow|deny|cancel|session|repeat|abort)$/.exec(trimmedPrompt)
+                // 同一提示词可能被宿主追加 <familiar_runtime_context> 等运行时上下文：所有分支
+                // 统一先剥离再匹配，避免同一指令因上下文有无而走不同分支。
+                const bare=trimmedPrompt.split('<familiar_runtime_context>')[0].trim()
+                const writeMatch=/^E2E PERMISSION WRITE (allow|deny|cancel|session|repeat|abort|chat)$/.exec(bare)
                 const questions=[
                     {id:'choice',type:'single',text:'Select fixture color',options:[{label:'Blue',value:'blue'},{label:'Red',value:'red'}]},
                     {id:'text',type:'fill',text:'Enter fixture text'},
@@ -184,22 +187,26 @@ async function modelProvider(feedResearchFixture=false,interactionFixture=false)
                     const mode=writeMatch[1]
                     if(!called('write') && names.has('write')) action={name:'write',args:{path:'interaction-'+(mode==='repeat'?'session':mode)+'.txt',content:'synthetic approved '+mode}}
                     else content='E2E permission completed '+mode
-                }else if(trimmedPrompt==='E2E ASK QUESTION'){
+                }else if(bare==='E2E ASK QUESTION'){
                     if(!called('ask_question') && names.has('ask_question')) action={name:'ask_question',args:{question:'Select a fixture option',options:[{label:'Alpha',value:'alpha'},{label:'Beta',value:'beta'}],allowCustom:true}}
                     else content='E2E question awaiting answer'
-                }else if(trimmedPrompt.startsWith('Question answered:')){
-                    content='E2E question answer received '+trimmedPrompt
-                }else if(trimmedPrompt==='E2E QUESTIONNAIRE'){
+                }else if(bare.startsWith('Question answered:')){
+                    const answer=JSON.parse(bare.slice('Question answered: '.length))
+                    content='E2E question answer received '+answer.panelId
+                }else if(bare==='E2E QUESTIONNAIRE'){
                     if(!called('show_questionnaire') && names.has('show_questionnaire'))action={name:'show_questionnaire',args:{title:'Fixture questionnaire',questions}}
                     else content='E2E questionnaire awaiting submission'
-                }else if(trimmedPrompt.startsWith('Questionnaire submitted:')){
-                    if(!called('show_questionnaire') && names.has('show_questionnaire'))action={name:'show_questionnaire',args:{title:'Fixture questionnaire',questions:questions.map(q=>({...q,result:q.id==='choice'?'Correct fixture choice':'Correct fixture text'})),submitted:true,summaryText:'Fixture score: 2/2'}}
+                }else if(bare.startsWith('Questionnaire submitted:')){
+                    // Grade in place by the submitted panel id with the original questions; echo the raw answers so the
+                    // graded panel is identifiable when same-title questionnaires are answered out of order.
+                    const submitted=JSON.parse(bare.slice('Questionnaire submitted: '.length)) as {panelId:string;answers:Record<string,string|string[]>}
+                    if(!called('show_questionnaire') && names.has('show_questionnaire'))action={name:'show_questionnaire',args:{panelId:submitted.panelId,title:'Fixture questionnaire',questions:questions.map(q=>({...q,result:q.id==='choice'?'Correct fixture choice '+[submitted.answers.choice].flat().join(' '):'Correct fixture text '+submitted.answers.text})),submitted:true,summaryText:'Fixture score: 2/2'}}
                     else content='E2E questionnaire graded'
-                }else if(/^E2E MCP ELICIT (accept|decline|cancel|disable-pending|disabled)$/.test(trimmedPrompt)){
+                }else if(/^E2E MCP ELICIT (accept|decline|cancel|disable-pending|disabled)$/.test(bare)){
                     const tool=[...names].find(name=>name.startsWith('mcp__e2einteraction__')&&name.endsWith('collect'))
-                    if(tool && !called(tool))action={name:tool,args:{mode:trimmedPrompt.split(' ').at(-1)}}
+                    if(tool && !called(tool))action={name:tool,args:{mode:bare.split(' ').at(-1)}}
                     else if(!tool&&names.has('tool_search')&&results.length===0)action={name:'tool_search',args:{query:'mcp__e2einteraction__collect',limit:1}}
-                    else content='E2E MCP completed '+trimmedPrompt.split(' ').at(-1)+' '+(results.map(r=>typeof r.content==='string'?r.content:JSON.stringify(r.content)).find(result=>result.includes('MCP fixture action'))??'unexpected tool result')
+                    else content='E2E MCP completed '+bare.split(' ').at(-1)+' '+(results.map(r=>typeof r.content==='string'?r.content:JSON.stringify(r.content)).find(result=>result.includes('MCP fixture action'))??'unexpected tool result')
                 }
             }
             const toolCall=action ? {id:'call-e2e-'+requests,type:'function',function:{name:action.name,arguments:JSON.stringify(action.args)}} : undefined

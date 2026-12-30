@@ -1,9 +1,10 @@
 import { computed } from 'vue'
 import { useUiSettingsStore } from '../stores/setting'
-import type { ChatStateShape, DisplayBlock, DisplayMessage } from '../types/chat'
+import type { ChatStateShape, DisplayBlock, DisplayMessage, ReplyQuoteTarget } from '../types/chat'
 import { ensureRenderableBlocks, markErroredToolBlocks } from '../utils/chatMessageRender'
 import { isLiveStreamBlock, isActiveStreamBlock } from '../utils/chat-attach'
 import { resolveMediaUrl } from '../utils/media-url'
+import { parseReplyQuote } from '../utils/chat-interactions'
 import { i18n } from '../i18n'
 import { findMessageBlockView } from '../extensions/extension-registry.ts'
 
@@ -103,12 +104,22 @@ export function useChatMessages(state: ChatStateShape) {
 
         const convertToBlocks = createContentConverter()
 
+        // 最近一条 user 消息的引用回复：其后的 assistant 回复组据此判断所属 user 轮
+        // 是否为交互回答（服务端对 isUserInteractionReply 的 /retry、/edit 一律 409）。
+        // 只认结构化 meta，不从正文反查。
+        let lastUserReplyTo: ReplyQuoteTarget | null = null
+
         // 1. 处理历史消息
         for (const msg of allMessages) {
             // pi 消息通用语义：display=false 面向模型（扩展注入的隐性提醒等），
             // 不进用户聊天记录——流式路径本就不渲染（custom 白名单不命中），
             // 历史/attach/abort 快照路径在此统一过滤，两路径自洽
             if (msg.display === false) continue
+
+            // user 轮更新（含双面 InputEntry：它也是真实 user 条目，只是渲染为扩展卡）
+            if (msg.role === 'user') {
+                lastUserReplyTo = parseReplyQuote(msg.meta)
+            }
 
             // 1.1 处理 Tool Result 消息 (后端返回的独立消息 role='toolResult')
             if (msg.role === 'toolResult') {
@@ -174,10 +185,13 @@ export function useChatMessages(state: ChatStateShape) {
                     if (payloadObj?.placement === 'standalone' || payloadObj?.placement === 'inline') {
                         customPlacement = payloadObj.placement
                     }
+                    // extEntryId = 卡片条目自身的真实 entryId：并入 assistant 气泡后气泡 entryId 不指向它，
+                    // 引用回复 / 待处理导航的定位以此为锚
                     panelBlocks = [{
                         type: 'ext-block',
                         extCustomType: msg.customType,
                         extPayload: msg.content,
+                        ...(msg.entryId ? { extEntryId: msg.entryId } : {}),
                     }]
                 } else {
                     panelBlocks = convertToBlocks(msg.content)
@@ -192,6 +206,7 @@ export function useChatMessages(state: ChatStateShape) {
                         timestamp: msg.timestamp,
                         entryId: msg.entryId,
                         parentEntryId: msg.parentEntryId,
+                        ...(lastUserReplyTo ? { isInteractionReply: true } : {}),
                     })
                     continue
                 }
@@ -213,6 +228,7 @@ export function useChatMessages(state: ChatStateShape) {
                         timestamp: msg.timestamp,
                         entryId: msg.entryId,
                         parentEntryId: msg.parentEntryId,
+                        ...(lastUserReplyTo ? { isInteractionReply: true } : {}),
                     })
                 }
                 continue
@@ -231,10 +247,12 @@ export function useChatMessages(state: ChatStateShape) {
                             type: 'ext-block',
                             extCustomType: msg.customType,
                             extPayload: extData,
+                            ...(msg.entryId ? { extEntryId: msg.entryId } : {}),
                         }],
                         timestamp: msg.timestamp,
                         entryId: msg.entryId,
                         parentEntryId: msg.parentEntryId,
+                        ...(lastUserReplyTo ? { isInteractionReply: true } : {}),
                     })
                     continue
                 }
@@ -269,6 +287,9 @@ export function useChatMessages(state: ChatStateShape) {
             }
 
             if (blocks.length > 0) {
+                // 引用回复挂载点：user 气泡（role 已归一为 user/assistant/system）。
+                // lastUserReplyTo 在循环顶部按当前 user 消息更新，这里直接复用。
+                const replyTo = msg.role === 'user' ? lastUserReplyTo : null
                 // 判断是否合并消息 (Assistant 连续发言)
                 const lastMsg = displayMessages.length > 0 ? displayMessages[displayMessages.length - 1] : null
                 let shouldMerge = false;
@@ -308,6 +329,10 @@ export function useChatMessages(state: ChatStateShape) {
                         timestamp: msg.timestamp,
                         entryId: msg.entryId,
                         parentEntryId: msg.parentEntryId,
+                        // 引用回复：只认结构化 meta（宿主契约），正文文本不参与协议解析
+                        ...(replyTo ? { replyTo } : {}),
+                        // assistant 回复组：所属 user 轮是交互回答时标记（服务端 409 入口隐藏）
+                        ...(msg.role === 'assistant' && lastUserReplyTo ? { isInteractionReply: true } : {}),
                         ...((msg as { sender?: DisplayMessage['sender'] }).sender
                             ? { sender: (msg as { sender?: DisplayMessage['sender'] }).sender }
                             : {}),
@@ -453,9 +478,10 @@ export function useChatMessages(state: ChatStateShape) {
         //    回显命中（message_start 消费）或服务端 queue_state 快照修正后无缝转正为正式气泡
         for (const entry of pendingQueue) {
             if (entry.source === 'extension') continue
-            // entry.text 已包含标准附件标记行（本地入队与服务端 queue_state 同口径），直接交给 MessageBubble 统一渲染卡片
-            const pendingBlocks: DisplayBlock[] = entry.text && convertToBlocks
-                ? convertToBlocks(entry.text)
+            // 交互回答优先使用展示摘要；回显对账使用结构化 replyTo。
+            const pendingText = entry.queuePreview ?? entry.text
+            const pendingBlocks: DisplayBlock[] = pendingText && convertToBlocks
+                ? convertToBlocks(pendingText)
                 : []
             if (entry.images && entry.images.length > 0) {
                 for (const img of entry.images) {
@@ -480,9 +506,10 @@ export function useChatMessages(state: ChatStateShape) {
             displayMessages.push({
                 id: entry.id,
                 role: 'user',
-                blocks: pendingBlocks.length > 0 ? pendingBlocks : [{ type: 'text', text: entry.text }],
+                blocks: pendingBlocks.length > 0 ? pendingBlocks : [{ type: 'text', text: pendingText }],
                 timestamp: entry.timestamp,
                 pending: entry.mode,
+                ...(entry.replyTo ? { replyTo: entry.replyTo } : {}),
             })
         }
 

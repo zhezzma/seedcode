@@ -13,7 +13,7 @@ import { remountLocalReceipts } from '../src/utils/chat-attach.ts'
 
 /** 最小 ChatSessionData 形状（remountLocalReceipts 只触碰 chatMessages/localReceipts） */
 function makeSd(messages: any[], receipts: any[]) {
-    return { chatMessages: messages, localReceipts: receipts } as any
+    return { chatMessages: messages, localReceipts: receipts, settledRevision: 0 } as any
 }
 
 const user1 = { role: 'user', content: 'hi', entryId: 'e1' }
@@ -81,4 +81,42 @@ test('localReceipts 为空/缺省 → 无操作（旧会话数据形状兼容）
     const sd = makeSd([user1], undefined)
     remountLocalReceipts(sd)
     assert.equal(sd.chatMessages.length, 1)
+})
+
+// 跨分支复活（共享祖先 anchor 命中）：A 分支执行 !! 登记的回执，切到共享同一
+// 祖先的 B 分支后，anchor 仍能命中快照——必须靠登记时的 branchId 丢弃。
+test('branchId 与当前权威分支不同 → 丢弃（共享祖先 anchor 命中也不复活）', () => {
+    const sd = makeSd([user1, asst1], [
+        { id: 'r1', role: 'custom', customType: 'bash-receipt', content: '$ !!ls', anchor: 'e1', branchId: 1 },
+    ])
+    sd.settledBranchId = 2
+    remountLocalReceipts(sd)
+    assert.deepEqual(sd.chatMessages.map((m: any) => m.id ?? m.entryId), ['e1', 'e2'], '其它分支的回执不得复活')
+})
+
+test('branchId 与当前权威分支相同 → 仍按 anchor 重挂', () => {
+    const sd = makeSd([user1, asst1], [
+        { id: 'r1', role: 'custom', customType: 'bash-receipt', content: '$ !!ls', anchor: 'e1', branchId: 1 },
+    ])
+    sd.settledBranchId = 1
+    remountLocalReceipts(sd)
+    assert.deepEqual(sd.chatMessages.map((m: any) => m.id ?? m.entryId), ['e1', 'r1', 'e2'])
+})
+
+test('当前 settledBranchId 未知（服务端快照未带 branchId）→ 保持锚点规则', () => {
+    const sd = makeSd([user1, asst1], [
+        { id: 'r1', role: 'custom', customType: 'bash-receipt', content: '$ !!ls', anchor: 'e1', branchId: 1 },
+    ])
+    sd.settledBranchId = undefined
+    remountLocalReceipts(sd)
+    assert.deepEqual(sd.chatMessages.map((m: any) => m.id ?? m.entryId), ['e1', 'r1', 'e2'], '分支未知时不得改变既有锚点行为')
+})
+
+test('branchId 不匹配且 anchor 缺失（非共享祖先）→ 丢弃', () => {
+    const sd = makeSd([user1, asst1], [
+        { id: 'r1', role: 'custom', customType: 'bash-receipt', content: '$ !!ls', anchor: 'e-erased', branchId: 1 },
+    ])
+    sd.settledBranchId = 2
+    remountLocalReceipts(sd)
+    assert.deepEqual(sd.chatMessages.map((m: any) => m.id ?? m.entryId), ['e1', 'e2'])
 })

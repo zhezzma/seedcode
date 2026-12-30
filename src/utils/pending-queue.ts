@@ -16,8 +16,9 @@
  * - 图片由服务端 `imageUrls` 短地址广播（兜底保留本机刚入队时的 `images`）。
  */
 
-import type { PendingItem, PromptImageBlock } from '../types/chat.ts'
+import type { PendingItem, PromptImageBlock, ReplyQuoteTarget } from '../types/chat.ts'
 import { extractAttachmentsFromText } from './attachment-markers.ts'
+import { parseReplyQuote } from './chat-interactions.ts'
 
 /** 服务端队列条目载荷（sse-adapter QueueStateEntry / queue_state 广播） */
 export interface ServerQueueEntry {
@@ -28,6 +29,8 @@ export interface ServerQueueEntry {
     imageUrls?: string[]
     source?: 'user' | 'extension'
     queuePreview?: string
+    /** 交互回答的结构化引用回复（服务端 QueueStateEntry 透传；客户端只认结构化字段） */
+    replyTo?: ReplyQuoteTarget
 }
 
 export interface QueueSnapshotTarget {
@@ -69,7 +72,10 @@ export interface InFlightSendTarget {
     inFlightSendTexts?: string[]
 }
 
-export function consumeInFlightSend(target: InFlightSendTarget, text: string): boolean {
+export function consumeInFlightSend(target: InFlightSendTarget, text: string, replyTo?: ReplyQuoteTarget | null): boolean {
+    // 交互回答回显（带结构化 replyTo）不是本机在途发送：不得吞掉在途登记，
+    // 也不得被在途登记误判（短展示可能与本地发送文本相同）。
+    if (replyTo) return false
     const list = target.inFlightSendTexts
     if (!list || list.length === 0 || !text) return false
     const idx = list.indexOf(text)
@@ -129,17 +135,29 @@ export function buildUserEchoKey(text: string, imageCount = 0, extraAttachmentCo
 /**
  * 服务端 steer / followUp 是两条独立队列：按「各自队头 + 归一化回显指纹」识别回显；
  * 两条队头同指纹时取更早入队者（回退全局 FIFO）。未命中返回 null（交给服务端快照修正）。
+ *
+ * 交互回答回显（带结构化 replyTo）与普通回显明确分离：
+ * - 带 replyTo 的 echo：只按 replyTo.entryId 精确匹配（同名回答靠不同 entryId 区分），
+ *   普通项不得被误消费；
+ * - 不带 replyTo 的 echo：不得消费带 replyTo 的回答项（文本相同也不行）。
  */
 export function consumeQueueHead(
     queue: PendingItem[],
     text: string,
     imageCount = 0,
+    replyTo?: ReplyQuoteTarget | null,
 ): { item: PendingItem; rest: PendingItem[] } | null {
+    if (queue.length === 0) return null
+    if (replyTo) {
+        const idx = queue.findIndex(item => item.replyTo?.entryId === replyTo.entryId)
+        if (idx < 0) return null
+        return { item: queue[idx], rest: [...queue.slice(0, idx), ...queue.slice(idx + 1)] }
+    }
     const targetKey = buildUserEchoKey(text, imageCount)
-    if (!targetKey || queue.length === 0) return null
+    if (!targetKey) return null
 
     const matchesItem = (item: PendingItem) =>
-        buildUserEchoKey(item.text, item.imageCount ?? 0) === targetKey
+        !item.replyTo && buildUserEchoKey(item.text, item.imageCount ?? 0) === targetKey
 
     const steerHead = queue.findIndex(i => i.mode === 'steer')
     const followHead = queue.findIndex(i => i.mode === 'follow')
@@ -173,6 +191,8 @@ export function toPendingItems(entries: ServerQueueEntry[] | null | undefined): 
             const images: PromptImageBlock[] | undefined = urls.length > 0
                 ? urls.map((url) => ({ type: 'image' as const, url, mimeType: 'image/png' }))
                 : undefined
+            // 结构化 replyTo 只原样透传（entryId + quote），普通正文不参与交互协议
+            const replyTo = parseReplyQuote({ replyTo: entry.replyTo })
             return {
                 id: entry.id,
                 mode: entry.mode === 'followUp' ? 'follow' as const : 'steer' as const,
@@ -182,6 +202,7 @@ export function toPendingItems(entries: ServerQueueEntry[] | null | undefined): 
                 timestamp: Date.now(),
                 ...(entry.source === 'extension' ? { source: 'extension' as const } : {}),
                 ...(typeof entry.queuePreview === 'string' && entry.queuePreview ? { queuePreview: entry.queuePreview } : {}),
+                ...(replyTo ? { replyTo } : {}),
             }
         })
 }

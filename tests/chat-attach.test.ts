@@ -14,6 +14,7 @@ function createSessionData() {
         chatMessages: [],
         liveToolPatches: {} as Record<string, any>,
         sessionTree: null,
+        settledRevision: 0,
         chatStream: null,
         chatStreamStartedAt: null,
         chatSending: false,
@@ -284,4 +285,27 @@ test('applyAttachMessageState clears liveToolPatches when snapshot reports !isBu
     })
 
     assert.deepEqual(sessionData.liveToolPatches, {})
+})
+
+test('attach 先应用实际分支身份，再按该分支恢复本地回执', () => {
+    const data = {
+        ...createSessionData(), settledBranchId: 1,
+        localReceipts: [{ id: 'old-receipt', anchor: 'shared', branchId: 1, role: 'assistant', content: 'old' }],
+    }
+    applyAttachMessageState(data as any, { branchId: 2, messages: [{ role: 'user', content: 'shared', entryId: 'shared', timestamp: 1 }], isStreaming: false })
+    assert.equal(data.settledBranchId, 2)
+    assert.equal(data.chatMessages.length, 1)
+    applyAttachMessageState(data as any, { messages: [], isStreaming: false })
+    assert.equal(data.settledBranchId, undefined, '竞态缺身份的全量快照不得保留旧分支')
+})
+
+test('跨分支的增量 attach 即使为空，也不能保留另一分支挂在共享祖先上的本地回执', () => {
+    const receipt = { id: 'old-receipt', anchor: 'shared', branchId: 1, role: 'assistant', content: 'old' }
+    const data = { ...createSessionData(), settledBranchId: 1,
+        chatMessages: [{ role: 'user', entryId: 'shared', content: 'shared' }, receipt],
+        localReceipts: [receipt],
+    }
+    applyAttachMessageState(data as any, { branchId: 2, deltaMessages: [], isStreaming: false })
+    assert.equal(data.settledBranchId, 2)
+    assert.equal(data.chatMessages.length, 1)
 })

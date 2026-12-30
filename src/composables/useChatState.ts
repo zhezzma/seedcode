@@ -31,6 +31,7 @@ import {
     type ServerQueueEntry,
 } from '../utils/pending-queue'
 import { navigateTo } from '../utils/navigation-bridge'
+import { parseReplyQuote } from '../utils/chat-interactions'
 import type {
     ChatAttachment,
     EditMessageIdentity,
@@ -166,6 +167,12 @@ function enqueueDelta(targetKey: string, item: QueuedDelta): void {
     }
 }
 
+/** 已落盘历史被服务端快照整体替换 / 清空后递增代数（见 ChatSessionData.settledRevision）：
+ *  每个全量出口（load / attach 全量 / done 补拉 / abort / 切分支 / 编辑回滚 / reset）替换后各调一次。 */
+function markHistorySettled(sd: ChatSessionData): void {
+    sd.settledRevision += 1
+}
+
 /** 重置会话的流状态（chatSending / chatRunId / chatStream / compacting / liveToolPatches） */
 function resetStreamState(sd: ChatSessionData) {
     sd.chatSending = false
@@ -248,6 +255,11 @@ export function attachToSessionIfNeeded(targetKey: string) {
         return
     }
 
+    // 导航代次守卫：本 attach 在切分支前建立时，其 message_state 可能晚于 navigate
+    // 到达。代次在建连时定格，navigateBranch bump 后本代快照整体作废，不得覆盖
+    // navigate 的权威结果。后续 delta 事件仍按连接处理（快照只是一次性对齐）。
+    const navigationEpoch = sessionNavigationEpoch.get(targetKey) ?? 0
+
     const sessionData = getSessionData(targetKey)
     const afterEntryId = getLastMessageEntryId(sessionData.chatMessages)
     // 是否见过流中信号：见过则后续 done 是真实流结束，必须全量刷新，不可跳过
@@ -261,6 +273,7 @@ export function attachToSessionIfNeeded(targetKey: string) {
         targetKey,
         (event) => {
             if (event.event === 'message_state') {
+                if (navigationEpoch !== (sessionNavigationEpoch.get(targetKey) ?? 0)) return
                 clearDeltaBuffer(targetKey)
                 const currentSessionData = getSessionData(targetKey)
                 const msgState = event.data || {}
@@ -330,6 +343,12 @@ export function attachToSessionIfNeeded(targetKey: string) {
     bindSSELifecycle(sse, targetKey)
 }
 
+/** user 回显气泡的 meta 透传（引用回复 replyTo 等）：与 /messages 投影同源原样保留，
+ *  展示语义由 useChatMessages 在信任边界校验，这里不解释也不改写。 */
+function userEchoMeta(echoMsg: { meta?: unknown }): { meta?: ChatMessage['meta'] } {
+    return echoMsg.meta && typeof echoMsg.meta === 'object' ? { meta: echoMsg.meta as ChatMessage['meta'] } : {}
+}
+
 /** 尾部向前扫最后一条带 entryId 的 durable 消息（!! 回执登记锚用：尾部可能是
  *  无 entryId 的本地回执/乐观消息，getLastMessageEntryId 只看末条会误报无锚） */
 function lastDurableEntryId(messages: ChatMessage[]): string | null {
@@ -348,6 +367,7 @@ function createEmptySessionData(): ChatSessionData {
         localReceipts: [],
         sessionTree: null,
         sessionLeafId: null,
+        settledRevision: 0,
         chatStream: null,
         chatSending: false,
         chatRunId: null,
@@ -377,6 +397,16 @@ const sessionCacheEpoch = new Map<string, number>()
 
 function bumpSessionCacheEpoch(key: string): void {
     sessionCacheEpoch.set(key, (sessionCacheEpoch.get(key) ?? 0) + 1)
+}
+
+/** 导航代次号：navigateBranch 发 POST 前递增。切分支前建立的 attach 快照
+ *  （message_state）晚回时按代次丢弃，避免覆盖 navigate 的权威结果。
+ *  与 sessionCacheEpoch 分开：后者还被 reconcileEditAfterDisconnect / 缓存驱逐
+ *  使用，attach 若复用它，无关的代次变化会误杀活跃 attach 的后续快照。 */
+const sessionNavigationEpoch = new Map<string, number>()
+
+function bumpSessionNavigationEpoch(key: string): void {
+    sessionNavigationEpoch.set(key, (sessionNavigationEpoch.get(key) ?? 0) + 1)
 }
 
 function touchSessionAccess(key: string): void {
@@ -461,6 +491,7 @@ function createReactiveSessionData(): ChatSessionData {
         inFlightSendTexts: shallowRef<string[]>([]),
         sessionTree: shallowRef<SessionTreeEntry[] | null>(null),
         sessionLeafId: null as string | null,
+        settledRevision: 0,
         chatStream: null as any[] | null,
         chatSending: false,
         chatRunId: null as string | null,
@@ -725,12 +756,16 @@ const handleCommandDelta = (data: any, targetKey: string) => {
         case 'reset':
             // /reset 命令：清空当前会话的所有消息（本地回执账本一并清——重置前的
             // bash-receipt 属被抹去的时代，不得在后续整体替换后复活）
+            bumpSessionCacheEpoch(targetKey)
+            bumpSessionNavigationEpoch(targetKey)
+            historyLoadedAt.delete(targetKey)
             clearDeltaBuffer(targetKey)
             sessionData.chatMessages = []
             sessionData.settledLeafId = undefined
             sessionData.liveToolPatches = {}
             sessionData.chatStream = null
             sessionData.localReceipts = []
+            markHistorySettled(sessionData)
             break
         case 'name': {
             // /name 命令：更新会话名称（后端已持久化，此处仅同步前端状态）
@@ -785,6 +820,9 @@ const refreshSettledMessages = (targetKey: string): void => {
         return
     }
     const epoch = sessionCacheEpoch.get(targetKey) ?? 0
+    const before = state.sessionsMap.get(targetKey)
+    const originalMessages = before?.chatMessages ?? []
+    const originalBranch = before?.settledBranchId
     const job = (async () => {
         let result: { messages: ChatMessage[]; isStreaming?: boolean; branchId?:number; leafId?: string | null } | undefined
         try {
@@ -795,19 +833,21 @@ const refreshSettledMessages = (targetKey: string): void => {
         if (epoch !== (sessionCacheEpoch.get(targetKey) ?? 0)) return
         if (result?.messages) {
             const sd = getSessionData(targetKey)
-            // 迟到回执防抹守卫（防御性）：服务端现已 done 前排空 run_end 收尾
-            // 工作（回执先于 done 接序到达），但超时放行/边界路径下仍可能出现
-            // 「回执已 SSE 追加、而本快照取于其落库之前」的乱序——整体替换会
-            // 把它抹掉。替换前保留尾部未被快照覆盖的 custom 消息（按 entryId
-            // 判重；落库后的下轮刷新会正常收录，此处只兑当轮窗口）。无 entryId
-            // 的本地回执（bash-receipt）由 remountLocalReceipts 负责，不在此列。
+            // 只保留本次 GET 在途期间新收到的 custom 回执，且快照仍属于同一连续历史。
+            // 已在 GET 前可见的旧条目缺失是权威快照的删除/重置/切分支结果，不能拼回。
             const fetchedIds = new Set(result.messages.map(m => m.entryId).filter(Boolean))
-            const lateReceipts = sd.chatMessages.filter(m => m.type === 'custom_message' && m.entryId && !fetchedIds.has(m.entryId))
+            const originalIds = new Set(originalMessages.map(m => m.entryId).filter(Boolean))
+            const originalTail = lastDurableEntryId(originalMessages)
+            const sameHistory = originalBranch !== undefined && originalBranch === result.branchId
+                && (originalTail === null ? result.messages.length > 0 : fetchedIds.has(originalTail))
+            const lateReceipts = sameHistory ? sd.chatMessages.filter(m =>
+                m.type === 'custom_message' && m.entryId && !originalIds.has(m.entryId) && !fetchedIds.has(m.entryId)) : []
             sd.chatMessages = lateReceipts.length > 0 ? [...result.messages, ...lateReceipts] : result.messages
-            sd.settledBranchId = result.isStreaming ? undefined : result.branchId
+            sd.settledBranchId = result.branchId
             sd.settledLeafId = result.isStreaming ? undefined : result.leafId
             // 本地回执（!!）不在 durable 内，替换后重挂
             remountLocalReceipts(sd)
+            markHistorySettled(sd)
             // Messages reloaded -> Tree structure definitely valid now
             fetchSessionTree(targetKey)
         }
@@ -825,10 +865,11 @@ const refreshSettledMessages = (targetKey: string): void => {
     })()
     settledRefreshInFlight.set(targetKey, job)
     void job.finally(() => {
-        if (settledRefreshInFlight.get(targetKey) === job) settledRefreshInFlight.delete(targetKey)
-        // 在飞期有新事件到达 → 补拉一轮（幂等多拉，覆盖「最后一条 report 落在
-        // 在飞窗口内被跳过」的丢展示窗口）
-        if (epoch === (sessionCacheEpoch.get(targetKey) ?? 0) && settledRefreshPending.delete(targetKey)) {
+        if (settledRefreshInFlight.get(targetKey) !== job) return
+        settledRefreshInFlight.delete(targetKey)
+        // 导航或重置使本次 GET 失效，但期间新触发的刷新属于当前代次，仍须消费。
+        // 被驱逐的会话已释放自己的槽及 pending，不会被旧任务复活。
+        if (settledRefreshPending.delete(targetKey) && state.sessionsMap.has(targetKey)) {
             refreshSettledMessages(targetKey)
         } else {
             evictInactiveSessionsIfNeeded()
@@ -893,32 +934,38 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
                 const echoText = extractUserText(echoMsg.content)
                 const echoImageCount = extractUserImageCount(echoMsg.content)
                 const echoKey = buildUserEchoKey(echoText, echoImageCount)
+                // 交互回答回显带结构化 meta.replyTo：普通消息可能与回答显示同文，
+                // 只按 replyTo.entryId 匹配；普通回显不得消费带引用的回答项（文本相同也不行）。
+                const echoReplyTo = parseReplyQuote(echoMsg.meta)
+                const canConsume = Boolean(echoKey || echoReplyTo)
                 // 在途本地发送（sendMessage / retry / edit 登记）的回显：乐观气泡 / 乐观分支
                 // 已覆盖，整个跳过——不得转正排队条目，也不得重复补齐。
                 // 判别必须先于队头：否则 retry/edit 的历史消息与排队条目同内容时，队头误吃
                 // 本回显并重复 append；sendMessage 的 busy 命令文本与排队同文本时同理误吃。
                 // 条目未被消费时留在队内（服务端仍排队，自身 drain 回显照常转正）
+                // 带 replyTo 的回答回显不是本机在途发送，consumeInFlightSend 不吞。
                 const editEcho = sessionData.inFlightEditEcho
-                const exactEditEcho = !!editEcho
+                const exactEditEcho = !echoReplyTo && !!editEcho
                     && (echoMsg.meta?.requestId === editEcho.requestId || data?.requestId === editEcho.requestId
                         || (editEcho.entryId && String(data?.entryId ?? echoMsg.entryId) === editEcho.entryId)
                         || (!editEcho.startSeen && !editEcho.endSeen && !data?.requestId && !echoMsg.meta?.requestId && !data?.entryId && !echoMsg.entryId
                             && buildEditEchoSignature(echoMsg.content) === editEcho.signature))
                 if (exactEditEcho && editEcho) editEcho.startSeen = true
-                const inFlightEcho = exactEditEcho || (echoKey ? consumeInFlightSend(sessionData, echoKey) : false)
+                const inFlightEcho = exactEditEcho || (canConsume ? consumeInFlightSend(sessionData, echoKey, echoReplyTo) : false)
                 // 即时出队（无 RTT）；模板展开改写导致未命中时，由服务端 queue_state 快照权威修正
-                const consumed = echoKey && !inFlightEcho
-                    ? consumeQueueHead(sessionData.pendingQueue, echoText, echoImageCount)
+                const consumed = canConsume && !inFlightEcho
+                    ? consumeQueueHead(sessionData.pendingQueue, echoText, echoImageCount, echoReplyTo)
                     : null
                 if (consumed) {
                     sessionData.pendingQueue = consumed.rest
                     sessionData.chatMessages = [...sessionData.chatMessages, {
                         role: 'user',
                         content: echoMsg.content,
+                        ...(userEchoMeta(echoMsg)),
                         timestamp: typeof echoMsg.timestamp === 'number' ? echoMsg.timestamp : consumed.item.timestamp,
                         id: generateUUID(),
                     }]
-                } else if (echoKey && !inFlightEcho) {
+                } else if (canConsume && !inFlightEcho) {
                     // 非本机在途发送的 user 回显（未被队头消费）：
                     // 1) WS queue_state 快照先于 SSE 回显到达导致条目已提前出队时的 drain 补齐；
                     // 2) 服务端自发提交的 user 条目（如 goal 续跑链的 turnMessage / 扩展 appendMessage）。
@@ -926,6 +973,7 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
                     sessionData.chatMessages = [...sessionData.chatMessages, {
                         role: 'user',
                         content: echoMsg.content,
+                        ...(userEchoMeta(echoMsg)),
                         timestamp: typeof echoMsg.timestamp === 'number' ? echoMsg.timestamp : Date.now(),
                         id: generateUUID(),
                     }]
@@ -1087,7 +1135,7 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
             // 历史两路径同规则，不会出现流式无错、done 刷新后变红色错误的分叉
             const endMsg = data?.message
             const edited = sessionData.inFlightEditEcho
-            if (endMsg?.role === 'user' && edited) {
+            if (endMsg?.role === 'user' && edited && !parseReplyQuote(endMsg.meta)) {
                 const eventEntryId = data?.entryId ?? endMsg.entryId
                 const explicitEntryId = eventEntryId == null ? undefined : String(eventEntryId)
                 if ((explicitEntryId && explicitEntryId === edited.entryId) || endMsg.meta?.requestId === edited.requestId
@@ -1181,6 +1229,7 @@ const handleSSEEvent = (eventType: string, data: any, targetKey: string, options
                     ...panelMsg,
                     id: generateUUID(),
                     anchor: lastDurableEntryId(sessionData.chatMessages),
+                    branchId: sessionData.settledBranchId,
                 }
                 sessionData.chatMessages = [...sessionData.chatMessages, receipt]
                 sessionData.localReceipts = [...(sessionData.localReceipts ?? []), { ...receipt }]
@@ -1304,6 +1353,7 @@ const abortChat = async (sessionKey?: string) => {
                     sd.settledLeafId = undefined
                     // 本地回执（!!）不在 durable 内，替换后重挂
                     remountLocalReceipts(sd)
+                    markHistorySettled(sd)
                     // 会话已空闲且刚落地完整快照：标记历史新鲜，消除紧随其后的 attach 空闲 done 重复拉取 /messages + /entries
                     if (!result.isStreaming) {
                         historyLoadedAt.set(targetKey, performance.now())
@@ -1357,11 +1407,12 @@ const loadChatHistory = async (sessionKey?: string, purpose: 'open' | 'read' = '
             return result
         }
         sd.chatMessages = result?.messages || []
-        sd.settledBranchId = result?.isStreaming ? undefined : result?.branchId
+        sd.settledBranchId = result?.branchId
         sd.settledLeafId = result?.isStreaming ? undefined : result?.leafId
         sd.liveToolPatches = {}
         // 本地回执（!!）不在 durable 内，替换后重挂
         remountLocalReceipts(sd)
+        markHistorySettled(sd)
         // 记录全量加载时间：紧随其后的 attach 若收到空闲 done，据此跳过重复刷新
         historyLoadedAt.set(sessionId, performance.now())
         // 页面刷新/切会话恢复：排队队列由紧随其后的 attach 快照（message_state）权威下发
@@ -1700,6 +1751,7 @@ function beginBranchRewriteSSE(
                 return
             }
             sessionData.chatMessages = opts.snapshot.messages
+            markHistorySettled(sessionData)
             useToast().error(error.message, 5000)
             clearDeltaBuffer(targetKey)
             resetStreamState(sessionData)
@@ -1832,10 +1884,11 @@ async function reconcileEditAfterDisconnect(targetKey: string): Promise<void> {
         if (newerConnection && newerConnection !== connection) return
         if (result.branchId !== sd.settledBranchId) sd.localReceipts = []
         sd.chatMessages = result.messages
-        sd.settledBranchId = result.isStreaming ? undefined : result.branchId
+        sd.settledBranchId = result.branchId
         sd.settledLeafId = result.isStreaming ? undefined : result.leafId
         sd.liveToolPatches = {}
         remountLocalReceipts(sd)
+        markHistorySettled(sd)
         if (result.isStreaming) {
             sd.chatSending = true
             sd.chatRunId ||= generateUUID()
@@ -2184,6 +2237,11 @@ const navigateBranch = async (targetEntryId: string, sessionKey?: string): Promi
     const targetKey = sessionKey || state.sessionKey
     if (!targetKey) return false
     if (state.sessionsMap.get(targetKey)?.editReconciling) return false
+    // 导航代次守卫：POST 前递增，切分支前发出的 /messages 或 attach message_state
+    // 晚回时按旧代次丢弃，不会覆盖本次 navigate 的权威结果（也不会经
+    // refreshSettledMessages 的 lateReceipts 把旧分支卡片拼回）。
+    bumpSessionCacheEpoch(targetKey)
+    bumpSessionNavigationEpoch(targetKey)
     const epoch = sessionCacheEpoch.get(targetKey) ?? 0
 
     try {
@@ -2199,6 +2257,9 @@ const navigateBranch = async (targetEntryId: string, sessionKey?: string): Promi
         if (epoch !== (sessionCacheEpoch.get(targetKey) ?? 0)) return false
         if (!result?.messages) return false
 
+        // POST 期间也可能有旧分支 GET/attach 开始，权威导航结果落地时一并作废。
+        bumpSessionCacheEpoch(targetKey)
+        bumpSessionNavigationEpoch(targetKey)
         // 直接用后端返回的消息列表更新 chatMessages；targetEntryId 是已解析出的分支 leaf。
         const sd = getSessionData(targetKey)
         sd.chatMessages = result.messages
@@ -2208,6 +2269,7 @@ const navigateBranch = async (targetEntryId: string, sessionKey?: string): Promi
         // 本地回执重挂：锚点规则自动丢弃不在目标分支的回执（anchor 缺失即弃），
         // 不会把其它分支执行过的 !! 复活进本分支
         remountLocalReceipts(sd)
+        markHistorySettled(sd)
         sd.sessionLeafId = targetEntryId
         if (Array.isArray(result.extensionEvents)) {
             for (const ev of result.extensionEvents) {
@@ -2232,6 +2294,8 @@ const getCurrentSessionDataReadonly = (): Readonly<ChatSessionData> => {
     return state.sessionsMap.get(state.sessionKey) ?? EMPTY_SESSION_DATA
 }
 const chatMessages = computed(() => getCurrentSessionDataReadonly().chatMessages)
+const settledRevision = computed(() => getCurrentSessionDataReadonly().settledRevision)
+const queueRevision = computed(() => getCurrentSessionDataReadonly().queueRev)
 const liveToolPatches = computed(() => getCurrentSessionDataReadonly().liveToolPatches)
 const sessionTree = computed(() => getCurrentSessionDataReadonly().sessionTree)
 const sessionLeafId = computed(() => getCurrentSessionDataReadonly().sessionLeafId)
@@ -2266,7 +2330,7 @@ type UnwrapComputed<T extends object> = {
 
 // 预组装单例（模块加载时执行一次，避免每次调用 useChatState 重复创建 computed）
 const _methods = {
-    chatMessages, liveToolPatches, sessionTree, sessionLeafId, settledBranchId, chatStream,
+    chatMessages, settledRevision, queueRevision, liveToolPatches, sessionTree, sessionLeafId, settledBranchId, chatStream,
     currentSession,
     chatSending, editReconciling, chatRunId, chatLoading, currentAgent,
     compacting,

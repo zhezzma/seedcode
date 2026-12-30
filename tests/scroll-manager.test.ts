@@ -1,7 +1,8 @@
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { nextTick, ref } from 'vue'
 
 import {
     collectIntersectingCandidatesByBinarySearch,
@@ -10,6 +11,7 @@ import {
     selectScrollSaveTarget,
     shouldContinueScrollTopStabilization,
     shouldSuppressAutoBottomSync,
+    useScrollManager,
     type ScrollAnchorCandidate,
     type ScrollMetrics,
 } from '../src/composables/useScrollManager.ts'
@@ -17,6 +19,112 @@ import {
 const decide = (metrics: ScrollMetrics, userScrolledUp: boolean) => {
     return getScrollStateAfterNonUserChange(metrics, userScrolledUp)
 }
+
+test('explicit navigation cancels a pending forced scroll to bottom', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const container = { scrollTop: 120, scrollHeight: 1000, clientHeight: 400 }
+    const manager = useScrollManager({
+        containerRef: ref(container as HTMLElement),
+        messages: ref([]),
+        isLoading: ref(false),
+        isBusy: ref(false),
+        state: {},
+    })
+    // The history-loaded timer would force the scrollport to the bottom.
+    manager.scheduleDelayedScrollToBottom(500, true)
+    t.mock.timers.tick(500)
+    await nextTick()
+    assert.equal(container.scrollTop, 600)
+    manager.scheduleDelayedScrollToBottom(500, true)
+    manager.releaseAutoScrollByUserIntent()
+    container.scrollTop = 120
+    t.mock.timers.tick(500)
+    await nextTick()
+    assert.equal(container.scrollTop, 120)
+})
+
+// ── 恢复窗口内的用户主动打断 ─────────────────────────────────────────────
+// 用假容器 + setupScrollWatchers 走真实的事件 / 节流 / watcher 路径，
+// 避免只断言源码而漏掉运行期状态。
+
+const createScrollScenario = (t: TestContext, sessionKey: string) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const listeners = new Map<string, Set<(event: Event) => void>>()
+    const container = {
+        scrollTop: 0,
+        scrollHeight: 1000,
+        clientHeight: 400,
+        addEventListener(type: string, listener: (event: Event) => void) {
+            const set = listeners.get(type) ?? new Set()
+            set.add(listener)
+            listeners.set(type, set)
+        },
+        removeEventListener(type: string, listener: (event: Event) => void) {
+            listeners.get(type)?.delete(listener)
+        },
+        dispatch(type: string) {
+            for (const listener of listeners.get(type) ?? []) listener({} as Event)
+        },
+        getBoundingClientRect() {
+            return { top: 0, left: 0, right: 0, bottom: 400, width: 0, height: 400, x: 0, y: 0, toJSON() {} }
+        },
+        querySelectorAll() { return [] as HTMLElement[] },
+        querySelector() { return null as HTMLElement | null },
+    }
+    const messages = ref<{ entryId?: string }[]>([])
+    const manager = useScrollManager({
+        containerRef: ref(container as unknown as HTMLElement),
+        messages,
+        isLoading: ref(false),
+        isBusy: ref(false),
+        state: { sessionKey },
+    })
+    manager.setupScrollWatchers()
+    // 通过节流保存路径写入一个 scrollTop 类型的恢复点。
+    container.scrollTop = 120
+    container.dispatch('scroll')
+    t.mock.timers.tick(300)
+    return { manager, container, messages }
+}
+
+const startSavedPositionRestore = (t: TestContext, manager: ReturnType<typeof useScrollManager>) => {
+    manager.restoreIfSaved()
+    t.mock.timers.tick(200)
+}
+
+test('release during restore cancels the scrollTop stabilization loop', t => {
+    const { manager, container } = createScrollScenario(t, 'restore-scrolltop')
+    startSavedPositionRestore(t, manager)
+    assert.equal(container.scrollTop, 120)
+
+    manager.releaseAutoScrollByUserIntent()
+    container.scrollTop = 42
+    for (let i = 0; i < 5; i++) t.mock.timers.tick(120)
+    assert.equal(container.scrollTop, 42)
+})
+
+test('release during restore clears the auto-scroll flag so scroll events are handled', t => {
+    const { manager, container } = createScrollScenario(t, 'restore-autoscroll')
+    startSavedPositionRestore(t, manager)
+
+    manager.releaseAutoScrollByUserIntent()
+    manager.userScrolledUp.value = false
+    container.scrollTop = 42
+    container.dispatch('scroll')
+    assert.equal(manager.userScrolledUp.value, true)
+})
+
+test('release during restore clears the restore flag so non-user changes are no longer suppressed', async t => {
+    const { manager, container, messages } = createScrollScenario(t, 'restore-flag')
+    startSavedPositionRestore(t, manager)
+
+    manager.releaseAutoScrollByUserIntent()
+    manager.userScrolledUp.value = false
+    container.scrollTop = 42
+    messages.value = [{ entryId: 'x' }]
+    for (let i = 0; i < 6; i++) await nextTick()
+    assert.equal(container.scrollTop, 600)
+})
 
 test('keeps the scroll-to-bottom button hidden when content no longer overflows after reset', () => {
     const decision = decide({
