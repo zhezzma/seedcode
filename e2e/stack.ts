@@ -156,6 +156,7 @@ async function modelProvider(feedResearchFixture:boolean,interactionFixture:bool
                 // The durable research nonce is stable across provider retries.
                 const runId=/\[feed:research\] (feed:[a-f0-9-]{36}(?::\d+)?)/i.exec(trimmedPrompt)?.[1]
                 if(!runId)throw Error('E2E Feed research nonce missing')
+                if(trimmedPrompt.includes('E2E own Agent rendering project')||trimmedPrompt.includes('Recent topic hints'))throw Error('Unexpected session title in Feed research')
                 const firstRequest=!feedRuns.has(runId)
                 if(firstRequest)feedRuns.set(runId,feedRuns.size>0)
                 const illustrated=feedRuns.get(runId)===true
@@ -173,7 +174,6 @@ async function modelProvider(feedResearchFixture:boolean,interactionFixture:bool
                 }else if(trimmedPrompt.includes('E2E practical resource')){
                     if(names.size!==3||!['fixture_public_search','feed_read','feed_submit'].every(name=>names.has(name)))throw Error('Unexpected resource research tools')
                     if(!trimmedPrompt.includes('kind resource')||!trimmedPrompt.includes('supported environment/version'))throw Error('Missing practical research instructions')
-                    if(!trimmedPrompt.includes('E2E own Agent rendering project'))throw Error('Missing selected Agent own named session title')
                     if(resultText.includes('"staged":true'))content='E2E practical resource complete'
                     else if(!results.length)action={name:'fixture_public_search',args:{query:'Raster rendering comparison'}}
                     else if(results.length===1)action={name:'feed_read',args:{url:'https://example.com/e2e-feed-article'}}
