@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { test, expect } from './fixtures'
+import { test, expect, selectFamiliarChatModel } from './fixtures'
 import type { E2EStack } from './stack'
 
 type ProjectedMessage = {
@@ -123,14 +123,22 @@ test('Familiar one-time wake is an attributed native schedule, settles once and 
     const route = '/api/extensions/familiar'
     const title = 'E2E familiar planned wake'
     const marker = 'E2E familiar native occurrence 316'
-    const ensured = await api<{ sessionId: string }>(stack, route + '/ensure', 'POST', {
-        agentId: stack.agentId, name: 'E2E Wake Companion',
-    })
-    const sessionId = ensured.sessionId
     await stack.open(page)
     await openSidebar(page, isMobile)
     await page.getByRole('button', { name: 'Familiar', exact: true }).click()
+    await page.getByRole('textbox', { name: 'Name', exact: true }).fill('E2E Wake Companion')
+    await selectFamiliarChatModel(page)
+    const ensure = page.waitForResponse(r => new URL(r.url()).pathname === route + '/ensure' && r.request().method() === 'POST')
+    await page.getByRole('button', { name: 'Start Talking', exact: true }).click()
+    const ensured = await ensure
+    expect(ensured.ok()).toBe(true)
+    expect(ensured.request().postDataJSON()).not.toHaveProperty('agentId')
+    const { sessionId } = (await ensured.json()).payload as { sessionId: string }
+    expect(sessionId).toBeTruthy()
     await expect.poll(() => sessionIdFromPage(page)).toBe(sessionId)
+    const state = await api<{ config: { boundAgentId: string; name: string; sessionId: string } }>(stack, route + '/state')
+    expect(state.config).toMatchObject({ boundAgentId: 'familiar', name: 'E2E Wake Companion', sessionId })
+    expect(state.config.boundAgentId).not.toBe(stack.agentId)
     await page.getByRole('button', { name: /^Open Familiar panel/ }).click()
     await page.getByRole('button', { name: 'Plans', exact: true }).click()
 
