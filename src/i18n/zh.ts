@@ -550,6 +550,21 @@ export default {
             attachmentTag: '附件 ×{n}',
             removeHint: '从服务端队列移除，该消息将不再发送',
         },
+        // 引用回复：用户气泡内对被回答卡片的原文引用（点击定位原卡）
+        replyQuote: {
+            jump: '定位到被回答的原卡片',
+            jumpLabel: '定位到被回答的原卡片：{quote}',
+            unavailable: '原卡片不在当前分支或已不可用',
+            fallback: '引用了对话中的卡片',
+        },
+        // 输入框上方的待处理交互导航（待回答 / 待审批）
+        pendingInteractions: {
+            count: '{n} 项待处理',
+            hint: '点击展开并定位',
+            locate: '定位到对话中的位置',
+            answer: '待回答',
+            approval: '待审批',
+        },
         busySend: {
             steer: '插入',
             follow: '排队',

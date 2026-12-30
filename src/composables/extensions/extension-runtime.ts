@@ -486,6 +486,8 @@ export function readStateSnapshot(): HostStateSnapshot {
     const session = key ? sessionsState.findSessionLocal(key) : null
     return {
         sessionKey: key,
+        branchId: chatState.settledBranchId,
+        queueRevision: chatState.queueRevision,
         session: (session as unknown as HostStateSnapshot['session']) ?? null,
         agentId: chatState.agentsSelectedId || '',
         isBusy: Boolean(chatState.chatSending || chatState.chatRunId),
@@ -535,7 +537,7 @@ function subscribeSharedStateChange(listener: (snap: HostStateSnapshot) => void)
                     : ''
                 const agentId = chatState.agentsSelectedId || ''
                 const isBusy = Boolean(chatState.chatSending || chatState.chatRunId)
-                return `${key ?? ''}|${agentId}|${isBusy ? 1 : 0}|${sessKeyPart}`
+                return `${key ?? ''}|${agentId}|${isBusy ? 1 : 0}|${chatState.settledBranchId ?? ''}|${chatState.queueRevision ?? ''}|${sessKeyPart}`
             })
             watch(
                 [sharedSessionFingerprint, sharedAgentsFingerprint, sharedModelsFingerprint],

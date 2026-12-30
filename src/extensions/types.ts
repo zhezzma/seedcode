@@ -140,6 +140,9 @@ export interface HostModelGroup {
 
 export interface HostStateSnapshot {
     sessionKey?: string
+    /** 当前实际会话分支与原生收件箱队列版本（变更由 state.onChange 通知）。 */
+    branchId?: number
+    queueRevision?: number
     session?: HostSessionSummary | null
     agentId: string
     isBusy: boolean

@@ -550,6 +550,21 @@ export default {
             attachmentTag: '{n} attachment(s)',
             removeHint: 'Remove from the server queue; the message will not be sent',
         },
+        // Quoted reply inside a user bubble (jumps to the answered card)
+        replyQuote: {
+            jump: 'Jump to the answered card',
+            jumpLabel: 'Jump to the answered card: {quote}',
+            unavailable: 'The original card is not in this branch or is no longer available',
+            fallback: 'Replied to a card in this conversation',
+        },
+        // Pending interaction navigation above the composer (to answer / to approve)
+        pendingInteractions: {
+            count: '{n} awaiting your response',
+            hint: 'Click to expand and locate',
+            locate: 'Jump to it in the conversation',
+            answer: 'To answer',
+            approval: 'To approve',
+        },
         busySend: {
             steer: 'Steer',
             follow: 'Queue',
