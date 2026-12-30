@@ -454,6 +454,118 @@ test('real feed opens without research, publishes evidence, discusses without se
     await expect.poll(async()=>(await payload(stack,'/status')).activeRun,{timeout:40000}).toBeNull()
 })
 
+test('Feed tag tabs filter verified posts and the reading preference survives reload',async({page,stack,isMobile},testInfo)=>{
+    const saved=await stack.request(ROOT+'/settings','PUT',{agentId:stack.agentId,interests:'Raster engineering'})
+    expect(saved.ok).toBe(true)
+    for(const count of [1,2]){
+        const run=await stack.request(ROOT+'/refresh','POST',{version:(await payload(stack,'/status')).settingsVersion})
+        expect(run.ok).toBe(true)
+        await expect.poll(async()=>(await payload(stack,'/posts')).posts.length,{timeout:45000}).toBe(count)
+    }
+    const calls=stack.modelRequests
+    const {posts}=await payload(stack,'/posts')
+    expect(posts.map((p:{tags:string[]})=>p.tags)).toEqual([['Unity','渲染','Game development'],['Raster','渲染','Graphics pipeline']])
+    await stack.open(page,'/new')
+    if(isMobile&&!await page.locator('#sidebar-drawer').isChecked())await page.locator('[aria-label="Open sidebar"]:visible').click()
+    await page.getByRole('navigation',{name:'Navigation',exact:true}).getByRole('button',{name:'Feed',exact:true}).click()
+    const feed=page.getByTestId('feed-page'),articles=feed.locator('article')
+    const tabs=feed.getByRole('tablist',{name:'Feed tags'}),all=tabs.getByRole('tab',{name:'All',exact:true})
+    await expect(tabs.getByRole('tab')).toHaveText(['All','Unity','渲染','Game development','Raster','Graphics pipeline'])
+    await expect(all).toHaveAttribute('aria-selected','true')
+    await expect(articles).toHaveCount(2)
+    expect(await feed.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1)
+    if(isMobile)expect(await tabs.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeGreaterThan(0)
+    await page.screenshot({path:testInfo.outputPath('feed-tags.png'),animations:'disabled'})
+    await tabs.getByRole('tab',{name:'Unity'}).click()
+    await expect(articles).toHaveCount(1);await expect(articles).toContainText('Unity 渲染通道对照示例')
+    await tabs.getByRole('tab',{name:'渲染',exact:true}).click();await expect(articles).toHaveCount(2)
+    await page.keyboard.press('End')
+    await expect(tabs.getByRole('tab',{name:'Graphics pipeline'})).toBeInViewport()
+    await expect(articles).toHaveCount(1);await expect(articles).toContainText('E2E Raster Example')
+    const reading=page.getByLabel('阅读设置',{exact:true}),toggle=feed.getByRole('switch',{name:'Show tags'})
+    const done=feed.getByRole('button',{name:'完成',exact:true})
+    await reading.click();await expect(toggle).toBeChecked()
+    await toggle.uncheck();await page.keyboard.press('Escape')
+    await expect(tabs).toBeVisible();await expect(articles).toHaveCount(1)
+    await reading.click();await toggle.uncheck();await done.click()
+    await expect(tabs).toHaveCount(0);await expect(articles).toHaveCount(2)
+    await page.reload();await expect(articles).toHaveCount(2);await expect(tabs).toHaveCount(0)
+    await reading.click();await expect(toggle).not.toBeChecked();await toggle.check();await done.click()
+    await expect(all).toHaveAttribute('aria-selected','true')
+    await tabs.getByRole('tab',{name:'Raster',exact:true}).click();await expect(articles).toHaveCount(1)
+    await all.click();await expect(articles).toHaveCount(2)
+    await page.evaluate(()=>{
+        const config=JSON.parse(localStorage.getItem('openclaw_config')!)
+        localStorage.setItem('openclaw_config',JSON.stringify({...config,language:'zh',theme:'dark'}))
+    })
+    await page.reload()
+    const chinese=feed.getByRole('tablist',{name:'动态标签'})
+    await expect(chinese.getByRole('tab',{name:'全部'})).toHaveAttribute('aria-selected','true')
+    await chinese.getByRole('tab',{name:'Unity'}).click()
+    await expect(articles).toHaveCount(1)
+    await page.screenshot({path:testInfo.outputPath('feed-tags-dark.png'),animations:'disabled'})
+    await reading.click();await expect(feed.getByRole('switch',{name:'显示标签'})).toBeChecked()
+    await page.screenshot({path:testInfo.outputPath('feed-tags-reading.png'),animations:'disabled'})
+    await done.click()
+    const favorites=page.getByTestId('feed-tools').getByLabel('收藏',{exact:true})
+    await favorites.click();await expect(feed.getByText('暂无收藏',{exact:true})).toBeVisible()
+    await expect(chinese).toHaveCount(0)
+    await favorites.click();await expect(articles).toHaveCount(2)
+    await expect(chinese.getByRole('tab',{name:'全部'})).toHaveAttribute('aria-selected','true')
+    expect(stack.modelRequests).toBe(calls)
+})
+
+test('Feed scroll appends once, drops obsolete pages and pauses for a manual retry',async({page,stack,isMobile},testInfo)=>{
+    const saved=await stack.request(ROOT+'/settings','PUT',{agentId:stack.agentId,interests:'Raster engineering'})
+    expect(saved.ok).toBe(true)
+    const started=await stack.request(ROOT+'/refresh','POST',{version:(await payload(stack,'/status')).settingsVersion})
+    expect(started.ok).toBe(true)
+    await expect.poll(async()=>(await payload(stack,'/posts')).posts.length,{timeout:45000}).toBe(1)
+    const calls=stack.modelRequests,first=(await payload(stack,'/posts')).posts[0]
+    // Seed older rows only in this disposable stack. All pages use the real Feed route and SQLite cursors.
+    const db=new DatabaseSync(join(stack.dataDir,'extension-data','feed','feed.sqlite'))
+    try{
+        const insert=db.prepare('INSERT INTO posts(id,run_id,collected,url,event_key,fingerprint,data) SELECT ?,run_id,?,?,?,?,? FROM posts WHERE id=?')
+        for(let i=1;i<45;i++){
+            const p={...first,id:crypto.randomUUID(),collectedAt:first.collectedAt-i*1000,title:'Older '+i,url:first.url+'/'+i,tags:[i%2?'Other':'Raster']}
+            insert.run(p.id,p.collectedAt,p.url,p.id,p.id,JSON.stringify(p),first.id)
+        }
+    }finally{db.close()}
+    const cursors:string[]=[]
+    let release!:()=>void
+    const hold=new Promise<void>(resolve=>{release=resolve})
+    await page.route(url=>url.origin===stack.baseUrl&&url.pathname===ROOT+'/posts'&&url.searchParams.has('before'),async route=>{
+        cursors.push(new URL(route.request().url()).searchParams.get('before')!)
+        if(cursors.length===1)await hold
+        else if(cursors.length===2)return route.abort('failed')
+        await route.fallback()
+    })
+    await stack.open(page,'/new')
+    if(isMobile&&!await page.locator('#sidebar-drawer').isChecked())await page.locator('[aria-label="Open sidebar"]:visible').click()
+    await page.getByRole('navigation',{name:'Navigation',exact:true}).getByRole('button',{name:'Feed',exact:true}).click()
+    const feed=page.getByTestId('feed-page'),rows=feed.locator('article'),more=feed.getByRole('button',{name:'Load more'})
+    const scroll=(remaining:number)=>feed.evaluate((el,offset)=>{el.scrollTop=el.scrollHeight-el.clientHeight-offset},remaining)
+    await expect(rows).toHaveCount(20);expect(cursors).toEqual([])
+    try{
+        await scroll(180);await expect(more).toBeDisabled();await expect.poll(()=>cursors.length).toBe(1)
+        await scroll(0)
+        await feed.getByRole('tab',{name:'Raster',exact:true}).click();await expect(rows).toHaveCount(10)
+        await feed.getByRole('tab',{name:'All',exact:true}).click()
+    }finally{release()}
+    await expect(more).toBeEnabled();await expect(rows).toHaveCount(20);expect(cursors).toHaveLength(1)
+    await scroll(160)
+    const retry=feed.getByRole('button',{name:/Could not load more/})
+    await expect(retry).toBeVisible();await scroll(0);await expect(retry).toBeInViewport()
+    await page.screenshot({path:testInfo.outputPath('feed-scroll-retry.png'),animations:'disabled'})
+    await expect(rows).toHaveCount(20);expect(cursors).toHaveLength(2)
+    await retry.click();await expect(rows).toHaveCount(40)
+    await scroll(240);await expect(rows).toHaveCount(45);await expect(more).toHaveCount(0)
+    await scroll(0);await expect(rows.last()).toBeInViewport()
+    expect(cursors).toHaveLength(4);expect(cursors.slice(0,3)).toEqual(Array(3).fill(cursors[0]));expect(cursors[3]).not.toBe(cursors[0])
+    expect(new Set(await rows.evaluateAll(els=>els.map(el=>el.getAttribute('data-post-id')))).size).toBe(45)
+    expect(stack.modelRequests).toBe(calls)
+})
+
 // Actual host clock and durable task owner; no virtual time or forced /refresh for the scheduled run.
 test('actual host wall-clock Feed wake survives cleanup and restart once',async({stack,isMobile})=>{
     test.skip(isMobile,'Host schedule lifecycle is independent of browser viewport; desktop covers this wall-clock run.')
@@ -658,7 +770,94 @@ test('Feed publishes a newly discovered resource without pretending it was recen
     expect(posts[0]).toMatchObject({kind:'resource',publishedAt:null,url:'https://example.com/e2e-feed-article'})
     const card=page.locator('article').filter({has:page.getByRole('heading',{name:'E2E Practical Resource',exact:true})})
     await expect(card).toBeVisible()
+    await expect(page.getByTestId('feed-page').getByRole('tablist')).toHaveCount(0)
     await card.getByLabel('推荐理由').click()
     await expect(card.locator('.reason-date')).toContainText('实用资源 · 发现于')
     await page.screenshot({path:testInfo.outputPath('feed-practical-resource.png'),animations:'disabled'})
+})
+
+async function openFeedSettings(page:import('@playwright/test').Page){
+    await page.getByPlaceholder(/Search installed extensions/).fill('feed')
+    const title=page.getByRole('heading',{name:/^(动态|Feed)$/i});await expect(title).toBeVisible()
+    await page.locator('.card').filter({has:title}).getByTitle('Settings',{exact:true}).click()
+    const settings=page.getByTestId('feed-settings');await expect(settings).toBeVisible();return settings
+}
+
+test('automatic focus and its Agent scope save through the Save button',async({page,stack},testInfo)=>{
+    const baseline=stack.modelRequests
+    const alternateAgent='e2e-focus-alternate'
+    const alternate=await stack.request('/api/agents','POST',{id:alternateAgent,name:'Alternate Focus Agent'})
+    expect(alternate.ok,await alternate.clone().text()).toBe(true)
+    await stack.open(page,'/extensions?tab=installed')
+    const settings=await openFeedSettings(page)
+    const focus=settings.getByTestId('feed-focus'),toggle=focus.getByRole('switch',{name:'自动关注'})
+    const save=settings.getByRole('button',{name:'保存设置',exact:true}),row=settings.getByTestId('feed-save')
+    let writes=0
+    page.on('request',r=>{if(new URL(r.url()).pathname===ROOT+'/settings'&&r.method()==='PUT')writes++})
+    const settingsWrite=()=>page.waitForRequest(r=>new URL(r.url()).pathname===ROOT+'/settings'&&r.method()==='PUT')
+    // Without a research Agent the switch stays off and says why instead of failing silently.
+    await settings.getByRole('tab',{name:'研究设置'}).click()
+    await expect(toggle).toBeDisabled();await expect(toggle).not.toBeChecked()
+    await expect(focus.getByText('请先在运行设置中选择执行 Agent。')).toBeVisible()
+    await expect(focus).toContainText('只记录下方勾选 Agent 的普通会话新增真人发言；更新动态时发给所选模型总结，可能计费。')
+    await expect(save).toBeDisabled()
+    await expect(row).toContainText('输入框、开关与复选框的改动都在点「保存设置」后生效。')
+    // Binding the Agent uses the Save button, like every other field on this page.
+    await settings.getByRole('tab',{name:'运行设置'}).click()
+    await settings.getByLabel('执行 Agent').selectOption(stack.agentId)
+    await save.click()
+    await expect.poll(async()=>(await payload(stack,'/status')).settings.agentId).toBe(stack.agentId)
+    await settings.getByRole('tab',{name:'研究设置'}).click()
+    await expect(toggle).toBeEnabled();await expect(save).toBeDisabled()
+    expect(writes).toBe(1)
+    // The switch and the Agent checkboxes only edit the draft: no dialog, no request; Save becomes enabled.
+    await toggle.check()
+    const agents=settings.getByTestId('feed-focus-agents')
+    await expect(agents).toBeVisible()
+    await agents.getByRole('checkbox',{name:'Alternate Focus Agent'}).uncheck()
+    await expect(toggle).toBeChecked();await expect(save).toBeEnabled()
+    expect(writes).toBe(1)
+    expect((await payload(stack,'/status')).settings.autoFocus).toBe(false)
+    // One click saves both fields together.
+    const enable=settingsWrite()
+    await save.click()
+    expect((await enable).postDataJSON()).toMatchObject({autoFocus:true,focusExcludedAgents:[alternateAgent],version:expect.any(Number)})
+    await expect.poll(async()=>{const s=(await payload(stack,'/status')).settings;return [s.autoFocus,JSON.stringify(s.focusExcludedAgents)]}).toEqual([true,JSON.stringify([alternateAgent])])
+    await expect(settings.getByRole('status')).toContainText('设置已保存')
+    await expect(save).toBeDisabled()
+    await page.screenshot({path:testInfo.outputPath('feed-focus-enabled.png'),animations:'disabled'})
+    // Turning it off is a draft edit as well; saving removes the scope list.
+    await toggle.uncheck()
+    await expect(save).toBeEnabled();expect(writes).toBe(2)
+    const disable=settingsWrite()
+    await save.click()
+    expect((await disable).postDataJSON()).toMatchObject({autoFocus:false})
+    await expect.poll(async()=>(await payload(stack,'/status')).settings.autoFocus).toBe(false)
+    await expect(agents).toHaveCount(0)
+    await expect(save).toBeDisabled()
+    expect(writes).toBe(3)
+    expect(stack.modelRequests).toBe(baseline)
+})
+
+test('a rejected save shows the server reason beside the Save button and keeps the edits',async({page,stack})=>{
+    await stack.request(ROOT+'/settings','PUT',{agentId:stack.agentId})
+    await stack.open(page,'/extensions?tab=installed')
+    const settings=await openFeedSettings(page)
+    const focus=settings.getByTestId('feed-focus'),toggle=focus.getByRole('switch',{name:'自动关注'})
+    const save=settings.getByRole('button',{name:'保存设置',exact:true}),row=settings.getByTestId('feed-save')
+    await settings.getByRole('tab',{name:'研究设置'}).click()
+    await expect(toggle).toBeEnabled()
+    await page.route('**'+ROOT+'/settings',route=>route.request().method()==='PUT'?route.fulfill({status:400,contentType:'application/json',body:JSON.stringify({ok:false,error:'Agent unavailable'})}):route.continue(),{times:1})
+    await toggle.check()
+    await expect(row.getByRole('alert')).toHaveCount(0)
+    await save.click()
+    await expect(row.getByRole('alert')).toHaveText('所选研究 Agent 不可用。')
+    await expect(toggle).toBeChecked();await expect(save).toBeEnabled()
+    await expect(focus.getByRole('alert')).toHaveCount(0)
+    expect((await payload(stack,'/status')).settings.autoFocus).toBe(false)
+    // The next save reaches the real server, succeeds and clears the reason.
+    await save.click()
+    await expect.poll(async()=>(await payload(stack,'/status')).settings.autoFocus).toBe(true)
+    await expect(row.getByRole('alert')).toHaveCount(0)
+    await expect(save).toBeDisabled()
 })
