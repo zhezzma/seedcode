@@ -45,12 +45,13 @@ async function openSettings(page:Page){
     return panel
 }
 function fixtureServer(restrictLogin=false){
-    let clicks=0,text='',scroll=0,loginSeen=false,enters=0,submissions=0,password=''
+    let clicks=0,text='',scroll=0,loginSeen=false,enters=0,iframesAttached=0,submissions=0,password=''
     const server=createServer((req,res)=>{
         const u=new URL(req.url||'/','http://fixture')
         if(u.pathname==='/clicked'){clicks++;res.end('ok');return}
         if(u.pathname==='/text'){text=u.searchParams.get('v')??'';res.end('ok');return}
         if(u.pathname==='/enter'){enters++;res.end('ok');return}
+        if(u.pathname==='/iframe-attached'){iframesAttached++;res.end('ok');return}
         if(u.pathname==='/scroll'){scroll=Number(u.searchParams.get('v'));res.end('ok');return}
         if(u.pathname==='/login-seen'){loginSeen=u.searchParams.get('ok')==='true';res.end('ok');return}
         if(u.pathname==='/password'){password=u.searchParams.get('v')??'';res.end('ok');return}
@@ -64,9 +65,9 @@ function fixtureServer(restrictLogin=false){
             });return
         }
         res.setHeader('Content-Type','text/html; charset=utf-8')
-        res.end('<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;height:3000px;background:#edf5fb"><h1 style="position:absolute;left:40px;top:10px" onclick="getSelection().selectAllChildren(this)">Browser E2E fixture</h1><button style="position:absolute;left:100px;top:100px;width:200px;height:100px;font-size:24px" onclick="fetch(\'/clicked\')">REAL BUTTON</button><input id="remote-text" aria-label="remote text" style="position:absolute;left:100px;top:250px;width:470px;height:75px;font-size:24px"><label for="remote-text" style="position:absolute;left:100px;top:218px;font:24px system-ui">REMOTE TEXT INPUT</label><output id="echo" style="position:absolute;left:100px;top:350px;font:26px system-ui;color:#163d69"></output><script>const field=document.getElementById("remote-text"),echo=document.getElementById("echo");field.addEventListener("input",()=>{echo.textContent="网页收到："+field.value;fetch("/text?v="+encodeURIComponent(field.value))});field.addEventListener("keydown",e=>{if(e.key==="Enter")fetch("/enter")});</script><input type="password" style="position:absolute;left:100px;top:410px;width:200px;height:60px" oninput="fetch(&quot;/password?v=&quot;+encodeURIComponent(this.value))"><script>addEventListener("scroll",()=>fetch("/scroll?v="+scrollY));field.addEventListener("keydown",e=>{if(e.key==="Enter")setTimeout(()=>{const f=document.createElement("iframe");f.hidden=true;document.body.appendChild(f)},150)})</script></body></html>')
+        res.end('<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;height:3000px;background:#edf5fb"><h1 style="position:absolute;left:40px;top:10px" onclick="getSelection().selectAllChildren(this)">Browser E2E fixture</h1><button style="position:absolute;left:100px;top:100px;width:200px;height:100px;font-size:24px" onclick="fetch(\'/clicked\')">REAL BUTTON</button><input id="remote-text" aria-label="remote text" style="position:absolute;left:100px;top:250px;width:470px;height:75px;font-size:24px"><label for="remote-text" style="position:absolute;left:100px;top:218px;font:24px system-ui">REMOTE TEXT INPUT</label><output id="echo" style="position:absolute;left:100px;top:350px;font:26px system-ui;color:#163d69"></output><script>const field=document.getElementById("remote-text"),echo=document.getElementById("echo");field.addEventListener("input",()=>{echo.textContent="网页收到："+field.value;fetch("/text?v="+encodeURIComponent(field.value))});field.addEventListener("keydown",e=>{if(e.key==="Enter")fetch("/enter")});</script><input type="password" style="position:absolute;left:100px;top:410px;width:200px;height:60px" oninput="fetch(&quot;/password?v=&quot;+encodeURIComponent(this.value))"><script>addEventListener("scroll",()=>fetch("/scroll?v="+scrollY));field.addEventListener("keydown",e=>{if(e.key==="Enter")setTimeout(()=>{const f=document.createElement("iframe");f.hidden=true;f.addEventListener("load",()=>fetch("/iframe-attached"),{once:true});document.body.appendChild(f)},150)})</script></body></html>')
     })
-    return {server,get clicks(){return clicks},get text(){return text},get scroll(){return scroll},get loginSeen(){return loginSeen},get submissions(){return submissions},get password(){return password},get enters(){return enters}}
+    return {server,get clicks(){return clicks},get text(){return text},get scroll(){return scroll},get loginSeen(){return loginSeen},get submissions(){return submissions},get password(){return password},get enters(){return enters},get iframesAttached(){return iframesAttached}}
 }
 async function position(page:Page,task:Task,x:number,y:number){
     const el=page.getByLabel('实际网页画面',{exact:true})
@@ -255,13 +256,14 @@ test('browser settings, real viewport input, lease release and mobile rotation',
             expect(await surface.getAttribute('data-frame-gap')).toBeNull()
             expect((await payload<{tasks:Task[]}>(stack,'/tasks')).tasks.find(t=>t.id===task!.id)?.viewport).toEqual(stable)
             // A long frame outage keeps the last decoded page and only shows a top notice.
+            // The current BrowserFrame deadline is 12.5s, plus the expiry tick and decode margin.
             await page.route('**/tasks/'+task.id+'/frame',route=>route.fulfill({status:503}))
-            await expect(surface.getByRole('status')).toContainText('画面更新中断',{timeout:9000})
+            await expect(surface.getByRole('status')).toContainText('画面更新中断',{timeout:16000})
             await expect(surface.locator('img')).toBeVisible()
             expect(await surface.locator('img').getAttribute('src')).toMatch(/^blob:/)
             await expect(surface).not.toContainText('画面连接中断，正在重试')
             await page.unroute('**/tasks/'+task.id+'/frame')
-            await expect(surface.getByRole('status')).toHaveCount(0,{timeout:9000})
+            await expect(surface.getByRole('status')).toHaveCount(0,{timeout:16000})
             await page.screenshot({path:info.outputPath('browser-keyboard-resized.png')})
         }
         await page.keyboard.type('ab')
@@ -289,11 +291,14 @@ test('browser settings, real viewport input, lease release and mobile rotation',
             await expect(textField).toBeFocused()
             expect(await textField.getAttribute('data-lost-focus')).toBeNull()
         }
+        // Attaching an unrelated sibling iframe must leave the main document and its focus intact.
+        const beforeIframe=(await payload<{tasks:Task[]}>(stack,'/tasks')).tasks.find(t=>t.id===task!.id)!.viewport.epoch
         await page.keyboard.press('Enter')
         await expect.poll(()=>f.enters).toBe(1)
-        // A sibling iframe attached after Enter changes the frame epoch, not the focused DOM element.
-        const beforeIframe=task.viewport.epoch
-        await expect.poll(async()=>(await payload<{tasks:Task[]}>(stack,'/tasks')).tasks.find(t=>t.id===task!.id)?.viewport.epoch).toBeGreaterThan(beforeIframe)
+        await expect.poll(()=>f.iframesAttached).toBe(1)
+        const nextFrame=await page.waitForResponse(r=>r.url().endsWith('/tasks/'+task!.id+'/frame')&&r.ok())
+        expect(Number(nextFrame.headers()['x-browser-viewport-epoch'])).toBe(beforeIframe)
+        expect((await payload<{tasks:Task[]}>(stack,'/tasks')).tasks.find(t=>t.id===task!.id)?.viewport.epoch).toBe(beforeIframe)
         await expect(surface).toHaveAttribute('data-input-ready','true')
         await expect(textField).toBeFocused()
         if(mobile)expect(await textField.getAttribute('data-lost-focus')).toBeNull()
