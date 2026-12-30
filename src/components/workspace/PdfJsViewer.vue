@@ -320,8 +320,16 @@ async function renderPage(page: number) {
 /** 页级渲染失败后的重试：清掉失败态按当前缩放重渲染（页仍激活时直接重画，否则重新激活）。 */
 function retryPage(page: number) {
     failedPages.value.delete(page)
-    if (activePages.has(page)) void renderPage(page)
-    else activate(page)
+    const state = activePages.get(page)
+    if (state) {
+        // 文本层可能是失败的一环；update 仅重排已有字符，不能重新读取失败的文本流。
+        // 重试时释放旧层，renderPage 按正常路径重建即可。
+        state.text?.cancel()
+        state.textLayer?.remove()
+        state.text = null
+        state.textLayer = null
+        void renderPage(page)
+    } else activate(page)
 }
 
 function isLive(page: number, state: ActivePage, token: number): boolean {
