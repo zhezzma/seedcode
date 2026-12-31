@@ -566,6 +566,58 @@ test('Feed scroll appends once, drops obsolete pages and pauses for a manual ret
     expect(stack.modelRequests).toBe(calls)
 })
 
+test('Feed tag bar hides its scrollbar, turns the mouse wheel into sideways travel and fades its hidden edges',async({page,stack,isMobile},testInfo)=>{
+    test.skip(isMobile,'Wheel travel over the tag bar is a desktop pointer interaction; touch scrolling stays covered by the tag tab test.')
+    const saved=await stack.request(ROOT+'/settings','PUT',{agentId:stack.agentId,interests:'Raster engineering'})
+    expect(saved.ok,await saved.clone().text()).toBe(true)
+    const started=await stack.request(ROOT+'/refresh','POST',{version:(await payload(stack,'/status')).settingsVersion})
+    expect(started.ok,await started.clone().text()).toBe(true)
+    await expect.poll(async()=>(await payload(stack,'/posts')).posts.length,{timeout:45000}).toBe(1)
+    const calls=stack.modelRequests,first=(await payload(stack,'/posts')).posts[0]
+    // Rows with unique tags exist only in this disposable stack; the real Feed route and SQLite cursors serve them.
+    const db=new DatabaseSync(join(stack.dataDir,'extension-data','feed','feed.sqlite'))
+    try{
+        const insert=db.prepare('INSERT INTO posts(id,run_id,collected,url,event_key,fingerprint,data) SELECT ?,run_id,?,?,?,?,? FROM posts WHERE id=?')
+        for(let i=1;i<=24;i++){
+            const p={...first,id:crypto.randomUUID(),collectedAt:first.collectedAt-i*1000,title:'Older '+i,url:first.url+'/'+i,tags:['Tag '+String(i).padStart(2,'0')]}
+            insert.run(p.id,p.collectedAt,p.url,p.id,p.id,JSON.stringify(p),first.id)
+        }
+    }finally{db.close()}
+    await stack.open(page,'/new')
+    await page.getByRole('navigation',{name:'Navigation',exact:true}).getByRole('button',{name:'Feed',exact:true}).click()
+    const feed=page.getByTestId('feed-page'),tabs=feed.getByRole('tablist',{name:'Feed tags'})
+    // The first page holds the fixture post plus 19 seeded rows: All, its three tags and Tag 01–19.
+    await expect(feed.locator('article')).toHaveCount(20)
+    await expect(tabs.getByRole('tab')).toHaveCount(23)
+    // The strip stays a single scrollable row without a visible scrollbar, and the page itself does not overflow sideways.
+    const strip=await tabs.evaluate(el=>({overflow:el.scrollWidth-el.clientWidth,scrollbar:getComputedStyle(el).scrollbarWidth,overflowX:getComputedStyle(el).overflowX,scrollbarSpace:el instanceof HTMLElement?el.offsetHeight-el.clientHeight:NaN,pageOverflow:document.documentElement.scrollWidth-innerWidth}))
+    expect(strip.overflow).toBeGreaterThan(400)
+    expect(strip.scrollbar).toBe('none');expect(strip.overflowX).toBe('auto');expect(strip.scrollbarSpace).toBe(0);expect(strip.pageOverflow).toBe(0)
+    await expect(tabs).toHaveAttribute('data-more','right')
+    const pageScroll=()=>feed.evaluate(el=>el.scrollTop)
+    expect(await feed.evaluate(el=>el.scrollHeight-el.clientHeight)).toBeGreaterThan(300)
+    expect(await pageScroll()).toBe(0)
+    await page.screenshot({path:testInfo.outputPath('feed-tags-strip-start.png'),animations:'disabled'})
+    // A vertical wheel over the strip travels sideways instead of scrolling the long list below it.
+    await tabs.hover()
+    await page.mouse.wheel(0,120)
+    const moved=await tabs.evaluate(el=>el.scrollLeft)
+    expect(moved).toBeGreaterThan(0);expect(moved).toBeLessThanOrEqual(120)
+    await expect(tabs).toHaveAttribute('data-more','both')
+    expect(await pageScroll()).toBe(0)
+    expect(await page.evaluate(()=>scrollY)).toBe(0)
+    await page.screenshot({path:testInfo.outputPath('feed-tags-strip-middle.png'),animations:'disabled'})
+    // At the far end the right fade goes away and the wheel belongs to the page again.
+    await tabs.evaluate(el=>{el.scrollLeft=el.scrollWidth})
+    await expect(tabs).toHaveAttribute('data-more','left')
+    const end=await tabs.evaluate(el=>el.scrollLeft)
+    await page.mouse.move(5,5);await tabs.hover()
+    await page.mouse.wheel(0,120)
+    await expect.poll(pageScroll).toBeGreaterThan(0)
+    expect(await tabs.evaluate(el=>el.scrollLeft)).toBe(end)
+    expect(stack.modelRequests).toBe(calls)
+})
+
 // Actual host clock and durable task owner; no virtual time or forced /refresh for the scheduled run.
 test('actual host wall-clock Feed wake survives cleanup and restart once',async({stack,isMobile})=>{
     test.skip(isMobile,'Host schedule lifecycle is independent of browser viewport; desktop covers this wall-clock run.')
