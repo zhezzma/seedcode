@@ -20,6 +20,10 @@ function fixtureDirectories(stack: E2EStack) {
     writeFileSync(join(dirs[1].path, 'shared.md'), '# Client shared file\n\n[Client note](docs/note.md)\n')
     writeFileSync(join(dirs[0].path, 'docs', 'note.md'), '# Hub nested note\n')
     writeFileSync(join(dirs[1].path, 'docs', 'note.md'), '# Client nested note\n')
+    // Only root-level AGENTS.md files become instructions; nested ones stay workspace files.
+    writeFileSync(join(dirs[0].path, 'AGENTS.md'), '# E2E hub fixture instructions\n')
+    writeFileSync(join(dirs[1].path, 'AGENTS.md'), '# E2E client fixture instructions\n')
+    writeFileSync(join(dirs[0].path, 'docs', 'AGENTS.md'), '# E2E nested instructions must not load\n')
     return dirs
 }
 function normalized(path: string) { const slash = path.replace(/\\/g, '/');return process.platform === 'win32' ? slash.toLowerCase() : slash }
@@ -81,6 +85,15 @@ test('additional roots use exact scoped paths while the primary workspace stays 
         expect(received).toContain(normalized(dir.name))
     }
     expect(received).toContain(normalized(stack.workspaceDir))
+    // Root AGENTS.md files are injected in configured order; nested files are ignored.
+    // The model context is lowercased on Windows, so compare normalized expectations.
+    const instruction = (dir: AdditionalDirectory, text: string) => normalized(`<file path="${join(dir.path, 'AGENTS.md')}">\n${text}`)
+    const hubInstruction = instruction(dirs[0], '# E2E hub fixture instructions')
+    const clientInstruction = instruction(dirs[1], '# E2E client fixture instructions')
+    expect(received).toContain(hubInstruction)
+    expect(received).toContain(clientInstruction)
+    expect(received.indexOf(hubInstruction)).toBeLessThan(received.indexOf(clientInstruction))
+    expect(received).not.toContain('must not load')
 
     // Real file tree, independently expanded roots with identical file names.
     const group = page.getByText('Additional directories', { exact: true })
